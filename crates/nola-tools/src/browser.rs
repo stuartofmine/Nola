@@ -16,7 +16,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1079,6 +1079,12 @@ impl CdpSocket {
             }),
             cancel,
         )?;
+        if let Some(exception) = res.get("exceptionDetails") {
+            let message = exception.pointer("/exception/description")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| str_or(exception, "text", "JavaScript evaluation failed"));
+            return Err(format!("page evaluation: {}", truncate_utf8_bytes(message, 512).0));
+        }
         Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
@@ -1162,11 +1168,21 @@ impl CdpSocket {
 // JS Helpers: Ref ID Scanner (Shadow DOM + Same-Origin iframe) & SoM Overlay
 // ============================================================================
 
+// Reserve a disjoint ID range for each scan, even after a navigation or tab switch.
+// Existing nodes keep their IDs via a WeakMap, without retaining discarded subtrees.
+fn snapshot_script() -> String {
+    static NEXT_REF: AtomicU64 = AtomicU64::new(1);
+    let base = NEXT_REF.fetch_add(150, Ordering::Relaxed);
+    SNAPSHOT_AND_INDEX_JS.replace("__REF_BASE__", &base.to_string())
+}
+
 /// Scans visible interactive elements across document + open Shadow DOM + same-origin iframes,
 /// populates `window.__nolaRefs = { e1: el, ... }`, and returns a compact structured snapshot.
 const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
     const MAX_REFS = 150;
-    const refs = {};
+    const refs = Object.create(null);
+    const ids = window.__nolaNodeIds ??= new WeakMap();
+    let nextRef = __REF_BASE__;
     const elements = [];
     let counter = 0;
 
@@ -1198,6 +1214,7 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
                 if (lbl && lbl.innerText && lbl.innerText.trim()) return lbl.innerText.trim().slice(0, 80);
             } catch (_) {}
         }
+        if (el.type === 'password') return '';
         const txt = (el.innerText || el.textContent || el.value || '').replace(/\s+/g, ' ').trim();
         return txt.slice(0, 80);
     }
@@ -1212,7 +1229,8 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
                 const r = el.getBoundingClientRect();
                 if (isVisible(el, r)) {
                     counter += 1;
-                    const ref = 'e' + counter;
+                    if (!ids.has(el)) ids.set(el, 'e' + nextRef++);
+                    const ref = ids.get(el);
                     refs[ref] = { el, frameOffsetX, frameOffsetY };
                     const tag = el.tagName.toLowerCase();
                     const item = {
@@ -1247,7 +1265,7 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
                     const doc = el.contentDocument;
                     if (doc) {
                         const fr = el.getBoundingClientRect();
-                        walk(doc, frameOffsetX + fr.left, frameOffsetY + fr.top, (framePath ? framePath + '>' : '') + (el.id || el.name || 'iframe'));
+                        walk(doc, frameOffsetX + fr.left + el.clientLeft, frameOffsetY + fr.top + el.clientTop, (framePath ? framePath + '>' : '') + (el.id || el.name || 'iframe'));
                     }
                 } catch (_) {}
             }
@@ -1278,7 +1296,7 @@ const FRAME_OFFSET_JS: &str = r#"function liveFrameOffset(el, fallbackX, fallbac
             const fe = win.frameElement;
             if (!fe) break;
             const fr = fe.getBoundingClientRect();
-            ox += fr.left; oy += fr.top; walked = true; win = win.parent;
+            ox += fr.left + fe.clientLeft; oy += fr.top + fe.clientTop; walked = true; win = win.parent;
         }
     } catch (_) {}
     return walked ? { ox, oy } : { ox: fallbackX || 0, oy: fallbackY || 0 };
@@ -1340,6 +1358,8 @@ fn resolve_element_with_offset_js(ref_id: Option<&str>, selector: Option<&str>) 
                     return {{ el, ox: off.ox, oy: off.oy }};
                 }}
             }}
+            // A stale ref must not silently become a different selector match.
+            if (refId) return null;
             if (sel) {{
                 const direct = document.querySelector(sel);
                 if (direct) return {{ el: direct, ox: 0, oy: 0 }};
@@ -1384,15 +1404,34 @@ fn resolve_center_js(ref_id: Option<&str>, selector: Option<&str>) -> String {
             const hit = {finder};
             if (!hit || !hit.el) return {{ ok: false, error: 'element not found (call snapshot first for fresh ref IDs or verify selector)' }};
             const e = hit.el;
-            e.scrollIntoView({{ block: 'center', inline: 'center' }});
+            if (e.matches(':disabled, [aria-disabled="true"]')) return {{ ok: false, error: 'element disabled' }};
+            e.scrollIntoView({{ block: 'center', inline: 'center', behavior: 'instant' }});
             {FRAME_OFFSET_JS}
             const off = liveFrameOffset(e, hit.ox, hit.oy);
             const r = e.getBoundingClientRect();
-            if (r.width < 1 && r.height < 1) return {{ ok: false, error: 'element has zero size / is hidden' }};
+            const win = e.ownerDocument.defaultView;
+            const left = Math.max(0, r.left), right = Math.min(win.innerWidth, r.right);
+            const top = Math.max(0, r.top), bottom = Math.min(win.innerHeight, r.bottom);
+            if (right <= left || bottom <= top || win.getComputedStyle(e).opacity === '0')
+                return {{ ok: false, error: 'element hidden or outside viewport' }};
+            const x = (left + right) / 2, y = (top + bottom) / 2;
+            let node = e, px = x, py = y;
+            while (node) {{
+                const root = node.getRootNode();
+                const front = root.elementFromPoint(px, py);
+                if (!front || (front !== node && !node.contains(front)))
+                    return {{ ok: false, error: 'element covered; inspect the page before retrying' }};
+                if (root.host) {{ node = root.host; continue; }}
+                node = root.defaultView.frameElement;
+                if (node) {{
+                    const frame = node.getBoundingClientRect();
+                    px += frame.left + node.clientLeft; py += frame.top + node.clientTop;
+                }}
+            }}
             return {{
                 ok: true,
-                x: off.ox + r.left + r.width / 2,
-                y: off.oy + r.top + r.height / 2,
+                x: px,
+                y: py,
                 left: off.ox + r.left,
                 top: off.oy + r.top,
                 width: r.width,
@@ -1731,10 +1770,15 @@ impl BrowserManager {
             tabs.get(idx).map(|t| (idx, t))
         } else if let Some(sub) = url_sub {
             let sub_lc = sub.to_ascii_lowercase();
-            tabs.iter().enumerate().find(|(_, t)| {
+            let mut matches = tabs.iter().enumerate().filter(|(_, t)| {
                 str_or(t, "url", "").to_ascii_lowercase().contains(&sub_lc)
                     || str_or(t, "title", "").to_ascii_lowercase().contains(&sub_lc)
-            })
+            });
+            let first = matches.next();
+            if matches.next().is_some() {
+                return Err("multiple pages matched; select a target_id from tabs".into());
+            }
+            first
         } else {
             return Err(
                 "switch_page requires 'tab_index' (or 'index'), 'url_substring' (or 'url'), or 'target_id'"
@@ -1772,8 +1816,8 @@ impl BrowserManager {
         let chosen = active_id
             .as_deref()
             .and_then(|tid| tabs.iter().find(|t| t.get("id").and_then(Value::as_str) == Some(tid)))
-            .or_else(|| tabs.first())
-            .ok_or_else(|| "no active browser page target".to_string())?;
+            .or_else(|| if active_id.is_none() { tabs.first() } else { None })
+            .ok_or_else(|| "selected tab closed; list tabs and switch_page before continuing".to_string())?;
 
         if let Some(tid) = chosen.get("id").and_then(Value::as_str) {
             self.set_active_target_id(Some(tid.to_string()));
@@ -2127,7 +2171,7 @@ fn run_cdp_op(
             sock.cdp("Page.handleJavaScriptDialog", p, cancel)?;
             Ok(json!({"ok": true, "accept": accept}))
         }
-        "snapshot" => sock.eval_value(SNAPSHOT_AND_INDEX_JS, cancel),
+        "snapshot" => sock.eval_value(&snapshot_script(), cancel),
         "click" => {
             let button = str_or(params, "button", "left");
             let click_count = params
@@ -2136,7 +2180,9 @@ fn run_cdp_op(
                 .and_then(Value::as_i64)
                 .unwrap_or(1)
                 .clamp(1, 3);
-            let (x, y, meta_tag) = if let (Some(px), Some(py)) = (
+            let coordinates = ref_id.is_none() && selector.is_none();
+            let (x, y, meta_tag) = if let (true, Some(px), Some(py)) = (
+                coordinates,
                 params.get("x").and_then(Value::as_f64),
                 params.get("y").and_then(Value::as_f64),
             ) {
@@ -2166,32 +2212,45 @@ fn run_cdp_op(
                     Err(not_found) => return Ok(not_found),
                 };
                 sock.dispatch_click(info["x"].as_f64().unwrap_or(0.0), info["y"].as_f64().unwrap_or(0.0), "left", 1, cancel)?;
-                if clear {
-                    let finder = resolve_element_js(ref_id, selector);
-                    let clear_js = format!(
-                        r#"(() => {{
-                            const e = {finder};
-                            if (!e) return false;
-                            e.focus();
-                            if ('select' in e && typeof e.select === 'function') {{ e.select(); }}
-                            else if (e.isContentEditable) {{
-                                const r = document.createRange();
-                                r.selectNodeContents(e);
-                                const s = window.getSelection();
-                                s.removeAllRanges();
-                                s.addRange(r);
-                            }}
-                            return true;
-                        }})()"#
-                    );
-                    let _ = sock.eval_value(&clear_js, cancel);
-                    let _ = sock.dispatch_key(&resolve_key_spec("Backspace", None)?, cancel);
-                }
+            }
+            // Click handlers can redirect focus. Check before writing or submitting,
+            // including when the caller asked to replace the currently focused field.
+            let finder = resolve_element_js(ref_id, selector);
+            let targeted = ref_id.is_some() || selector.is_some();
+            let check = |select: bool| format!(r#"(() => {{
+                let e = document.activeElement;
+                while (e) {{
+                    const nested = e.shadowRoot?.activeElement || e.contentDocument?.activeElement;
+                    if (!nested) break;
+                    e = nested;
+                }}
+                if (!e || ({targeted} && e !== {finder}) || e.disabled || e.readOnly) return false;
+                const field = e.matches('textarea,input:not([type]),input:is([type=text],[type=email],[type=url],[type=tel],[type=search],[type=password],[type=number])');
+                if (!field && !e.isContentEditable) return false;
+                if ({select}) {{
+                    if (field) e.select();
+                    else {{
+                        const r = e.ownerDocument.createRange();
+                        r.selectNodeContents(e);
+                        const s = e.ownerDocument.getSelection();
+                        s.removeAllRanges(); s.addRange(r);
+                    }}
+                }}
+                return true;
+            }})()"#);
+            if sock.eval_value(&check(clear), cancel)? != true {
+                return Ok(json!({"ok":false,"error":"no matching focused editable field; take a fresh snapshot"}));
             }
             if !text.is_empty() {
                 sock.cdp("Input.insertText", json!({ "text": text }), cancel)?;
+            } else if clear {
+                sock.dispatch_key(&resolve_key_spec("Backspace", None)?, cancel)?;
             }
             if submit {
+                if sock.eval_value(&check(false), cancel)? != true {
+                    return Ok(json!({"ok":false,"typed_len":text.chars().count(),"submitted":false,
+                        "error":"focus changed after input; inspect the page before submitting"}));
+                }
                 sock.dispatch_key(&resolve_key_spec("Enter", None)?, cancel)?;
             }
             Ok(json!({"ok": true, "typed_len": text.chars().count(), "submitted": submit}))
@@ -2574,7 +2633,7 @@ fn run_cdp_op(
             let full_page = bool_or(params, "full_page", false);
             let mut annotated_count = 0u64;
             if annotate {
-                let _ = sock.eval_value(SNAPSHOT_AND_INDEX_JS, cancel);
+                let _ = sock.eval_value(&snapshot_script(), cancel);
                 let overlay_js = som_show_overlay_js();
                 annotated_count = sock.eval_value(&overlay_js, cancel).ok().and_then(|v| v.as_u64()).unwrap_or(0);
             }
@@ -2722,7 +2781,7 @@ fn cdp_payload_result(
     ok_summary: impl Into<String>,
 ) -> ToolExecutionResult {
     if payload.get("ok") == Some(&Value::Bool(false)) {
-        let msg = str_or(&payload, "error", default_err).to_string();
+        let msg = payload.pointer("/error/message").and_then(Value::as_str).unwrap_or_else(|| str_or(&payload, "error", default_err)).to_string();
         ToolExecutionResult::err_structured(err_code, msg, Some(payload))
     } else {
         ToolExecutionResult::ok_structured(payload, ok_summary)
@@ -2808,7 +2867,7 @@ impl ToolHandler for BrowserTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "browser".into(),
-                description: "Automate a managed Chromium CDP browser (persistent native WebSocket) or attached Chrome extension bridge. Workflow: start -> navigate -> snapshot (assigns stable element refs 'e1', 'e2', ... across Shadow DOM & same-origin iframes) -> click/type_text/hover/select_option/set_checked/upload_file using 'ref' (preferred), CSS 'selector', or '(x, y)' coordinates. Includes DevTools debugging actions: console_logs (with uncaught exceptions), network_events, network_body, inspect_element, storage, emulate, new_tab, close_tab, and screenshot (with annotate=true Set-of-Mark, full_page, or element clip).".into(),
+                description: "Automate a managed Chromium CDP browser (persistent native WebSocket) or attached Chrome extension bridge. Attached Chrome: tabs -> switch_page (tab_index is zero-based) -> snapshot -> use CSS selector, never managed refs. Managed workflow: start -> navigate -> snapshot (assigns stable element refs 'e1', 'e2', ... across Shadow DOM & same-origin iframes) -> click/type_text/hover/select_option/set_checked/upload_file using 'ref' (preferred), CSS 'selector', or '(x, y)' coordinates. Includes DevTools debugging actions: console_logs (with uncaught exceptions), network_events, network_body, inspect_element, storage, emulate, new_tab, close_tab, and screenshot (with annotate=true Set-of-Mark, full_page, or element clip).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": Value::Object(props),
@@ -2840,24 +2899,77 @@ impl ToolHandler for BrowserTool {
             }
         }
 
-        if target == "attached"
-            && (MANAGED_CDP_ACTIONS.contains(&action) || ATTACHED_EXTRA_ACTIONS.contains(&action))
-        {
+        if !matches!(target, "managed" | "attached") {
+            return ToolExecutionResult::err_structured("invalid_param", "unknown browser target", None);
+        }
+        if target == "attached" {
+            // Translate the public tool contract into the Native Messaging protocol.
+            // Never fall through to managed Chrome or accept a model-supplied owner.
             let timeout_ms = u64_or(&args, "timeout_ms", 15_000).clamp(100, 30_000);
             let mut cmd = args.clone();
-            if let Some(obj) = cmd.as_object_mut() {
-                obj.insert("action".into(), Value::String(action.to_string()));
-                obj.insert("target".into(), Value::String("attached".into()));
+            let Some(obj) = cmd.as_object_mut() else {
+                return ToolExecutionResult::err_structured("invalid_param", "expected browser arguments", None);
+            };
+            obj.remove("args");
+            obj.insert("nola_owner_id".into(), json!(ctx.session_id));
+            if obj.contains_key("ref") {
+                return ToolExecutionResult::err_structured("invalid_param", "attached requires a selector from snapshot, not a managed ref", None);
             }
+            let operation = match action {
+                "status" => "status",
+                "tabs" => "list_pages",
+                "snapshot" => "inspect",
+                "inspect_element" => "dom_snapshot",
+                "navigate" | "new_tab" => {
+                    if trimmed_str(&args, "url").is_none() {
+                        return ToolExecutionResult::err_structured("missing_param", "attached navigation requires url", None);
+                    }
+                    obj.insert("new_tab".into(), json!(action == "new_tab"));
+                    "open_page"
+                }
+                "switch_page" => {
+                    if let Some(index) = args.get("tab_index").and_then(Value::as_u64) {
+                        obj.insert("index".into(), json!(index.saturating_add(1)));
+                    } else if let Some(url) = trimmed_str(&args, "url_substring") {
+                        obj.insert("url".into(), json!(url));
+                    }
+                    "switch_page"
+                }
+                "type" => "type_text",
+                "storage" => "storage_state",
+                "click" | "type_text" | "scroll" | "press_key" | "hover" | "drag"
+                | "select_option" | "set_checked" | "wait_for" | "accessibility_snapshot"
+                | "console_logs" | "network_events" | "screenshot" => action,
+                _ => return ToolExecutionResult::err_structured("unsupported_action", "unsupported attached browser action; use tabs or switch_page to connect", None),
+            };
+            if operation == "type_text" {
+                obj.insert("clear_first".into(), json!(bool_or(&args, "clear", false)));
+                obj.insert("press_enter".into(), json!(bool_or(&args, "submit", false)));
+            }
+            obj.insert("action".into(), json!(operation));
+            obj.insert("screenshot".into(), json!(action == "screenshot"));
             return match ctx.browser.native_bridge().queue_command_cancellable(
                 cmd,
                 Duration::from_millis(timeout_ms),
                 ctx.cancel.as_deref(),
             ) {
                 Ok(v) => {
-                    let payload = v.get("result").filter(|r| r.is_object()).unwrap_or(&v);
+                    let mut payload = v.get("result").filter(|r| r.is_object()).unwrap_or(&v).clone();
+                    // Older extensions include raw page markup and live password values.
+                    // Keep element selectors, never forward those fields to the model.
+                    if let Some(map) = payload.as_object_mut() {
+                        map.remove("page_html");
+                        map.remove("screenshot_data_url");
+                    }
+                    if let Some(elements) = payload["interactive_elements"].as_array_mut() {
+                        for element in elements {
+                            if str_or(element, "type", "").eq_ignore_ascii_case("password") {
+                                element["text"] = json!("");
+                            }
+                        }
+                    }
                     let mut res = cdp_payload_result(
-                        payload.clone(),
+                        payload,
                         "browser_action_failed",
                         "attached browser action failed",
                         format!("Attached browser {action} completed"),
@@ -2865,7 +2977,7 @@ impl ToolHandler for BrowserTool {
                     if !res.is_error && action == "screenshot" {
                         let raw_b64 = ["image_base64", "data", "screenshot_data_url"]
                             .iter()
-                            .find_map(|k| payload.get(*k).or_else(|| v.get(*k)).and_then(Value::as_str))
+                            .find_map(|k| v.get("result").and_then(|r| r.get(*k)).or_else(|| v.get(*k)).and_then(Value::as_str))
                             .map(|s| s.split_once(";base64,").map(|(_, b)| b).unwrap_or(s).trim());
                         if let Some(b64) = raw_b64 {
                             if let Ok(bytes) = B64.decode(b64) {

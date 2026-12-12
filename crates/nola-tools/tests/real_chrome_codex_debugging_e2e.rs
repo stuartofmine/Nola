@@ -378,6 +378,25 @@ fn real_chrome_codex_debugging_two_full_cycles() {
             "cycle {cycle} step 4: clicking #iframe-btn by ref did not trigger iframe button click!"
         );
 
+        // A re-render must never retarget a previously observed element.
+        let field_ref = elements.iter().find(|el| el["id"] == "text-input").unwrap()["ref"].clone();
+        let js = |expression: &str| exec_ok(&tool, &ctx, json!({"action":"eval", "expression":expression}), "edit SPA");
+        js(r#"document.body.insertAdjacentHTML("afterbegin", '<input id="trap" type="password" value="never-echo-this">')"#);
+        let updated = exec_ok(&tool, &ctx, json!({"action":"snapshot"}), "reindex");
+        assert!(!updated.to_string().contains("never-echo-this"));
+        assert!(updated["elements"].as_array().unwrap().iter().any(|el| el["id"] == "text-input" && el["ref"] == field_ref));
+        js("document.querySelector('#text-input').onclick = () => document.querySelector('#trap').focus(); true");
+        let redirected = tool.execute(&ctx, json!({"action":"type_text", "ref":field_ref, "text":"wrong target"}));
+        assert!(redirected.is_error, "{:?}", redirected.payload);
+        assert_eq!(js("document.querySelector('#trap').value")["value"], "never-echo-this");
+        js("document.querySelector('#text-input').onclick = null; document.querySelector('#trap').remove(); true");
+        let stale = updated["elements"].as_array().unwrap().iter().find(|el| el["id"] == "trap").unwrap()["ref"].clone();
+        assert!(tool.execute(&ctx, json!({"action":"click", "ref":stale, "selector":"#text-input"})).is_error);
+        js("document.querySelector('#text-input').value = 'old'; true");
+        exec_ok(&tool, &ctx, json!({"action":"type_text","ref":field_ref,"clear":true,"text":"新内容"}), "replace");
+        assert_eq!(js("document.querySelector('#text-input').value")["value"], "新内容");
+        js("document.querySelector('#text-input').value = ''; true");
+
         // 5. click #text-input -> type_text "hello world" -> press_key Enter, Backspace, Tab
         exec_ok(
             &tool,
@@ -734,4 +753,76 @@ fn real_chrome_codex_debugging_two_full_cycles() {
         shots_before,
         "final check: leaked nola-browser-shot-*.png files in temp_dir"
     );
+}
+
+#[test]
+#[ignore = "requires apps/windows Playwright and Chrome for Testing"]
+fn attached_chrome_extension_workflow() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let server = LocalSpaServer::start();
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = ToolContext::new(temp.path()).with_session_id("attached-e2e");
+    let bridge = ctx.browser.native_bridge().clone();
+    let mut child = Command::new("node")
+        .arg("../../apps/web/tests/attached_chrome_worker.mjs")
+        .arg(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    output.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "ready");
+    let run = |action: &str, mut args: Value| {
+        args["target"] = json!("attached");
+        args["action"] = json!(action);
+        args["nola_owner_id"] = json!("untrusted");
+        exec_ok(&BrowserTool, &ctx, args, action)
+    };
+    // Keep the real browser worker alive across calls and route each receipt by ID.
+    let finished = Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let relay = thread::spawn(move || {
+        while !done.load(Ordering::Relaxed) {
+            let Some(command) = bridge.poll_next() else {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            assert_eq!(command["args"]["nola_owner_id"], "attached-e2e");
+            writeln!(input, "{command}").unwrap();
+            let mut response = String::new();
+            output.read_line(&mut response).unwrap();
+            bridge.submit_result(
+                command["command_id"].as_str().unwrap().into(),
+                serde_json::from_str(&response).unwrap(),
+            );
+        }
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run("navigate", json!({"url": format!("{}/", server.base_url())}));
+        let tabs = run("tabs", json!({}));
+        let index = tabs["active_index"].as_u64().unwrap() - 1;
+        run("switch_page", json!({"tab_index": index}));
+        let page = run("snapshot", json!({}));
+        assert!(page.get("page_html").is_none());
+        assert!(page["interactive_elements"].as_array().unwrap().iter()
+            .any(|item| item["selector"] == "#text-input"));
+        for text in ["first", "second"] {
+            run("type_text", json!({"selector":"#text-input", "text":text, "clear":true}));
+        }
+        let after = run("snapshot", json!({}));
+        assert!(after["interactive_elements"].as_array().unwrap().iter()
+            .any(|item| item["selector"] == "#text-input" && item["text"] == "second"));
+        assert_eq!(run("status", json!({}))["running"], true);
+    }));
+    finished.store(true, Ordering::Relaxed);
+    relay.join().unwrap();
+    assert!(child.wait().unwrap().success());
+    if let Err(error) = result {
+        std::panic::resume_unwind(error);
+    }
 }

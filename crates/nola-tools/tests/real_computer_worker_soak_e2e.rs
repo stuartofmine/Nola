@@ -112,7 +112,18 @@ fn sustained_30_iteration_persistent_worker_soak() {
         "warmup computer status failed: {:?}",
         payload_json(&warmup)
     );
-    let mut prev_req_id = extract_req_id(&warmup).expect("warmup status must include req_id");
+    assert!(payload_json(&warmup).get("screenshot_path").is_none());
+    let wait = ComputerTool.execute(&ctx, json!({
+        "action":"wait", "duration_ms":1, "include_screenshot":false, "screenshot":true
+    }));
+    assert!(!wait.is_error && wait.media.is_empty());
+    assert!(payload_json(&wait).get("screenshot_path").is_none());
+    let mut cancelled = ToolContext::new(".");
+    cancelled.cancel = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let skipped = ComputerTool.execute(&cancelled, json!({"action":"wait", "duration_ms":500, "screenshot":false}));
+    assert!(skipped.is_error && error_message(&skipped).contains("cancelled"));
+    assert_eq!(extract_req_id(&wait), Some(extract_req_id(&warmup).unwrap() + 1));
+    let mut prev_req_id = extract_req_id(&wait).expect("warmup status must include req_id");
 
     #[cfg(unix)]
     let initial_pids = find_child_worker_pids();
@@ -368,6 +379,8 @@ fn parameter_aliases_and_validation_on_real_worker() {
         json!({
             "action": "perform_element_action",
             "element_id": 499,
+            "max_elements": 1,
+            "role": "AXNolaNonExistentTestRole",
             "element_action": "AXPress"
         }),
     );
@@ -446,6 +459,15 @@ fn worker_crash_auto_recovery_and_no_temp_png_leak() {
             );
         }
     }
+
+    // An invalid display cannot be captured, but the wait has already completed.
+    let observed = ComputerTool.execute(&ctx, json!({
+        "action":"wait", "duration_ms":1, "include_screenshot":true, "display_index":0
+    }));
+    let receipt = payload_json(&observed);
+    assert!(!observed.is_error && observed.media.is_empty());
+    assert_eq!(receipt["post_action_screenshot"], false);
+    assert!(receipt["screenshot_warning"].is_string());
 
     // Exercise screenshot & zoom and verify zero leaked PNGs in `/tmp/computer` / temp dir.
     let shot = ComputerTool.execute(&ctx, json!({"action": "screenshot"}));

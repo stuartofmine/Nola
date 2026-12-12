@@ -20,7 +20,7 @@ Test a denied permission, a revoked grant, an obsolete approval and a tool unava
 
 - [agent/runtime/permission_policy.rs](../../../../crates/nola-engine/src/policy.rs)
 - [nola-store/src/permission_source.rs](../../../../crates/nola-engine/src/policy.rs)
-- [src/tools/platform_catalog_contract_tests.rs](../../../../crates/nola-tools/src/tests.rs)
+- [real_runtime_e2e.rs](../../../../crates/nola-app/tests/real_runtime_e2e.rs)
 
 ## Detailed references
 

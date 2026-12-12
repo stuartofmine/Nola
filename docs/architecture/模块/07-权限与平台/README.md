@@ -35,7 +35,7 @@ PermissionRequest、Grant、Decision 分离；平台权限适配器不能修改 
 | --- | --- |
 | [permission_policy.rs](../../../../crates/nola-engine/src/policy.rs) | 具体调用的政策判断与等待 |
 | [permission_source.rs](../../../../crates/nola-engine/src/policy.rs) | 权限来源及提交前沿校验 |
-| [platform_catalog_contract_tests.rs](../../../../crates/nola-tools/src/tests.rs) | Host 实际注册工具与平台目录边界回归 |
+| [real_runtime_e2e.rs](../../../../crates/nola-app/tests/real_runtime_e2e.rs) | 工具目录、审批范围与真实 Host 运行验证 |
 
 平台工具目录、政策判断、持久等待/决定、OS 授权和结果披露是不同边界。已注册 handler 不等于当前 Run 已准入；不得按自然语言关键词修补路由或授予权限。 逐模块差距与证据边界见[源码核对](../../总体设计/ARCHITECTURE_SOURCE_AUDIT_20261108.md)。
 

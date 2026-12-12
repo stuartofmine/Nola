@@ -1775,7 +1775,7 @@ function findDragPoints(args) {
       "span",
     ];
     const nodes = Array.from(document.querySelectorAll(selectors.join(","))).filter((el) => {
-      const value = String(el.innerText || el.value || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+      const value = String(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
       return value.includes(needle);
     });
     nodes.sort((a, b) => {
@@ -1978,7 +1978,7 @@ function describeInteractionTarget(el) {
   return {
     tag: String(el.tagName || "").toLowerCase(),
     role: el.getAttribute && (el.getAttribute("role") || ""),
-    text: normalizeInteractionText(el.innerText || el.value || el.getAttribute("aria-label") || "").slice(0, 160),
+    text: normalizeInteractionText(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").slice(0, 160),
     label: el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("placeholder") || ""),
     disabled: Boolean(el.disabled) || (el.getAttribute && el.getAttribute("aria-disabled") === "true"),
     rect: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
@@ -2044,7 +2044,7 @@ function resolveInteractionTarget(args, editableOnly) {
     );
     const values = Array.from(nodes).map((el) => ({
       el,
-      value: normalizeInteractionText(el.innerText || el.value || el.getAttribute("aria-label") || ""),
+      value: normalizeInteractionText(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || ""),
     }));
     const exact = strict(values.filter((item) => item.value === needle).map((item) => item.el), `text \`${args.text}\``);
     if (exact) return exact;
@@ -2070,7 +2070,7 @@ function collectPageState(limit) {
     return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
   };
   const textOf = (el) => {
-    const value = el.value || el.innerText || el.getAttribute("aria-label") ||
+    const value = (el.type !== "password" && el.value) || el.innerText || el.getAttribute("aria-label") ||
       el.getAttribute("placeholder") || el.getAttribute("title") || "";
     return String(value).replace(/\s+/g, " ").trim().slice(0, 120);
   };
@@ -2136,11 +2136,9 @@ function collectPageState(limit) {
   return {
     title: document.title || "",
     visibleText,
-    pageHtml: String(
-      (document.documentElement && document.documentElement.outerHTML) ||
-      (document.body && document.body.outerHTML) ||
-      ""
-    ).slice(0, 2_000_000),
+    // State observations need visible text and controls. Detailed markup is
+    // available through the scoped, redacted DOM snapshot action.
+    pageHtml: "",
     interactiveElements,
   };
 }
@@ -2768,7 +2766,7 @@ function safePageInteraction(kind, args) {
         "[role='checkbox'], [role='radio'], input[type='button'], input[type='submit']"
     );
     return findVisible(Array.from(nodes).filter((el) => {
-      const value = (el.innerText || el.value || el.getAttribute("aria-label") || "").toLowerCase();
+      const value = (el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").toLowerCase();
       return value.includes(needle);
     }));
   };
@@ -2791,7 +2789,7 @@ function safePageInteraction(kind, args) {
       "span",
     ];
     const nodes = Array.from(document.querySelectorAll(selectors.join(","))).filter((el) => {
-      const value = String(el.innerText || el.value || el.getAttribute("aria-label") || "")
+      const value = String(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "")
         .replace(/\s+/g, " ")
         .trim()
         .toLowerCase();

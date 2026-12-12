@@ -19,6 +19,21 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         super.tearDown()
     }
 
+    func testComputerObservationFailureKeepsActionReceipt() async throws {
+        let data = await MacComputerUseService.responseData(
+            requestID: UUID().uuidString, toolName: "computer",
+            arguments: ["action": "wait", "duration_ms": 50, "include_screenshot": true,
+                        "display_index": 0, "settle_ms": 0]
+        )
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(response["is_error"] as? Bool, false)
+        let output = try XCTUnwrap(response["output"] as? [String: Any])
+        XCTAssertEqual(output["waited_ms"] as? Int, 50)
+        XCTAssertEqual(output["post_action_screenshot"] as? Bool, false)
+        XCTAssertNotNil(output["screenshot_warning"])
+        XCTAssertNil(output["screenshot_path"])
+    }
+
     // MARK: - Isolated Test Helpers
 
     private func makeTempDirectory(_ prefix: String) throws -> URL {
@@ -1397,11 +1412,14 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             XCTAssertEqual(info.origin.host, "127.0.0.1")
             let (_, response) = try await URLSession.shared.data(from: info.origin.appendingPathComponent("api/health"))
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            // Capture the settled sharing panel, after the startup indicator fades.
+            try await Task.sleep(for: .milliseconds(500))
         }
         try await renderHostedView(firstRun, label: "MacLocalSharing.off", size: NSSize(width: 940, height: 920)) { view in
             try await self.click(x: 560, y: 132, in: view)
             XCTAssertFalse(defaults.bool(forKey: MacManagedNolaServer.enabledKey))
             XCTAssertEqual(server.state, .stopped)
+            try await Task.sleep(for: .milliseconds(500))
         }
     }
 

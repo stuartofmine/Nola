@@ -53,7 +53,7 @@ ToolCall、ToolResult、ExecutionEvidence 各司其职；执行适配器不能�
 
 ## 浏览器执行（2026-11-11）
 
-受管浏览器输入已接 Browser Use，本地 Chrome 启动、截图和稳定元素观察继续复用现有桥；Core 权限与 owner/page 绑定不变。详见[浏览器执行与观察](BROWSER_AUTOMATION.md)，包含固定版本、运行时打包、失败语义及验证边界。
+托管浏览器由 Rust 直接通过 CDP 操作。已有 Chrome 使用本机桥和扩展。详见[浏览器执行与观察](BROWSER_AUTOMATION.md)。
 
 ## 当前实现入口与范围（2026-11-08）
 
