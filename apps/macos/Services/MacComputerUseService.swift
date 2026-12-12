@@ -137,13 +137,14 @@ enum MacComputerUseService {
         let screenRecording = MacSystemPermissionProbe.screenRecordingSnapshot()
         let displays = NSScreen.screens.enumerated().map { index, screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            let bounds = CGDisplayBounds(id)
             return [
                 "index": index + 1,
                 "display_id": Int(id),
-                "x": screen.frame.minX,
-                "y": screen.frame.minY,
-                "width": screen.frame.width,
-                "height": screen.frame.height,
+                "x": bounds.minX,
+                "y": bounds.minY,
+                "width": bounds.width,
+                "height": bounds.height,
                 "main": id == CGMainDisplayID(),
             ] as [String: Any]
         }
@@ -170,22 +171,36 @@ enum MacComputerUseService {
                 false,
                 onScreenWindowsOnly: true
             )
-            let requestedID = number(arguments["display_id"]).map { CGDirectDisplayID($0) }
-            let requestedIndex = integer(arguments["display_index"], default: 1, range: 1...max(shareable.displays.count, 1))
-            let display = requestedID.flatMap { id in
-                shareable.displays.first { $0.displayID == id }
-            } ?? shareable.displays.first { $0.displayID == CGMainDisplayID() }
-                ?? shareable.displays.dropFirst(requestedIndex - 1).first
-            guard let display else {
+            guard arguments["display_id"] == nil || arguments["display_index"] == nil else {
+                return .failure(String(localized: "No capturable Mac display is available."))
+            }
+            let requestedID: CGDirectDisplayID?
+            if let raw = arguments["display_id"] {
+                requestedID = number(raw).flatMap { CGDirectDisplayID(exactly: $0) }
+            } else if let raw = arguments["display_index"] {
+                let screens = NSScreen.screens
+                guard let index = number(raw).flatMap({ Int(exactly: $0) }),
+                      index > 0, index <= screens.count else {
+                    return .failure(String(localized: "No capturable Mac display is available."))
+                }
+                let device = screens[index - 1].deviceDescription
+                requestedID = (device[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            } else {
+                requestedID = CGMainDisplayID()
+            }
+            guard let display = shareable.displays.first(where: { $0.displayID == requestedID }) else {
                 return .failure(String(localized: "No capturable Mac display is available."))
             }
 
             let displayBounds = CGDisplayBounds(display.displayID)
             var sourceRect = displayBounds
-            if let x = number(arguments["x"]),
-               let y = number(arguments["y"]),
-               let width = number(arguments["width"]),
-               let height = number(arguments["height"]), width > 0, height > 0 {
+            if ["x", "y", "width", "height"].contains(where: { arguments[$0] != nil }) {
+                guard let x = number(arguments["x"]), x.isFinite,
+                      let y = number(arguments["y"]), y.isFinite,
+                      let width = number(arguments["width"]), width.isFinite, width > 0,
+                      let height = number(arguments["height"]), height.isFinite, height > 0 else {
+                    return .failure(String(localized: "The requested screenshot crop does not intersect the selected display."))
+                }
                 let requested = CGRect(x: x, y: y, width: width, height: height)
                 sourceRect = displayBounds.intersection(requested)
                 guard !sourceRect.isNull, !sourceRect.isEmpty else {
@@ -849,7 +864,7 @@ enum MacComputerUseService {
         let action = rawAction.hasPrefix("computer_")
             ? String(rawAction.dropFirst("computer_".count))
             : rawAction
-        let includeScreenshot = bool(merged["include_screenshot"], default: false)
+        let includeScreenshot = bool(merged["include_screenshot"] ?? merged["screenshot"], default: false)
 
         let primary: Result
         switch action {
@@ -857,7 +872,15 @@ enum MacComputerUseService {
             primary = status()
         case "list_displays":
             primary = listDisplays()
-        case "screenshot", "zoom":
+        case "screenshot":
+            return await screenshot(merged)
+        case "zoom":
+            let region = merged["region"] as? [String: Any] ?? merged
+            let keys = ["x", "y", "width", "height"]
+            guard keys.allSatisfy({ region[$0] != nil }) else {
+                return .failure(String(localized: "The requested screenshot crop does not intersect the selected display."))
+            }
+            for key in keys { merged[key] = region[key] }
             return await screenshot(merged)
         case "open_item":
             primary = await openItem(merged)
@@ -929,16 +952,26 @@ enum MacComputerUseService {
         guard includeScreenshot, !primary.isError else {
             return primary
         }
-        try? await Task.sleep(for: .milliseconds(350))
-        let shot = await screenshot([:])
-        if !shot.isError, let shotDict = shot.output as? [String: Any] {
-            var combined = (primary.output as? [String: Any]) ?? ["result": primary.output]
-            for key in ["path", "width", "height", "logical_width", "logical_height", "origin_x", "origin_y", "display_id"] {
+        let delay = integer(merged["settle_ms"], default: 250, range: 0...3000)
+        do {
+            try await Task.sleep(for: .milliseconds(delay))
+        } catch {
+            return primary
+        }
+        let shot = await screenshot(merged.filter { ["display_id", "display_index"].contains($0.key) })
+        var combined = (primary.output as? [String: Any]) ?? ["result": primary.output]
+        if !shot.isError, let shotDict = shot.output as? [String: Any], let path = shotDict["path"] {
+            combined["screenshot_path"] = path
+            if combined["path"] == nil { combined["path"] = path }
+            combined["post_action_screenshot"] = true
+            for key in ["width", "height", "logical_width", "logical_height", "origin_x", "origin_y", "display_id"] {
                 if let val = shotDict[key] { combined[key] = val }
             }
-            return .ok(combined, primary.display)
+        } else {
+            combined["post_action_screenshot"] = false
+            combined["screenshot_warning"] = shot.display
         }
-        return primary
+        return .ok(combined, primary.display)
     }
 
     private static func openItem(_ arguments: [String: Any]) async -> Result {

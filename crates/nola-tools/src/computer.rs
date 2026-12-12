@@ -403,6 +403,9 @@ impl ComputerWorker {
         }
         let mut line = framed.to_string();
         line.push('\n');
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err("computer operation cancelled".into());
+        }
         self.stdin
             .write_all(line.as_bytes())
             .and_then(|_| self.stdin.flush())
@@ -467,7 +470,7 @@ pub fn attach_screenshot_media_from_output(
     remove_temp_file: bool,
 ) -> Vec<MediaAttachment> {
     let mut media = Vec::new();
-    let Some(shot_path) = output.get("path").and_then(Value::as_str).map(ToString::to_string) else {
+    let Some(shot_path) = output.get("screenshot_path").or_else(|| output.get("path")).and_then(Value::as_str).map(ToString::to_string) else {
         return media;
     };
     if !shot_path.ends_with(".png") {
@@ -495,7 +498,9 @@ pub fn attach_screenshot_media_from_output(
             });
         }
     }
-    if remove_temp_file {
+    let path = Path::new(&shot_path);
+    if remove_temp_file && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("nola-screenshot-"))
+        && path.parent().and_then(|p| p.canonicalize().ok()).is_some_and(|dir| std::env::temp_dir().canonicalize().is_ok_and(|tmp| tmp == dir)) {
         let _ = fs::remove_file(Path::new(&shot_path));
     }
     media
@@ -508,7 +513,21 @@ fn call_persistent_worker(
     cancel: Option<&std::sync::atomic::AtomicBool>,
     allow_retry: bool,
 ) -> Result<String, String> {
-    let mut guard = worker_pool().lock().unwrap_or_else(|e| e.into_inner());
+    let deadline = Instant::now() + timeout;
+    let remaining = || -> Result<Duration, String> {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("computer operation cancelled".into());
+        }
+        deadline.checked_duration_since(Instant::now()).ok_or_else(|| "computer operation timed out".into())
+    };
+    let mut guard = loop {
+        let budget = remaining()?;
+        match worker_pool().try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(err)) => break err.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(budget.min(Duration::from_millis(15))),
+        }
+    };
     // Ensure a live worker exists for this helper_path
     let needs_spawn = match guard.as_mut() {
         Some(w) => w.helper_path != helper_path || matches!(w.child.try_wait(), Ok(Some(_))),
@@ -517,7 +536,7 @@ fn call_persistent_worker(
     if needs_spawn {
         *guard = Some(ComputerWorker::spawn(helper_path)?);
     }
-    let first = guard.as_mut().unwrap().call(request, timeout, cancel);
+    let first = guard.as_mut().unwrap().call(request, remaining()?, cancel);
     match first {
         Ok(out) => Ok(out),
         Err(err) if err.contains("cancelled") || err.contains("timed out") => {
@@ -532,8 +551,9 @@ fn call_persistent_worker(
             if !allow_retry {
                 return Err(err);
             }
+            remaining()?;
             let mut fresh = ComputerWorker::spawn(helper_path)?;
-            let second = fresh.call(request, timeout, cancel);
+            let second = fresh.call(request, remaining()?, cancel);
             if second.is_ok() {
                 *guard = Some(fresh);
             }
@@ -631,6 +651,10 @@ impl ToolHandler for ComputerTool {
                         "start_y": { "type": "number", "description": "Start Y coordinate for drag (alias for y)" },
                         "end_x": { "type": "number", "description": "Target X coordinate for drag" },
                         "end_y": { "type": "number", "description": "Target Y coordinate for drag" },
+                        "display_id": { "type": "integer", "description": "Display ID from list_displays for a full display capture. Omit display_index." },
+                        "display_index": { "type": "integer", "minimum": 1, "description": "One-based display number from list_displays. Omit display_id." },
+                        "width": { "type": "number", "description": "Crop width for screenshot, with x, y and height" },
+                        "height": { "type": "number", "description": "Crop height for screenshot, with x, y and width" },
                         "region": {
                             "type": "object",
                             "description": "Logical screen rectangle {x, y, width, height} for action=zoom",
@@ -660,8 +684,8 @@ impl ToolHandler for ComputerTool {
                         "target": { "type": "string", "description": "File path or URL target for open_item" },
                         "duration_ms": { "type": "integer", "description": "Duration in ms for wait or drag (up to 120000ms)" },
                         "timeout_ms": { "type": "integer", "description": "Timeout in ms for wait_for_* actions (up to 120000ms)" },
-                        "include_screenshot": { "type": "boolean", "description": "Act-then-Observe: wait settle_ms after a mutating action and return a fresh screenshot in the same turn" },
-                        "settle_ms": { "type": "integer", "description": "Post-action settle delay in ms when include_screenshot=true (default 250)" },
+                        "include_screenshot": { "type": "boolean", "description": "Set false to skip optional screenshots. A screenshot_warning after a successful action means observe again, never repeat the action." },
+                        "settle_ms": { "type": "integer", "minimum": 0, "maximum": 3000, "description": "Post-action settle delay in ms when include_screenshot=true (default 250)" },
                         "max_width": { "type": "integer", "description": "Max screenshot width in pixels (default 1280 for token-efficient VLM grounding)" },
                         "params": {
                             "type": "object",
@@ -710,7 +734,12 @@ impl ToolHandler for ComputerTool {
             .get("path")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.trim().is_empty());
+        let capture_dir = match tempfile::tempdir() {
+            Ok(dir) => dir,
+            Err(e) => return ToolExecutionResult::err_structured("computer_worker_error", e.to_string(), None),
+        };
         let request = json!({
+            "state_dir": capture_dir.path(),
             "action": helper_action,
             "args": params
         });
@@ -720,7 +749,7 @@ impl ToolHandler for ComputerTool {
             &request,
             timeout,
             ctx.cancel.as_deref(),
-            allow_retry,
+            allow_retry && !user_supplied_path,
         ) {
             Ok(s) => s,
             Err(e) if e.contains("timed out") => {
@@ -737,21 +766,10 @@ impl ToolHandler for ComputerTool {
         let mut parsed: Value = serde_json::from_str(&stdout)
             .unwrap_or_else(|_| json!({"ok": false, "text": stdout}));
 
-        // Extract screenshot path from structured field OR `Screenshot: <path>` line in `text`
-        let shot_path = parsed
-            .get("screenshot_path")
-            .or_else(|| parsed.get("path"))
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .or_else(|| {
-                parsed.get("text").and_then(|v| v.as_str()).and_then(|t| {
-                    t.lines().find_map(|l| {
-                        l.trim()
-                            .strip_prefix("Screenshot:")
-                            .map(|p| p.trim().to_string())
-                    })
-                })
-            });
+        // Never interpret OCR, clipboard or window text as a local filename.
+        let shot_path = parsed.get("screenshot_path").and_then(Value::as_str)
+            .filter(|p| user_supplied_path || Path::new(p).starts_with(capture_dir.path()))
+            .map(str::to_owned);
 
         let logical_rect = extract_logical_screen_rect(&parsed);
 
@@ -773,9 +791,6 @@ impl ToolHandler for ComputerTool {
                             bytes_base64: B64.encode(&bytes),
                         });
                     }
-                }
-                if !user_supplied_path {
-                    let _ = fs::remove_file(Path::new(sp));
                 }
             }
         }

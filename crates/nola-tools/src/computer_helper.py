@@ -288,12 +288,9 @@ def _sleep_ms(ms):
         time.sleep(ms / 1000)
 
 
-def _append_screenshot(text, args, state_dir, *, use_bool_arg=False, default=True):
-    enabled = bool_arg(args, "screenshot", default) if use_bool_arg else bool(args.get("screenshot", default))
-    if enabled:
-        shot = take_screenshot({}, state_dir)
-        text += f"\nScreenshot: {shot}"
-    return text
+def _after_action(result):
+    result["_observe_after"] = True
+    return result
 
 
 def _rect_dict(x, y, width, height):
@@ -499,6 +496,9 @@ def run_osascript(script, timeout=12):
             timeout=max(1, min(float(timeout), 60)),
             check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired includes the entire script, which may contain user input.
+        raise RuntimeError(f"osascript timed out after {exc.timeout:g}s") from exc
     except FileNotFoundError as exc:
         raise RuntimeError("osascript is unavailable on this host") from exc
     if completed.returncode != 0:
@@ -918,7 +918,7 @@ def observe(args, state_dir):
         lines.append(f"Warnings: {json.dumps(warnings, ensure_ascii=False)}")
     result = ok(_action_text("observe", *lines), f"observed desktop components: {', '.join(observed)}", details=details)
     if screenshot is not None:
-        result["screenshot"] = str(screenshot)
+        result["screenshot"] = result["screenshot_path"] = str(screenshot)
     return result
 
 
@@ -1274,7 +1274,7 @@ def find_text(args, state_dir):
     )
     if warnings:
         text += f"\nWarnings: {json.dumps(warnings, ensure_ascii=False)}"
-    if screenshot is not None and args.get("screenshot", False):
+    if screenshot is not None and bool_arg(args, "screenshot", False):
         text += f"\nScreenshot: {screenshot}"
     outcome = (
         err(text, f'no text matched "{query}"', details=details)
@@ -1283,6 +1283,8 @@ def find_text(args, state_dir):
     )
     if screenshot is not None:
         outcome["screenshot"] = str(screenshot)
+        if bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", False)):
+            outcome["screenshot_path"] = str(screenshot)
     return outcome
 
 
@@ -1407,6 +1409,8 @@ def read_text(args, state_dir):
         outcome = ok(text, f"read {details['text_count']} visible text item(s)", details=details)
     if screenshot is not None:
         outcome["screenshot"] = str(screenshot)
+        if bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", False)):
+            outcome["screenshot_path"] = str(screenshot)
     return outcome
 
 
@@ -1579,6 +1583,8 @@ def assert_text(args, state_dir):
     )
     if outcome.get("screenshot"):
         result["screenshot"] = outcome.get("screenshot")
+        if "screenshot_path" in outcome:
+            result["screenshot_path"] = outcome["screenshot_path"]
     return result
 
 
@@ -1682,15 +1688,13 @@ def wait_for_desktop(args, state_dir):
     )
     if stable is not None:
         text += f"\nStability: {json.dumps(stable, ensure_ascii=False)}"
-    if args.get("screenshot", True):
-        if stable and stable.get("screenshot"):
-            shot = Path(str(stable.get("screenshot")))
-        else:
-            shot = take_screenshot(stable_screenshot_args(args), state_dir)
-        text += f"\nScreenshot: {shot}"
-        text += f"\nScreenshot pixels: {json.dumps(png_dimensions(shot), ensure_ascii=False)}"
     display = "waited for stable desktop" if stable and stable.get("stable") else "waited for desktop"
-    return ok(text, display)
+    result = ok(text, display)
+    if stable and stable.get("screenshot") and bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", True)):
+        result["screenshot_path"] = stable["screenshot"]
+        result["text"] += f"\nScreenshot: {stable['screenshot']}"
+        return result
+    return _after_action(result)
 
 
 def parse_accessibility_snapshot(output, limit):
@@ -2014,7 +2018,7 @@ def move_mouse(args, state_dir):
     post_mouse(app_services(), 5, CGPoint(x, y), 0)
     _sleep_ms(wait_after_ms)
     text = f"Computer action: move_mouse\nMoved: {x:g},{y:g}\nWait after ms: {wait_after_ms}"
-    return ok(_append_screenshot(text, args, state_dir), "moved host mouse")
+    return _after_action(ok(text, "moved host mouse"))
 
 
 def optional_mouse_point(args):
@@ -2048,7 +2052,7 @@ def mouse_button_state(args, state_dir, pressed):
     )
     if modifiers:
         text += f"\nModifiers: {', '.join(modifiers)}"
-    return ok(_append_screenshot(text, args, state_dir), "pressed host mouse" if pressed else "released host mouse")
+    return _after_action(ok(text, "pressed host mouse" if pressed else "released host mouse"))
 
 
 def mouse_down(args, state_dir):
@@ -2073,7 +2077,7 @@ def click(args, state_dir):
     if modifiers:
         text += f"\nModifiers: {', '.join(modifiers)}"
     text += f"\nWait after ms: {wait_after_ms}"
-    return ok(_append_screenshot(text, args, state_dir), "clicked host screen")
+    return _after_action(ok(text, "clicked host screen"))
 
 
 def element_text_match(value, query, match_mode):
@@ -2240,7 +2244,6 @@ def press_at(args, state_dir):
     x, y = coord(args, "x"), coord(args, "y")
     max_elements = int_arg(args, "max_elements", 200, 1, 500)
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
-    screenshot_enabled = bool_arg(args, "screenshot", True)
     resolved, error_outcome = _resolve_element_at_point(x, y, max_elements, "press_at")
     if error_outcome is not None:
         return error_outcome
@@ -2255,12 +2258,10 @@ def press_at(args, state_dir):
         f"Computer action: press_at\nPoint: {x:g},{y:g}\nPressed index: {pressed_index}\n"
         f"Method: {method}\nMatched element: {json.dumps(element, ensure_ascii=False)}"
     )
-    if screenshot_enabled:
-        text += f"\nScreenshot: {take_screenshot({}, state_dir)}"
-    return ok(
+    return _after_action(ok(
         text, f"pressed element at {x:g},{y:g}",
         details={**resolved["base_details"], "pressed_index": pressed_index, "method": method, "wait_after_ms": wait_after_ms},
-    )
+    ))
 
 
 def type_at(args, state_dir):
@@ -2271,7 +2272,6 @@ def type_at(args, state_dir):
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     paste_settle_ms = int_arg(args, "paste_settle_ms", DEFAULT_PASTE_SETTLE_MS, 0, 2000)
     paste, clear, press_enter = bool_arg(args, "paste", True), bool_arg(args, "clear", True), bool_arg(args, "press_enter", False)
-    screenshot_enabled = bool_arg(args, "screenshot", True)
     resolved, error_outcome = _resolve_element_at_point(x, y, max_elements, "type_at")
     if error_outcome is not None:
         return error_outcome
@@ -2285,16 +2285,14 @@ def type_at(args, state_dir):
         f"Paste: {str(paste).lower()}\nClear: {str(clear).lower()}\nPress enter: {str(press_enter).lower()}\n"
         f"Matched element: {json.dumps(element, ensure_ascii=False)}"
     )
-    if screenshot_enabled:
-        text += f"\nScreenshot: {take_screenshot({}, state_dir)}"
-    return ok(
+    return _after_action(ok(
         text, f"typed at {x:g},{y:g}",
         details={
             **resolved["base_details"], "typed_x": x, "typed_y": y, "typed_characters": len(text_value),
             "paste": paste, "paste_settle_ms": paste_settle_ms, "clear": clear,
             "press_enter": press_enter, "wait_after_ms": wait_after_ms,
         },
-    )
+    ))
 
 
 def scroll_at(args, state_dir):
@@ -2543,7 +2541,7 @@ def click_element(args, state_dir):
         f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}\n"
         f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"clicked element {target_label}")
+    return _after_action(ok(text, f"clicked element {target_label}"))
 
 
 def _run_ax_element_by_index(index, body_script, default_result, preamble=""):
@@ -2681,7 +2679,7 @@ def _run_indexed_element_action(args, state_dir, *, macos_action, action_name, i
         f"Method: {method}\n"
         f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"{display_verb} {target_label}")
+    return _after_action(ok(text, f"{display_verb} {target_label}"))
 
 
 def press_element(args, state_dir):
@@ -2733,7 +2731,7 @@ def perform_element_action(args, state_dir):
         f"Available actions: {', '.join(element_actions) if element_actions else '(none)'}\n"
         f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"performed {action} on element {target_label}")
+    return _after_action(ok(text, f"performed {action} on element {target_label}"))
 
 
 def set_element_value(args, state_dir):
@@ -2762,7 +2760,7 @@ def set_element_value(args, state_dir):
         f"Method: {method}\n"
         f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"set element value {target_label}")
+    return _after_action(ok(text, f"set element value {target_label}"))
 
 
 def move_to_element(args, state_dir):
@@ -2788,7 +2786,7 @@ def move_to_element(args, state_dir):
         f"Offset: {opts['offset_x']:g},{opts['offset_y']:g}\n"
         f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"moved to element {target_label}")
+    return _after_action(ok(text, f"moved to element {target_label}"))
 
 
 def type_element(args, state_dir):
@@ -2831,7 +2829,7 @@ def type_element(args, state_dir):
         f"Wait after ms: {opts['wait_after_ms']}\n"
         f"Matched element: {json.dumps(resolved['element'], ensure_ascii=False)}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"typed into element {target_label}")
+    return _after_action(ok(text, f"typed into element {target_label}"))
 
 
 def _parse_element_assertion(args):
@@ -3019,7 +3017,7 @@ def drag(args, state_dir):
         f"Wait after ms: {wait_after_ms}\n"
         f"Modifiers: {', '.join(modifiers) if modifiers else '(none)'}"
     )
-    return ok(_append_screenshot(text, args, state_dir), "dragged host mouse")
+    return _after_action(ok(text, "dragged host mouse"))
 
 
 def drag_element_target(args, elements, match_mode):
@@ -3089,7 +3087,7 @@ def drag_element(args, state_dir):
     )
     if target_element is not None:
         text += f"\nMatched target element: {json.dumps(target_element, ensure_ascii=False)}"
-    return ok(_append_screenshot(text, args, state_dir), f"dragged element {source_label}")
+    return _after_action(ok(text, f"dragged element {source_label}"))
 
 
 def _key_event_applescript(final_key, using):
@@ -3121,7 +3119,7 @@ def press_key(args, state_dir):
     wait_after_ms = int_arg(args, "wait_after_ms", 250, 0, 5000)
     _sleep_ms(wait_after_ms)
     text = _action_text("press_key", f"Pressed: {key}", f"Wait after ms: {wait_after_ms}", output=output)
-    return ok(_append_screenshot(text, args, state_dir), f"pressed {key}")
+    return _after_action(ok(text, f"pressed {key}"))
 
 
 def hotkey_script(key, raw_modifiers):
@@ -3154,7 +3152,7 @@ def hotkey(args, state_dir):
     text = _action_text(
         "hotkey", f"Key: {key}", f"Modifiers: {', '.join(modifiers)}", f"Wait after ms: {wait_after_ms}", output=output,
     )
-    return ok(_append_screenshot(text, args, state_dir), f"pressed hotkey {'+'.join([*modifiers, key])}")
+    return _after_action(ok(text, f"pressed hotkey {'+'.join([*modifiers, key])}"))
 
 
 def key_state_code(key):
@@ -3188,7 +3186,7 @@ def key_state(args, state_dir, pressed):
         f"Pressed: {str(pressed).lower()}\n"
         f"Wait after ms: {wait_after_ms}"
     )
-    return ok(_append_screenshot(text, args, state_dir), f"{'pressed' if pressed else 'released'} key {key}")
+    return _after_action(ok(text, f"{'pressed' if pressed else 'released'} key {key}"))
 
 
 def key_down(args, state_dir):
@@ -3216,7 +3214,7 @@ def type_text(args, state_dir):
         f"\nPress enter: {str(press_enter).lower()}"
         f"\nWait after ms: {wait_after_ms}"
     )
-    return ok(_append_screenshot(result, args, state_dir), "typed into focused app")
+    return _after_action(ok(result, "typed into focused app"))
 
 
 def read_clipboard_text():
@@ -3406,7 +3404,7 @@ def scroll(args, state_dir):
     if modifiers:
         text += f"\nModifiers: {', '.join(modifiers)}"
     _sleep_ms(wait_after_ms)
-    return ok(_append_screenshot(text, args, state_dir), f"scrolled {direction}")
+    return _after_action(ok(text, f"scrolled {direction}"))
 
 
 def scroll_element(args, state_dir):
@@ -3448,7 +3446,13 @@ tell application "System Events"
     try
         set frontName to name of first application process whose frontmost is true
     end try
-    repeat with p in application processes
+    -- Filter inside System Events once instead of a round trip per background process.
+    if includeBackground then
+        set candidates to application processes
+    else
+        set candidates to (every application process whose visible is true)
+    end if
+    repeat with p in candidates
         if (count of outputRows) >= maxRows then exit repeat
         set procVisible to false
         set procFrontmost to false
@@ -3874,7 +3878,7 @@ def focus_window(args, state_dir):
         f"Match count: {len(matches)}",
         output=output,
     )
-    return ok(_append_screenshot(text, args, state_dir), f"focused {app_name}")
+    return _after_action(ok(text, f"focused {app_name}"))
 
 
 def set_window_bounds(args, state_dir):
@@ -3897,7 +3901,7 @@ def set_window_bounds(args, state_dir):
         f"Match count: {len(matches)}",
         output=output,
     )
-    return ok(_append_screenshot(text, args, state_dir), f"set {app_name} window bounds")
+    return _after_action(ok(text, f"set {app_name} window bounds"))
 
 
 def perform_window_action(args, state_dir):
@@ -3917,7 +3921,7 @@ def perform_window_action(args, state_dir):
         f"Match count: {len(matches)}",
         f"Wait after ms: {wait_after_ms}",
     )
-    return ok(_append_screenshot(text, args, state_dir), f"performed {action} on {app_name} window")
+    return _after_action(ok(text, f"performed {action} on {app_name} window"))
 
 
 def close_window(args, state_dir):
@@ -3938,7 +3942,7 @@ def close_window(args, state_dir):
         f"Wait after ms: {wait_after_ms}",
         output=output,
     )
-    return ok(_append_screenshot(text, args, state_dir), f"closed {app_name} window")
+    return _after_action(ok(text, f"closed {app_name} window"))
 
 
 def computer_app_name(args):
@@ -4120,7 +4124,7 @@ end tell
 '''
     output = run_osascript(script, timeout=12)
     text = _action_text("select_menu", f"App: {app_name}", f"Menu path: {' > '.join(menu_path)}", output=output)
-    return ok(_append_screenshot(text, args, state_dir), f"selected {' > '.join(menu_path)}")
+    return _after_action(ok(text, f"selected {' > '.join(menu_path)}"))
 
 
 def _macos_resolve_app_bundle(app_name):
@@ -4178,7 +4182,7 @@ def activate_app(args, state_dir):
             raise RuntimeError(res.stderr.strip() or f"Failed to open {resolved}")
         output = resolved
     text = _action_text("activate_app", f"Activated: {app_name}", output=output)
-    return ok(_append_screenshot(text, args, state_dir), f"activated {app_name}")
+    return _after_action(ok(text, f"activated {app_name}"))
 
 
 def quit_app(args, state_dir):
@@ -4188,7 +4192,7 @@ def quit_app(args, state_dir):
     wait_after_ms = int_arg(args, "wait_after_ms", 500, 0, 5000)
     _sleep_ms(wait_after_ms)
     text = _action_text("quit_app", f"Quit requested: {app_name}", f"Wait after ms: {wait_after_ms}", output=output)
-    return ok(_append_screenshot(text, args, state_dir, use_bool_arg=True), f"quit requested for {app_name}")
+    return _after_action(ok(text, f"quit requested for {app_name}"))
 
 
 def _parse_url_field(parsed, attr, prefix, label):
@@ -4282,7 +4286,7 @@ def open_item(args, state_dir):
     if "exists" in target:
         details["exists"] = bool(target.get("exists"))
     text = "Computer action: open_item\n" + json.dumps(details, ensure_ascii=False, indent=2)
-    return ok(_append_screenshot(text, args, state_dir, use_bool_arg=True), f"opened {target['input']}")
+    return _after_action(ok(text, f"opened {target['input']}"))
 
 
 def zoom_region(args, state_dir):
@@ -4346,56 +4350,39 @@ def handle(payload):
     raise RuntimeError(f"unknown computer action: {action}")
 
 
-def _extract_screenshot_path_from_result(result):
-    if not isinstance(result, dict):
-        return None
-    direct = result.get("screenshot_path") or result.get("path")
-    if isinstance(direct, str) and direct.strip():
-        return direct.strip()
-    text = str(result.get("text") or "")
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("Screenshot:"):
-            candidate = stripped[len("Screenshot:"):].strip()
-            if candidate:
-                return candidate
-    return None
-
-
 def dispatch_with_post_observe(payload):
-    result = handle(payload)
     args = payload.get("args") or {}
-    action = str(payload.get("action") or "")
-    existing_shot = _extract_screenshot_path_from_result(result)
-    if existing_shot and isinstance(result, dict):
-        result.setdefault("screenshot_path", existing_shot)
+    action = payload.get("action")
+    # Validate switches before dispatch. A failed observation must never replay an action.
+    enabled = bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", None))
+    settle = int_arg(args, "settle_ms", 250 if enabled else 0, 0, 3000)
+    result = handle(payload)
+    automatic = result.pop("_observe_after", False)
+    if result.get("screenshot_path"):
         if "logical_width" not in result:
             details = screen_details()
             if details:
                 _apply_screen_rect_metadata(result, details, always_scale=False)
-    include_shot = bool(args.get("include_screenshot"))
-    if (
-        include_shot
-        and isinstance(result, dict)
-        and result.get("ok") is True
-        and not existing_shot
-        and action not in ("computer_screenshot", "computer_observe", "computer_zoom", "computer_status")
-    ):
-        settle_ms = max(50, min(3000, int(args.get("settle_ms", 250))))
-        time.sleep(settle_ms / 1000.0)
-        state_dir = str(payload.get("state_dir") or tempfile.gettempdir())
-        try:
-            shot = screenshot_result({}, state_dir)
-            if isinstance(shot, dict) and shot.get("ok") is True:
-                shot_path = _extract_screenshot_path_from_result(shot)
-                if shot_path:
-                    result["screenshot_path"] = shot_path
-                    result["post_action_screenshot"] = True
-                    for key in ("logical_width", "logical_height", "origin_x", "origin_y", "backing_scale"):
-                        if key in shot:
-                            result[key] = shot[key]
-        except Exception:
-            pass
+        return result
+    if not result.get("ok") or action in ("computer_status", "computer_observe", "computer_screenshot", "computer_zoom"):
+        return result
+    if not (automatic if enabled is None else enabled):
+        return result
+    try:
+        time.sleep(settle / 1000.0)
+        capture = stable_screenshot_args(args) if action == "computer_wait" else {
+            k: args[k] for k in ("display_id", "display_index") if k in args
+        }
+        shot = screenshot_result(capture, payload.get("state_dir") or tempfile.gettempdir())
+        result["screenshot_path"] = shot["screenshot_path"]
+        result["text"] += f"\nScreenshot: {shot['screenshot_path']}"
+        result["post_action_screenshot"] = True
+        for key in ("logical_width", "logical_height", "origin_x", "origin_y", "backing_scale"):
+            if key in shot:
+                result[key] = shot[key]
+    except Exception as exc:
+        result["post_action_screenshot"] = False
+        result["screenshot_warning"] = str(exc)
     return result
 
 

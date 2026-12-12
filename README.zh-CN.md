@@ -1,121 +1,84 @@
 # Nola
 
-本地优先的个人 AI 助理，包含 macOS、iOS、Android、Windows、Web 与终端客户端。
+**把 AI 助理装在自己的设备上。** 在手机上直接对话，或连接书房里的 Mac，让 Nola 读取项目文件、操作网页、检查桌面应用。你选择在哪台设备执行、使用哪个模型，以及允许它做什么。
 
-[English](README.md) · [公开源码](https://github.com/stuartofmine/Nola) · [下载](https://github.com/stuartofmine/Nola/releases) · [Chrome 扩展](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic) · [文档](docs/README.md)
+[English](README.md) · [下载安装包](https://github.com/stuartofmine/Nola/releases) · [使用指南](docs/guide/README.md) · [架构](docs/architecture/README.md) · [开发文档](docs/README.md)
 
-## 功能
+## 第一次使用
 
-Nola 将对话、模型连接、本地工作区、工具执行、记忆、多代理编排与低噪音通知/活动中心整合在同一个应用中。各端共享单一权威 Rust Core，并各自拥有原生界面、系统权限与生命周期；全端完整支持 9 种语言（简体中文、繁体中文、英文、日文、韩文、德文、西班牙文、法文、俄文）。
+1. 从发行页选择对应系统和芯片的安装包。Mac 可以独立运行。手机直连模型时也无需启动电脑。
+2. 在「模型」中添加连接，填写服务地址、模型 ID 和服务要求的凭据。想让 Nola 动手，请选支持工具调用的模型。
+3. 新建对话，选择模型，保留「谨慎」权限。先试一句「列出当前工作区的文档，只读文件名」。展开执行过程，核对实际调用和结果。
 
-CLI 可以通过带认证的本地 HTTP 服务，为 Web 和远程客户端提供 Host 能力。
+## 看 Nola 做三件事
 
-### 外部代理、模型与账号接入
+### 从笔记里找出没落实的事
 
-- **外部代理集成**：直接在 Nola 中使用本机安装的 **Codex**、**Claude Code**、**Antigravity** 与 **OpenCode**，支持自动发现、配额查看、模型与思考强度选择以及安装引导。
-- **统一输入栏切换**：桌面端与移动端均可在输入框通过单个紧凑控件切换执行引擎（Nola 或外部代理）、模型与思考强度。
-- **官方账号登录**：支持 **Sign in with ChatGPT**（本机专属订阅额度）与 **Antigravity** 官方接入方式，同时支持常规 API 密钥与本地模型。
+> 读一下 notes.txt，把开放日准备工作按时间整理成表。
 
-### 专家、多代理协作与通知
+Nola 读取工作区里的文件，把时间、任务和负责人排在一起。备用麦克风还没人认领，单独留作待确认项。
 
-- **专家与多代理协作**：内置代码编写、代码审查、测试、私人秘书、画师、PPT 制作与论文写作七个起始角色，支持独立配置模型、工具与外部代理，并在隔离工作区审阅与合并结果；在输入框用 `@` 即可调用。详见[专家交互设计](docs/design/shared/MULTI_AGENT_NAVIGATION.md)与[专家配置与提及](docs/design/shared/EXPERT_MENTIONS.md)。
-- **低噪音通知与活动中心**：桌面端与移动端统一呈现需要处理的通知与多代理任务结果，默认过滤健康统计、节日等被动打扰。详见[通知系统重设计](docs/design/shared/NOTIFICATION_SYSTEM_REDESIGN.md)。
+![在 Nola Web 中发送请求，查看日程表并展开文件读取记录](docs/demos/chat.gif)
 
-## 下载
+### 操作网页，完成一连串选择
 
-从 [GitHub 发行页](https://github.com/stuartofmine/Nola/releases) 选择安装包或压缩包。发行页列出了可下载的平台、签名状态和校验值。如需让 Nola 直接查看并操作当前 Chrome 标签页，可从 Chrome 应用商店一键安装官方扩展 [Nola Native Browser Bridge](https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic)。
+> 在工作坊页面搜索摄影，筛选周日，把下午两点的场次加入日程。
 
-使用 Linux CLI 和 Web 客户端时，请完整解压，在解压后的目录中运行以下命令。
+托管浏览器可以独立启动。画面上的编号对应页面控件，筛选后 Nola 会重新定位目标。要操作已有的 Chrome 登录页面，先按[扩展连接步骤](docs/guide/README.md#已有的-chrome)设置。
+
+![Nola 浏览器工具标注控件、输入摄影、选择周日并加入日程](docs/demos/browser.gif)
+
+### 先了解 Mac 桌面，再决定下一步
+
+> 查看主机的显示器列表，不要截屏。
+
+Nola 可以先查显示器、窗口或辅助功能控件。需要看布局时，可以指定屏幕或区域。点击、输入和快捷键由执行端的系统权限控制。
+
+![在对话里调用电脑工具，查询主屏尺寸和缩放并展开记录](docs/demos/desktop.gif)
+
+以上三段 GIF 均为实录，按关键步骤调整了停留时间。网页是本地工作坊示例，浏览器由 Nola 工具直接驱动。两段对话使用真实 Web 客户端、Host 和工具，模型回复为预设示例。录制环境为本分支，发行版功能以对应版本说明为准。
+
+## 客户端和服务端怎么配合
+
+在原生 Mac 客户端打开「设置 → 连接」，就能启动随应用提供的 Host。下面的实录用本机回环地址演示服务启停。手机配对时请使用共享页提供的局域网可达地址，详见[连接步骤](docs/guide/README.md#从手机连接电脑)。
+
+![Mac 原生设置页开启共享，显示服务就绪，再关闭服务](docs/demos/mac-host.gif)
+
+| 使用方式 | 在哪里运行 |
+| --- | --- |
+| macOS | SwiftUI / AppKit 原生客户端，自带 Rust 运行时。可以在本机使用，也可以开启「共享这台 Mac」。 |
+| iPhone、iPad 和 Android | 分别使用 SwiftUI 和 Kotlin / Compose。通过 C ABI 或 JNI 嵌入 Rust 核心，可以直连模型，也可以选择已配对的 Host。设备数据由手机授权。 |
+| Windows | Tauri 2 启动本地 Host，通过 WebView2 加载随应用分发的 Svelte 界面。 |
+| Web | 浏览器加载 Host 提供的界面。工作区、文件读写和命令执行位于 Host 上。 |
+| Linux 和终端 | 同一个 `nola` 可执行文件提供 CLI、TUI、Web 服务和后台运行能力。 |
+
+**一次远程对话怎么走？** 手机把任务发给你选定的 Host。Host 加载会话和工作区，调用模型，核对工具权限，需要时向客户端请求批准。工具结果交回模型，客户端逐步显示回答。各端通过 Rust 会话快照恢复状态。连接同一 Host 才能访问它管理的数据，各设备的本地数据库独立保存。
+
+本地优先也要看模型和工具的去向。使用云端模型时，任务相关的文字、文件片段或截图可能发给服务商。请按需开放工作区和数据源，分享 Host 时保护连接令牌。
+
+## 还可以做什么
+
+- **换执行方式**。使用配置好的 API 或本地模型。支持的桌面环境也可以调用已安装并登录的 Codex、Claude Code、Antigravity 或 OpenCode。
+- **分配任务**。在输入框用 `@` 选择专家，例如让代码审查员检查变更。用工具集限定可选能力，审批仍由权限策略决定。
+- **接入自己的资料**。按需使用记忆、数据源、技能和 MCP 服务。通过自动化安排重复任务，在活动中心查看结果和待处理事项。
+
+## 从终端启动 Web
+
+Linux 发行包完整解压后，在解压目录运行下列命令，再打开 [本机 Web 界面](http://127.0.0.1:5001)。
 
 ```sh
-./nola --version
-./nola --help
 ./nola web --host 127.0.0.1 --port 5001
 ```
 
-开始对话前，先配置模型连接并选择已声明的模型。凭据只保存在本地配置或平台凭据存储中，不应提交到源码仓库。
-
-## 架构
-
-[中文架构指南](docs/architecture/README.md) · [English architecture guide](docs/architecture/README.en.md)
-
-| 组件 | 实现 | 职责 |
-| --- | --- | --- |
-| macOS · `apps/macos/` | SwiftUI / AppKit | 原生桌面客户端与平台 Host 集成 |
-| iOS · `apps/ios/` | SwiftUI | 移动客户端与 iOS 系统能力 |
-| Android · `apps/android/` | Kotlin / Compose | 移动客户端、JNI 集成与 Android 系统能力 |
-| Windows · `apps/windows/` | Tauri 2 / WebView2 / Svelte | 桌面客户端与受控本地 Host 集成 |
-| Web · `apps/web/frontend/` | Svelte / TypeScript | 由 Rust Host 提供服务的浏览器界面 |
-| 统一 Rust 工作区 · `crates/` | 8 个 Rust crate（`nola-types`、`nola-store`、`nola-llm`、`nola-tools`、`nola-mcp`、`nola-engine`、`nola-modules`、`nola-app`） | 统一 `nola` 单一可执行文件（CLI、TUI、本地 HTTP/Web Host、后台守护进程）以及 C ABI / JNI FFI 核心库 |
-| Apple 共享代码 · `shared/apple/` | Swift | 共用展示组件与协议代码 |
-
-各原生客户端拥有自己的界面；macOS App 不是 CLI 的外壳。统一 `nola` 宿主机二进制与移动端嵌入式 FFI 核心编译自同一 `crates/` 工作区，共用同一套 SQLite WAL 存储、Agent 引擎与工具/模块契约。远程 Host 访问需要认证和明确授权。
-
-## 从源码运行
-
-需要稳定版 Rust 和 Node.js 24 或更新版本。Apple 客户端需要 Xcode；Android 还需要 JDK 21、Android SDK/NDK、Rust Android targets 和 `cargo-ndk`；Windows 需要对应的原生工具链。
-
-Windows x64：在 apps/windows 下运行 npm run dist:x64 构建 CPU 安装包，或者运行 npm run dist:x64:cuda 构建 NVIDIA CUDA 安装包。CUDA 包自带固定版本的 llama.cpp 和运行库，使用时只需要兼容的 NVIDIA 驱动，无须另装 CUDA Toolkit。在运行 Nola 的本机打开「模型 → API 模型 → 账户与客户端接入 → ChatGPT」，即可授权符合资格的 ChatGPT 订阅。此授权独立于 OpenAI API 密钥与 Codex 登录，仅限本机使用，不通过模型网关转发。
-
-在仓库根目录执行：
+从源码运行需要稳定版 Rust 和 Node.js 24 或更高版本。在仓库根目录执行以下命令。
 
 ```sh
 npm --prefix apps/web/frontend ci
 npm --prefix apps/web/frontend run build
 cargo build --locked -p nola-app --bin nola
-./target/debug/nola --help
 ./target/debug/nola web --host 127.0.0.1 --port 5001 --web-root "$PWD/apps/web"
 ```
 
-也可运行 `./dev.sh` 执行上述本地构建与启动，使用 `WEB_HOST`、`WEB_PORT` 设置监听地址。
+[平台构建](docs/platforms/README.md) · [设计](docs/design/README.md) · [测试范围](docs/quality/VALIDATION_SCOPE.md) · [发布](release/README.md) · [贡献](CONTRIBUTING.md) · [安全](SECURITY.md) · [Apache-2.0](LICENSE)
 
-模型可在 Web/原生客户端设置中配置，也可运行 `nola config` 查看文件来源和宿主已保存的默认模型。保存文件后，下次启动会自动校验并应用连接、模型与默认选择。配置有误时，Nola 提示出错文件并保留已保存的模型目录。`llm.default_model` 必须引用同一份配置中声明的连接和模型。
-
-CLI 交互中，按 `Ctrl+V` 添加剪贴板图片，也可粘贴图片的绝对路径。图片分析需要模型声明图片输入能力。权限拒绝后，用 `/allow` 查看会话权限；配置中的显式拒绝规则和操作系统权限需要在各自来源处修改，然后明确要求重试。
-
-## 移动端数据与诊断
-
-- **个人数据**：iOS 在「设置 → 隐私与数据 → 导出数据」分享 JSON；Android 在「设置 → 隐私 → 导出可读资料包」分享 ZIP，解压后可直接打开 Markdown 对话记录。个人导出含原始用户数据，不是可恢复的设备备份。
-- **诊断日志**：iOS 在「设置 → 关于与诊断 → 诊断日志」，Android 在「设置 → 关于 → 诊断日志」。可选错误、警告（默认）、信息，或临时开启调试。调试在 30 分钟后或应用进程重启时结束，恢复原来的级别。此设置仅影响之后记录的客户端诊断，不影响 Rust Core 或远程 Host。
-- **分享排障记录**：复现问题后刷新预览，检查内容，再通过系统分享将预览另存或发送为文本文件。不会附带个人数据导出包，也不会自动上传。
-
-## 测试
-
-按修改范围运行相应检查：
-
-```sh
-cargo test --locked --workspace --lib
-npm --prefix apps/web/frontend run check
-npm --prefix apps/web/frontend test
-./scripts/test_mac_layers.sh contracts
-./scripts/run_client_tests.sh
-(cd apps/android && ./gradlew test)
-```
-
-Apple 测试脚本使用隔离的 Test 输出目录，macOS Debug 构建保留配置的签名身份。Android 设备测试需要已启动的模拟器或明确选定的设备。契约测试不等于真实模型或各平台安装验收；结果和已知限制见验收记录（本地工作记录，不随仓库分发）。
-
-## 设计与验收
-
-[UI 和交互设计](docs/design/README.md) · [宿主机与客户端验收总账](docs/quality/VALIDATION_SCOPE.md)
-
-原型回放、原生界面和真实模型执行分别记录覆盖范围。原型中有某个平台不表示该平台全部业务已经实现或验收。
-
-## 版本与兼容
-
-**Nola 2.0.0** 确立了精简 8-crate Rust 架构、统一单一 `nola` 可执行文件与 SQLite WAL 存储格式（`user_version = 2`）作为新的受支持基线。旧版 v1 数据库会明确拒绝，不自动删除或静默改写用户数据。应用版本/build 与契约版本分别管理；外部标准协议沿用其自身的版本标识。
-
-从本次发布起，后续版本必须维护已发布接口和用户数据的兼容性。协议变更需要明确协商，数据变更需要可验证、可回滚的迁移。未知格式明确拒绝，不自动删除或重建用户数据。详见[版本兼容策略](docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。
-
-## 更新与发布
-
-源码与签名更新信息托管在 GitHub，完整包通过 GitHub Releases 分发。客户端检查 Ed25519 签名、平台、数据格式、文件长度和 SHA-256。检查更新和安装交接均由用户明确操作。GitHub Actions 每周续签更新信息。
-
-维护者操作见[发布说明](release/README.md)。不要提交凭据、签名材料、数据库、日志或生成的构建产物。
-
-## 参与贡献
-
-[贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md)
-
-项目采用 [Apache-2.0](LICENSE) 许可证。
-
-平台代码、共享模块和测试位置见[源码目录约定](docs/engineering/SOURCE_LAYOUT.md)。
+项目以 2.0.0 的八个 Rust crate、统一二进制与 SQLite 格式 2 为[兼容基线](docs/architecture/总体设计/VERSION_COMPATIBILITY.md)。应用版本号单独管理。遇到旧版 v1 或未知数据库格式会明确拒绝打开，保留原始文件。

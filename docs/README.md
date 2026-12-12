@@ -4,6 +4,7 @@
 
 | 用途 | 入口 | 内容 |
 | --- | --- | --- |
+| 开始使用 | [中文用户指南](guide/README.md) · [English user guide](guide/README.en.md) | 模型设置、手机连接 Host、浏览器与 Mac 电脑操作、审批和故障排查 |
 | 软件架构 | [中文](architecture/README.md) · [English](architecture/README.en.md) | 总体设计、所有权、接口、15 个模块与恢复契约 |
 | 跨平台交互 | [设计目录](design/README.md) | 输入、消息、检查器、权限、宿主机、主题与动效 |
 | 平台接入 | [平台目录](platforms/README.md) | macOS、iOS/iPadOS、Android、Web、Windows、CLI，以及 Apple 共用设计 |
