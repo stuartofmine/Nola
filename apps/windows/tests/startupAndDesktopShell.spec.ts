@@ -427,6 +427,10 @@ test("Windows desktop shell integration against isolated real nola web renders S
                 await route.continue();
             }
         });
+        const confirmDiscard = async () => {
+            await expect(page.getByText('Start a new conversation and discard the current draft or attachments?', {exact: true})).toBeVisible();
+            await page.getByRole('button', {name: 'Confirm', exact: true}).click();
+        };
         await action('clear-retry-preserves-draft', async () => {
             await page.locator('.composer-wrap input[type=file]').setInputFiles({
                 name: 'pending.txt', mimeType: 'text/plain', buffer: Buffer.from('retained across failure'),
@@ -434,6 +438,7 @@ test("Windows desktop shell integration against isolated real nola web renders S
             await expect(page.locator('.composer-staged-chips')).toContainText('pending.txt');
             await composer.fill('/clear');
             await page.getByRole('button', {name: 'Send', exact: true}).click();
+            await confirmDiscard();
         }, async () => {
             await expect(page.locator('.composer-wrap [role="alert"]')).toBeVisible();
             await expect(composer).toHaveValue('/clear');
@@ -458,6 +463,7 @@ test("Windows desktop shell integration against isolated real nola web renders S
         });
         try {
             await page.getByRole('button', {name: 'Send', exact: true}).click();
+            await confirmDiscard();
             await createStarted;
             await action('switch-while-clear-pending', async () => {
                 await page.getByRole('button', {name: 'New conversation', exact: true}).click();
@@ -479,14 +485,15 @@ test("Windows desktop shell integration against isolated real nola web renders S
             () => expect(settingsSidebar).toBeVisible());
         const categories = [
             ['general', 'General'], ['agent', 'Agent'], ['connections', 'Connections'],
-            ['data', 'Data'], ['diagnostics', 'Diagnostics'], ['providers', 'API Providers'],
+            ['permissions', 'Permissions & Data'], ['diagnostics', 'Diagnostics'], ['providers', 'API Providers'],
         ];
         async function categoryReady(id: string) {
             const panel = page.locator('[id$="settings-panel-' + id + '"]');
             await expect(panel).toBeVisible();
             await expect(panel.getByRole('heading').first()).toBeVisible();
             if (id === 'diagnostics') await expect(panel.locator('dl')).toBeVisible();
-            if (id === 'agent') await expect(panel.locator('.agent-access fieldset')).toBeVisible();
+            if (id === 'agent') await expect(panel.getByRole('button', { name: 'Open Permissions & Data' })).toBeVisible();
+            if (id === 'permissions') await expect(panel.locator('[id$="sec-trust-tier-title"]')).toBeVisible();
         }
         for (const [id, label] of categories) {
             const tab = page.getByRole('tab', {name:label, exact:true});

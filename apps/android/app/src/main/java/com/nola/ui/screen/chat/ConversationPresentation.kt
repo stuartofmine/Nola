@@ -18,6 +18,7 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     executionHostBinding = null,
     messages = emptyList(),
     historyBeforeOrdinal = null,
+    historyEventSequence = null,
     hasMoreHistory = false,
     compactionSourceTargetId = null,
     compactionSourceRequest = compactionSourceRequest + 1,

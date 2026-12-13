@@ -305,7 +305,11 @@
                 </span>
                 {#if layout === 'page'}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
             </button>
-            <details class="row-actions" use:dismissibleDisclosure>
+            <details class="row-actions" use:dismissibleDisclosure
+                ontoggle={event => {
+                    const menu = event.currentTarget;
+                    if (menu.open) menu.closest('.conversation-row')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }}>
                 <summary aria-label={t($locale, 'chatConversations.actionsFor', {name: labelFor(conversation)})} title={t($locale, 'chatConversations.actionsFor', {name: labelFor(conversation)})} aria-disabled={menuLocked(conversation)} onclick={event => { if (menuLocked(conversation)) event.preventDefault(); }}><PrototypeIcon name="more" size={16} /></summary>
                 <div class="row-action-buttons">
                     <button type="button" disabled={rowLocked(conversation)} onclick={event => pin(conversation, event.currentTarget)}>{t($locale, conversation.isPinned ? 'chatConversations.unpin' : 'chatConversations.pin')}</button>
@@ -380,7 +384,7 @@
     .group-title { display: flex; align-items: center; gap: 12px; font-size: 12px; line-height: 20px; color: var(--muted); margin: 12px 0 4px; font-weight: 500; }
     .page-list .group-title::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
     .conversation-list { display: grid; gap: 3px; }
-    .conversation-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+    .conversation-row { scroll-margin-block-end: var(--mobile-navigation-clearance, 8px); position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
     .conversation { display: grid; align-content: center; gap: 4px; min-width: 0; width: 100%; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); padding: 7px 36px 7px 11px; min-height: 36px; text-align: left; overflow-wrap: anywhere; font-size: 13.5px; }
     .conversation:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; }
     .conversation[aria-current], .conversation[aria-current]:hover { background: var(--accent-subtle); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 600; }

@@ -1157,6 +1157,19 @@ impl Store {
         })
     }
 
+    /// Read a page of keys in one snapshot without a variable SQL parameter list.
+    pub fn get_kv_batch(&self, keys: &[String]) -> Result<HashMap<String, Value>, StoreError> {
+        if keys.is_empty() { return Ok(HashMap::new()); }
+        let encoded = serde_json::to_string(keys)?;
+        let rows = self.with_conn(|conn| query_vec(
+            conn,
+            "SELECT key, value_json FROM kv WHERE key IN (SELECT value FROM json_each(?1))",
+            params![encoded],
+            row_to_string_pair,
+        ))?;
+        rows.into_iter().map(|(key, raw)| Ok((key, serde_json::from_str(&raw)?))).collect()
+    }
+
     /// Look up related KV records against a single SQLite read snapshot.
     pub fn with_kv_snapshot<T>(
         &self,
@@ -2142,6 +2155,24 @@ impl Store {
                 params![kind, id],
             )
         })
+    }
+
+    /// Narrow a projection before copying large task outputs across the SQLite boundary.
+    pub fn list_module_records_matching<T: DeserializeOwned>(
+        &self, kind: &str, path: &str, owners: &[&str],
+    ) -> Result<Vec<T>, StoreError> {
+        if owners.is_empty() { return Ok(Vec::new()); }
+        let encoded = serde_json::to_string(owners)?;
+        let rows = self.with_conn(|conn| query_vec(
+            conn,
+            "SELECT id, json FROM module_records WHERE kind = ?1
+             AND CASE WHEN json_valid(json) THEN json_extract(json, ?2) END
+                 IN (SELECT value FROM json_each(?3))
+             ORDER BY updated_at_ms DESC",
+            params![kind, path, encoded],
+            row_to_string_pair,
+        ))?;
+        Ok(decode_module_records(kind, rows))
     }
 
     pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {

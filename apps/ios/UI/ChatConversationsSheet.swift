@@ -464,10 +464,10 @@ struct ChatConversationsList: View {
                 await loadPreview(entry)
             }
         }
-        .confirmationDialog(String(localized: "chat.history.delete.title"), isPresented: Binding(
+        .alert(String(localized: "chat.history.delete.title"), isPresented: Binding(
             get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }
         ), presenting: pendingDelete) { conversation in
-            Button(L10n.chatClearAction, role: .destructive) {
+            Button(L10n.commonDelete, role: .destructive) {
                 pendingDelete = nil
                 Task {
                     do {
@@ -603,7 +603,7 @@ struct ChatConversationsList: View {
                             renameTarget = (conversation.id, current)
                         }
                         let isRunning = container.chatManager.executionForConversation(conversation.id)?.processingState.blocksInput == true
-                        Button(isRunning ? String(localized: "chat.history.stop_before_delete") : L10n.chatClearAction,
+                        Button(isRunning ? String(localized: "chat.history.stop_before_delete") : L10n.commonDelete,
                                systemImage: "trash", role: .destructive) { pendingDelete = conversation }
                             .disabled(isRunning)
                     }
@@ -644,7 +644,8 @@ struct ChatConversationsList: View {
                     systemImage: pinned ? "pin.slash" : "pin"
                 )
             }
-            .tint(DesignTokens.primaryColor)
+            // Native swipe actions keep their white glyph even when the app tint turns white.
+            .tint(DesignTokens.choiceSelectedFillColor)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if conversation.canonicalID.caseInsensitiveCompare(conversation.id.uuidString) == .orderedSame {
@@ -652,8 +653,9 @@ struct ChatConversationsList: View {
                 Button(role: .destructive) {
                     pendingDelete = conversation
                 } label: {
-                    Label(L10n.chatClearAction, systemImage: "trash")
+                    Label(L10n.commonDelete, systemImage: "trash")
                 }
+                .tint(.red)
                 .disabled(isRunning)
 
                 Button {
@@ -900,7 +902,7 @@ struct ChatConversationsList: View {
             } catch {
                 guard directoryRequest == request, !Task.isCancelled else { return }
                 if (error as? URLError)?.code != .cancelled {
-                    pinReadFailure = (host, .now.advanced(by: .seconds(5)))
+                    pinReadFailure = (host, .now.advanced(by: .seconds(60)))
                 }
                 return
             }

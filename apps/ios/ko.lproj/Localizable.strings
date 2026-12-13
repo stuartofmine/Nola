@@ -794,7 +794,7 @@
 "chat.answer.source.tools" = "Tool results";
 "chat.answer.basis_detail" = "Only sources included in this answer are shown.";
 "chat.answer.memory_updates" = "%d memory updates";
-"chat.history.delete.title" = "Delete this conversation?";
+"chat.history.delete.title" = "이 대화를 삭제할까요?";
 "chat.history.empty.action" = "New conversation";
 "chat.history.empty.message" = "Use the new conversation button above to begin.";
 "chat.history.empty.title" = "No conversations yet";
@@ -1718,7 +1718,7 @@
 "chat.history.awaiting_permission" = "Awaiting approval";
 "chat.history.no_results" = "No matching conversations";
 "chat.history.create_failed" = "Could not create the conversation. Please try again.";
-"chat.history.stop_before_delete" = "Stop the task before deleting";
+"chat.history.stop_before_delete" = "삭제하려면 먼저 작업을 중지하세요";
 "chat.context.host.unconfirmed" = "Host context maintenance could not be confirmed. Reload the Host state before trying again.";
 "chat.context.host.compacted" = "Host context compacted (%lld archived items).";
 "chat.context.host.no_history" = "No complete historical turn is available to compact on the Host.";

@@ -293,7 +293,7 @@
 
     .mobile-primary-navigation { display: none; }
     @media (max-width: 760px) {
-        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; padding-bottom: calc(116px + env(safe-area-inset-bottom, 0px)); }
+        .with-mobile-navigation { display: flex; flex-direction: column; min-height: 100dvh; --mobile-navigation-clearance: calc(116px + env(safe-area-inset-bottom, 0px)); padding-bottom: var(--mobile-navigation-clearance); }
         .with-mobile-navigation::after {
             content: '';
             position: fixed;

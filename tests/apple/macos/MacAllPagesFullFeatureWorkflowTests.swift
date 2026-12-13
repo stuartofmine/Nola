@@ -6,6 +6,7 @@
 //   Local Models / Backup & Restore / Onboarding against strictly isolated temp SQLite stores.
 
 import AppKit
+import SQLite3
 import Foundation
 import SwiftUI
 import Vision
@@ -17,6 +18,41 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
     override func tearDown() {
         MacApplicationServiceSupervisor.shared.stopOwnedProcesses()
         super.tearDown()
+    }
+
+    func testComputerAccessibilityRecovery() async throws {
+        guard MacProcessRuntimePolicy.isRunningTests, !MacProcessRuntimePolicy.allowsSystemPermissionPrompts else {
+            throw XCTSkip("Accessibility denial requires the isolated test host")
+        }
+        let data = await MacComputerUseService.responseData(
+            requestID: UUID().uuidString, toolName: "computer",
+            arguments: ["action": "click", "x": 0, "y": 0, "include_screenshot": true]
+        )
+        let response = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let output = try XCTUnwrap(response["output"] as? [String: Any])
+        let display = try XCTUnwrap(response["display"] as? String)
+        XCTAssertEqual(response["is_error"] as? Bool, true)
+        XCTAssertEqual(output["accessibility_permission"] as? Bool, false)
+        XCTAssertEqual(output["error"] as? String, display)
+        XCTAssertTrue(display.contains("Nola.app") && display.contains("−") && display.contains("+"))
+        XCTAssertFalse(display.contains(Bundle.main.bundlePath))
+        XCTAssertFalse(display.contains("mac.capabilities."))
+        let status = await MacComputerUseService.responseData(
+            requestID: UUID().uuidString, toolName: "computer", arguments: ["action": "status"]
+        )
+        let receipt = try XCTUnwrap(JSONSerialization.jsonObject(with: status) as? [String: Any])
+        let details = try XCTUnwrap(receipt["output"] as? [String: Any])
+        XCTAssertEqual(details["accessibility_permission"] as? Bool, false)
+        XCTAssertNotNil(details["permission_subject"])
+        if Bundle.main.preferredLocalizations.first == "zh-Hans" {
+            XCTAssertTrue(display.contains("隐私与安全性 → 辅助功能"))
+            XCTAssertTrue(display.contains("在访达中显示"))
+            XCTAssertEqual(receipt["display"] as? String, "已检查 Mac 权限")
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(MacCapabilityCenterView(), label: "AccessibilityRecovery",
+                size: NSSize(width: 960, height: 970), colorScheme: scheme)
+        }
     }
 
     func testComputerObservationFailureKeepsActionReceipt() async throws {
@@ -1185,6 +1221,94 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         }
     }
 
+    func testLongHistoryOpening() async throws {
+        let root = try makeTempDirectory("long-history")
+        let database = root.appendingPathComponent("history.db")
+        let port = try MacApplicationPort(databaseURL: database)
+        _ = try port.listConversations()
+        // Seed the isolated Core database in one transaction, outside the timed selection.
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return XCTFail("Cannot open isolated history fixture")
+        }
+        let sql = """
+            BEGIN IMMEDIATE;
+            INSERT INTO sessions(id,title,workspace_root,created_at_ms,updated_at_ms)
+                VALUES ('history','长会话测试','',1700000000000,1700000005000),
+                       ('other','其他会话','',1700000000000,1700000006000);
+            WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<5000)
+            INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+            SELECT 'history',n,CASE WHEN n%2=1 THEN 'user_message' ELSE 'assistant_message' END,
+                CASE WHEN n%2=1 THEN json_object('id','user-'||n,'content','请总结文档第 '||n||' 节。'||hex(zeroblob(2048)),
+                    'display_text','请总结文档第 '||n||' 节。')
+                ELSE json_object('id','reply-'||n,'content','第 '||n||' 条回复'||char(10)||char(10)||
+                    '**项目进度**'||char(10)||'- 已完成资料整理'||char(10)||'- 下一步核对文档与数据',
+                    'reasoning','整理文档中的关键信息。') END,1700000000000+n FROM positions;
+            INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+                VALUES ('other',1,'user_message',json_object('id','other-1','content','other'),1700000006000);
+            INSERT INTO event_watermarks VALUES ('history',1,5000),('other',1,1);
+            COMMIT;
+            """
+        let result = sqlite3_exec(db, sql, nil, nil, nil)
+        let error = String(cString: sqlite3_errmsg(db))
+        sqlite3_close(db)
+        guard result == SQLITE_OK else { return XCTFail(error) }
+        let wm = try makeIsolatedWorkspaceModel(root: root, port: port)
+        struct Canvas: View {
+            let workspace: MacWorkspaceModel
+            @FocusState private var focused: Bool
+            var body: some View {
+                MacConversationCanvas(model: workspace, composerFocused: $focused)
+                    .background(MacDesignColor.canvas)
+            }
+        }
+        func verifyLatest(_ root: NSView) async throws {
+            func findTranscript(_ view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView, let doc = scroll.documentView,
+                   doc.bounds.height > 2 * root.bounds.height { return scroll }
+                return view.subviews.lazy.compactMap(findTranscript).first
+            }
+            let deadline = ContinuousClock.now + .seconds(1)
+            while ContinuousClock.now < deadline {
+                if let scroll = findTranscript(root), let doc = scroll.documentView {
+                    let visible = scroll.documentVisibleRect
+                    let gap = doc.isFlipped ? doc.bounds.maxY - visible.maxY : visible.minY - doc.bounds.minY
+                    if abs(gap) <= 2 { return }
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("Latest message did not enter the viewport without scrolling")
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            wm.selectedConversationID = "other"
+            await wm.loadSelectedConversationIfNeeded()
+            XCTAssertEqual(wm.selectedMessages.last?.text, "other")
+            let began = ContinuousClock.now
+            wm.selectedConversationID = "history"
+            await wm.loadSelectedConversationIfNeeded()
+            print("mac_history_ready \(scheme) \(began.duration(to: .now))")
+            XCTAssertEqual(wm.selectedMessages.count, 64)
+            XCTAssertTrue(wm.selectedMessages.last?.text.contains("第 5000 条回复") == true)
+            try await renderHostedView(Canvas(workspace: wm), label: "LongHistory", colorScheme: scheme, interact: verifyLatest)
+            let store = MacTranscriptViewportStore()
+            store.save(.init(messageID: wm.selectedMessages.first?.id, offset: 120_000, followsLatest: false), for: "history")
+            let transcript = MacTranscriptView(
+                conversationID: "history", messages: wm.selectedMessages, isRunning: false,
+                liveActivities: [], searchText: "", bottomClearance: 24, viewportStore: store,
+                onSendTaskGuidance: { _, _, _ in }, onRequestTaskCancellation: { _, _ in }
+            )
+            try await renderHostedView(transcript.background(MacDesignColor.canvas), label: "MissingHistoryAnchor",
+                colorScheme: scheme, interact: verifyLatest)
+            XCTAssertEqual(store.snapshot(for: "history")?.followsLatest, true)
+            XCTAssertNil(store.snapshot(for: "history")?.messageID)
+            await wm.loadEarlierStoredMessages()
+            XCTAssertTrue(wm.selectedMessages.last?.text.contains("第 4936 条回复") == true)
+            await wm.returnToLatestStoredMessages()
+            XCTAssertTrue(wm.selectedMessages.last?.text.contains("第 5000 条回复") == true)
+        }
+    }
+
     func testConversationManagementEditResendContextAndInspectorTabsUI() async throws {
         let root = try makeTempDirectory("conversations-inspector")
         let dbURL = root.appendingPathComponent("conversations.db")
@@ -1371,6 +1495,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
                 let x: CGFloat = switch tab { case .task: 178; case .artifacts: 240; case .context: 323 }
                 try await self.click(x: x, y: 23, in: root)
                 XCTAssertEqual(nav.selectedTab, tab)
+                // Capture the selected pane after the outgoing pane finishes fading out.
+                try await Task.sleep(for: .seconds(MacDesignTokens.Motion.selection + 0.1))
             }
         }
         // Also render Context tab with Knowledge Points & Wiki expanded
@@ -1863,6 +1989,28 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             label: "MacAutomationCenterView.shared.dark",
             colorScheme: .dark
         )
+    }
+
+    @MainActor
+    func testStreamingMarkdownAppendsInPlace() async throws {
+        let size = NSSize(width: 420, height: 80)
+        for scheme in [ColorScheme.light, .dark] {
+            func answer(_ text: String) -> some View {
+                MacMarkdownView(markdown: text, isStreaming: true, animatesAppends: true,
+                                animatesInitialContent: false)
+                    .padding(16)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+            let prefix = "回答中已经显示的文字"
+            try await renderHostedView(answer(prefix), label: "streaming-wave", size: size,
+                                       colorScheme: scheme) { view in
+                let host = try XCTUnwrap(view as? NSHostingView<AnyView>)
+                host.rootView = AnyView(answer(prefix + "正在渐渐浮现")
+                    .frame(width: size.width, height: size.height)
+                    .environment(\.colorScheme, scheme))
+                try await Task.sleep(for: .milliseconds(85))
+            }
+        }
     }
 
     @MainActor

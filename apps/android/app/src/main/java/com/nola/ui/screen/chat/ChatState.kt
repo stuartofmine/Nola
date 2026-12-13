@@ -116,6 +116,7 @@ data class ChatUiState(
     val cancellingQueuedUiAction: Boolean = false,
     val messages: List<ConversationMessage> = emptyList(),
     val historyBeforeOrdinal: Long? = null,
+    val historyEventSequence: Long? = null,
     val hasMoreHistory: Boolean = false,
     val compactionSourceTargetId: String? = null,
     val compactionSourceRequest: Long = 0,
@@ -281,18 +282,6 @@ private const val CONTEXT_LIMIT_TOKENS_META_KEY = "nola.context.limitTokens"
 private const val CONTEXT_CACHE_READ_TOKENS_META_KEY = "nola.context.cacheReadTokens"
 private const val CONTEXT_CACHE_WRITE_TOKENS_META_KEY = "nola.context.cacheWriteTokens"
 private const val CONTEXT_CACHE_STATUS_META_KEY = "nola.context.cacheStatus"
-
-internal data class RestoredConversationContextUsage(
-    val usedTokens: Int,
-    val limitTokens: Int,
-    val cachedInputTokens: Int? = null,
-    val cacheWriteInputTokens: Int? = null,
-    val promptCacheStatus: String? = null,
-) {
-    val fraction: Float
-        get() = (usedTokens.toFloat() / limitTokens.coerceAtLeast(1).toFloat())
-            .coerceIn(0f, 1f)
-}
 
 internal fun contextUsageMessageMeta(state: ChatUiState): Map<String, String> {
     if (state.contextTokens <= 0 || state.contextMaxTokens <= 0) return emptyMap()

@@ -12,6 +12,7 @@
 use crate::json_args::{JsonValueExt, StorageErrExt, pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64};
 use chrono::{Datelike, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use nola_engine::{compact_session_now, load_session_plan, load_session_todos, load_session_usage};
+#[cfg(unix)]
 use nola_llm::LlmClient;
 use nola_modules::a2ui::{
     apply_a2ui_messages, build_nodes_from_spec, catalog_digest, commit_ui_submission,
@@ -20,10 +21,14 @@ use nola_modules::a2ui::{
     UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
-use nola_modules::scheduler::{spawn_host_scheduler, SchedulerRouteResolver};
+#[cfg(unix)]
+use nola_modules::scheduler::spawn_host_scheduler;
+use nola_modules::scheduler::SchedulerRouteResolver;
 use nola_modules::{effective_mcp_servers, ModulesSuite};
+#[cfg(unix)]
+use nola_store::{default_socket_path, ServiceLock};
 use nola_store::{
-    default_socket_path, EventPage, HistoryBoundary, ServiceLock, Store, SyncChangeRecord,
+    EventPage, HistoryBoundary, Store, SyncChangeRecord,
     PROTOCOL_VERSION,
 };
 use nola_types::{
@@ -31,10 +36,13 @@ use nola_types::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -1499,10 +1507,8 @@ pub fn dispatch_command(
         }
         "orchestration_list" => {
             let conv_filter = args.str_non_empty(&["conversation_id", "conversationId"]);
-            let mut runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store);
-            if let Some(cid) = conv_filter {
-                runs.retain(|r| r.get("conversation_id").and_then(Value::as_str) == Some(cid));
-            }
+            let runs = crate::orchestrator::ExternalAgentOrchestrator::global()
+                .list_runs_for_conversation(store, conv_filter);
             Ok(json!({"ok": true, "runs": runs}))
         }
         "orchestration_diff" => {
@@ -1662,15 +1668,23 @@ pub fn dispatch_command(
             let sessions = store.list_session_page(limit, offset, roots).storage_err()?;
             // Mobile directories need settings and revisions, never reconstructed histories.
             let compact = query.bool_any(&["directory_only"]) == Some(true);
+            let mut directory = if compact {
+                let keys: Vec<_> = sessions.iter().flat_map(|s| [
+                    crate::web_api::session_meta_key(&s.id), format!("conv_settings:{}", s.id),
+                ]).collect();
+                store.get_kv_batch(&keys).storage_err()?
+            } else {
+                Default::default()
+            };
             let mut conversations = Vec::with_capacity(sessions.len());
             for session in &sessions {
                 if !compact {
                     conversations.push(crate::web_api::session_to_conversation_json(store, session));
                     continue;
                 }
-                let meta = store.get_kv(&crate::web_api::session_meta_key(&session.id))
-                    .storage_err()?.unwrap_or(Value::Null);
-                let settings = store.get_kv(&format!("conv_settings:{}", session.id)).storage_err()?;
+                let meta = directory.remove(&crate::web_api::session_meta_key(&session.id))
+                    .unwrap_or(Value::Null);
+                let settings = directory.remove(&format!("conv_settings:{}", session.id));
                 let settings_json = match settings {
                     None | Some(Value::Null) => "{}".to_owned(),
                     Some(Value::String(raw)) => raw,
@@ -2649,14 +2663,9 @@ pub fn dispatch_command(
             if include_orchestration {
                 let runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(store);
                 for run in runs {
-                    let conv_id = run.str_or(&["conversation_id"], "");
-                    let run_title = run.str_or(&["title"], "Orchestration");
-                    let items = run
-                        .get("work_items")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    for wi in items {
+                    let conv_id = run["run"].str_or(&["conversation_id"], "");
+                    let run_title = run["run"].str_or(&["title"], "Orchestration");
+                    for wi in run["work_items"].as_array().into_iter().flatten() {
                         let wid = wi.str_or(&["id"], "");
                         if wid.is_empty() {
                             continue;

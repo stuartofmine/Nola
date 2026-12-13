@@ -13,6 +13,7 @@ import com.nola.domain.model.CompactedMemoryEntry
 import com.nola.domain.model.Conversation
 import com.nola.domain.model.ConversationMessage
 import com.nola.domain.model.ModelInfo
+import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.ConversationGenerationOverride
 import com.nola.domain.projection.ConversationProjectionV1
 import com.nola.domain.projection.CanonicalConversationProjector
@@ -46,6 +47,7 @@ interface ConversationRepository {
         id: String = UUID.randomUUID().toString(),
     ): Conversation
     suspend fun getConversation(id: String): Conversation?
+    suspend fun getConversationWithParameters(id: String): Pair<Conversation, ModelParameters?>?
     suspend fun getAllConversations(): List<Conversation>
     suspend fun getProjection(id: String): ConversationProjectionV1
     suspend fun getContextUsage(id: String): ConversationProjectionV1.ContextUsage = getProjection(id).contextUsage
@@ -121,15 +123,30 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getConversation(id: String): Conversation? = withContext(Dispatchers.IO) {
-        applicationRuntime
-            .loadConversationHeader(id)
-            ?.let { it.toDomain(resolveModel(it.settings().modelSelectionID, it.settings().executionHostBinding)) }
-            ?.let { conversation ->
-                val selected = sourceOverrides.resolve(id, System.currentTimeMillis(),
-                    conversation.selectedModelInfo?.source != ModelInfo.ModelSource.Local)
-                    .filter { it.enabled }.map { "data_source:${it.sourceId}" }
-                conversation.copy(dataSourceIds = applicationRuntime.systemSources(id).allowed.toList() + selected)
+        applicationRuntime.loadConversationHeader(id)?.let { resolveHeader(it) }
+    }
+
+    // The model selection and its parameters must come from the same Core revision.
+    override suspend fun getConversationWithParameters(id: String): Pair<Conversation, ModelParameters?>? =
+        withContext(Dispatchers.IO) {
+            val header = applicationRuntime.loadConversationHeader(id) ?: return@withContext null
+            val conversation = resolveHeader(header)
+            conversation to conversation.selectedModelInfo?.let { model ->
+                if (model.source == ModelInfo.ModelSource.WebHost)
+                    readHostParameters(header.settingsJson).takeIf { conversation.executionHostBinding != null }
+                else readConversationParameters(header.settingsJson, model)
             }
+        }
+
+    private suspend fun resolveHeader(header: CanonicalConversation): Conversation {
+        val settings = header.settings()
+        val model = resolveModel(settings.modelSelectionID, settings.executionHostBinding)
+        val selected = sourceOverrides.resolve(header.id, System.currentTimeMillis(),
+            model?.source != ModelInfo.ModelSource.Local)
+            .filter { it.enabled }.map { "data_source:${it.sourceId}" }
+        return header.toDomain(model, settings).copy(
+            dataSourceIds = applicationRuntime.systemSources(header.id).allowed.toList() + selected,
+        )
     }
 
     override suspend fun getAllConversations(): List<Conversation> = withContext(Dispatchers.IO) {
@@ -161,7 +178,7 @@ class ConversationRepositoryImpl @Inject constructor(
                     resolveConversationModel(identity, applicationRuntime::modelProfile, localModels)
                 }
             }
-            resolvedHeader.toDomain(model)
+            resolvedHeader.toDomain(model, settings)
         }
     }
 
@@ -499,8 +516,10 @@ internal fun decodeConversationSettings(settingsJson: String?): AndroidConversat
 
 private fun CanonicalConversation.settings(): AndroidConversationSettings = decodeConversationSettings(settingsJson)
 
-private fun CanonicalConversation.toDomain(model: ModelInfo?): Conversation {
-    val settings = settings()
+private fun CanonicalConversation.toDomain(
+    model: ModelInfo?,
+    settings: AndroidConversationSettings,
+): Conversation {
     return Conversation(
         id = id,
         title = title.ifEmpty { null },

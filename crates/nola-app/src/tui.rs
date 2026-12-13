@@ -2721,10 +2721,12 @@ impl TuiApp {
             let entry = self.transcript.get(index)?;
             let start = index;
             index += 1;
-            if !self.verbose_tools && matches!(entry.kind, TranscriptKind::Tool { is_error: false, .. }) {
-                while self.transcript.get(index).is_some_and(|next| matches!(
-                    next.kind, TranscriptKind::Tool { is_error: false, .. }
-                )) {
+            let can_group = |item: &TranscriptEntry| {
+                matches!(item.kind, TranscriptKind::Tool { is_error: false, .. })
+                    && !(item.title == "computer" && item.body.contains('⚠'))
+            };
+            if !self.verbose_tools && can_group(entry) {
+                while self.transcript.get(index).is_some_and(can_group) {
                     index += 1;
                 }
             }
@@ -3300,6 +3302,7 @@ impl TuiApp {
             inbox: Some(inbox),
         };
 
+        self.ctx.locale = self.locale.code();
         if self.interactive {
             let engine = Arc::clone(&self.engine);
             let ctx = self.ctx.clone();
@@ -6649,7 +6652,7 @@ impl TuiApp {
         lines.push(String::new());
         lines.push(String::new());
         lines.push(format!(
-            "   \x1b[1;38;5;255mnola\x1b[0m   \x1b[38;5;244m{}{branch_txt}\x1b[0m",
+            "   \x1b[1mnola\x1b[0m   \x1b[38;5;244m{}{branch_txt}\x1b[0m",
             abbreviate_path_with_ellipsis(&self.workspace, content_w.saturating_sub(14).max(16))
         ));
         let think_label = self.locale.effort_label(route.reasoning_effort.as_deref());
@@ -6692,7 +6695,7 @@ impl TuiApp {
             }
             TranscriptKind::Assistant => {
                 out.push(format!(
-                    "\x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m",
+                    "\x1b[1mnola\x1b[0m  \x1b[38;5;242m{}\x1b[0m",
                     entry.title
                 ));
                 out.extend(render_markdown_ansi(&entry.body, width));
@@ -6727,9 +6730,11 @@ impl TuiApp {
                 let label = locale.tool_label(&entry.title);
                 let line = if is_error {
                     format!(
-                        "  \x1b[38;5;203m✗ {}\x1b[0m  \x1b[38;5;244m{}\x1b[0m",
+                        "  \x1b[38;5;203m✗\x1b[0m \x1b[1m{}\x1b[0m  {}",
                         label, entry.body
                     )
+                } else if entry.title == "computer" && entry.body.contains('⚠') {
+                    format!("  \x1b[1m{label}\x1b[0m  {}", entry.body)
                 } else if is_subagent_tool {
                     format!(
                         "  \x1b[38;5;110m↳ {}\x1b[0m  \x1b[38;5;246m{}\x1b[0m",
@@ -6888,7 +6893,7 @@ impl TuiApp {
         if !self.streaming_text.is_empty() {
             let model = self.route_snapshot().model;
             lines.push(format!(
-                "\x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;242m{model}\x1b[0m"
+                "\x1b[1mnola\x1b[0m  \x1b[38;5;242m{model}\x1b[0m"
             ));
             let mut rendered = render_markdown_ansi(&self.streaming_text, width);
             if let Some(last) = rendered.last_mut() {
@@ -7055,7 +7060,7 @@ impl TuiApp {
                 format!(" · #{short_sid}")
             };
             let left_header = format!(
-                "  \x1b[1;38;5;255mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;242m{session_badge}{plan_badge}{expert_badge}\x1b[0m"
+                "  \x1b[1mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;242m{session_badge}{plan_badge}{expert_badge}\x1b[0m"
             );
             let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
             let phase_label = if !self.active_tools.is_empty() {
@@ -9951,7 +9956,11 @@ fn reconstruct_session_transcript(
                     ..
                 } => {
                     let (arg_preview, arguments) = arg_previews.remove(call_id).unwrap_or_default();
-                    let summary = summarize_restored_tool_payload(payload);
+                    let summary = if tool_name == "computer" && (*is_error || payload.ui_summary().starts_with('⚠')) {
+                        truncate_with_ellipsis(payload.ui_summary(), 800)
+                    } else {
+                        summarize_restored_tool_payload(payload)
+                    };
                     let body = if arg_preview.is_empty() {
                         summary
                     } else if summary.is_empty() {
@@ -10498,6 +10507,10 @@ fn stored_permission_profile(store: &Store, sid: &str) -> Result<Option<Permissi
 fn persist_session_profile(store: &Store, session_id: &str, profile: PermissionProfile) -> Result<(), String> {
     crate::runtime_state::patch_conversation_control_state(store, &crate::shared_conversation_runtime(),
         session_id, &json!({"permission_profile": profile.as_canonical_str()})).map(|_| ()).map_err(|(_, message)| message)
+}
+
+pub(crate) fn tool_locale(lang: Option<&str>) -> &'static str {
+    TuiLocale::from_env_or_override(lang, None).code()
 }
 
 pub(crate) fn incomplete_turn_notice(reason: &str, lang: Option<&str>) -> &'static str {

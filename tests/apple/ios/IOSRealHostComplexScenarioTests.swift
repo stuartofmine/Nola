@@ -359,6 +359,155 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testTimelineFirstPaintWithoutGesture() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("entry.db"))
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let conversation = UUID()
+        let history = (0..<80).map { index in
+            ChatMessage(role: index.isMultiple(of: 2) ? .user : .assistant,
+                content: index == 79 ? "最新一条回复" : String(repeating: "第 \(index) 条消息，正文内容。", count: index % 7 == 1 ? 120 : 1))
+        }
+        func findScroll(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            return view.subviews.lazy.compactMap(findScroll).first
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let cases: [(String, UUID?)] = [("latest", nil), ("restored", history[70].id), ("missing", UUID())]
+            for (scenario, target) in cases {
+                let positions = ChatReadingPositions()
+                if let target {
+                    positions.conversations[conversation] = .init(visibleID: target, followsLatest: false)
+                }
+                let window = UIWindow(windowScene: scene)
+                window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                window.backgroundColor = .systemBackground
+                let page = ChatMessageTimeline(conversationID: conversation, messages: history,
+                    activeAssistantMessageID: nil, retrievalInProgress: false, hasModels: true,
+                    selectedModel: nil, hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
+                    pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
+                    onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in },
+                    readingPositions: positions, hasEarlierHistory: true)
+                    .environmentObject(container).environment(\.colorScheme, scheme)
+                window.rootViewController = UIHostingController(rootView: page)
+                window.isHidden = false
+                defer { window.isHidden = true }
+                try await Task.sleep(for: .milliseconds(550))
+                let scroll = try XCTUnwrap(findScroll(window))
+                let gap = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height - scroll.contentOffset.y
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let shot = XCTAttachment(image: image)
+                shot.name = "entry-\(scheme)-\(scenario)"
+                shot.lifetime = .keepAlways
+                add(shot)
+                // A lazy stack can report a valid offset while painting no rows.
+                let cg = try XCTUnwrap(image.cgImage)
+                let body = try XCTUnwrap(cg.cropping(to: CGRect(x: 0, y: cg.height / 8,
+                    width: cg.width, height: cg.height * 3 / 4)))
+                var pixels = [UInt8](repeating: 0, count: 128 * 256)
+                try pixels.withUnsafeMutableBytes { bytes in
+                    let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 128,
+                        height: 256, bitsPerComponent: 8, bytesPerRow: 128,
+                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                    context.draw(body, in: CGRect(x: 0, y: 0, width: 128, height: 256))
+                }
+                XCTAssertGreaterThan(pixels.filter { scheme == .dark ? $0 > 40 : $0 < 215 }.count, 100)
+                if target == history[70].id {
+                    XCTAssertGreaterThan(scroll.contentOffset.y, 0)
+                    XCTAssertGreaterThan(gap, scroll.bounds.height)
+                } else {
+                    XCTAssertEqual(gap, 0, accuracy: 2)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testStreamingTimelineHorizontalPosition() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("timeline.db"))
+        let container = ServiceContainer(applicationRuntime: runtime)
+        let conversation = UUID(), reply = UUID()
+        let history = (0..<20).map { ChatMessage(role: .user, content: "上一条消息 \($0)") }
+        func scrollViews(in view: UIView) -> [UIScrollView] {
+            let nested = view.subviews.flatMap { scrollViews(in: $0) }
+            guard let scroll = view as? UIScrollView else { return nested }
+            return [scroll] + nested
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.backgroundColor = .systemBackground
+            var answer = "回复位置检测"
+            var focused = false
+            func timeline() -> some View {
+                VStack(spacing: 0) {
+                    ChatMessageTimeline(conversationID: conversation,
+                        messages: history + [ChatMessage(id: reply, role: .assistant, content: answer)],
+                        activeAssistantMessageID: reply, retrievalInProgress: false, hasModels: true,
+                        selectedModel: nil, hybridDeviceToolsEnabled: false, hostConnectionPhase: .notApplicable,
+                        pendingHostPermissionRequest: nil, onLoadCompactionSource: { _ in .exhausted },
+                        onSuggestion: { _ in }, onPrimaryAction: {}, onHostPermissionDecision: { _, _ in })
+                    ChatComposer(inputText: .constant(""), attachments: [], attachmentMessage: nil,
+                        isImportingAttachments: false, isEditable: true, isGenerating: true,
+                        focus: .constant(focused), onBeginAttachFiles: { { _ in } }, onRemoveAttachment: { _ in },
+                        onSend: {}, onStop: {}, showsModelControl: true, modelControl: Text("Nola"))
+                }
+                .environmentObject(container).environment(\.colorScheme, scheme)
+            }
+            let controller = UIHostingController(rootView: timeline())
+            window.rootViewController = controller
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(550))
+            let scroll = try XCTUnwrap(scrollViews(in: window).first { !($0 is UITextView) })
+            let chunks = Array(repeating: "这是流式回复，", count: 10) + [
+                "\n\n**重点**和正文", "\n\n```swift\n", String(repeating: "let answer = 42; ", count: 10),
+                "\n```\n\n", "|标题|内容|备注|状态|\n|---|---|---|---|\n", "|数据|内容|链接|完成|\n",
+                "|正在更新的较长字段名称及其内容|数字|说明|已完成|\n",
+                "\n这是一段很长的文字", String(repeating: "Nola", count: 60)]
+            var tableWidths: [CGFloat] = []
+            for (i, chunk) in chunks.enumerated() {
+                if i == 1 { focused = true }
+                if i == 7 { focused = false }
+                answer += chunk
+                controller.rootView = timeline()
+                for _ in 0..<3 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    XCTAssertEqual(scroll.convert(CGPoint.zero, to: window).x, 0, accuracy: 0.5)
+                    XCTAssertLessThanOrEqual(scroll.contentSize.width - scroll.bounds.width, 0.5)
+                }
+                if i == 15 || i == 16 {
+                    // The table follows the code block. Adding a long row must not move existing columns.
+                    let horizontal = scrollViews(in: scroll).filter { $0.contentSize.width > $0.bounds.width + 1 }
+                    let table = try XCTUnwrap(horizontal.max {
+                        $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY
+                    })
+                    tableWidths.append(table.contentSize.width)
+                }
+                if [1, 9, 12, 15, 16, 18].contains(i) {
+                    let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                    }
+                    let shot = XCTAttachment(image: image)
+                    shot.name = "timeline-\(scheme)-\(i)"
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                }
+            }
+            XCTAssertEqual(tableWidths.first, tableWidths.last)
+        }
+    }
+
+    @MainActor
     func testStreamingAnswerKeepsVisiblePrefix() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         for scheme in [ColorScheme.light, .dark] {
@@ -384,8 +533,8 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                 }
             }
             // Sample the original line only, excluding the moving activity dots.
-            func ink(_ image: UIImage) throws -> Int {
-                let rect = CGRect(x: 20, y: window.safeAreaInsets.top + 20, width: 145, height: 21)
+            func ink(_ image: UIImage, x: CGFloat = 20, width: CGFloat = 145) throws -> Int {
+                let rect = CGRect(x: x, y: window.safeAreaInsets.top + 20, width: width, height: 21)
                 let crop = try XCTUnwrap(image.cgImage?.cropping(to: rect.applying(
                     .init(scaleX: image.scale, y: image.scale))))
                 var pixels = [UInt8](repeating: 0, count: crop.width * crop.height)
@@ -400,6 +549,23 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(450))
             let baseline = try ink(frame())
             XCTAssertGreaterThan(baseline, 10000)
+            answer += "正在渐渐浮现"
+            controller.rootView = row(0)
+            try await Task.sleep(for: .milliseconds(70))
+            let wave = frame()
+            try await Task.sleep(for: .milliseconds(260))
+            let settled = frame()
+            for (name, image) in [("wave", wave), ("settled", settled)] {
+                let shot = XCTAttachment(image: image)
+                shot.name = "streaming-\(scheme)-\(name)"
+                shot.lifetime = .keepAlways
+                add(shot)
+                XCTAssertGreaterThan(try ink(image), baseline * 9 / 10)
+            }
+            let tail = try ink(wave, x: 244, width: 48)
+            let finalTail = try ink(settled, x: 244, width: 48)
+            XCTAssertGreaterThan(tail, finalTail / 10)
+            XCTAssertLessThan(tail, finalTail * 9 / 10)
             for (index, chunk) in ["。", "\n\n", "**第二段**", "继续", "输出。", "\n\n- 第一项", "\n- 第二项", "。"].enumerated() {
                 answer += chunk
                 // A lazy timeline row can remount while returning to the live answer.

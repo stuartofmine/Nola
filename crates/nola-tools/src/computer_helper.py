@@ -175,7 +175,7 @@ def screen_capture_permission(prompt=False):
             request.restype = ctypes.c_bool
         if bool(preflight()) or (prompt and request is not None and bool(request())):
             return True, ""
-        return False, "screen recording permission is not granted"
+        return False, ""
     except Exception as exc:
         return False, f"screen capture check failed: {exc}"
 
@@ -334,20 +334,26 @@ def _apply_screen_rect_metadata(res, source, *, always_scale=True):
         res["backing_scale"] = float(source["backing_scale"])
 
 
+class ComputerPermissionError(RuntimeError):
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
 def _require_accessibility_permission(purpose):
-    ax_ok, ax_detail = accessibility_permission(False)
-    if not ax_ok:
-        raise RuntimeError(
-            f"Accessibility permission required for {purpose} ({ax_detail or 'not granted'}). "
-            "Grant access in System Settings > Privacy & Security > Accessibility."
-        )
+    granted, detail = accessibility_permission(False)
+    if not granted:
+        if detail:
+            raise RuntimeError(f"{purpose}: {detail}")
+        raise ComputerPermissionError("accessibility")
 
 
-def _screen_recording_error_message(purpose, detail):
-    return (
-        f"Screen Recording permission required for {purpose} ({detail or 'not granted'}). "
-        "Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
-    )
+def _require_screen_recording():
+    granted, detail = screen_capture_permission(False)
+    if not granted:
+        if detail:
+            raise RuntimeError(detail)
+        raise ComputerPermissionError("screen_recording")
 
 
 def _poll_until(timeout_ms, interval_ms, probe):
@@ -464,27 +470,13 @@ def target_expression(target):
     return f'application "{quote_applescript(value)}"'
 
 
-def permission_hint_from_osascript_error(detail):
-    lower = str(detail or "").lower()
-    if not lower:
-        return ""
-    if (
-        "assistive access" in lower
-        or "not authorized to send keystrokes" in lower
-        or "system events got an error: osascript is not allowed" in lower
-        or "(-25211)" in lower
-        or "(-10004)" in lower
-    ):
-        return (
-            "Accessibility permission is required. Grant it to the terminal or Python process "
-            "in System Settings > Privacy & Security > Accessibility."
-        )
-    if "not authorized to send apple events to system events" in lower or "(-1743)" in lower:
-        return (
-            "Automation permission is required. Allow Apple Events to System Events "
-            "in System Settings > Privacy & Security > Automation."
-        )
-    return ""
+def permission_from_osascript_error(detail):
+    lower = detail.lower()
+    if "(-1743)" in lower or "not authorized to send apple events to system events" in lower:
+        return "automation"
+    if "(-25211)" in lower or "assistive access" in lower or "not authorized to send keystrokes" in lower:
+        return "accessibility"
+    return None
 
 
 def run_osascript(script, timeout=12):
@@ -503,9 +495,9 @@ def run_osascript(script, timeout=12):
         raise RuntimeError("osascript is unavailable on this host") from exc
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "").strip()
-        hint = permission_hint_from_osascript_error(detail)
-        if hint:
-            raise RuntimeError(f"{detail} | {hint}")
+        permission = permission_from_osascript_error(detail)
+        if permission:
+            raise ComputerPermissionError(permission)
         raise RuntimeError(detail or f"osascript exited with code {completed.returncode}")
     return (completed.stdout or "").strip()
 
@@ -802,6 +794,13 @@ def observe(args, state_dir):
     }
     observed, warnings, visible_text_rows, visible_text_seen, visible_text_sources = ["status"], [], [], set(), []
 
+    missing = set()
+
+    def warn(component, exc):
+        if isinstance(exc, ComputerPermissionError):
+            missing.add(exc.kind)
+        warnings.append(f"{component} failed: {exc}")
+
     screen = screen_details()
     if screen:
         displays = screen.get("displays") if isinstance(screen.get("displays"), list) else []
@@ -816,7 +815,7 @@ def observe(args, state_dir):
             details["cursor"] = {"x": x, "y": y}
             observed.append("cursor")
         except Exception as exc:
-            warnings.append(f"cursor failed: {exc}")
+            warn("cursor", exc)
 
     if flags["include_windows"]:
         try:
@@ -826,7 +825,7 @@ def observe(args, state_dir):
                 details["frontmost_app"] = frontmost
             observed.append("windows")
         except Exception as exc:
-            warnings.append(f"windows failed: {exc}")
+            warn("windows", exc)
 
     if flags["include_accessibility"]:
         try:
@@ -850,7 +849,7 @@ def observe(args, state_dir):
                 ax_rows, visible_text_seen = visible_text_rows_from_accessibility_elements(elements, max_text_results)
                 visible_text_rows.extend(ax_rows)
         except Exception as exc:
-            warnings.append(f"accessibility failed: {exc}")
+            warn("accessibility", exc)
 
     if flags["include_apps"]:
         try:
@@ -862,7 +861,7 @@ def observe(args, state_dir):
                 details["frontmost_app"] = frontmost
             observed.append("apps")
         except Exception as exc:
-            warnings.append(f"apps failed: {exc}")
+            warn("apps", exc)
 
     screenshot = None
     if flags["include_screenshot"]:
@@ -879,7 +878,7 @@ def observe(args, state_dir):
             details["screenshot"] = shot_details
             observed.append("screenshot")
         except Exception as exc:
-            warnings.append(f"screenshot failed: {exc}")
+            warn("screenshot", exc)
 
     if flags["include_text"] and flags["include_ocr_text"] and len(visible_text_rows) < max_text_results:
         visible_text_sources.append("ocr")
@@ -888,7 +887,7 @@ def observe(args, state_dir):
             try:
                 ocr_screenshot = take_screenshot(_extract_screenshot_args(args, timeout_sec=timeout_sec), state_dir)
             except Exception as exc:
-                warnings.append(f"ocr text screenshot failed: {exc}")
+                warn("ocr text screenshot", exc)
                 ocr_screenshot = None
         if ocr_screenshot is not None:
             try:
@@ -897,7 +896,7 @@ def observe(args, state_dir):
                     visible_text_rows, visible_text_seen, max_text_results,
                 )
             except Exception as exc:
-                warnings.append(f"ocr text failed: {exc}")
+                warn("ocr text", exc)
 
     if flags["include_text"]:
         details["visible_text"] = _visible_text_summary(
@@ -919,6 +918,8 @@ def observe(args, state_dir):
     result = ok(_action_text("observe", *lines), f"observed desktop components: {', '.join(observed)}", details=details)
     if screenshot is not None:
         result["screenshot"] = result["screenshot_path"] = str(screenshot)
+    if missing:
+        result["observation_permissions"] = sorted(missing)
     return result
 
 
@@ -1020,9 +1021,7 @@ def screenshot_display_selection(args):
 
 def take_screenshot(args, state_dir):
     ensure_macos("screenshot")
-    sc_ok, sc_detail = screen_capture_permission(False)
-    if not sc_ok:
-        raise RuntimeError(_screen_recording_error_message("screenshots", sc_detail))
+    _require_screen_recording()
     path = screenshot_path(args.get("path"), state_dir)
     region = screenshot_region(args)
     command = ["screencapture", "-x"]
@@ -1038,10 +1037,7 @@ def take_screenshot(args, state_dir):
     )
     if completed.returncode != 0:
         detail = (completed.stderr or completed.stdout or "screencapture failed").strip()
-        if not detail or "permission" in detail.lower() or "not authorized" in detail.lower() or "denied" in detail.lower():
-            detail = (
-                f"{detail} | " if detail else ""
-            ) + "Screen Recording permission is required for screenshots and OCR. Grant it to the terminal or Python process in System Settings > Privacy & Security > Screen Recording."
+        _require_screen_recording()
         raise RuntimeError(detail)
     return path
 
@@ -1201,6 +1197,7 @@ def find_text(args, state_dir):
     matches = []
     candidates = []
     warnings = []
+    denied = []
     screenshot = None
 
     if include_accessibility:
@@ -1235,6 +1232,8 @@ def find_text(args, state_dir):
                 if len(matches) >= max_results:
                     break
         except Exception as exc:
+            if isinstance(exc, ComputerPermissionError):
+                denied.append(exc.kind)
             warnings.append(f"accessibility search failed: {exc}")
 
     if include_ocr and len(matches) < max_results:
@@ -1255,6 +1254,8 @@ def find_text(args, state_dir):
                 if len(matches) >= max_results:
                     break
         except Exception as exc:
+            if isinstance(exc, ComputerPermissionError):
+                denied.append(exc.kind)
             warnings.append(f"ocr search failed: {exc}")
 
     details = {
@@ -1281,6 +1282,8 @@ def find_text(args, state_dir):
         if not matches
         else ok(text, f"found {len(matches[:max_results])} text match(es)", details=details)
     )
+    if denied and not outcome["ok"]:
+        outcome["observation_permissions"] = denied
     if screenshot is not None:
         outcome["screenshot"] = str(screenshot)
         if bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", False)):
@@ -1356,6 +1359,7 @@ def read_text(args, state_dir):
     rows = []
     seen = set()
     warnings = []
+    denied = []
     sources = []
     frontmost_app = ""
     front_window = ""
@@ -1376,6 +1380,8 @@ def read_text(args, state_dir):
                 max_results,
             )
         except Exception as exc:
+            if isinstance(exc, ComputerPermissionError):
+                denied.append(exc.kind)
             warnings.append(f"accessibility read failed: {exc}")
 
     if include_ocr and len(rows) < max_results:
@@ -1388,6 +1394,8 @@ def read_text(args, state_dir):
                 min_confidence, rows, seen, max_results,
             )
         except Exception as exc:
+            if isinstance(exc, ComputerPermissionError):
+                denied.append(exc.kind)
             warnings.append(f"ocr read failed: {exc}")
 
     details = _visible_text_summary(
@@ -1407,6 +1415,8 @@ def read_text(args, state_dir):
         outcome = err(text, "read text failed", details=details)
     else:
         outcome = ok(text, f"read {details['text_count']} visible text item(s)", details=details)
+    if denied and not outcome["ok"]:
+        outcome["observation_permissions"] = denied
     if screenshot is not None:
         outcome["screenshot"] = str(screenshot)
         if bool_arg(args, "include_screenshot", bool_arg(args, "screenshot", False)):
@@ -1422,6 +1432,7 @@ def _parse_text_match_source(args):
 
 
 def _resolve_text_match(args, state_dir, action_name, source, occurrence):
+    _require_accessibility_permission(action_name)
     find_args = dict(args)
     find_args["max_results"] = max(occurrence, int_arg(args, "max_results", 20, 1, 100))
     find_args["screenshot"] = False
@@ -1761,6 +1772,7 @@ def accessibility_snapshot(args, state_dir):
 
 
 def accessibility_snapshot_elements(args):
+    _require_accessibility_permission("accessibility snapshot")
     limit = int_arg(args, "max_elements", 80, 1, 500)
     include_values = bool_arg(args, "include_values", False)
     include_actions = bool_arg(args, "include_actions", False)
@@ -3608,6 +3620,7 @@ def wait_for_app(args, state_dir):
 
 def list_windows(args, state_dir):
     ensure_macos("list windows")
+    _require_accessibility_permission("list windows")
     limit = int_arg(args, "max_windows", 30, 1, 200)
     script = """
 set previousDelimiters to AppleScript's text item delimiters
@@ -4300,11 +4313,8 @@ def zoom_region(args, state_dir):
         return err("zoom requires numeric region {x, y, width, height}")
     if w <= 0 or h <= 0 or w > 10000 or h > 10000:
         return err(f"invalid zoom region size: {w}x{h}")
-    if platform.system() != "Darwin":
-        return err("zoom is currently supported on macOS")
-    sc_ok, sc_detail = screen_capture_permission(False)
-    if not sc_ok:
-        return err(_screen_recording_error_message("zoom", sc_detail))
+    ensure_macos("zoom")
+    _require_screen_recording()
     out_dir = Path(state_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"computer-zoom-{int(time.time() * 1000)}.png"
@@ -4383,6 +4393,8 @@ def dispatch_with_post_observe(payload):
     except Exception as exc:
         result["post_action_screenshot"] = False
         result["screenshot_warning"] = str(exc)
+        if isinstance(exc, ComputerPermissionError):
+            result["observation_permission"] = exc.kind
     return result
 
 
@@ -4393,6 +4405,9 @@ def _process_request_text(raw_text):
         if isinstance(payload, dict):
             req_id = payload.get("req_id")
         result = dispatch_with_post_observe(payload)
+    except ComputerPermissionError as exc:
+        result = err(exc.kind)
+        result["permission_required"] = exc.kind
     except Exception as exc:
         result = err(f"Computer tool failed: {exc}")
     if req_id is not None and isinstance(result, dict):

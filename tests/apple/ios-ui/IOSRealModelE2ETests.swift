@@ -125,9 +125,41 @@ final class IOSRealModelE2ETests: XCTestCase {
             let started = ProcessInfo.processInfo.systemUptime
             row.tap()
             let answer = app.otherElements["chat.assistant.bubble"].firstMatch
-            XCTAssertTrue(answer.waitForExistence(timeout: 15))
+            XCTAssertTrue(answer.exists || answer.waitForExistence(timeout: 15))
             print("5000 rows, pass \(pass), tap through accessibility detection: \(ProcessInfo.processInfo.systemUptime - started)s")
+            XCTAssertTrue(app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@", "4999")).firstMatch.isHittable)
+            // The preceding question alone can be visible while the last reply is offscreen.
+            let latest = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@", "第 5000 条回复")).firstMatch
+            let visible = latest.wait(for: \.isHittable, toEqual: true, timeout: 3)
             saveEvidenceScreenshot("history-\(pass)-opened.png")
+            XCTAssertTrue(visible, "Latest answer should appear without a swipe")
+            if pass == 2 {
+                let earlier = app.buttons["chat.history.loadEarlier"]
+                let viewport = app.scrollViews["chat.timeline.viewport"]
+                func scrollToEarlier() {
+                    let start = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.14))
+                    let end = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.91))
+                    for _ in 0..<40 {
+                        if earlier.exists && earlier.isHittable { break }
+                        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: 2400), thenHoldForDuration: 0)
+                    }
+                }
+                scrollToEarlier()
+                let found = earlier.waitForExistence(timeout: 4)
+                saveEvidenceScreenshot("history-before-paging.png")
+                XCTAssertTrue(found && earlier.isHittable)
+                earlier.tap()
+                let anchor = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "4921")).firstMatch
+                let anchored = anchor.wait(for: \.isHittable, toEqual: true, timeout: 5)
+                saveEvidenceScreenshot("history-anchor.png")
+                XCTAssertTrue(anchored)
+                scrollToEarlier()
+                XCTAssertTrue(app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS %@", "4841")).firstMatch.waitForExistence(timeout: 5))
+                saveEvidenceScreenshot("history-after-paging.png")
+            }
             app.buttons["chat.navigation.back"].tap()
         }
         #else

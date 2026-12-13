@@ -559,6 +559,7 @@ internal fun ChatScreen(
         expertSourceAvailable = false
         val id = state.conversationId
         if (id == null) { expertSourceAvailable = true; return@LaunchedEffect }
+        if (!presentationReady) return@LaunchedEffect
         expertSourceAvailable = try { viewModel.canReadExpertSource(id) }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { false }
@@ -1213,7 +1214,9 @@ internal fun ChatScreen(
         transition.using(null)
     }) { showingList ->
     if (showingList) {
-        val pinnedConversationIds = conversationCatalog.filter { it.isPinned }.mapTo(mutableSetOf()) { it.id }
+        val pinnedConversationIds = remember(conversationCatalog) {
+            conversationCatalog.filter { it.isPinned }.mapTo(mutableSetOf()) { it.id }
+        }
         val archivedConversationIds by viewModel.archivedConversationIds.collectAsStateWithLifecycle()
         ConversationListScreen(
             conversations = conversationCatalog,
@@ -1238,7 +1241,7 @@ internal fun ChatScreen(
             onSearchChange = { conversationSearch = it },
             listState = conversationListState,
             previews = conversationPreviews,
-            drafts = conversationCatalog.associate { it.id to composerDrafts.forConversation(it.id).text.value },
+            draftFor = { composerDrafts.forConversation(it).text.value },
             experts = conversationExperts,
             activity = conversationActivity,
             onLoadPreview = viewModel::loadConversationPreview,
@@ -1591,7 +1594,11 @@ internal fun ChatScreen(
                     Text(stringResource(R.string.chat_loading_conversation), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        } else Box(Modifier.weight(1f).fillMaxWidth()) {
+            // No draft can be edited before its configuration is ready. Avoid building
+            // a disabled editor and its menus only to replace them on the next frame.
+            return@Column
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalAndroidAttachmentPreview provides { req ->
                     inspectorPreview = req
@@ -1601,6 +1608,7 @@ internal fun ChatScreen(
             transcriptStates.SaveableStateProvider(state.conversationId ?: "new-conversation") {
             ChatTranscript(
             state = state,
+            onEarlierHistory = viewModel::loadEarlierHistory,
             onExpertMention = { mentionDetails = it },
             onResendEditedMessage = when {
                 state.expertContextOwner != null -> null
@@ -2760,6 +2768,7 @@ internal fun ChatTranscript(
     onStopHost: (() -> Unit)? = null,
     onInspectUnknownEffects: () -> Unit = {},
     onUnknownEffectDecision: (UnknownEffectRecoveryPresentation, com.nola.data.local.UnknownEffectRecoveryDecision?) -> Unit = { _, _ -> },
+    onEarlierHistory: (suspend () -> Unit)? = null,
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
     onCompactionSourceConsumed: (Long) -> Unit = {},
     onCancelTask: (String) -> Unit = {},
@@ -2814,7 +2823,10 @@ internal fun ChatTranscript(
         }
     }
 
+    val showEarlierHistory = onEarlierHistory != null && state.hasMoreHistory && state.historyBeforeOrdinal != null
+    var loadingEarlier by remember(state.conversationId) { mutableStateOf(false) }
     val transcriptHeaderCount =
+        (if (showEarlierHistory) 1 else 0) +
         (if (state.compactionSourceStatus != CompactionSourceStatus.Idle) 1 else 0) +
         (if (state.rejectedQueuedUiAction?.takeIf { it.identity.conversationId == state.conversationId } != null) 1 else 0) +
         (if (uiSurfaceFailure != null) 1 else 0)
@@ -2985,6 +2997,33 @@ internal fun ChatTranscript(
             uiSurfaceFailure?.let { message -> item(key = "ui-surface-error") {
                 Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
             } }
+            if (showEarlierHistory && onEarlierHistory != null) {
+                item(key = "chat.history.loadEarlier") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(
+                            modifier = Modifier.testTag("chat.history.loadEarlier"),
+                            enabled = !loadingEarlier && !state.processingState.isGenerating &&
+                                state.compactionSourceStatus != CompactionSourceStatus.Loading,
+                            onClick = {
+                                followsLatest = false
+                                loadingEarlier = true
+                                permissionScope.launch {
+                                    try {
+                                        // Anchor the first message by its stable key. The button stays
+                                        // at index zero and would otherwise jump to the oldest new row.
+                                        if (listState.firstVisibleItemIndex == 0 && timelineMessages.isNotEmpty()) {
+                                            listState.scrollToItem(transcriptHeaderCount)
+                                        }
+                                        onEarlierHistory()
+                                    } finally {
+                                        loadingEarlier = false
+                                    }
+                                }
+                            },
+                        ) { Text(stringResource(R.string.chat_task_details_earlier)) }
+                    }
+                }
+            }
             items(timelineMessages, key = { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.id) }) { message ->
                 val isActiveResponse = message.id == state.activeResponseId
                 val shouldAnimateEntrance = remember(message.id) {

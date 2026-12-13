@@ -1004,6 +1004,10 @@ pub(super) fn handle_sse_chat_turn(
         answer
     });
 
+    let tool_locale = req.headers().iter()
+        .find(|h| h.field.equiv("Accept-Language"))
+        .map(|h| nola_modules::normalize_locale(Some(h.value.as_str())))
+        .unwrap_or_else(|| crate::tui::tool_locale(None));
     let client_id_for_device_tools = body
         .get("client_id")
         .or_else(|| body.get("clientId"))
@@ -1204,6 +1208,7 @@ pub(super) fn handle_sse_chat_turn(
         let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
             .with_source_delivery_check(crate::check_source_delivery);
         let mut ctx = ToolContext::new(&effective_workspace_root);
+        ctx.locale = tool_locale;
         // Reuse server-lived `ShellExecutionPipeline` and `PtyManager` so background shell jobs
         // and interactive PTYs (e.g. `claude`/`codex`/`opencode`) survive after the parent turn ends.
         ctx.shell = Arc::clone(&shell_pipeline);

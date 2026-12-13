@@ -5,6 +5,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args == ["--internal-computer-worker"] {
+        return match nola_tools::computer::serve_windows_worker() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let debug = args.iter().any(|a| a == "--debug")
         || std::env::var("NOLA_DEBUG")
             .ok()

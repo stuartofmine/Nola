@@ -2,8 +2,9 @@
 // Stateless adapter from the versioned Core projection to iOS view models.
 
 import Foundation
+import os
 
-@MainActor enum IOSConversationProjectionPresenter {
+nonisolated enum IOSConversationProjectionPresenter {
     static func messages(from projection: IOSConversationProjectionV1) -> [ChatMessage] {
         let byID = Dictionary(projection.messages.map { ($0.messageID, $0) }, uniquingKeysWith: { _, latest in latest })
         var seen = Set<String>()
@@ -163,5 +164,31 @@ import Foundation
                 title: source.title, uri: source.uri, mimeType: source.mimeType, memoryUsage: source.evidence?.usage))
         }
         return references
+    }
+}
+
+/// One immutable page for a single navigation. Never reused across later opens.
+nonisolated struct IOSOpeningHistory: Sendable {
+    static let log = os.Logger(subsystem: "com.gaojc.Nola", category: "HistoryOpening")
+    let started: ContinuousClock.Instant
+    let owner: UUID
+    let window: IOSConversationProjectionWindowV1
+    let messages: [ChatMessage]
+
+    static func read(owner: UUID, runtime: IOSApplicationRuntime, started: ContinuousClock.Instant = .now) async throws -> Self {
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let window = try runtime.loadConversationProjectionWindowV1(
+                id: owner.uuidString, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
+            try Task.checkCancellation()
+            guard UUID(uuidString: window.projection.conversationID) == owner else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let readEnd = ContinuousClock.now
+            let messages = IOSConversationProjectionPresenter.messages(from: window.projection)
+            log.debug("Read and decode \(String(describing: started.duration(to: readEnd)), privacy: .public), present \(String(describing: readEnd.duration(to: .now)), privacy: .public)")
+            return Self(started: started, owner: owner, window: window, messages: messages)
+        }
+        return try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
     }
 }

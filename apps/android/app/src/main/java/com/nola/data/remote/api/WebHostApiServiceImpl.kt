@@ -278,6 +278,7 @@ class WebHostApiServiceImpl @Inject constructor(
         val headers = buildMap {
             put("X-Nola-Client", "android")
             put("Accept", "text/event-stream")
+            put("Accept-Language", java.util.Locale.getDefault().toLanguageTag())
             if (useMobileCrypto) {
                 putAll(mobileAuthHeaders(token, "POST", url, body = wireBodyJson))
                 put("X-Nola-Mobile-Crypto", "aes-gcm-v1")

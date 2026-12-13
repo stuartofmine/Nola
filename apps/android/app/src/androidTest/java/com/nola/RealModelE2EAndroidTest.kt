@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performScrollToIndex
+import com.nola.ui.screen.chat.ChatTranscriptMessageIds
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
@@ -105,6 +107,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
+import org.junit.rules.TestRule
+import org.junit.runners.model.Statement
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -115,7 +119,21 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class RealModelE2EAndroidTest {
-    @get:Rule
+    private val historyId = UUID.randomUUID().toString()
+
+    // Seed before the activity opens the Hilt singleton. The platform SQLite
+    // driver and Rust must never write this WAL concurrently in one process.
+    @get:Rule(order = 0)
+    val historyFixture = TestRule { base, description ->
+        if (description.methodName != "testLongHistoryPaging") base else object : Statement() {
+            override fun evaluate() {
+                seedLongHistory()
+                base.evaluate()
+            }
+        }
+    }
+
+    @get:Rule(order = 1)
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -1156,6 +1174,78 @@ class RealModelE2EAndroidTest {
         } finally {
             sandbox.deleteRecursively()
         }
+    }
+
+    private fun seedLongHistory() {
+        requireIsolatedProductTestUser(context)
+        val id = historyId
+        val now = System.currentTimeMillis()
+        val file = AndroidApplicationRuntime.defaultDatabaseFile(context)
+        AndroidApplicationRuntime(context, file).use { runtime ->
+            runtime.createConversation(id, "长会话测试 · 5000 条消息", now, now, null)
+        }
+        SQLiteDatabase.openDatabase(
+            file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING,
+            { error("Corrupt long-history test fixture, preserving the database") },
+        ).use { db ->
+            db.beginTransaction()
+            try {
+                db.execSQL("""
+                    WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<5000)
+                    INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+                    SELECT ?,n,CASE WHEN n%2=1 THEN 'user_message' ELSE 'assistant_message' END,
+                        CASE WHEN n%2=1 THEN json_object('id','user-'||n,'content',hex(zeroblob(2048)),
+                            'display_text','请总结文档第 '||n||' 节。')
+                        ELSE json_object('id','reply-'||n,'content','第 '||n||' 条回复'||char(10)||
+                            '**项目进度**'||char(10)||'- 已完成资料整理','reasoning','整理文档中的关键信息。') END,?+n
+                    FROM positions
+                """.trimIndent(), arrayOf(id, now))
+                db.execSQL("INSERT OR REPLACE INTO event_watermarks VALUES (?,1,5000)", arrayOf(id))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    @Test
+    fun testLongHistoryPaging() {
+        waitForWorkspaceReady()
+        selectTab(R.string.tab_chat)
+        val id = historyId
+        fun open(tag: String) {
+            composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithTag(tag).performProductClick()
+        }
+        open("chat.conversations.new")
+        open("chat.conversation.back")
+        val row = "chat.conversation.$id"
+        composeRule.waitUntil(15_000) { composeRule.onAllNodesWithTag(row).fetchSemanticsNodes().isNotEmpty() }
+        val started = android.os.SystemClock.elapsedRealtime()
+        composeRule.onNodeWithTag(row).performProductClick()
+        val list = composeRule.onNodeWithTag("chat-transcript-list")
+        fun ids() = composeRule.onAllNodesWithTag("chat-transcript-list").fetchSemanticsNodes()
+            .firstOrNull()?.config?.get(ChatTranscriptMessageIds).orEmpty()
+        composeRule.waitUntil(15_000) { ids().size == 80 }
+        assertEquals("user-4921", ids().first())
+        assertEquals("reply-5000", ids().last())
+        composeRule.onNodeWithText("请总结文档第 4999 节。", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("第 5000 条回复", substring = true).assertIsDisplayed()
+        android.util.Log.i("HistoryOpening", "5000 rows, tap through Compose detection: ${android.os.SystemClock.elapsedRealtime() - started}ms")
+        captureScreenshot("history-open.png")
+        // A real drag hands control to the reader before the indexed scroll.
+        list.performTouchInput { swipeDown() }
+        composeRule.waitForIdle()
+        list.performScrollToIndex(0)
+        captureScreenshot("history-before.png")
+        open("chat.history.loadEarlier")
+        composeRule.waitUntil(15_000) { ids().size == 160 }
+        assertEquals((4841..5000).map { if (it % 2 == 1) "user-$it" else "reply-$it" }, ids())
+        composeRule.onNodeWithText("请总结文档第 4921 节。", substring = true).assertIsDisplayed()
+        captureScreenshot("history-anchor.png")
+        list.performScrollToIndex(0)
+        composeRule.onNodeWithText("请总结文档第 4841 节。", substring = true).assertIsDisplayed()
+        captureScreenshot("history-after.png")
     }
 
     @Test

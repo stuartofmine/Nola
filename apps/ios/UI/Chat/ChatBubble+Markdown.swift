@@ -125,12 +125,22 @@ struct ChatSmoothStreamingMarkdownView: View {
             .init(content: content, isStreaming: isStreaming)))
     }
 
+    private func revealMode(for block: AppleStreamingMarkdownRenderBlock) -> AppleStreamingRevealMode {
+        guard presentation.snapshot.isStreaming else {
+            return presentation.hasStreamed ? .settling : .inactive
+        }
+        return block.ordinal >= presentation.initialBlockCount ? .newBlock : .appendOnly
+    }
+
     var body: some View {
         let current = presentation.snapshot
         let blocks = presentation.buffer.renderBlocks(settleTail: !current.isStreaming)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(blocks) { block in
-                ChatStableStreamingMarkdownBlockView(block: block)
+                ChatStableStreamingMarkdownBlockView(
+                    block: block,
+                    revealMode: revealMode(for: block)
+                )
                     .equatable()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)
@@ -154,8 +164,7 @@ struct ChatSmoothStreamingMarkdownView: View {
 
 private struct ChatStableStreamingMarkdownBlockView: View, Equatable {
     let block: AppleStreamingMarkdownRenderBlock
-    // A lazy row can be recreated with a whole answer already present.
-    // Keep its ink stable and animate only the activity indicator.
+    let revealMode: AppleStreamingRevealMode
     var body: some View {
         ChatMarkdownView(
             content: block.isMutableTail
@@ -163,6 +172,7 @@ private struct ChatStableStreamingMarkdownBlockView: View, Equatable {
                 : block.markdown,
             isMutableTail: block.isMutableTail
         )
+        .environment(\.appleStreamingRevealMode, revealMode)
     }
 }
 
@@ -410,14 +420,14 @@ private struct ChatMarkdownInlineText: View {
 
     var body: some View {
         if tokens.allSatisfy(\.isPlainText) {
-            Text(ChatMarkdownInlineCache.attributed(for: text))
+            AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: text))
         } else {
             ChatInlineFlowLayout(horizontalSpacing: 0, verticalSpacing: 3) {
                 ForEach(tokens.indices, id: \.self) { index in
                     switch tokens[index] {
                     case .text(let value):
                         if !value.isEmpty {
-                            Text(ChatMarkdownInlineCache.attributed(for: value))
+                            AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: value))
                         }
                     case .math(let value):
                         ChatMathLabel(
@@ -532,7 +542,7 @@ private struct ChatMarkdownCodeBlock: View {
                 .frame(height: 0.5)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                Text(AttributedString(text))
+                AppleStreamingAttributedText(value: AttributedString(text))
                     .font(.system(size: 13.5, design: .monospaced))
                     .lineSpacing(4.5)
                     .foregroundColor(.primary)
@@ -617,6 +627,8 @@ enum ChatMarkdownTableAlignment {
 
 private struct ChatMarkdownTableBlock: View {
     let table: ChatMarkdownTableData
+    // Every row shares the same grid, even while an incomplete cell is growing.
+    @ScaledMetric(relativeTo: .subheadline) private var columnWidth: CGFloat = 128
 
     private var allRows: [[String]] {
         [table.headers] + table.rows
@@ -637,7 +649,8 @@ private struct ChatMarkdownTableBlock: View {
                                 .foregroundColor(.primary)
                                 .lineSpacing(3.5)
                                 .multilineTextAlignment(alignment.textAlignment)
-                                .frame(minWidth: 120, maxWidth: 220, alignment: alignment.frameAlignment)
+                                .frame(width: columnWidth, alignment: alignment.frameAlignment)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
                                 .frame(maxHeight: .infinity, alignment: .top)

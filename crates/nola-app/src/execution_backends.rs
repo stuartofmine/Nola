@@ -1537,6 +1537,7 @@ where
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start {normalized} ({}): {e}", bin_path.display()))?;
+    #[cfg(unix)]
     let child_pid = child.id();
     let stdout = child
         .stdout

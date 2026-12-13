@@ -827,14 +827,43 @@
         window.history.replaceState(window.history.state, '', url);
     }
 
+    // The keyed message survives a prepend. Measure it relative to the
+    // viewport so changes below it (or native scroll anchoring) cost no jump.
+    let historyAnchor: { row: HTMLElement; top: number; scrollTop: number } | null = null;
+
+    function captureHistoryAnchor(viewport: HTMLElement) {
+        const bounds = viewport.getBoundingClientRect();
+        for (const row of viewport.querySelectorAll<HTMLElement>('.messages-list > .message')) {
+            const rect = row.getBoundingClientRect();
+            if (rect.bottom <= bounds.top) continue;
+            if (rect.top >= bounds.bottom) break;
+            return { row, top: rect.top - bounds.top, scrollTop: viewport.scrollTop };
+        }
+        return null;
+    }
+
+    function restoreHistoryAnchor(viewport: HTMLElement) {
+        const anchor = historyAnchor;
+        if (!anchor) return;
+        if (!viewport.contains(anchor.row) || !viewport.clientHeight) {
+            historyAnchor = null;
+            return;
+        }
+        const delta = anchor.row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.top;
+        if (Math.abs(delta) > 0.5) viewport.scrollTop += delta;
+        anchor.scrollTop = lastScrollTop = viewport.scrollTop;
+    }
+
     // Both delayed content (images, code, tools) and the composer can resize
     // after the final stream event. Only follow while the reader is at the end.
     function observeTranscriptLayout(list: HTMLDivElement) {
         const viewport = list.parentElement;
         if (!viewport || typeof ResizeObserver === 'undefined') return;
         const observer = new ResizeObserver(() => {
-            if (viewport === transcriptEl && list.isConnected && isPinnedToBottom) {
-                void scrollToBottom();
+            if (viewport !== transcriptEl || !list.isConnected) return;
+            if (isPinnedToBottom) void scrollToBottom();
+            else if (historyAnchor && Math.abs(viewport.scrollTop - historyAnchor.scrollTop) <= 1) {
+                restoreHistoryAnchor(viewport);
             }
         });
         observer.observe(viewport);
@@ -858,6 +887,7 @@
     function handleTranscriptScroll() {
         if (!transcriptEl) return;
         const top = transcriptEl.scrollTop;
+        if (historyAnchor && Math.abs(top - historyAnchor.scrollTop) > 1) historyAnchor = null;
         const distanceFromBottom = transcriptEl.scrollHeight - top - transcriptEl.clientHeight;
         if (pendingForceScroll) {
             lastScrollTop = top;
@@ -873,6 +903,7 @@
     }
 
     function handleTranscriptWheel(event: WheelEvent) {
+        historyAnchor = null;
         if (event.deltaY < 0 && transcriptEl && transcriptEl.scrollTop > 0) {
             isPinnedToBottom = false;
             cancelPendingScroll();
@@ -880,6 +911,7 @@
     }
 
     function handleTranscriptTouchStart(event: TouchEvent) {
+        historyAnchor = null;
         lastTouchY = event.touches[0]?.clientY ?? null;
     }
 
@@ -896,6 +928,7 @@
     async function scrollToBottom(force = false) {
         if (!force && !isPinnedToBottom) return;
         if (force) {
+            historyAnchor = null;
             isPinnedToBottom = true;
             pendingForceScroll = true;
             const owner = generation;
@@ -1742,7 +1775,36 @@
         }
     }
 
+    type HistoryPage = Awaited<ReturnType<typeof loadV2MessagesWithUsage>>;
     let historyCursor = $state<number | null>(null);
+    let historySequence = $state<number | null>(null);
+
+    function rememberHistory(page: HistoryPage) {
+        historyCursor = page.beforeOrdinal;
+        historySequence = page.eventSequence;
+    }
+
+    // Ordinals only address a single projection. Never join pages across a rewind.
+    async function readHistoryPrefix(id: string, cursor: number, sequence: number | null,
+        signal: AbortSignal, entirePrefix = false): Promise<HistoryPage | null> {
+        const current = () => !signal.aborted && active?.conversationId === id &&
+            historyCursor === cursor && historySequence === sequence;
+        const page = await loadV2MessagesWithUsage(id, signal, {
+            beforeOrdinal: cursor, fromOrdinal: entirePrefix ? 0 : undefined,
+        });
+        if (!current()) return null;
+        if (page.eventSequence === sequence) return page;
+        if (streaming || sending) return null;
+        const latest = await loadV2MessagesWithUsage(id, signal);
+        if (!current() || streaming || sending) return null;
+        messages = latest.messages;
+        rememberHistory(latest);
+        sessionUsage = latest.usage;
+        sessionContextBreakdown = latest.contextBreakdown ?? null;
+        confirmEditIndex = null;
+        await scrollToBottom(true);
+        return null;
+    }
     let historyRequest = $state<AbortController | null>(null);
     let inspectorPrefix = $state<V2Message[]>([]);
 
@@ -1751,11 +1813,11 @@
         const id = active?.conversationId;
         const cursor = historyCursor;
         inspectorPrefix = [];
-        if (!inspectorOpen || !id || !cursor) return;
+        if (!inspectorOpen || !id || !cursor || loading) return;
         const controller = new AbortController();
-        void loadV2MessagesWithUsage(id, controller.signal, { fromOrdinal: 0, beforeOrdinal: cursor })
+        void readHistoryPrefix(id, cursor, historySequence, controller.signal, true)
             .then(page => {
-                if (!controller.signal.aborted) inspectorPrefix = page.messages;
+                if (page && !controller.signal.aborted) inspectorPrefix = page.messages;
             })
             .catch(cause => {
                 if (!controller.signal.aborted) error = errorMessage(cause);
@@ -1770,18 +1832,19 @@
         const controller = new AbortController();
         historyRequest = controller;
         try {
-            const page = await loadV2MessagesWithUsage(id, controller.signal, { beforeOrdinal: cursor });
+            const page = await readHistoryPrefix(id, cursor, historySequence, controller.signal);
+            if (!page) return;
             const viewport = transcriptEl;
             if (controller.signal.aborted || historyCursor !== cursor || !viewport || sending || streaming) return;
             cancelPendingScroll();
             isPinnedToBottom = false;
-            const distance = viewport.scrollHeight - viewport.scrollTop;
+            historyAnchor = captureHistoryAnchor(viewport);
+            if (confirmEditIndex != null) confirmEditIndex += page.messages.length;
             messages = [...page.messages, ...messages];
-            historyCursor = page.beforeOrdinal;
+            rememberHistory(page);
             await tick();
             if (!controller.signal.aborted && viewport === transcriptEl) {
-                viewport.scrollTop = viewport.scrollHeight - distance;
-                lastScrollTop = viewport.scrollTop;
+                restoreHistoryAnchor(viewport);
             }
         } catch (cause) {
             if (!controller.signal.aborted) error = errorMessage(cause);
@@ -1795,9 +1858,11 @@
     }
 
     function leaveConversation() {
+        historyAnchor = null;
         historyRequest?.abort();
         historyRequest = null;
         historyCursor = null;
+        historySequence = null;
         activeToolsetIds = [];
         toolsetSaving = false;
         toolsetPickerOpen = false;
@@ -1893,7 +1958,7 @@
                 loadV2MessagesWithUsage(conv.conversationId, loadSignal).then(page => {
                     if (serial === generation && !loadSignal.aborted) {
                         messages = page.messages;
-                        historyCursor = page.beforeOrdinal;
+                        rememberHistory(page);
                         void scrollToBottom(true);
                     }
                     return page;
@@ -2128,7 +2193,7 @@
         ]);
         if (serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
-        historyCursor = canonical.beforeOrdinal;
+        rememberHistory(canonical);
         sessionUsage = canonical.usage;
         if (canonical.contextBreakdown) {
             sessionContextBreakdown = canonical.contextBreakdown;
@@ -2552,7 +2617,7 @@
                                     saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
                                 }
                             }
-                            historyCursor = canonical.beforeOrdinal;
+                            rememberHistory(canonical);
                             sessionUsage = canonical.usage;
         if (canonical.contextBreakdown) {
             sessionContextBreakdown = canonical.contextBreakdown;
@@ -2621,7 +2686,7 @@
                                 conversationPlan = plan;
                             }
                             canonicalReloaded = true;
-                            historyCursor = canonical.beforeOrdinal;
+                            rememberHistory(canonical);
                             sessionUsage = canonical.usage;
         if (canonical.contextBreakdown) {
             sessionContextBreakdown = canonical.contextBreakdown;
@@ -3480,7 +3545,7 @@
                                                     api<{ surfaces?: UiSnapshot[]; result?: UiSnapshot[] }>(`${conversationUrl(convId)}/ui-surfaces`),
                                                 ]);
                                                 if (serial === generation && active?.conversationId === convId) {
-                                                    historyCursor = loaded.beforeOrdinal;
+                                                    rememberHistory(loaded);
                                                     applyCanonicalMessages(loaded.messages);
                                                     for (const snap of surfacesRes.surfaces ?? surfacesRes.result ?? []) replaceSurfaceSnapshot(snap);
                                                 }

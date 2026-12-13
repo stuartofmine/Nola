@@ -83,9 +83,15 @@ Use this mode when the task needs an existing login. Prefer a separate Chrome pr
 3. Run the Web Host under the same user account. Click the extension icon to check connectivity. Ask “List the tabs in attached Chrome and wait.” Check the domain and title, choose one tab, then ask to read or interact with it. Supported actions depend on the extension version.
 4. Close the tabs, disable the extension or stop the Host as needed. Sign out of websites separately.
 
-## Mac desktop tasks
+## Desktop control
 
-The Mac app uses native APIs. A terminal or Web Host can run a Python 3 helper with its own permission context. Available desktop actions vary by execution platform.
+The `computer` tool runs on the computer hosting Nola or running the CLI. The host operating system determines the implementation, including when you connect from a phone.
+
+**Windows** uses a bundled native worker without Python. Sign in, unlock the desktop and bring the target window forward. Ask “List windows without taking a screenshot”, then specify a unique title to inspect controls, click or type. Window captures show the visible screen region, so move overlapping windows and hide private notifications. Text search prefers accessible controls and can use Windows OCR. Check the installed OCR language pack if recognition fails. Handle elevated windows and system prompts locally.
+
+On Windows, `open_item` accepts HTTP and HTTPS links only. Quitting an app requests that one uniquely matched window close. It never forces the process to exit. If the follow-up screenshot fails, check the result before repeating an action.
+
+**macOS** uses native APIs in the Mac app. A terminal or Web Host uses a Python 3 helper with its own permission context.
 
 | Goal | Example request |
 | --- | --- |
@@ -99,6 +105,22 @@ The Mac app uses native APIs. A terminal or Web Host can run a Python 3 helper w
 Under **System Settings → Privacy & Security**, grant the application doing the work only the permissions it needs. Accessibility enables interaction. Screen Recording or Screen & System Audio Recording enables capture. System Events may also require Automation permission. Reopen the application if prompted. Listing displays alone does not require granting every permission.
 
 Prefer window names and accessible controls. For multiple displays, list them first, choose an ID and refresh after reconnecting or rearranging screens. Scaled screenshot pixels can differ from logical pointer coordinates. Notifications and private content may be visible to screenshots or OCR. Close unrelated windows. Ask to skip optional screenshots when unnecessary. If an action succeeded and the follow-up capture failed, check the state before taking any further action.
+
+### Where do I grant access for CLI, browser or phone sessions?
+
+For macOS, check which Mac runs the action. When Web, Windows, iOS or Android connects to a Host, check permissions on that Mac. Local phone sessions have no desktop control tool.
+
+If you started `nola` or `nola web` from a terminal or IDE, grant access to the launching app identified by macOS. If Accessibility is already enabled but clicks fail, save your work, remove the old entry and add the current app. Quit and reopen the app, restart Nola or the Host, then reconnect remote clients. Use `nola --lang en` for the English terminal interface.
+
+### Screenshots work but clicks or typing fail
+
+On the Mac running the action, choose **Workspace → System Access** from the Nola menu bar and find **Accessibility**.
+
+1. Click **Open Settings**. Enable Nola under **System Settings → Privacy & Security → Accessibility**, then return to Nola to check its status.
+2. If the switch is on but Nola still shows **Not authorized**, the entry may belong to another copy. Click **Reveal in Finder** to locate the running Nola.app. This is particularly useful if you have both a debug and a release build.
+3. In Accessibility, select the outdated Nola entry and click **−**. Click **+**, select the Nola.app you located, and enable it. Quit and reopen that copy of Nola, then try again.
+
+If Accessibility is active and only one app’s windows are unreadable, bring that app to the front and open a regular window before retrying.
 
 ## Limit access
 
@@ -114,6 +136,7 @@ Prefer window names and accessible controls. For multiple displays, list them fi
 | Chat works but no tools run | Model tool support, selected toolset, pending approvals and capabilities on the selected Host |
 | Extension offline or timed out | Actual ID, bridge registration, Host address and port. Check the popup and list tabs again before repeating a write. |
 | Target missing | List tabs and refresh the snapshot. Check overlays, duplicate labels, dynamic content and cross-origin frames. |
+| Screenshots work but clicks or typing fail | [Check Accessibility for the running copy of Nola](#screenshots-work-but-clicks-or-typing-fail) |
 | Clicks work but capture fails | Recording permission for the executing app and the selected display. Accessibility and recording are separate. |
 | Files missing from the phone session | Check the chat's Host and workspace. Local phone storage and different Hosts have separate directories. |
 | Unsupported database format | Stop and preserve the original database and companion files. Check the version and backup before proceeding. |

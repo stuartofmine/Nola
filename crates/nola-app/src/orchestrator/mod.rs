@@ -980,13 +980,30 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn list_runs(&self, store: &Store) -> Vec<Value> {
-        let mut runs: Vec<OrchestrationRun> = store
-            .list_module_records(KIND_ORCHESTRATION_RUN)
-            .unwrap_or_default();
+        self.list_runs_for_conversation(store, None)
+    }
+
+    pub fn list_runs_for_conversation(&self, store: &Store, conversation: Option<&str>) -> Vec<Value> {
+        let mut runs: Vec<OrchestrationRun> = match conversation {
+            Some(id) => store.list_module_records_matching(KIND_ORCHESTRATION_RUN, "$.conversation_id", &[id]),
+            None => store.list_module_records(KIND_ORCHESTRATION_RUN),
+        }.unwrap_or_default();
+        if runs.is_empty() { return Vec::new(); }
         runs.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+        let work: Vec<WorkItem> = if conversation.is_some() {
+            let ids: Vec<_> = runs.iter().map(|run| run.id.as_str()).collect();
+            store.list_module_records_matching(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &ids)
+        } else {
+            store.list_module_records(KIND_ORCHESTRATION_WORK_ITEM)
+        }.unwrap_or_default();
+        let mut grouped = HashMap::<String, Vec<WorkItem>>::new();
+        for item in work {
+            grouped.entry(item.run_id.clone()).or_default().push(item);
+        }
         runs.into_iter()
             .map(|run| {
-                let items = self.list_work_items_for_run(store, &run.id);
+                let mut items = grouped.remove(&run.id).unwrap_or_default();
+                items.sort_by_key(|item| item.created_at_ms);
                 json!({
                     "run": run,
                     "work_items": items
@@ -1011,7 +1028,7 @@ impl ExternalAgentOrchestrator {
 
     pub fn list_work_items_for_run(&self, store: &Store, run_id: &str) -> Vec<WorkItem> {
         let mut items: Vec<WorkItem> = store
-            .list_module_records::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM)
+            .list_module_records_matching::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &[run_id])
             .unwrap_or_default()
             .into_iter()
             .filter(|i| i.run_id == run_id)
@@ -1417,7 +1434,9 @@ pub fn list_background_task_summaries(
     conversation_id: &str,
 ) -> Vec<BackgroundTaskSummary> {
     let matching_run_ids: HashSet<String> = store
-        .list_module_records::<OrchestrationRun>(KIND_ORCHESTRATION_RUN)
+        .list_module_records_matching::<OrchestrationRun>(
+            KIND_ORCHESTRATION_RUN, "$.conversation_id", &[conversation_id],
+        )
         .unwrap_or_default()
         .into_iter()
         .filter(|r| r.conversation_id.as_deref() == Some(conversation_id))
@@ -1426,8 +1445,11 @@ pub fn list_background_task_summaries(
     if matching_run_ids.is_empty() {
         return Vec::new();
     }
+    let owners: Vec<_> = matching_run_ids.iter().map(String::as_str).collect();
     store
-        .list_module_records::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM)
+        .list_module_records_matching::<WorkItem>(
+            KIND_ORCHESTRATION_WORK_ITEM, "$.run_id", &owners,
+        )
         .unwrap_or_default()
         .into_iter()
         .filter(|item| matching_run_ids.contains(&item.run_id))

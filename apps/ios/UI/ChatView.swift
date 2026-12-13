@@ -638,6 +638,30 @@ struct ChatView: View {
     @State private var composerReasoningError: String?
     @State private var cachedPairedHostIdentity: String? = nil
 
+    @State private var initialHistoryOwner: UUID?
+    @State private var initialJournalHeads: [IOSAssistantJournalCursor] = []
+
+    init(readingPositions: ChatReadingPositions? = nil,
+         expertHistoryContinuation: IOSExpertHistoryContinuation? = nil,
+         history: IOSOpeningHistory? = nil) {
+        self.readingPositions = readingPositions
+        self.expertHistoryContinuation = expertHistoryContinuation
+        _initialJournalHeads = State(initialValue: history?.window.assistantJournalHeads ?? [])
+        guard let history else { return }
+        let window = history.window
+        _initialHistoryOwner = State(initialValue: history.owner)
+        _messages = State(initialValue: history.messages)
+        _historyBeforeOrdinal = State(initialValue: window.beforeOrdinal)
+        _historySequence = State(initialValue: window.eventSequence)
+        _hasMoreHistory = State(initialValue: window.hasMore)
+        _currentConversationTitle = State(initialValue: IOSConversationTitlePresentationPolicy.displayTitle(
+            window.projection.title, conversationID: window.projection.conversationID,
+            fallback: L10n.chatConversationDefaultTitle))
+        var recovery = ChatConversationLoadRecovery()
+        recovery.didLoad(history.owner)
+        _conversationLoadRecovery = State(initialValue: recovery)
+    }
+
     var readingPositions: ChatReadingPositions? = nil
     var expertHistoryContinuation: IOSExpertHistoryContinuation? = nil
     @Environment(\.dismiss) private var dismiss
@@ -904,6 +928,7 @@ struct ChatView: View {
     @State private var hostConnectionPhase: ChatHostConnectionPhase = .notApplicable
     @State private var historyBeforeOrdinal: Int64?
     @State private var hasMoreHistory = false
+    @State private var historySequence: UInt64?
 
     @State private var enableRetrieval: Bool = false
     @State private var permissionMode: IOSPermissionMode = .workspaceAuto
@@ -1473,7 +1498,14 @@ struct ChatView: View {
                 composerDrafts.select(convId)
                 activeResponseConversationID = convId.flatMap { responseAssistantIDs[$0] == nil ? nil : $0 }
                 activeAssistantMessageID = convId.flatMap { responseAssistantIDs[$0] }
-                openHistory(for: convId)
+                let prepared = initialHistoryOwner
+                initialHistoryOwner = nil
+                if let prepared, prepared == convId, !container.chatManager.processingState.blocksInput {
+                    container.chatManager.refreshJournalPresentations(initialJournalHeads)
+                } else {
+                    openHistory(for: convId)
+                }
+                initialJournalHeads = []
                 currentContextUsage = nil
                 loadConversationState(for: convId, opening: true)
             }
@@ -2233,6 +2265,8 @@ struct ChatView: View {
                 },
                 readingPositions: readingPositions,
                 ownerIsRunning: processingState.blocksInput || isRetryingAssistantMessage,
+                hasEarlierHistory: hasMoreHistory && historyBeforeOrdinal != nil,
+                onLoadEarlier: loadEarlierHistory,
                 onEditAndResend: { input in
                     let sourceOwner = UUID(uuidString: input.sourceConversationID)
                     let target = try await container.chatManager.sendEditedMessage(input)
@@ -4133,19 +4167,45 @@ struct ChatView: View {
         let runtime = container.applicationRuntime
         openingHistory = Task { @MainActor in
             guard !Task.isCancelled else { return }
-            let read = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                return try runtime.loadConversationProjectionWindowV1(
-                    id: owner.uuidString, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
-            }
-            let result = await withTaskCancellationHandler(operation: { await read.result }, onCancel: { read.cancel() })
+            let result: Result<IOSOpeningHistory, Error>
+            do { result = .success(try await IOSOpeningHistory.read(owner: owner, runtime: runtime)) }
+            catch { result = .failure(error) }
             guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
             openingHistory = nil
             loadMessages(for: owner, openedWindow: result)
         }
     }
 
-    private func loadMessages(for convId: UUID?, openedWindow: Result<IOSConversationProjectionWindowV1, Error>? = nil) {
+    private func loadEarlierHistory() async throws -> Bool {
+        guard let owner = container.chatManager.currentConversationId,
+              let cursor = historyBeforeOrdinal, let sequence = historySequence,
+              let first = messages.first?.id, !processingState.blocksInput else { return false }
+        let runtime = container.applicationRuntime
+        let read = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try runtime.loadConversationProjectionWindowV1(
+                id: owner.uuidString, beforeOrdinal: cursor, limit: 80, contentByteLimit: 512_000)
+        }
+        let page = try await withTaskCancellationHandler(operation: { try await read.value }, onCancel: { read.cancel() })
+        guard !Task.isCancelled, owner == container.chatManager.currentConversationId,
+              historyBeforeOrdinal == cursor, historySequence == sequence,
+              messages.first?.id == first, !processingState.blocksInput else { return false }
+        guard page.eventSequence == sequence else {
+            openHistory(for: owner)
+            return false
+        }
+        guard !page.hasMore || ChatCompactionSourceNavigator.canContinue(
+            previousCursor: cursor, nextCursor: page.beforeOrdinal, hasMore: page.hasMore
+        ) else { throw CocoaError(.fileReadCorruptFile) }
+        let older = IOSConversationProjectionPresenter.messages(from: page.projection)
+        messages = ChatCompactionSourceNavigator.mergingFetchedOlderPages([older], into: messages)
+        historyBeforeOrdinal = page.beforeOrdinal
+        hasMoreHistory = page.hasMore
+        container.chatManager.refreshJournalPresentations(page.assistantJournalHeads)
+        return true
+    }
+
+    private func loadMessages(for convId: UUID?, openedWindow: Result<IOSOpeningHistory, Error>? = nil) {
         guard convId == container.chatManager.currentConversationId else { return }
         openingHistory?.cancel()
         openingHistory = nil
@@ -4164,9 +4224,11 @@ struct ChatView: View {
         }
 
         do {
-            // A missing conversation is explicit retirement, not a transient
-            // read failure. Never resurrect its optimistic turn from memory.
-            guard let conversation = try store.getConversation(conversationId: id) else {
+            // A successful Core window already confirms the owner and title.
+            // Keep the explicit deletion check on failures and legacy store reads.
+            let ready = try? openedWindow?.get()
+            let conversation = ready == nil ? try store.getConversation(conversationId: id) : nil
+            if ready == nil && conversation == nil {
                 conversationLoadRecovery.retire()
                 composerDrafts.remove(id)
                 submittedTurns[id] = ChatSubmissionPresentationPolicy.pendingSubmission(
@@ -4181,7 +4243,7 @@ struct ChatView: View {
                 return
             }
             if let projectionStore = store as? ConversationProjectionStore {
-                let window = try openedWindow?.get() ?? projectionStore.loadConversationProjectionWindow(
+                let window = try openedWindow?.get().window ?? projectionStore.loadConversationProjectionWindow(
                     conversationId: id,
                     beforeOrdinal: nil,
                     limit: 80,
@@ -4193,7 +4255,7 @@ struct ChatView: View {
                     conversationID: projection.conversationID,
                     fallback: L10n.chatConversationDefaultTitle
                 )
-                let presented = IOSConversationProjectionPresenter.messages(from: projection)
+                let presented = ready?.messages ?? IOSConversationProjectionPresenter.messages(from: projection)
                 messages = ChatSubmissionPresentationPolicy.merging(
                     persisted: presented, submitted: submittedTurns[id] ?? []
                 )
@@ -4207,6 +4269,7 @@ struct ChatView: View {
                     submittedTurns[id], persisted: presented
                 )
                 container.chatManager.refreshJournalPresentations(window.assistantJournalHeads)
+                historySequence = window.eventSequence
                 historyBeforeOrdinal = window.beforeOrdinal
                 hasMoreHistory = window.hasMore
                 activeAssistantMessageID = ChatSubmissionPresentationPolicy.activeAssistant(
@@ -4214,6 +4277,7 @@ struct ChatView: View {
                 )
                 return
             }
+            guard let conversation else { return }
             currentConversationTitle = IOSConversationTitlePresentationPolicy.displayTitle(
                 conversation.title,
                 conversationID: conversation.id.uuidString,
@@ -4364,6 +4428,7 @@ struct ChatView: View {
                         stagedOlderPages,
                         into: messages
                     )
+                    historySequence = expectedEventSequence
                     historyBeforeOrdinal = stagedBeforeOrdinal
                     hasMoreHistory = stagedHasMore
                     container.chatManager.refreshJournalPresentations(stagedJournalHeads)
@@ -4379,6 +4444,7 @@ struct ChatView: View {
                         stagedOlderPages,
                         into: messages
                     )
+                    historySequence = expectedEventSequence
                     historyBeforeOrdinal = stagedBeforeOrdinal
                     hasMoreHistory = stagedHasMore
                     container.chatManager.refreshJournalPresentations(stagedJournalHeads)

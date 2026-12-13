@@ -573,6 +573,22 @@ enum MacSystemPermissionProbe {
     }
 }
 
+enum MacAccessibilityGuidance {
+    static var enable: String { String(localized: "mac.capabilities.accessibility.enable") }
+    static var reconnect: String { String(localized: "mac.capabilities.accessibility.reconnect") }
+
+    static var failure: String {
+        let route = [String(localized: "Workspace"), String(localized: "System Access"),
+                     String(localized: "mac.capabilities.item.accessibility.title"),
+                     String(localized: "Reveal in Finder")].joined(separator: " → ")
+        return [enable, reconnect, route].joined(separator: "\n")
+    }
+
+    static func unavailableTarget(_ name: String) -> String {
+        String.localizedStringWithFormat(String(localized: "mac.capabilities.accessibility.target_unavailable"), name)
+    }
+}
+
 enum MacCapabilityState: String, Sendable, Equatable {
     case ready
     case permissionRequired
@@ -671,15 +687,14 @@ final class MacCapabilityService {
         screenReady: Bool,
         hasStableSigningIdentity: Bool
     ) {
-        let accessibilityDetail = !accessibilityReady && !hasStableSigningIdentity
-            ? text("mac.capabilities.item.accessibility.unstable_detail", "This Nola build has an unstable signing identity. macOS may show an older Nola entry as enabled while denying the current build. Run a normally signed build, remove the stale entry, and grant the current Nola app access again.")
-            : text("mac.capabilities.item.accessibility.detail", "Required for keyboard, pointer, menu, window, and accessibility-element actions")
+        let accessibilityDetail: String
+        if accessibilityReady {
+            accessibilityDetail = text("mac.capabilities.item.accessibility.detail", "Required for keyboard, pointer, menu, window, and accessibility-element actions")
+        } else {
+            accessibilityDetail = MacAccessibilityGuidance.enable
+                + (hasStableSigningIdentity ? "" : "\n" + String(localized: "mac.capabilities.item.accessibility.unstable_detail"))
+        }
         let updated = [
-            snapshot(.files, text("mac.capabilities.item.files.title", "Files and Workspaces"), text("mac.capabilities.item.files.detail", "Availability is resolved per workspace and approved run"), "folder", .optional),
-            snapshot(.shell, text("mac.capabilities.item.shell.title", "Shell and Processes"), text("mac.capabilities.item.shell.detail", "Availability is resolved by the shared agent policy for each run"), "terminal", .optional),
-            snapshot(.git, text("mac.capabilities.item.git.title", "Git and Repositories"), text("mac.capabilities.item.git.detail", "Availability follows the selected workspace and agent policy"), "point.3.connected.trianglepath.dotted", .optional),
-            snapshot(.network, text("mac.capabilities.item.network.title", "Network"), text("mac.capabilities.item.network.detail", "Availability follows network state and the shared agent policy"), "network", .optional),
-            snapshot(.browser, text("mac.capabilities.item.browser.title", "Chrome Browser Control"), text("mac.capabilities.item.browser.detail", "Available through the installed Nola Chrome extension and agent approval"), "puzzlepiece.extension", .optional),
             snapshot(
                 .accessibility,
                 text("mac.capabilities.item.accessibility.title", "Accessibility"),
@@ -694,6 +709,11 @@ final class MacCapabilityService {
                 "rectangle.inset.filled.and.person.filled",
                 screenReady ? .ready : .permissionRequired
             ),
+            snapshot(.files, text("mac.capabilities.item.files.title", "Files and Workspaces"), text("mac.capabilities.item.files.detail", "Availability is resolved per workspace and approved run"), "folder", .optional),
+            snapshot(.shell, text("mac.capabilities.item.shell.title", "Shell and Processes"), text("mac.capabilities.item.shell.detail", "Availability is resolved by the shared agent policy for each run"), "terminal", .optional),
+            snapshot(.git, text("mac.capabilities.item.git.title", "Git and Repositories"), text("mac.capabilities.item.git.detail", "Availability follows the selected workspace and agent policy"), "point.3.connected.trianglepath.dotted", .optional),
+            snapshot(.network, text("mac.capabilities.item.network.title", "Network"), text("mac.capabilities.item.network.detail", "Availability follows network state and the shared agent policy"), "network", .optional),
+            snapshot(.browser, text("mac.capabilities.item.browser.title", "Chrome Browser Control"), text("mac.capabilities.item.browser.detail", "Available through the installed Nola Chrome extension and agent approval"), "puzzlepiece.extension", .optional),
             snapshot(.automation, text("mac.capabilities.item.automation.title", "App Automation"), text("mac.capabilities.item.automation.detail", "macOS asks separately when Nola controls another application"), "app.badge.checkmark", .optional),
             snapshot(.fullDiskAccess, text("mac.capabilities.item.full_disk_access.title", "Full Disk Access"), text("mac.capabilities.item.full_disk_access.detail", "Optional for workflows outside user-selected workspaces"), "internaldrive", .optional),
         ]
