@@ -32,29 +32,12 @@ private struct ChatUserScrollObserver: ViewModifier {
     }
 }
 
-private struct ChatTimelineFollowSignal: Equatable {
-    let contentPhrase: Int
-    let thinkingPhrase: Int
-    let toolEventCount: Int
-    let toolContentPhrase: Int
-}
-
 private nonisolated struct ChatTimelineMessageIdentity: Hashable, Sendable {
     let conversationID: UUID?
     let messageID: UUID
 }
 
 enum ChatTimelineFollowPolicy {
-    static var trailingPasses: Int {
-        // Follow committed geometry at display cadence, including a short
-        // trailing layout window. Ink animation never delays accepted text.
-        DesignTokens.followPasses
-    }
-
-    static var intervalNanoseconds: UInt64 {
-        DesignTokens.followIntervalNanoseconds
-    }
-
     static func acceptsAsyncResult(
         startedConversationID: UUID?,
         currentConversationID: UUID?,
@@ -179,12 +162,14 @@ enum ChatCompactionSourceLookupResult: Equatable {
 /// same layout frame. A main-queue hop alone can still run within that frame.
 @MainActor
 final class ChatTimelineGeometryUpdates: ObservableObject {
-    private var pending: (Bool, (Bool) -> Void)?
+    private(set) var distance: CGFloat = 0
+    private var pending: (() -> Void)?
     private var scheduled = false
     private var generation: UInt64 = 0
 
-    func submit(atLatest: Bool, apply: @escaping (Bool) -> Void) {
-        pending = (atLatest, apply)
+    func submit(distance: CGFloat, apply: @escaping () -> Void) {
+        self.distance = distance
+        pending = apply
         guard !scheduled else { return }
         scheduled = true
         let token = generation
@@ -193,7 +178,7 @@ final class ChatTimelineGeometryUpdates: ObservableObject {
             self.scheduled = false
             let update = self.pending
             self.pending = nil
-            if let update { update.1(update.0) }
+            update?()
         }
     }
 
@@ -225,13 +210,16 @@ private struct ChatTimelineContentGeometry: ViewModifier {
 }
 
 private struct ChatTimelineViewportGeometry: ViewModifier {
-    let changed: (Bool) -> Void
+    let changed: (CGFloat) -> Void
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentSize.height - geometry.visibleRect.maxY <= 36
-            } action: { _, atLatest in
-                changed(atLatest)
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                let height = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
+                guard height > 0, geometry.contentSize.height > height else { return 0 }
+                return max(0, geometry.contentSize.height + geometry.contentInsets.bottom
+                    - geometry.containerSize.height - geometry.contentOffset.y)
+            } action: { _, distance in
+                changed(distance)
             }
         } else {
             content.background(GeometryReader { geometry in
@@ -240,7 +228,7 @@ private struct ChatTimelineViewportGeometry: ViewModifier {
             })
             .onPreferenceChange(ChatTimelineGeometryPreference.self) { geometry in
                 guard let bottom = geometry["bottom"], let height = geometry["viewportHeight"], height > 0 else { return }
-                changed(bottom <= height + 36)
+                changed(max(0, bottom - height))
             }
         }
     }
@@ -321,8 +309,6 @@ struct ChatMessageTimeline: View {
     @State private var readingViewport = ChatReadingPositions.Viewport()
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
-    @State private var followTask: Task<Void, Never>?
-    @State private var followRequested = false
     @State private var followGeneration: UInt64 = 0
     @State private var userScrolling = false
     @State private var isAtLatest = true
@@ -355,21 +341,6 @@ struct ChatMessageTimeline: View {
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
     var onQuoteMessage: ((String) -> Void)? = nil
     var scrollToMessageID: Binding<UUID?> = .constant(nil)
-    var scrollToBottomTrigger: Int = 0
-
-    private var followSignal: ChatTimelineFollowSignal {
-        let metrics = messages.last?.timelineFollowMetrics
-        return ChatTimelineFollowSignal(
-            // The renderer presents semantic phrases rather than provider tokens.
-            // Quantize follow updates to the same rhythm so invisible raw deltas do
-            // not continuously restart the scroll animation.
-            contentPhrase: metrics?.contentPhrase ?? 0,
-            thinkingPhrase: metrics?.thinkingPhrase ?? 0,
-            toolEventCount: metrics?.toolEventCount ?? 0,
-            toolContentPhrase: metrics?.toolContentPhrase ?? 0
-        )
-    }
-
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -397,12 +368,8 @@ struct ChatMessageTimeline: View {
                     reengageFollowAtLatestOnDeceleration = false
                     userScrolling = false
                     followsLatest = true
-                    isAtLatest = false
                     cancelFollow()
-                    DispatchQueue.main.async {
-                        scrollToLatestMessage(with: proxy, duration: 0.24)
-                        scheduleSmoothFollow(with: proxy)
-                    }
+                    followMeasuredContent(with: proxy)
                 }
                 guard !ids.isEmpty, !restoredReadingPosition else { return }
                 restoredReadingPosition = true
@@ -414,17 +381,15 @@ struct ChatMessageTimeline: View {
                     }
                 }
             }
-            .modifier(ChatTimelineViewportGeometry { atLatest in
-                geometryUpdates.submit(atLatest: atLatest) { latest in
-                    let wasAtLatest = isAtLatest
+            .modifier(ChatTimelineViewportGeometry { distance in
+                geometryUpdates.submit(distance: distance) {
+                    let latest = geometryUpdates.distance <= 36
                     if isAtLatest != latest { isAtLatest = latest }
-                    if !wasAtLatest && latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
+                    if latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
                         reengageFollowAtLatestOnDeceleration = false
                         followsLatest = true
                     }
-                    if followsLatest && !userScrolling && !latest {
-                        scheduleSmoothFollow(with: proxy)
-                    }
+                    followMeasuredContent(with: proxy)
                 }
             })
             .modifier(ChatUserScrollObserver(began: {
@@ -435,44 +400,19 @@ struct ChatMessageTimeline: View {
                 }, ended: {
                     if userScrolling {
                         userScrolling = false
-                        followsLatest = isAtLatest
+                        followsLatest = geometryUpdates.distance <= 36
                         if followsLatest {
                             reengageFollowAtLatestOnDeceleration = false
-                            scheduleSmoothFollow(with: proxy)
+                            followMeasuredContent(with: proxy)
                         } else if #unavailable(iOS 18.0) {
                             reengageFollowAtLatestOnDeceleration = true
                         }
                     }
                 }))
-            .onChange(of: messages.count) { _, _ in
-                guard followsLatest else { return }
-                scheduleSmoothFollow(with: proxy)
-            }
-            .onChange(of: followSignal) { _, _ in
-                scheduleSmoothFollow(with: proxy)
-            }
-            .onChange(of: scrollToBottomTrigger) { _, _ in
-                reengageFollowAtLatestOnDeceleration = false
-                userScrolling = false
-                followsLatest = true
-                isAtLatest = false
-                cancelFollow()
-                DispatchQueue.main.async {
-                    scrollToLatestMessage(with: proxy, duration: 0.24)
-                    scheduleSmoothFollow(with: proxy)
-                }
-            }
             .onChange(of: scrollToMessageID.wrappedValue) { _, targetID in
                 guard let targetID else { return }
                 scrollToCompactionSource(targetID, with: proxy)
                 scrollToMessageID.wrappedValue = nil
-            }
-            .onChange(of: activeAssistantMessageID) { _, _ in
-                scheduleSmoothFollow(with: proxy)
-            }
-            .onChange(of: pendingHostPermissionRequest?.id) { _, _ in
-                guard followsLatest else { return }
-                scheduleSmoothFollow(with: proxy)
             }
             .onReceive(NotificationCenter.default.publisher(for: .chatCompactionSourceRequested)) {
                 notification in
@@ -560,7 +500,7 @@ struct ChatMessageTimeline: View {
                 restoredReadingPosition = false
                 followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
                 if followsLatest {
-                    scheduleSmoothFollow(with: proxy)
+                    followMeasuredContent(with: proxy)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -702,7 +642,7 @@ struct ChatMessageTimeline: View {
     }
 
     private var showsLatestButton: Bool {
-        (!followsLatest || !isAtLatest) && !messages.isEmpty
+        !followsLatest && !isAtLatest && !messages.isEmpty
     }
 
     @ViewBuilder
@@ -714,7 +654,7 @@ struct ChatMessageTimeline: View {
                 userScrolling = false
                 followsLatest = true
                 isAtLatest = true
-                scrollToLatestMessage(with: proxy, duration: 0.24)
+                followMeasuredContent(with: proxy)
             } label: {
                 Image(systemName: "arrow.down")
                     .font(.system(size: 14, weight: .semibold))
@@ -778,59 +718,17 @@ struct ChatMessageTimeline: View {
         return ChatLearningFeedbackDraft.didPersist(response)
     }
 
-    private func scrollToLatestMessage(with proxy: ScrollViewProxy, duration: TimeInterval?) {
-        guard !messages.isEmpty else { return }
-        guard duration != nil else {
+    private func followMeasuredContent(with proxy: ScrollViewProxy) {
+        guard followsLatest, !userScrolling, !messages.isEmpty, geometryUpdates.distance > 1 else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-            return
-        }
-        withAnimation(DesignTokens.responsiveAnimation) {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-        }
-    }
-
-    private func scheduleSmoothFollow(with proxy: ScrollViewProxy) {
-        guard followsLatest, !userScrolling else { return }
-        followRequested = true
-        guard followTask == nil else { return }
-        let generation = followGeneration
-        followTask = Task { @MainActor in
-            defer { if followGeneration == generation { followTask = nil } }
-            // Markdown reveal and expanded tool details keep changing the row's
-            // measured height after the underlying message value changes. Keep a
-            // short trailing follow window so the bottom anchor tracks those
-            // layout commits instead of stopping after the first text delta.
-            var trailingPasses = 0
-            while followRequested || trailingPasses > 0 {
-                if followRequested {
-                    followRequested = false
-                    // The Markdown renderer continues committing measured
-                    // blocks after the canonical message changes. Track that
-                    // visual reveal long enough for a terminal multi-block
-                    // answer instead of stopping while its tail is offscreen.
-                    trailingPasses = ChatTimelineFollowPolicy.trailingPasses
-                }
-                try? await Task.sleep(
-                    nanoseconds: ChatTimelineFollowPolicy.intervalNanoseconds
-                )
-                guard !Task.isCancelled, followGeneration == generation, followsLatest, !userScrolling else { return }
-                if !isAtLatest {
-                    var transaction = Transaction(animation: nil)
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) {
-                        proxy.scrollTo(bottomAnchorID, anchor: .bottom)
-                    }
-                }
-                trailingPasses -= 1
-            }
         }
     }
 
     private func cancelFollow() {
         followGeneration &+= 1
-        followRequested = false
-        followTask?.cancel()
-        followTask = nil
     }
 }
 

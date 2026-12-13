@@ -1038,6 +1038,34 @@ class RealModelE2EAndroidTest {
                     mimeType = "text/x-kotlin",
                 ),
             )
+            // The same file should be a name-only chip while drafting. Its
+            // contents are visible only after opening the preview below.
+            composeRule.activityRule.scenario.onActivity { activity ->
+                activity.setContent {
+                    NolaTheme {
+                        var question by remember { mutableStateOf("") }
+                        Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                            com.nola.ui.screen.chat.ChatComposerBar(
+                                inputText = question, modelControl = {}, onInputChange = { question = it },
+                                attachments = listOf(attachments.last()), attachmentMessage = null,
+                                isImportingAttachments = false, enabled = true, isGenerating = false,
+                                draftWritable = true, onAttach = {}, onPasteAttachments = { false },
+                                onRemoveAttachment = {}, onSendOrStop = {},
+                            )
+                        }
+                    }
+                }
+            }
+            val question = "请检查这个文件"
+            val input = composeRule.onNodeWithTag("chat.composer.input")
+            input.performTextInput(question)
+            composeRule.onNodeWithText(question).assertIsDisplayed()
+            composeRule.onNodeWithText(codeFile.name).assertIsDisplayed()
+            for (detail in listOf("UTF-8", "残差分解模块", attachments.last().sizeLabel)) {
+                composeRule.onNodeWithText(detail, substring = true, useUnmergedTree = true).assertDoesNotExist()
+            }
+            captureScreenshot("attachment-draft.png")
+
             val uiState = ChatUiState(
                 conversationId = convId,
                 messages = listOf(

@@ -353,6 +353,10 @@
 
 <style>
     .runtime-picker-wrap { position: relative; display: inline-flex; align-items: center; }
+    @media (max-width: 600px) {
+        /* Let the model name truncate before wrapping the permission picker. */
+        .runtime-picker-wrap { flex: 1 1 104px; min-width: 0; }
+    }
     .runtime-pill-trigger {
         display: inline-flex;
         align-items: center;
@@ -373,6 +377,12 @@
             border-color 160ms ease,
             background-color 160ms ease,
             transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @media (pointer: coarse) {
+        .runtime-pill-trigger {
+            min-width: 44px;
+            min-height: 44px;
+        }
     }
     .runtime-pill-trigger:hover:not(:disabled) {
         background: var(--composer-pill-hover-bg);

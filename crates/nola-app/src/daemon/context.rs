@@ -612,6 +612,16 @@ pub(crate) fn compute_cache_usage_metrics(
 }
 
 pub(crate) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -> Value {
+    context_usage_with_history(store, conv_id, rev, || {
+        estimate_history_tokens(&crate::web_api::reconstruct_v2_messages_only(store, conv_id))
+    })
+}
+
+pub(crate) fn estimate_history_tokens(rows: &[Value]) -> u64 {
+    rows.iter().map(estimate_json_tokens).sum()
+}
+
+pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64, history_tokens: impl FnOnce() -> u64) -> Value {
     let usage = load_session_usage(store, conv_id);
     let mut cfg = crate::config::load_active_config(store);
     if let Ok(Some(sess)) = store.get_session(conv_id) {
@@ -693,8 +703,7 @@ pub(crate) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -
             ((sum as f64) * token_calibration).round() as u64
         })
         .unwrap_or_else(|| {
-            let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
-            let sum: u64 = msgs.iter().map(estimate_json_tokens).sum();
+            let sum = history_tokens();
             ((sum as f64) * token_calibration).round() as u64
         });
 
@@ -773,13 +782,19 @@ pub(super) fn build_conversation_projection_response(
     before_ordinal: Option<i64>,
     strict_projection_v1: bool,
 ) -> Value {
-    let conv = crate::web_api::session_to_conversation_json(store, sess);
-    let revision = conv.i64_any(&["revision"])
-        .unwrap_or(1)
-        .max(1);
-    let configuration_revision = conv.i64_any(&["configurationRevision"])
-        .unwrap_or(1)
-        .max(1);
+    projection_response(store, sess, offset, limit, before_ordinal, strict_projection_v1, false)
+}
+
+pub(super) fn conversation_window_response(
+    store: &Store, sess: &Session, limit: Option<usize>, before_ordinal: Option<i64>,
+) -> Value {
+    projection_response(store, sess, 0, limit, before_ordinal, true, true)
+}
+
+fn projection_response(
+    store: &Store, sess: &Session, offset: usize, limit: Option<usize>,
+    before_ordinal: Option<i64>, strict_projection_v1: bool, window_only: bool,
+) -> Value {
     let settings_json = load_conversation_settings_str(store, &sess.id);
     // Read the cursor before the transcript so a racing append cannot stamp an
     // older snapshot with a newer cursor. A rewind also advances this cursor.
@@ -801,7 +816,40 @@ pub(super) fn build_conversation_projection_response(
             "status": "running"
         }))
     });
-    let (raw_messages, events) = crate::web_api::reconstruct_v2_messages(store, &sess.id);
+    // A live placeholder needs a full identity check against committed rows.
+    let page = if window_only && foreground.is_none() {
+        before_ordinal.map(|before| crate::web_api::history_slice(store, &sess.id, |total| {
+            let (start, end, _) = crate::web_api::history_window_bounds(total, before, limit);
+            (start, end)
+        }))
+    } else {
+        None
+    };
+    let (raw_messages, events, base, raw_len, estimated_tokens) = if let Some(page) = page {
+        (page.rows, Vec::new(), page.start, page.total, Some(page.estimated_tokens))
+    } else {
+        let (rows, events) = if window_only {
+            (crate::web_api::reconstruct_v2_messages_only(store, &sess.id), Vec::new())
+        } else {
+            crate::web_api::reconstruct_v2_messages(store, &sess.id)
+        };
+        let len = rows.len();
+        (rows, events, 0, len, None)
+    };
+    let mut conv = crate::web_api::session_header_json(store, sess);
+    let revision = conv.i64_any(&["revision"])
+        .unwrap_or(1)
+        .max(1);
+    let configuration_revision = conv.i64_any(&["configurationRevision"])
+        .unwrap_or(1)
+        .max(1);
+    let context_usage = context_usage_with_history(store, &sess.id, revision, || {
+        estimated_tokens.unwrap_or_else(|| estimate_history_tokens(&raw_messages))
+    });
+    if !window_only {
+        conv["tokenUsage"] = crate::web_api::session_usage_with_context(store, &sess.id, &context_usage);
+        conv["message_count"] = json!(raw_messages.len());
+    }
     let mut placeholder = None;
     let active_run_val = foreground
         .map(|mut ar| {
@@ -859,7 +907,7 @@ pub(super) fn build_conversation_projection_response(
             ar
         })
         .unwrap_or(Value::Null);
-    let message_count = raw_messages.len() + usize::from(placeholder.is_some());
+    let message_count = raw_len + usize::from(placeholder.is_some());
     let total_message_count = message_count as i64;
     let raw_event_sequence = events
         .last()
@@ -873,19 +921,16 @@ pub(super) fn build_conversation_projection_response(
 
     // The active assistant occupies one position in the transcript, including in offset pages.
     let (start, end, next_before_ordinal) = if let Some(before) = before_ordinal {
-        let end = (before.max(0) as usize).min(message_count);
-        let start = end.saturating_sub(limit.unwrap_or(message_count));
-        (start, end, (start > 0).then_some(start as i64))
+        crate::web_api::history_window_bounds(message_count, before, limit)
     } else {
         let start = offset.min(message_count);
         let end = start.saturating_add(limit.unwrap_or(message_count)).min(message_count);
         (start, end, (end < message_count).then_some(end as i64))
     };
     let has_more = next_before_ordinal.is_some();
-    let raw_len = raw_messages.len();
     let mut canonical_messages: Vec<Value> = raw_messages
         .into_iter()
-        .skip(start)
+        .skip(start - base)
         .take(end - start)
         .enumerate()
         .map(|(idx, mut m)| {
@@ -1023,7 +1068,6 @@ pub(super) fn build_conversation_projection_response(
                 .map(ToString::to_string)
         })
         .collect();
-    let context_usage = build_context_usage_json(store, &sess.id, revision);
     let surface = json!({
         "revision": revision,
         "committed_message_ids": committed_message_ids,
@@ -1066,6 +1110,19 @@ pub(super) fn build_conversation_projection_response(
             .as_str()
             .is_some_and(|id| visible_assistants.contains(id))
     });
+
+    if window_only {
+        return json!({
+            "projection": projection,
+            "stream_owners": Value::Null,
+            "deferred_text_parts": [],
+            "event_sequence": event_sequence,
+            "total_message_count": total_message_count,
+            "before_ordinal": next_before_ordinal,
+            "has_more": has_more,
+            "assistant_journal_heads": assistant_journal_heads,
+        });
+    }
 
     json!({
         "contract_version": 1,

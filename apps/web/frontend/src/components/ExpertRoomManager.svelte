@@ -259,7 +259,10 @@
             if (expertEffort) defaults.expertReasoningEffort = expertEffort;
             else delete defaults.expertReasoningEffort;
             defaults.toolsetIds = setIds;
-            delete defaults.selectedPromptTemplateID;
+            // Keep native template bindings on unrelated edits.
+            if (expertPrompt !== (editingExpert?.systemPrompt || '')) {
+                delete defaults.selectedPromptTemplateID;
+            }
             const dir = await upsertV2Expert({
                 id,
                 defaults,

@@ -3,7 +3,7 @@
 //! atomic `VACUUM INTO` backup, and generic typed business-module CRUD.
 
 mod session_history;
-pub use session_history::HistoryBoundary;
+pub use session_history::{HistoryBoundary, TranscriptIndex};
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -501,23 +501,18 @@ fn query_events(
     sql: &str,
     params: impl rusqlite::Params,
 ) -> Result<Vec<StoredEvent>, StoreError> {
-    let raw_rows = query_vec(conn, sql, params, |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?,
-        ))
-    })?;
-    let mut out = Vec::with_capacity(raw_rows.len());
-    for (scope, seq, kind, raw, created_at_ms) in raw_rows {
+    // Decode each row before advancing SQLite. Do not retain a second copy
+    // of every document payload alongside the parsed events.
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query(params)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
         out.push(StoredEvent {
-            scope,
-            seq,
-            kind,
-            payload: serde_json::from_str(&raw)?,
-            created_at_ms,
+            scope: row.get(0)?,
+            seq: row.get(1)?,
+            kind: row.get(2)?,
+            payload: serde_json::from_str(&row.get::<_, String>(3)?)?,
+            created_at_ms: row.get(4)?,
         });
     }
     Ok(out)
@@ -831,6 +826,7 @@ impl StoreTx<'_> {
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    transcript_indexes: Arc<Mutex<session_history::TranscriptIndexes>>,
     poisoned: Arc<AtomicBool>,
 }
 
@@ -1094,6 +1090,7 @@ impl Store {
         conn.execute_batch(&schema_batch)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            transcript_indexes: Default::default(),
             poisoned: Arc::new(AtomicBool::new(false)),
         })
     }

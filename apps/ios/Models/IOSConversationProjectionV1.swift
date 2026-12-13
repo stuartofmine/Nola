@@ -22,12 +22,14 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         let createdAtMs: Int64
         let error: String?
         let parts: [Part]
+        let attachmentPayload: String?
         let replyAttribution: AppleReplyAttribution?
 
         private enum CodingKeys: String, CodingKey {
             case role, state, revision, parts, error
             case messageID = "message_id"
             case createdAtMs = "created_at_ms"
+            case attachmentPayload = "attachment_payload"
             case replyAttribution = "reply_attribution"
             case replyAttributionCamel = "replyAttribution"
         }
@@ -41,6 +43,7 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
             createdAtMs = try v.decode(Int64.self, forKey: .createdAtMs)
             error = try v.decodeIfPresent(String.self, forKey: .error)
             parts = try v.decode([Part].self, forKey: .parts)
+            attachmentPayload = try v.decodeIfPresent(String.self, forKey: .attachmentPayload)
             let decodedAttribution = try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
                 ?? v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel)
             replyAttribution = decodedAttribution?.isDefaultNola == true ? nil : decodedAttribution

@@ -130,8 +130,6 @@ struct DesignTokens {
     static let motionSlow = 0.22
     static let streamRevealDuration = 0.12
     static let maximumVisualBacklog = 0.32
-    static let followIntervalNanoseconds: UInt64 = 16_000_000
-    static let followPasses = 12
 
     static var disclosureAnimation: Animation {
         .timingCurve(0.20, 0.74, 0.24, 1.00, duration: motionBase)

@@ -175,6 +175,7 @@ nonisolated enum IOSConversationOrganizationStore {
 
 /// The Chat tab's root list. It owns search/scroll state while a conversation is pushed.
 struct ChatConversationsList: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -204,6 +205,7 @@ struct ChatConversationsList: View {
     @State private var needsResponseOnly = false
     @State private var persistedWaitingIDs: Set<UUID> = []
     @State private var pinnedIDs: Set<UUID> = []
+    @State private var pinReadFailure: (host: String, retryAfter: ContinuousClock.Instant)?
     @State private var hostPins: [String: WebAgentProvider.ConversationPin] = [:]
     @State private var writingIDs: Set<UUID> = []
     @State private var archivedIDs: Set<String> = IOSConversationOrganizationStore.loadArchived()
@@ -449,7 +451,11 @@ struct ChatConversationsList: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .task { await refresh() }
+        .task { await refresh(automatic: true) }
+        .onChange(of: scenePhase) { oldPhase, _ in
+            guard oldPhase == .background, conversations.contains(where: { $0.hostBaseURL != nil }) else { return }
+            Task { await refresh(automatic: true) }
+        }
         .refreshable { await refresh(forcePreviews: true) }
         .task(id: SearchIndexIdentity(active: !query.isEmpty, revision: previewRefreshRevision)) {
             guard !query.isEmpty else { return }
@@ -833,7 +839,7 @@ struct ChatConversationsList: View {
         previews[entry.id] = preview
     }
 
-    private func refresh(forcePreviews: Bool = false) async {
+    private func refresh(forcePreviews: Bool = false, automatic: Bool = false) async {
         let runtime = container.applicationRuntime, request = UUID()
         directoryRequest = request
         do {
@@ -862,7 +868,6 @@ struct ChatConversationsList: View {
                 directorySnapshot = snapshot
             }
             previewRefreshRevision += 1
-            loadError = nil
             var legacy = IOSConversationOrganizationStore.loadPinned()
             var migrated = false
             for row in conversations where row.hostBaseURL == nil && legacy.contains(row.id.uuidString.lowercased()) {
@@ -874,17 +879,36 @@ struct ChatConversationsList: View {
             }
             guard directoryRequest == request, !Task.isCancelled else { return }
             if migrated { await refresh(); return }
-            let local = Set(conversations.filter { $0.isPinned && $0.hostBaseURL == nil }.map(\.id))
+            // History is local. A Host read can update pin metadata, never list membership.
+            loadError = nil
+            func refreshPinnedIDs() {
+                pinnedIDs = Set(conversations.filter { row in
+                    guard row.hostBaseURL != nil else { return row.isPinned }
+                    return hostPins[row.canonicalID]?.isPinned ?? row.isPinned
+                }.map(\.id))
+            }
+            refreshPinnedIDs()
             let remote = conversations.filter { $0.hostBaseURL != nil }
-            pinnedIDs = local.union(remote.filter { hostPins[$0.canonicalID]?.isPinned == true }.map(\.id))
             guard let first = remote.first(where: { pairedProvider(for: $0) != nil }),
-                  let provider = pairedProvider(for: first) else { return }
+                  let provider = pairedProvider(for: first), let host = provider.journalSourceHostID else { return }
+            if automatic, let failure = pinReadFailure, failure.host == host,
+               ContinuousClock.now < failure.retryAfter { return }
             let ids = remote.filter { $0.hostBaseURL == first.hostBaseURL && $0.hostCertificate == first.hostCertificate }
-            let pins = try await provider.conversationPins(ids.map(\.canonicalID))
+            let pins: [String: WebAgentProvider.ConversationPin]
+            do {
+                pins = try await provider.conversationPins(ids.map(\.canonicalID))
+            } catch {
+                guard directoryRequest == request, !Task.isCancelled else { return }
+                if (error as? URLError)?.code != .cancelled {
+                    pinReadFailure = (host, .now.advanced(by: .seconds(5)))
+                }
+                return
+            }
             guard directoryRequest == request, !Task.isCancelled, let current = pairedProvider(for: first),
                   provider.sameExpertConnection(as: current) else { return }
-            hostPins = pins
-            pinnedIDs = local.union(ids.filter { pins[$0.canonicalID]?.isPinned == true }.map(\.id))
+            pinReadFailure = nil
+            hostPins.merge(pins) { _, latest in latest }
+            refreshPinnedIDs()
         } catch {
             if !Task.isCancelled && directoryRequest == request { loadError = error.localizedDescription }
         }

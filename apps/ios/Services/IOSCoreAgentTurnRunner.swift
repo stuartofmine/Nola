@@ -260,6 +260,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         userMessageID: String,
         assistantMessageID: String,
         prompt: String,
+        userContentJSON: String? = nil,
         systemPrompt: String,
         media: [[String: Any]] = [],
         systemBlocks: [[String: Any]] = [],
@@ -297,6 +298,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
             "route": route,
             "device_tools": tools,
         ]
+        if let userContentJSON { req["user_content_json"] = userContentJSON }
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req["system_prompt"] = systemPrompt
         }

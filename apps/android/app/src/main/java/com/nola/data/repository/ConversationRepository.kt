@@ -122,7 +122,7 @@ class ConversationRepositoryImpl @Inject constructor(
 
     override suspend fun getConversation(id: String): Conversation? = withContext(Dispatchers.IO) {
         applicationRuntime
-            .loadConversation(id)
+            .loadConversationHeader(id)
             ?.let { it.toDomain(resolveModel(it.settings().modelSelectionID, it.settings().executionHostBinding)) }
             ?.let { conversation ->
                 val selected = sourceOverrides.resolve(id, System.currentTimeMillis(),
@@ -142,7 +142,7 @@ class ConversationRepositoryImpl @Inject constructor(
                     ?: applicationRuntime.loadConversationSettingsJson(header.id)
                 header.copy(settingsJson = settingsJson)
             } else {
-                applicationRuntime.loadConversation(header.id)
+                applicationRuntime.loadConversationHeader(header.id)
             } ?: return@mapNotNull null
             val settings = resolvedHeader.settings()
             val binding = settings.executionHostBinding
@@ -268,7 +268,7 @@ class ConversationRepositoryImpl @Inject constructor(
     override suspend fun selectModel(id: String, model: ModelInfo, parameters: com.nola.domain.model.ModelParameters, expectedRevision: Long): Conversation = withContext(Dispatchers.IO) {
         val identity = conversationModelIdentity(model)
         requireNotNull(resolveModel(identity)) { "Selected model is unavailable" }
-        val stored = applicationRuntime.loadConversation(id) ?: error("Conversation is missing: $id")
+        val stored = applicationRuntime.loadConversationHeader(id) ?: error("Conversation is missing: $id")
         if (stored.configurationRevision != expectedRevision) throw ConcurrentModificationException("Conversation changed while selecting model")
         val selection = conversationModelSelection(stored.settingsJson, model, parameters)
         applicationRuntime.selectConversationExecution(id, expectedRevision, selection).requireCommitted()
@@ -276,7 +276,7 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun modelParameters(id: String, model: ModelInfo): com.nola.domain.model.ModelParameters? = withContext(Dispatchers.IO) {
-        val stored = applicationRuntime.loadConversation(id) ?: error("Conversation is missing: $id")
+        val stored = applicationRuntime.loadConversationHeader(id) ?: error("Conversation is missing: $id")
         if (model.source == ModelInfo.ModelSource.WebHost) readHostParameters(stored.settingsJson).takeIf { stored.settings().executionHostBinding != null }
         else readConversationParameters(stored.settingsJson, model)
     }
@@ -288,7 +288,7 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     override suspend fun saveModelParameters(id: String, model: ModelInfo, value: com.nola.domain.model.ModelParameters, expectedBaseline: com.nola.domain.model.ModelParameters?, expectedRevision: Long): Conversation = withContext(Dispatchers.IO) {
-        val stored = applicationRuntime.loadConversation(id) ?: error("Conversation is missing: $id")
+        val stored = applicationRuntime.loadConversationHeader(id) ?: error("Conversation is missing: $id")
         if (model.source == ModelInfo.ModelSource.WebHost) {
             if (stored.configurationRevision != expectedRevision || stored.settings().modelSelectionID != null ||
                 (expectedBaseline != null && readHostParameters(stored.settingsJson) != expectedBaseline))
@@ -332,9 +332,9 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     private fun patchConfiguration(id: String, patch: JsonObject): Long {
-        val current = applicationRuntime.loadConversation(id) ?: error("Conversation is missing: $id")
+        val current = applicationRuntime.loadConversationHeader(id) ?: error("Conversation is missing: $id")
         applicationRuntime.patchConversationConfiguration(id, requireNotNull(current.configurationRevision), patch.toString()).requireCommitted()
-        return requireNotNull(applicationRuntime.loadConversation(id)?.configurationRevision) {
+        return requireNotNull(applicationRuntime.loadConversationHeader(id)?.configurationRevision) {
             "Canonical conversation configuration revision is missing"
         }
     }
@@ -352,7 +352,7 @@ class ConversationRepositoryImpl @Inject constructor(
         id: String,
         transform: AndroidConversationSettings.() -> AndroidConversationSettings,
     ): Long {
-        val stored = applicationRuntime.loadConversation(id) ?: error("Conversation is missing: $id")
+        val stored = applicationRuntime.loadConversationHeader(id) ?: error("Conversation is missing: $id")
         val before = stored.settingsJson?.let { Json.parseToJsonElement(it).jsonObject } ?: JsonObject(emptyMap())
         val after = Json.parseToJsonElement(transformConversationSettings(stored.settingsJson, transform)).jsonObject
         val changes = (before.keys + after.keys).filter { before[it] != after[it] }
@@ -368,7 +368,7 @@ class ConversationRepositoryImpl @Inject constructor(
         val currentRevision = requireNotNull(stored.configurationRevision)
         if (changes.isEmpty()) return currentRevision
         applicationRuntime.patchConversationConfiguration(id, currentRevision, JsonObject(changes).toString()).requireCommitted()
-        return requireNotNull(applicationRuntime.loadConversation(id)?.configurationRevision) {
+        return requireNotNull(applicationRuntime.loadConversationHeader(id)?.configurationRevision) {
             "Canonical conversation configuration revision is missing"
         }
     }
@@ -389,7 +389,7 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     private fun archivedMessageIDs(id: String): Set<String> = applicationRuntime
-        .loadConversation(id)
+        .loadConversationHeader(id)
         ?.settings()
         ?.compactedMemoryEntries
         .orEmpty()

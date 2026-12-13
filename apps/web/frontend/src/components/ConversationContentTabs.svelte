@@ -384,6 +384,10 @@
         color: var(--content);
         font-size: 13.5px;
     }
+    @media (max-width: 600px) {
+        .topbar-title-bar { padding-inline: 0; }
+        .title-group { gap: 2px; }
+    }
     @media (pointer: coarse) {
         .edit-hint {
             min-width: 44px;

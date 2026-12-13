@@ -26,42 +26,6 @@ struct ChatAttachmentImportResult: Sendable {
     let failedCount: Int
 }
 
-private struct ChatDocumentPicker: UIViewControllerRepresentable {
-    let contentTypes: [UTType]
-    let onCompletion: (Result<[URL], Error>) -> Void
-    let onCancel: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
-        picker.allowsMultipleSelection = true
-        picker.shouldShowFileExtensions = true
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        private let parent: ChatDocumentPicker
-
-        init(parent: ChatDocumentPicker) {
-            self.parent = parent
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            parent.onCompletion(.success(urls))
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.onCancel()
-        }
-    }
-}
-
 enum ChatPasteboardAttachmentResolver {
     static func attachmentURLs(
         from pasteboard: UIPasteboard,
@@ -286,19 +250,21 @@ struct ChatPasteAwareEditor: UIViewRepresentable {
                 view.typingAttributes[.foregroundColor] = inkColor
             }
         }
-        if view.isEditable != isEditable { view.isEditable = isEditable }
         view.onPasteFiles = onPasteFiles
         view.onPasteFailure = onPasteFailure
-        let desiredFocus = focus.wrappedValue
-        if desiredFocus != view.isFirstResponder, view.window != nil {
-            DispatchQueue.main.async { [weak view] in
-                guard let view, view.window != nil else { return }
-                if desiredFocus {
-                    if !view.isFirstResponder { view.becomeFirstResponder() }
-                } else {
-                    if view.isFirstResponder { view.resignFirstResponder() }
-                }
-            }
+        // Disabling a focused UITextView synchronously resigns first responder.
+        // UIKit then queries the hosting view while SwiftUI is updating its graph.
+        if view.isEditable != isEditable && !view.isFirstResponder {
+            view.isEditable = isEditable
+        }
+        guard view.window != nil, (isEditable && focus.wrappedValue) != view.isFirstResponder else { return }
+        DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
+            guard let view, let coordinator, view.window != nil, view.delegate === coordinator else { return }
+            let current = coordinator.parent
+            let wantsFocus = current.isEditable && current.focus.wrappedValue
+            if !wantsFocus && view.isFirstResponder { view.resignFirstResponder() }
+            if view.isEditable != current.isEditable { view.isEditable = current.isEditable }
+            if wantsFocus && !view.isFirstResponder { view.becomeFirstResponder() }
         }
     }
 
@@ -869,22 +835,19 @@ struct ChatComposer<ModelControl: View>: View {
         .animation(.snappy(duration: 0.24), value: attachments.count)
         .animation(.easeOut(duration: 0.18), value: attachmentMessage)
         .onDisappear(perform: cancelAttachmentPicker)
-        .sheet(isPresented: $showAttachmentImporter, onDismiss: cancelAttachmentPicker) {
-            ChatDocumentPicker(
-                contentTypes: ChatAttachmentDraft.supportedContentTypes,
-                onCompletion: { result in
-                    showAttachmentImporter = false
-                    let completion = attachmentCompletion
-                    attachmentCompletion = nil
-                    completion?(result)
-                },
-                onCancel: {
-                    showAttachmentImporter = false
-                    cancelAttachmentPicker()
-                }
-            )
-            .ignoresSafeArea()
-        }
+        // Dismissal also occurs after a successful selection. Only an explicit
+        // cancellation should release the draft's pending import without files.
+        .fileImporter(
+            isPresented: $showAttachmentImporter,
+            allowedContentTypes: ChatAttachmentDraft.supportedContentTypes,
+            allowsMultipleSelection: true,
+            onCompletion: { result in
+                let completion = attachmentCompletion
+                attachmentCompletion = nil
+                completion?(result)
+            },
+            onCancellation: cancelAttachmentPicker
+        )
         .photosPicker(
             isPresented: $showPhotosPicker,
             selection: $selectedPhotoItems,
@@ -1135,26 +1098,12 @@ struct ChatComposer<ModelControl: View>: View {
                                         .frame(width: 24, height: 24)
                                         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(attachment.name)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    if let warning = attachment.importWarning?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                       !warning.isEmpty {
-                                        Label(warning, systemImage: "exclamationmark.triangle.fill")
-                                            .font(.caption2)
-                                            .foregroundColor(DesignTokens.warningColor)
-                                            .lineLimit(2)
-                                            .frame(maxWidth: 220, alignment: .leading)
-                                    } else {
-                                        Text("\(attachment.extractionLabel) · \(attachment.sizeLabel)")
-                                            .font(.caption2)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                }
+                                Text(attachment.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 220, alignment: .leading)
                             }
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())

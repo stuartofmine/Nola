@@ -267,6 +267,8 @@ import com.nola.ui.components.nolaDisclosureExit
 import com.nola.ui.components.nolaTactilePress
 import com.nola.ui.screen.intelligence.IntelligenceEntryKind
 import com.nola.ui.screen.intelligence.IntelligenceViewModel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import java.util.UUID
 import org.json.JSONArray
@@ -2777,11 +2779,6 @@ internal fun ChatTranscript(
         onUiSubmit ?: { com.nola.ui.generative.UiSubmissionOutcome.Rejected(uiEntryUnavailable) }
     val timelineMessages = state.timelineMessages()
     val currentTimelineIds = remember(timelineMessages) { timelineMessages.map { it.id } }
-    val expertFollowSignal = remember(expertReplies) {
-        expertReplies.values.flatten().map { reply ->
-            Triple(reply.submissionId, (reply.text.length + expertThinkingLength(reply)) / 24, reply.isStreaming)
-        }
-    }
     var knownTimelineIds by remember(state.conversationId) { mutableStateOf<List<String>?>(null) }
     val appendedMessageIds = ChatTimelineMotionPolicy.appendedMessageIds(knownTimelineIds, currentTimelineIds)
     LaunchedEffect(currentTimelineIds) {
@@ -2807,9 +2804,6 @@ internal fun ChatTranscript(
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
 
-    val followRequests = remember(listState, state.conversationId) {
-        kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-    }
     suspend fun scrollToLatestContent(animated: Boolean) {
         val lastIndex = listState.layoutInfo.totalItemsCount - 1
         if (lastIndex < 0) return
@@ -2830,7 +2824,6 @@ internal fun ChatTranscript(
             followsLatest = true
             userScrollSession = false
             reviewingPermission = false
-            followRequests.trySend(Unit)
             scrollToLatestContent(animated = true)
         }
     }
@@ -2887,7 +2880,6 @@ internal fun ChatTranscript(
                 // final pointer delta and stop are coalesced into one frame.
                 if (userScrollSession && towardLatest && !listState.canScrollForward && !reviewingPermission) followsLatest = true
                 userScrollSession = false
-                if (followsLatest) followRequests.trySend(Unit)
                 return androidx.compose.ui.unit.Velocity.Zero
             }
         }
@@ -2907,70 +2899,26 @@ internal fun ChatTranscript(
         onCompactionSourceConsumed(state.compactionSourceRequest)
     }
 
-    LaunchedEffect(listState, timelineMessages.size, followRequests, state.compactionSourceStatus) {
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            Triple(layout.viewportSize.height, layout.totalItemsCount,
-                layout.visibleItemsInfo.map { it.index to it.size })
-        }.collect {
-            if (followsLatest && !userScrollSession && state.compactionSourceStatus != CompactionSourceStatus.Loading) {
-                followRequests.trySend(Unit)
-            }
-        }
-    }
+    // Follow measured overflow, including late Markdown/tool reflow. Text deltas
+    // that fit the current viewport need no scroll or timed follow-up passes.
+    LaunchedEffect(listState, state.conversationId, state.compactionSourceStatus) {
+        if (state.compactionSourceStatus == CompactionSourceStatus.Loading) return@LaunchedEffect
+        fun shouldFollow() = followsLatest && !userScrollSession && !reviewingPermission &&
+            !listState.isScrollInProgress && listState.canScrollForward
 
-    // One frame consumer survives a burst of deltas. Cancelling a delay-based
-    // effect on every 24 characters starved follow until the stream paused.
-    LaunchedEffect(followRequests) {
-        for (request in followRequests) {
-            fun windowMillis() = NolaMotion.followPasses * NolaMotion.followInterval
-            var deadline = android.os.SystemClock.uptimeMillis() + windowMillis()
-            do {
+        snapshotFlow { if (shouldFollow()) listState.layoutInfo else null }
+            .conflate()
+            .collect { layout ->
+                if (layout == null) return@collect
                 androidx.compose.runtime.withFrameNanos { }
-                if (!followsLatest || userScrollSession) break
-                if (followRequests.tryReceive().isSuccess) deadline = android.os.SystemClock.uptimeMillis() + windowMillis()
-                if (listState.canScrollForward && !listState.isScrollInProgress) {
-                    // Input may cancel an individual scroll, not the persistent
-                    // request consumer that must resume after the gesture.
-                    try {
-                        scrollToLatestContent(animated = false)
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive.let { it == true }) {
-                            throw cancelled
-                        }
-                    }
+                if (!shouldFollow()) return@collect
+                try {
+                    scrollToLatestContent(animated = false)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    // A drag can interrupt one scroll without retiring the observer.
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 }
-            } while (android.os.SystemClock.uptimeMillis() < deadline)
-        }
-    }
-
-    // Network/agent completion and visual presentation completion are separate
-    // lifecycle boundaries. Follow late Markdown/tool layout for a bounded
-    // window after visible content changes. An always-running timer kept waking
-    // every 90 ms even for an idle conversation.
-    LaunchedEffect(
-        followRequests,
-        followsLatest,
-        userScrollSession,
-        timelineMessages.size,
-        timelineMessages.lastOrNull()?.id,
-        (timelineMessages.lastOrNull()?.text?.length ?: 0) / 24,
-        state.thinking.length / 24,
-        expertFollowSignal,
-        state.toolEvents.size,
-        state.toolEvents.lastOrNull()?.id,
-        state.toolEvents.lastOrNull()?.status,
-        ((state.toolEvents.lastOrNull()?.resultSummary?.length ?: 0) +
-            (state.toolEvents.lastOrNull()?.detailPreview?.length ?: 0)) / 24,
-        state.processingState.isGenerating,
-        state.v2CompactionSummary,
-        state.userQuestionQueue.firstOrNull()?.requestId,
-        state.hostPermissionQueue.firstOrNull()?.id,
-        state.agentPermissionRequest?.requestId,
-        state.unknownEffectRecovery?.snapshotId,
-        state.error,
-    ) {
-        followRequests.trySend(Unit)
+            }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -3253,8 +3201,7 @@ internal fun ChatTranscript(
                         followsLatest = true
                         userScrollSession = false
                         permissionScope.launch {
-                            try { scrollToLatestContent(animated = true) }
-                            finally { followRequests.trySend(Unit) }
+                            scrollToLatestContent(animated = true)
                         }
                     },
                     modifier = Modifier.fillMaxSize().testTag("chat.transcript.followLatest"),
@@ -3816,22 +3763,14 @@ private fun AttachmentChip(
             modifier = Modifier.size(18.dp),
             tint = MaterialTheme.colorScheme.primary
         )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                attachment.name,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                "${attachment.typeLabel} · ${attachment.sizeLabel}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            attachment.name,
+            modifier = Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Box(
             modifier = Modifier
                 .size(48.dp)

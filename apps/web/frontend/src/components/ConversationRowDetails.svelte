@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount } from 'svelte';
-    import { loadV2Messages } from '../lib/v2Chat';
+    import { loadV2MessagesWithUsage } from '../lib/v2Chat';
 
     let { conversationId, version }: { conversationId: string; version: string } = $props();
     let element: HTMLSpanElement;
@@ -47,8 +47,8 @@
         if (!visible || completed === key) return;
         const controller = new AbortController();
         const current = () => !controller.signal.aborted && identity === key && conversationId === id;
-        void loadV2Messages(id, controller.signal, 1)
-            .then(messages => {
+        void loadV2MessagesWithUsage(id, controller.signal, { preview: true })
+            .then(({ messages }) => {
                 if (!current()) return;
                 let latest = '';
                 for (let i = messages.length - 1; i >= 0; i--) {

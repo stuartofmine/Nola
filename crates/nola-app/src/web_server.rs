@@ -1753,9 +1753,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let directory = if path == "/api/sessions" { store.list_sessions(200) } else { store.list_root_directory(200) };
             match directory {
                 Ok(list) => {
+                    let project = if parse_query_str(query, "header_only").as_deref() == Some("true") {
+                        crate::web_api::session_header_json
+                    } else {
+                        session_to_conversation_json
+                    };
                     let conversations: Vec<Value> = list
                         .iter()
-                        .map(|s| session_to_conversation_json(&store, s))
+                        .map(|s| project(&store, s))
                         .collect();
                     let _ = respond_api_json(
                         req,
@@ -1898,6 +1903,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/messages"),
             );
+            if parse_query_str(query, "preview_only").as_deref() == Some("true") {
+                reply_ok(req, &crate::web_api::conversation_preview(&store, &id), crypto_tok);
+                return;
+            }
+            if parse_query_str(query, "window_only").as_deref() == Some("true") {
+                let page = crate::web_api::conversation_message_window(
+                    &store, &id, parse_query_i64(query, "before_ordinal"),
+                    parse_query_i64(query, "from_ordinal"), parse_query_i64(query, "limit"),
+                );
+                reply_ok(req, &page, crypto_tok);
+                return;
+            }
             let (messages, events) = reconstruct_v2_messages(&store, &id);
             let latest_seq = events
                 .last()
@@ -2101,7 +2118,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
             match store.get_session(&id) {
                 Ok(Some(sess)) => {
-                    let conv = conversation_configuration_json(&store, &sess);
+                    let conv = if !paired_q && parse_query_str(query, "header_only").as_deref() == Some("true") {
+                        crate::web_api::session_header_json(&store, &sess)
+                    } else {
+                        conversation_configuration_json(&store, &sess)
+                    };
                     let payload = if paired_q {
                         wrap_paired_envelope(&store, host_id, conv)
                     } else {
@@ -4491,7 +4512,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = percent_decode_path(p.trim_start_matches("/api/chat/conversations/"));
             match store.get_session(&id) {
                 Ok(Some(sess)) => {
-                    let conv = session_to_conversation_json(&store, &sess);
+                    let conv = if parse_query_str(query, "header_only").as_deref() == Some("true") {
+                        crate::web_api::session_header_json(&store, &sess)
+                    } else {
+                        session_to_conversation_json(&store, &sess)
+                    };
                     reply_ok(req, &conv, crypto_tok);
                 }
                 Ok(None) => {

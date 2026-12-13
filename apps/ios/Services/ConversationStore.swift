@@ -418,14 +418,14 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     public func getConversation(conversationId: UUID) throws -> Conversation? {
         return try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else { return nil }
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString, includeSourceOverrides: true) else { return nil }
             return try domainConversation(stored)
         }
     }
 
     func generationOverride(conversationId: UUID, modelKey: String) throws -> IOSConversationGenerationOverride {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found")
             }
             return IOSConversationGenerationOverrides.read(stored.settingsJSON, modelKey: modelKey)
@@ -434,7 +434,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func conversationParameters(conversationId: UUID, modelKey: String) throws -> ModelParameters {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found")
             }
             return try ConversationParameterSnapshot.read(stored.settingsJSON, modelKey: modelKey)
@@ -443,7 +443,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func hasConversationParameters(conversationId: UUID, modelKey: String) throws -> Bool {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found")
             }
             let root = try IOSConversationSettingsObject.decode(stored.settingsJSON)
@@ -462,7 +462,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func saveConversationParameters(conversationId: UUID, modelKey: String, parameters: ModelParameters) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found")
             }
             let updated = try IOSConversationSettingsObject.decode(
@@ -489,7 +489,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     private func updateGenerationOverride(conversationId: UUID, modelKey: String,
         value: IOSConversationGenerationOverride, expectedBaseline: IOSConversationGenerationOverride?) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found")
             }
             if let expectedBaseline,
@@ -544,7 +544,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     public func updateConversationTitle(conversationId: UUID, title: String) throws {
         try queue.sync {
-            guard try applicationRuntime.loadConversation(id: conversationId.uuidString) != nil else {
+            guard try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) != nil else {
                 throw NSError(domain: "LocalConversationStore", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)])
             }
             try applicationRuntime.renameConversation(
@@ -572,7 +572,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     public func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString, includeSourceOverrides: true) else {
                 throw NSError(domain: "LocalConversationStore", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)])
             }
             var conv = try domainConversation(stored)
@@ -650,7 +650,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     public func setPromptResponseStyle(conversationId: UUID, style: PromptResponseStyle?) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationId.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found: \(conversationId)")
             }
             try patchConfiguration(stored: stored, patchJSON: String(decoding: JSONSerialization.data(
@@ -725,7 +725,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     public func getAllConversations() throws -> [Conversation] {
         return try queue.sync {
             try applicationRuntime.listConversations().compactMap { summary in
-                guard let stored = try applicationRuntime.loadConversation(id: summary.id) else { return nil }
+                guard let stored = try applicationRuntime.loadConversationHeader(id: summary.id, includeSourceOverrides: true) else { return nil }
                 return try domainConversation(stored)
             }
         }
@@ -886,12 +886,21 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
             let fields = try IOSConversationSettingsObject.decode(json)
             conversation.promptResponseStyle = (fields["promptResponseStyle"] as? String).flatMap(PromptResponseStyle.init(rawValue:))
         }
-        for source in try applicationRuntime.listDataSources() {
-            conversation.dataSourceOverrides.removeValue(forKey: source.id)
-            switch try applicationRuntime.dataSourceOverride(conversationID: stored.id, sourceID: source.id) {
-            case .inherit: break
-            case .enabled: conversation.dataSourceOverrides[source.id] = true
-            case .disabled: conversation.dataSourceOverrides[source.id] = false
+        let overrides: [String: IOSCanonicalDataSourceOverride]
+        if let bundled = stored.sourceOverrides {
+            overrides = bundled
+        } else {
+            var values: [String: IOSCanonicalDataSourceOverride] = [:]
+            for source in try applicationRuntime.listDataSources() {
+                values[source.id] = try applicationRuntime.dataSourceOverride(conversationID: stored.id, sourceID: source.id)
+            }
+            overrides = values
+        }
+        for (id, override) in overrides {
+            switch override {
+            case .inherit: conversation.dataSourceOverrides.removeValue(forKey: id)
+            case .enabled: conversation.dataSourceOverrides[id] = true
+            case .disabled: conversation.dataSourceOverrides[id] = false
             }
         }
         return conversation
@@ -973,7 +982,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     }
 
     private func getConversationUnlocked(_ id: UUID) throws -> Conversation? {
-        guard let stored = try applicationRuntime.loadConversation(id: id.uuidString) else { return nil }
+        guard let stored = try applicationRuntime.loadConversationHeader(id: id.uuidString, includeSourceOverrides: true) else { return nil }
         return try domainConversation(stored)
     }
 

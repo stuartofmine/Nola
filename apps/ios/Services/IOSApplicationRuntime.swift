@@ -764,9 +764,11 @@ nonisolated struct IOSCanonicalConversation: Codable, Equatable {
     let updatedAtMs: Int64
     let settingsJSON: String?
     let messages: [IOSCanonicalConversationMessage]
+    var sourceOverrides: [String: IOSCanonicalDataSourceOverride]? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, revision, messages
+        case sourceOverrides = "source_overrides"
         case configurationRevision = "configuration_revision"
         case createdAtMs = "created_at_ms"
         case updatedAtMs = "updated_at_ms"
@@ -2080,6 +2082,16 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         ))
     }
 
+    func loadConversationHeader(id: String, includeSourceOverrides: Bool = false) throws -> IOSCanonicalConversation? {
+        struct Header: Encodable {
+            let type = "load_conversation"
+            let header_only = true
+            let conversation_id: String
+            let include_source_overrides: Bool
+        }
+        return try executeOptional(Header(conversation_id: id, include_source_overrides: includeSourceOverrides))
+    }
+
     func loadConversation(id: String) throws -> IOSCanonicalConversation? {
         try executeOptional(ConversationIDCommand(type: "load_conversation", conversationID: id))
     }
@@ -2779,11 +2791,13 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         let beforeOrdinal: Int64?
         let limit: Int
         let contentByteLimit: Int
+        let windowOnly = true
         enum CodingKeys: String, CodingKey {
             case type, limit
             case conversationID = "conversation_id"
             case beforeOrdinal = "before_ordinal"
             case contentByteLimit = "content_byte_limit"
+            case windowOnly = "window_only"
         }
     }
     nonisolated private struct RenameConversationCommand: Encodable {

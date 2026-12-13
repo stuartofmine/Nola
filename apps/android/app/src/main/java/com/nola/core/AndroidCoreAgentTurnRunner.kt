@@ -224,6 +224,7 @@ internal object AndroidCoreAgentTurnRunner {
             put("user_message_id", descriptor.userMessageId)
             put("assistant_message_id", descriptor.assistantMessageId)
             put("prompt", request.input)
+            descriptor.userContentJson?.let { put("user_content_json", it) }
             if (effectiveSystemPrompt.isNotBlank()) put("system_prompt", effectiveSystemPrompt)
             put("resume", true)
             put("mobile_safe_builtins", true)

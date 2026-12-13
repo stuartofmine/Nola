@@ -38,7 +38,7 @@ struct IOSCanonicalRunFeedbackView: View {
                     .accessibilityIdentifier("chat.canonical.blockedFeedback")
             }
         }
-        .task(id: "\(cursor.identity)|\(cursor.sequence)|\(isRunning)") {
+        .task(id: isRunning ? nil : "\(cursor.identity)|\(cursor.sequence)") {
             guard !isRunning else { return }
             let captured = cursor
             let read = Task.detached(priority: .utility) { try IOSCanonicalRunFeedback.read(cursor: captured, store: store) }

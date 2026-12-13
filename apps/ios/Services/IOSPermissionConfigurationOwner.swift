@@ -12,9 +12,13 @@ nonisolated struct IOSPermissionHydrationState {
     private var completed: IOSRemoteSubmissionIdentity?
     private var inFlight: IOSRemoteSubmissionIdentity?
     private var requestID: UUID?
+    private var unavailable: (owner: IOSRemoteSubmissionIdentity, retryAfter: ContinuousClock.Instant)?
 
     mutating func begin(_ identity: IOSRemoteSubmissionIdentity) -> UUID? {
         guard completed != identity, inFlight != identity else { return nil }
+        if let unavailable, unavailable.owner == identity, ContinuousClock.now < unavailable.retryAfter {
+            return nil
+        }
         let token = UUID()
         inFlight = identity
         requestID = token
@@ -22,11 +26,12 @@ nonisolated struct IOSPermissionHydrationState {
     }
 
     @discardableResult
-    mutating func finish(_ identity: IOSRemoteSubmissionIdentity, request: UUID, succeeded: Bool) -> Bool {
+    mutating func finish(_ identity: IOSRemoteSubmissionIdentity, request: UUID, succeeded: Bool, offline: Bool = false) -> Bool {
         guard inFlight == identity, requestID == request else { return false }
         inFlight = nil
         requestID = nil
-        if succeeded { completed = identity }
+        if succeeded { completed = identity; unavailable = nil }
+        if offline { unavailable = (identity, .now.advanced(by: .seconds(5))) }
         return true
     }
 
@@ -38,6 +43,7 @@ nonisolated struct IOSPermissionHydrationState {
 
     mutating func confirm(_ identity: IOSRemoteSubmissionIdentity) {
         invalidate()
+        unavailable = nil
         completed = identity
     }
 }

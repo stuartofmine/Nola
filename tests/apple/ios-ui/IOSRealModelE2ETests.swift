@@ -71,6 +71,70 @@ final class IOSRealModelE2ETests: XCTestCase {
         try? screenshot.pngRepresentation.write(to: target, options: .atomic)
     }
 
+    @MainActor
+    func testOpenFiveThousandMessages() throws {
+        #if targetEnvironment(simulator)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let runID = "ios-long-history-\(UUID().uuidString)"
+        let root = URL(fileURLWithPath: "/tmp").appendingPathComponent(runID)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer {
+            app.terminate()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let database = root.appendingPathComponent("history.db")
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = runID
+        app.launchEnvironment["NOLA_REAL_IOS_UI_DATABASE_PATH"] = database.path
+        app.launch()
+        tapRootTab("chat", in: app)
+        XCTAssertTrue(app.buttons["chat.conversations.new"].waitForExistence(timeout: 12))
+        app.terminate()
+
+        // Let the actual client initialize its v2 database before seeding the isolated log.
+        let id = UUID().uuidString.lowercased()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        let sql = """
+            BEGIN IMMEDIATE;
+            INSERT INTO sessions(id,title,workspace_root,created_at_ms,updated_at_ms)
+                VALUES ('\(id)','长会话测试 · 5000 条消息','',1700000000000,1700000005000);
+            WITH RECURSIVE positions(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM positions WHERE n<5000)
+            INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+            SELECT '\(id)',n,CASE WHEN n%2=1 THEN 'user_message' ELSE 'assistant_message' END,
+                CASE WHEN n%2=1 THEN json_object('id','user-'||n,'content','请总结文档第 '||n||' 节。'||hex(zeroblob(2048)),
+                    'display_text','请总结文档第 '||n||' 节。')
+                ELSE json_object('id','reply-'||n,'content','第 '||n||' 条回复'||char(10)||char(10)||
+                    '**项目进度**'||char(10)||'- 已完成资料整理'||char(10)||'- 下一步核对文档与数据',
+                    'reasoning','整理文档中的关键信息。') END,1700000000000+n FROM positions;
+            INSERT INTO event_watermarks VALUES ('\(id)',1,5000);
+            COMMIT;
+            """
+        let result = sqlite3_exec(db, sql, nil, nil, nil)
+        let detail = String(cString: sqlite3_errmsg(db))
+        sqlite3_close(db)
+        XCTAssertEqual(result, SQLITE_OK, detail)
+
+        app.launch()
+        tapRootTab("chat", in: app)
+        for pass in 1...2 {
+            let row = app.buttons["chat.conversation.\(id)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            saveEvidenceScreenshot("history-\(pass)-directory.png")
+            let started = ProcessInfo.processInfo.systemUptime
+            row.tap()
+            let answer = app.otherElements["chat.assistant.bubble"].firstMatch
+            XCTAssertTrue(answer.waitForExistence(timeout: 15))
+            print("5000 rows, pass \(pass), tap through accessibility detection: \(ProcessInfo.processInfo.systemUptime - started)s")
+            saveEvidenceScreenshot("history-\(pass)-opened.png")
+            app.buttons["chat.navigation.back"].tap()
+        }
+        #else
+        throw XCTSkip("Requires an isolated simulator database")
+        #endif
+    }
+
     // MARK: - Test 1: Unsupported / legacy store shows diagnostics without destroying data
 
     func testUnsupportedStoreShowsDiagnostics() throws {
@@ -325,6 +389,32 @@ final class IOSRealModelE2ETests: XCTestCase {
     }
 
     // MARK: - Test 1b: Deterministic Full-App Launch, Real Click-Through & ChatView Composer Typing (Zero LAN Dependency)
+
+    func testComposerMountsAndReopensExpertMentions() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments = ["-ui-testing", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launchEnvironment["NOLA_UI_TEST_RUN_ID"] = "ios-mentions-\(UUID().uuidString)"
+        app.launch()
+        tapRootTab("chat", in: app)
+        let newChat = app.buttons["chat.conversations.new"]
+        XCTAssertTrue(newChat.waitForExistence(timeout: 12))
+        newChat.tap()
+
+        let editor = app.textViews["chat.composer.input"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.tap()
+        let empty = app.staticTexts["没有匹配的专家"].firstMatch
+        for round in 1...2 {
+            editor.typeText("@nolaMissingExpert\(round)")
+            XCTAssertTrue(empty.waitForExistence(timeout: 6))
+            saveEvidenceScreenshot("ios-composer-mentions-\(round).png")
+            editor.typeText(" ")
+            XCTAssertTrue(empty.waitForNonExistence(timeout: 4))
+            XCTAssertTrue(editor.isHittable)
+        }
+    }
 
     func testDeterministicFullAppLaunchClickThroughAndChatComposerTyping() throws {
         #if targetEnvironment(simulator)

@@ -43,39 +43,6 @@ nonisolated enum ChatConversationSurfaceMeta {
     static let stateKey = "nola.surface.messageState"
 }
 
-/// Immutable counters used by the timeline's auto-follow trigger. Computing
-/// these while the message snapshot is assembled avoids walking a long
-/// streaming answer again whenever SwiftUI reevaluates the timeline body.
-struct ChatTimelineFollowMetrics: Equatable {
-    let contentPhrase: Int
-    let thinkingPhrase: Int
-    let toolEventCount: Int
-    let toolContentPhrase: Int
-
-    init(
-        content: String,
-        thinking: String,
-        hostToolEvents: [HostAgentToolEvent],
-        currentToolCallID: String?
-    ) {
-        let liveEvent: HostAgentToolEvent?
-        if let currentToolCallID,
-           let current = hostToolEvents.first(where: { $0.id == currentToolCallID }) {
-            liveEvent = current
-        } else {
-            liveEvent = hostToolEvents.last(where: { event in
-                event.status == .running || event.status == .permissionRequired
-            })
-        }
-        contentPhrase = content.count / 24
-        thinkingPhrase = thinking.count / 24
-        toolEventCount = liveEvent == nil ? 0 : 1
-        toolContentPhrase = liveEvent.map {
-            ($0.name.count + $0.display.count + $0.text.count) / 24
-        } ?? 0
-    }
-}
-
 struct ChatMessage: Identifiable {
     let id: UUID
     enum Role { case user, assistant }
@@ -96,7 +63,6 @@ struct ChatMessage: Identifiable {
     let canonicalMessageRevision: UInt64?
     let metadata: [String: String]
     let replyAttribution: AppleReplyAttribution?
-    let timelineFollowMetrics: ChatTimelineFollowMetrics
 
     init(
         id: UUID = UUID(),
@@ -144,12 +110,6 @@ struct ChatMessage: Identifiable {
         self.canonicalMessageRevision = canonicalMessageRevision
         self.metadata = metadata
         self.replyAttribution = replyAttribution
-        self.timelineFollowMetrics = ChatTimelineFollowMetrics(
-            content: content,
-            thinking: thinking,
-            hostToolEvents: resolvedHostToolEvents,
-            currentToolCallID: metadata[ChatConversationSurfaceMeta.currentToolCallIDKey]
-        )
     }
 }
 
@@ -380,7 +340,14 @@ enum ChatMessageDraftReducer {
             var metadata = old?.metadata ?? [:]
             metadata.merge(rendered.metadata) { _, canonical in canonical }
             let journal = old?.canonicalJournalCursor != nil ? old : nil
-            let next = ChatMessage(id: rendered.id, role: rendered.role, content: journal?.content ?? rendered.content,
+            // The submitted attachment bubble already has separate chips. Its
+            // model prompt includes the extracted document, which would resize
+            // the entire timeline when the first journal update arrives.
+            let keepsAttachmentCaption = rendered.role == .user && old?.role == .user
+                && old?.metadata[ChatAttachmentMessagePayload.metadataKey] != nil
+                && (old?.canonicalMessageRevision == nil || old?.canonicalMessageRevision == projected.revision)
+            let body = keepsAttachmentCaption ? old?.content : journal?.content
+            let next = ChatMessage(id: rendered.id, role: rendered.role, content: body ?? rendered.content,
                 includeInContext: old?.includeInContext ?? true, thinking: journal?.thinking ?? rendered.thinking,
                 thinkingFinished: journal?.thinkingFinished ?? rendered.thinkingFinished,
                 hostToolEvents: journal?.hostToolEvents ?? rendered.hostToolEvents,

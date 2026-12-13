@@ -103,6 +103,17 @@ Task journal中的sealed是终态，只表示已封存，不自动表示成功�
 
 `GET/HEAD /api/chat/conversations/:id`复用既有详情查询，支持列表尚未缓存的child冷开；不存在会话404。Web本地会话接口不继承移动配对接口的鉴权说明，具体按当前routes及既有会话传输契约执行。
 
+## 会话列表与历史分页
+
+Web 和 Windows 使用以下可选 GET 参数。省略参数时保留原有响应格式，旧 Host 忽略分页参数时，客户端将没有游标的结果视为完整历史。
+
+- `/api/chat/conversations`、`/api/chat/conversations/{id}` 和非配对的 `/configuration` 子路径支持 `header_only=true`，跳过消息重建和用量统计。原生端通过 `load_conversation` 的同名参数读取会话头。
+- `/api/chat/conversations/{id}/messages?preview_only=true` 只返回最近一条非空消息的 ID、角色和最多 640 个字符。Core 优先读取末尾 16 条事件，无法确定完整轮次时回退到完整投影。
+- 同一消息路径使用 `window_only=true` 时，Core 默认返回最近 80 条已提交消息，单页 `limit` 范围为 1 到 500。响应保留用量，省略原始事件。将 `beforeOrdinal` 作为下一次请求的 `before_ordinal`，直到游标为空。
+- 刷新已加载范围可传 `from_ordinal`，返回从此位置到 `before_ordinal` 之前的消息，省略上界时读到末尾。该范围读取不使用单页条数限制。打开会话详情面板时才补读未展示的历史用于汇总。
+
+游标表示投影后的消息位置，不能作为事件序号使用。原生命令 `load_conversation_projection_window_v1` 的 `window_only=true` 共用 Core 的分页边界计算，返回原生消息部件及 `before_ordinal`。Web 从 `runtime-snapshot` 单独恢复生成中的回答。首次分页时，Core 从 SQLite 读取参与投影的事件，合并后记录每个真实用户轮次的起始序号、消息位置、总条数与用量估算。索引仅存在当前 Store 的内存中，最多保留 16 个会话，不缓存正文。再次分页时按完整轮次读取对应的事件范围，再按消息位置裁剪。连接内写入或其他连接提交都会使索引失效。子任务会话、需要核对实时占位消息的原生请求，以及分页期间发生写入或行数不符的情况，使用完整投影。
+
 ## 源码索引
 
 - HTTP：`apps/cli/src/web_parts/{routes,submission_frontier,paired_execution_selection}.rs`。

@@ -73,7 +73,6 @@
         listV2Conversations,
         listV2ModelChoices,
         listV2WorkspaceDirectories,
-        loadV2Messages,
         loadV2MessagesWithUsage,
         mergeV2TokenUsage,
         messageRenderKey,
@@ -828,6 +827,21 @@
         window.history.replaceState(window.history.state, '', url);
     }
 
+    // Both delayed content (images, code, tools) and the composer can resize
+    // after the final stream event. Only follow while the reader is at the end.
+    function observeTranscriptLayout(list: HTMLDivElement) {
+        const viewport = list.parentElement;
+        if (!viewport || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(() => {
+            if (viewport === transcriptEl && list.isConnected && isPinnedToBottom) {
+                void scrollToBottom();
+            }
+        });
+        observer.observe(viewport);
+        observer.observe(list);
+        return { destroy: () => observer.disconnect() };
+    }
+
     let scrollRafId = 0;
     let pendingForceScroll = false;
     let lastScrollTop = 0;
@@ -884,22 +898,18 @@
         if (force) {
             isPinnedToBottom = true;
             pendingForceScroll = true;
+            const owner = generation;
             await tick();
-            if (scrollRafId) {
-                cancelAnimationFrame(scrollRafId);
-                scrollRafId = 0;
-            }
-        } else if (scrollRafId) {
-            return;
+            if (owner !== generation || !pendingForceScroll) return;
         }
+        if (scrollRafId) return;
         scrollRafId = requestAnimationFrame(() => {
             scrollRafId = 0;
-            const shouldScroll = pendingForceScroll || isPinnedToBottom;
             pendingForceScroll = false;
-            if (shouldScroll && transcriptEl) {
-                transcriptEl.scrollTop = transcriptEl.scrollHeight;
-                lastScrollTop = transcriptEl.scrollTop;
-            }
+            if (!isPinnedToBottom || !transcriptEl) return;
+            const bottom = Math.max(0, transcriptEl.scrollHeight - transcriptEl.clientHeight);
+            if (bottom - transcriptEl.scrollTop > 1) transcriptEl.scrollTop = bottom;
+            lastScrollTop = transcriptEl.scrollTop;
         });
     }
 
@@ -1118,7 +1128,7 @@
             if (reasoningChunk) {
                 target.reasoning = (target.reasoning ?? '') + reasoningChunk;
             }
-            void scrollToBottom(false);
+            if (typeof ResizeObserver === 'undefined') void scrollToBottom();
         };
         const scheduleFlush = () => {
             if (!flushRaf) {
@@ -1732,7 +1742,62 @@
         }
     }
 
+    let historyCursor = $state<number | null>(null);
+    let historyRequest = $state<AbortController | null>(null);
+    let inspectorPrefix = $state<V2Message[]>([]);
+
+    // The inspector indexes the entire conversation, independently of the visible range.
+    $effect(() => {
+        const id = active?.conversationId;
+        const cursor = historyCursor;
+        inspectorPrefix = [];
+        if (!inspectorOpen || !id || !cursor) return;
+        const controller = new AbortController();
+        void loadV2MessagesWithUsage(id, controller.signal, { fromOrdinal: 0, beforeOrdinal: cursor })
+            .then(page => {
+                if (!controller.signal.aborted) inspectorPrefix = page.messages;
+            })
+            .catch(cause => {
+                if (!controller.signal.aborted) error = errorMessage(cause);
+            });
+        return () => controller.abort();
+    });
+
+    async function loadEarlierMessages() {
+        const id = active?.conversationId;
+        const cursor = historyCursor;
+        if (!id || !cursor || historyRequest || loading || sending || streaming) return;
+        const controller = new AbortController();
+        historyRequest = controller;
+        try {
+            const page = await loadV2MessagesWithUsage(id, controller.signal, { beforeOrdinal: cursor });
+            const viewport = transcriptEl;
+            if (controller.signal.aborted || historyCursor !== cursor || !viewport || sending || streaming) return;
+            cancelPendingScroll();
+            isPinnedToBottom = false;
+            const distance = viewport.scrollHeight - viewport.scrollTop;
+            messages = [...page.messages, ...messages];
+            historyCursor = page.beforeOrdinal;
+            await tick();
+            if (!controller.signal.aborted && viewport === transcriptEl) {
+                viewport.scrollTop = viewport.scrollHeight - distance;
+                lastScrollTop = viewport.scrollTop;
+            }
+        } catch (cause) {
+            if (!controller.signal.aborted) error = errorMessage(cause);
+        } finally {
+            if (historyRequest === controller) historyRequest = null;
+        }
+    }
+
+    function refreshMessages(id: string) {
+        return loadV2MessagesWithUsage(id, undefined, { fromOrdinal: historyCursor ?? 0 });
+    }
+
     function leaveConversation() {
+        historyRequest?.abort();
+        historyRequest = null;
+        historyCursor = null;
         activeToolsetIds = [];
         toolsetSaving = false;
         toolsetPickerOpen = false;
@@ -1825,13 +1890,19 @@
         const loadSignal = loadController.signal;
         try {
             const [loaded, cfgResult, runtimeResult] = await Promise.allSettled([
-                loadV2MessagesWithUsage(conv.conversationId, loadSignal),
+                loadV2MessagesWithUsage(conv.conversationId, loadSignal).then(page => {
+                    if (serial === generation && !loadSignal.aborted) {
+                        messages = page.messages;
+                        historyCursor = page.beforeOrdinal;
+                        void scrollToBottom(true);
+                    }
+                    return page;
+                }),
                 getV2ConversationConfiguration(conv.conversationId, loadSignal),
                 getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal),
             ]);
             if (serial !== generation || loadSignal.aborted) return;
             if (loaded.status === 'fulfilled') {
-                messages = loaded.value.messages;
                 sessionUsage = loaded.value.usage;
                 if (loaded.value.contextBreakdown) {
                     sessionContextBreakdown = loaded.value.contextBreakdown;
@@ -1944,7 +2015,7 @@
                     streaming = true;
                 }
             }
-            await scrollToBottom(true);
+            await scrollToBottom(false);
             if (shouldReconnect) {
                 void reconnectActiveTurn(conv.conversationId, serial);
             }
@@ -2052,11 +2123,12 @@
 
     async function reloadActiveConversation(conversationId: string, serial = generation): Promise<void> {
         const [canonical, plan] = await Promise.all([
-            loadV2MessagesWithUsage(conversationId),
+            refreshMessages(conversationId),
             getV2ConversationPlan(conversationId).catch(() => null),
         ]);
         if (serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
+        historyCursor = canonical.beforeOrdinal;
         sessionUsage = canonical.usage;
         if (canonical.contextBreakdown) {
             sessionContextBreakdown = canonical.contextBreakdown;
@@ -2171,6 +2243,7 @@
             pushToast(t($locale, 'chatPage.surfaceBusy'), 'error');
             return;
         }
+        historyRequest?.abort();
         sending = true;
         const serial = generation;
         let reconnectAfterSendConvId: string | null = null;
@@ -2444,7 +2517,7 @@
                     // Await canonical messages so persisted seq numbers and session usage are ready before Edit/Regenerate.
                     try {
                         const [canonical, plan] = await Promise.all([
-                            loadV2MessagesWithUsage(conv.conversationId),
+                            refreshMessages(conv.conversationId),
                             getV2ConversationPlan(conv.conversationId).catch(() => null),
                         ]);
                         if (serial === generation && active?.conversationId === conv.conversationId) {
@@ -2479,6 +2552,7 @@
                                     saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
                                 }
                             }
+                            historyCursor = canonical.beforeOrdinal;
                             sessionUsage = canonical.usage;
         if (canonical.contextBreakdown) {
             sessionContextBreakdown = canonical.contextBreakdown;
@@ -2539,7 +2613,7 @@
                         let canonicalReloaded = false;
                         try {
                             const [canonical, plan] = await Promise.all([
-                                loadV2MessagesWithUsage(conv.conversationId),
+                                refreshMessages(conv.conversationId),
                                 getV2ConversationPlan(conv.conversationId).catch(() => null),
                             ]);
                             if (serial !== generation || active?.conversationId !== conv.conversationId) return;
@@ -2547,6 +2621,7 @@
                                 conversationPlan = plan;
                             }
                             canonicalReloaded = true;
+                            historyCursor = canonical.beforeOrdinal;
                             sessionUsage = canonical.usage;
         if (canonical.contextBreakdown) {
             sessionContextBreakdown = canonical.contextBreakdown;
@@ -3059,7 +3134,11 @@
     open={expertManagerOpen}
     conversationId={active?.conversationId ?? null}
     attachedRoomId={attachedRoom?.id ?? null}
-    onclose={() => (expertManagerOpen = false)}
+    onclose={async () => {
+        expertManagerOpen = false;
+        await tick();
+        if (!expertManagerOpen) expertToggleBtnEl?.focus({ preventScroll: true });
+    }}
     onupdated={(nextExperts, nextRooms) => {
         availableExperts = nextExperts;
         availableRooms = nextRooms;
@@ -3350,7 +3429,7 @@
                         ontouchstart={handleTranscriptTouchStart}
                         ontouchmove={handleTranscriptTouchMove}
                     >
-                        {#if loading}
+                        {#if loading && messages.length === 0}
                             <p class="status-note muted" role="status">{t($locale, 'chatPage.loading')}</p>
                         {:else if messages.length === 0}
                             <ChatEmptyState
@@ -3360,7 +3439,13 @@
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
                         {:else}
-                            <div class="messages-list">
+                            <div class="messages-list" use:observeTranscriptLayout>
+                                {#if historyCursor}
+                                    <button class="toolbar-btn" type="button" onclick={loadEarlierMessages}
+                                        disabled={loading || sending || streaming || !!historyRequest}>
+                                        {t($locale, 'chatPage.history')}
+                                    </button>
+                                {/if}
                                 {#each messages as msg, msgIndex (messageRenderKey(msg))}
                                     {@const isStreamingMsg = streaming && msgIndex === messages.length - 1 && msg.role === 'assistant'}
                                     <ChatMessageItem
@@ -3391,11 +3476,12 @@
                                             const serial = generation;
                                             try {
                                                 const [loaded, surfacesRes] = await Promise.all([
-                                                    loadV2Messages(convId),
+                                                    refreshMessages(convId),
                                                     api<{ surfaces?: UiSnapshot[]; result?: UiSnapshot[] }>(`${conversationUrl(convId)}/ui-surfaces`),
                                                 ]);
                                                 if (serial === generation && active?.conversationId === convId) {
-                                                    applyCanonicalMessages(loaded);
+                                                    historyCursor = loaded.beforeOrdinal;
+                                                    applyCanonicalMessages(loaded.messages);
                                                     for (const snap of surfacesRes.surfaces ?? surfacesRes.result ?? []) replaceSurfaceSnapshot(snap);
                                                 }
                                             } catch (cause) {
@@ -3779,7 +3865,7 @@
                         {/if}
                         <ConversationInspector
                             conversationId={active?.conversationId ?? null}
-                            {messages}
+                            messages={inspectorPrefix.length ? [...inspectorPrefix, ...messages] : messages}
                             usage={sessionUsage}
                             {runtimeSnapshot}
                             contextBreakdown={sessionContextBreakdown}
@@ -4534,6 +4620,9 @@
         text-align: center;
         font-size: 13.5px;
     }
+    .messages-list > .toolbar-btn {
+        align-self: center;
+    }
     .messages-list {
         width: 100%;
         max-width: var(--transcript-width);
@@ -5039,6 +5128,10 @@
         .topbar-actions .topbar-icon-pill { flex: none; }
     }
     @media (max-width: 600px) {
+        .workspace-topbar {
+            padding-inline: 4px;
+            gap: 2px;
+        }
         .composer-footer {
             align-items: flex-end;
             gap: 6px;
