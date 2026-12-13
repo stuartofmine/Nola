@@ -1263,6 +1263,19 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         wm.selectedConversationID = "conv-05"
         XCTAssertEqual(wm.selectedConversation?.id, "conv-05")
 
+        struct Canvas: View {
+            let workspace: MacWorkspaceModel
+            @FocusState private var focused: Bool
+            var body: some View {
+                MacConversationCanvas(model: workspace, composerFocused: $focused)
+                    .background(MacDesignColor.canvas)
+            }
+        }
+        await wm.loadSelectedConversationIfNeeded()
+        for scheme in [ColorScheme.light, .dark] {
+            try await renderHostedView(Canvas(workspace: wm), label: "MacConversationCanvas", colorScheme: scheme)
+        }
+
         // 5f. Delete a conversation & verify removed from memory + SQLite
         let convToDelete = try XCTUnwrap(wm.conversations.first(where: { $0.id == "conv-01" }))
         wm.deleteConversation(convToDelete)

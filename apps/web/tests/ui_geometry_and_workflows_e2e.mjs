@@ -660,10 +660,10 @@ async function measureComposerRects(page) {
 }
 
 async function assertComposerStableAcrossModeSwitches(page, label) {
-    const permissionSelect = page.locator('.composer-toolbar select.toolbar-select').nth(1);
-    const reasoningSelect = page.locator('.composer-toolbar select.toolbar-select').nth(2);
+    const permissionSelect = page.locator('.composer-toolbar select.toolbar-select');
+    const picker = page.locator('.runtime-pill-trigger');
     await permissionSelect.waitFor({ state: 'visible' });
-    await reasoningSelect.waitFor({ state: 'visible' });
+    await picker.waitFor({ state: 'visible' });
 
     const baseline = await measureComposerRects(page);
     assert.ok(baseline.wrapHeight > 60 && baseline.boxHeight > 40, `[${label}] Invalid baseline composer rects: ${JSON.stringify(baseline)}`);
@@ -672,9 +672,14 @@ async function assertComposerStableAcrossModeSwitches(page, label) {
         `[${label}] Horizontal overflow at baseline: ${JSON.stringify(baseline)}`,
     );
 
-    const reasoningModes = ['none', 'low', 'medium', 'high', 'automatic'];
-    for (const effort of reasoningModes) {
-        await reasoningSelect.selectOption(effort);
+    await picker.click();
+    const pills = page.locator('.runtime-effort-pills .effort-pill');
+    const [automatic, ...levels] = await pills.allTextContents();
+    assert.ok(levels.length >= 4, 'Expected all four reasoning levels');
+    for (const effort of [...levels, automatic]) {
+        const pill = page.getByRole('button', { name: effort.trim(), exact: true }).and(pills);
+        await pill.click();
+        await page.locator('.effort-pill[data-active]').and(pill).waitFor();
         await page.waitForTimeout(120);
         const cur = await measureComposerRects(page);
         assert.ok(
@@ -691,6 +696,7 @@ async function assertComposerStableAcrossModeSwitches(page, label) {
         );
     }
 
+    await picker.click();
     const permissionModes = ['allow_all', 'cautious', 'allow_all'];
     for (const perm of permissionModes) {
         await permissionSelect.selectOption(perm);
@@ -1124,6 +1130,9 @@ async function run() {
         // Create an active conversation so permission/reasoning PATCH requests actually fire too
         await page.locator('.conversation-manager button.new-conversation').click();
         await page.waitForFunction(() => new URL(window.location.href).searchParams.has('conversation'));
+        // The URL switches before the previous draft and mention chips retire.
+        await page.locator('.composer-staged-chips').waitFor({ state: 'hidden' });
+        await page.waitForFunction(() => document.querySelector('#chat-composer')?.value === '');
 
         // Verify localized default title ("新对话" in zh-Hans, never raw "New Conversation") + custom select chevron
         const initialUiPolish = await page.evaluate(() => {
@@ -1182,7 +1191,7 @@ async function run() {
         // Suite 3: Multi-Turn Interleaved Tools (read_file OK + bash Fail Red)
         //          + CJK + Markdown Table + Code Block + Math
         // ==================================================================
-        const permissionSelect = page.locator('.composer-toolbar select.toolbar-select').nth(1);
+        const permissionSelect = page.locator('.composer-toolbar select.toolbar-select');
         await permissionSelect.selectOption('allow_all');
         await page.waitForTimeout(100);
 
@@ -1351,11 +1360,15 @@ async function run() {
         // ==================================================================
 
         // 4a. Stage PNG + code file in composer -> click staged PNG chip -> verify right-sidebar inline preview -> Esc x2
-        await page.locator('.composer-toolbar input[type="file"]').setInputFiles([samplePngPath, sampleCodePath]);
+        const questionBeforeUpload = await page.locator('#chat-composer').inputValue();
+        await page.locator('.composer-wrap input[type="file"]').setInputFiles([samplePngPath, sampleCodePath]);
         const stagedPreviewBtn = page
             .locator('.composer-wrap .attachment-chips .chip-preview-btn', { hasText: 'sample-diagram.png' })
             .first();
         await stagedPreviewBtn.waitFor({ state: 'visible' });
+        const stagedCode = page.locator('.composer-staged-chips .chip-preview-btn', { hasText: 'architecture-notes.ts' });
+        assert.equal((await stagedCode.innerText()).trim(), 'architecture-notes.ts');
+        assert.equal(await page.locator('#chat-composer').inputValue(), questionBeforeUpload);
         await stagedPreviewBtn.click();
 
         await assertRightSidebarInlinePreview(page, extraPages, '4a-staged-png');
@@ -1757,8 +1770,9 @@ async function run() {
         });
         assert.ok(otherSession.ok());
         await page.reload({ waitUntil: 'networkidle' });
-        const activeModel = page.locator('.composer-toolbar select.toolbar-select').first();
-        await activeModel.selectOption({ index: 1 });
+        const modelPicker = page.locator('.runtime-pill-trigger');
+        await modelPicker.click();
+        await page.locator('.runtime-model-option').nth(1).click();
         await permissionSelect.selectOption('allow_all');
         const otherRow = page.locator('.conversation-row').filter({ hasText: 'Cross-session settings QA' }).first();
         const otherId = await otherRow.getAttribute('data-conversation-id');
@@ -1790,16 +1804,16 @@ async function run() {
             await delivered;
             await page.unroute(snapshotUrl);
         }
-        injectedConfigurationUrl = baseUrl + '/api/chat/conversations/' + otherId + '/configuration';
+        injectedConfigurationUrl = baseUrl + '/api/chat/conversations/' + otherId + '/configuration?header_only=true';
         await page.route(injectedConfigurationUrl, route => route.fulfill({ status: 503, body: 'Temporarily unavailable' }));
         await Promise.all([
             page.waitForResponse(res => res.url() === injectedConfigurationUrl && res.status() === 503),
             otherRow.locator('button.conversation').click(),
         ]);
-        await page.waitForFunction(() => {
-            const [model, permissions] = document.querySelectorAll('.composer-toolbar select.toolbar-select');
-            return model?.value === '' && permissions?.value === 'cautious';
-        });
+        await page.waitForFunction(() => document.querySelector('.composer-toolbar select.toolbar-select')?.value === 'cautious');
+        await modelPicker.click();
+        await page.locator('.runtime-model-option').first().and(page.locator('[data-selected]')).waitFor();
+        await modelPicker.click();
         await page.waitForFunction(expected => document.querySelector('#chat-composer')?.value === expected, savedDraft, { timeout: 5000 });
         const restoredSnapshot = await (await context.request.get(snapshotUrl)).json();
         assert.equal(restoredSnapshot.control.draft_text, savedDraft);
@@ -1811,6 +1825,15 @@ async function run() {
             await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: true });
             await page.setViewportSize({ width: 390, height: 844 });
             await page.waitForFunction(() => matchMedia('(pointer: coarse)').matches);
+            // Let the responsive toolbar finish moving actions into its menu
+            // before enumerating visible controls by index.
+            await page.locator('.workspace-topbar .topbar-more summary').waitFor({ state: 'visible' });
+            await page.evaluate(async () => {
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await Promise.allSettled(document.getAnimations()
+                    .filter(animation => animation.effect?.getTiming().iterations !== Infinity)
+                    .map(animation => animation.finished));
+            });
             const controls = page.locator('.workspace-topbar button:visible, .composer-toolbar button:visible, .composer-toolbar select:visible, .composer-send-btn');
             for (const control of await controls.all()) {
                 const rect = await control.boundingBox();
@@ -1824,8 +1847,10 @@ async function run() {
             const moreActions = page.locator('.workspace-topbar .topbar-more summary');
             assert.ok((await moreActions.boundingBox()).height >= 44);
             await moreActions.click();
-            for (const action of ['.branch-btn', '[data-testid="host-status-pill"]']) {
-                await page.locator('.workspace-topbar .topbar-more').locator(action).waitFor({state: 'visible'});
+            // This is a new session with no messages to branch from.
+            assert.equal(await page.locator('.topbar-more .branch-btn').count(), 0);
+            for (const action of ['.topbar-icon-pill', '[data-testid="host-status-pill"]']) {
+                await page.locator('.workspace-topbar .topbar-more').locator(action).first().waitFor({state: 'visible'});
             }
             await page.waitForFunction(() => {
                 const menu = document.querySelector('.topbar-more [popover]:popover-open');
@@ -1842,13 +1867,14 @@ async function run() {
             await page.locator('.title-rename input').waitFor();
             await page.keyboard.press('Escape');
             await snap(page, 'web-touch-composer.png');
-            await moreActions.click();
-            await page.locator('.topbar-more').getByRole('button', {name: '管理专家'}).click();
+            const expertToggle = page.locator('.composer-context-pill').filter({ hasText: '专家' });
+            await expertToggle.click();
+            await page.locator('.expert-popup').getByRole('button', {name: '管理专家'}).click();
             const expertsDialog = page.locator('dialog.expert-room-dialog[open]');
             await expertsDialog.waitFor({state: 'visible'});
             await page.keyboard.press('Escape');
             await expertsDialog.waitFor({state: 'hidden'});
-            assert.equal(await moreActions.evaluate(el => el === document.activeElement), true);
+            assert.equal(await expertToggle.evaluate(el => el === document.activeElement), true);
         } finally {
             await touchSession.send('Emulation.setTouchEmulationEnabled', { enabled: false });
             await touchSession.detach();
@@ -1863,6 +1889,115 @@ async function run() {
         assert.equal(request.modelId, undefined);
         await waitForStreamComplete(page);
         results.sessionSwitch = { configurationFailureRecovered: true, permissions: request.permissionProfile };
+
+        // Seed only the isolated host database. The UI still reads through the live HTTP projection.
+        const { DatabaseSync } = await import('node:sqlite');
+        const longId = crypto.randomUUID();
+        const fixture = new DatabaseSync(tempDbPath);
+        try {
+            fixture.exec('BEGIN IMMEDIATE');
+            fixture.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?,?)')
+                .run(longId, '长会话测试 · 5000 条消息', tempWorkspace, null, null, Date.now(), Date.now());
+            const insertMessage = fixture.prepare('INSERT INTO events VALUES (?,?,?,?,?)');
+            for (let n = 1; n <= 5000; ++n) {
+                const question = '请总结文档第 ' + n + ' 节。';
+                const payload = n % 2 ? {
+                    id: 'user-' + n, display_text: question, content: question + '0'.repeat(4096),
+                } : {
+                    id: 'reply-' + n, reasoning: '整理文档中的关键信息。',
+                    content: '第 ' + n + ' 条回复\n\n**项目进度**\n- 已完成资料整理\n- 下一步核对文档与数据',
+                };
+                insertMessage.run(longId, n, n % 2 ? 'user_message' : 'assistant_message', JSON.stringify(payload), Date.now());
+            }
+            fixture.prepare('INSERT INTO event_watermarks VALUES (?,1,5000)').run(longId);
+            const append = fixture.prepare(`INSERT INTO events(scope,seq,kind,payload_json,created_at_ms)
+                SELECT ?,COALESCE(MAX(seq),0)+1,'user_message',?,? FROM events WHERE scope=?`);
+            for (let index = 0; index < 165; index++) {
+                append.run(otherId, JSON.stringify({
+                    id: 'doc-' + index, display_text: '文档问题 ' + index, content: '附件正文'.repeat(700),
+                }), Date.now(), otherId);
+            }
+            fixture.prepare(`INSERT OR REPLACE INTO event_watermarks
+                SELECT scope,MIN(seq),MAX(seq) FROM events WHERE scope=? GROUP BY scope`).run(otherId);
+            fixture.exec('COMMIT');
+        } finally {
+            fixture.close();
+        }
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const preview = await (await context.request.get(otherApi + '/messages?preview_only=true')).json();
+        assert.equal(preview.messages.length, 1);
+        assert.equal(preview.messages[0].content, '文档问题 164');
+        assert.equal(preview.events, undefined);
+        const [firstPage] = await Promise.all([
+            page.waitForResponse(res => res.url() === otherApi + '/messages?window_only=true'),
+            page.reload({ waitUntil: 'networkidle' }),
+        ]);
+        const firstPayload = await firstPage.json();
+        assert.equal(firstPayload.messages.length, 80);
+        assert.equal(firstPayload.events, undefined);
+        assert.ok(!JSON.stringify(firstPayload).includes('附件正文'));
+        const historyButton = page.locator('.messages-list > button.toolbar-btn');
+        const transcript = page.locator('.transcript');
+        await page.getByText('文档问题 164', { exact: true }).waitFor();
+        assert.equal(await page.locator('.messages-list .message').count(), 80);
+        for (const appearance of ['light', 'dark']) {
+            await page.setViewportSize({ width: 1280, height: 800 });
+            if ((await measureTheme()).appearance !== appearance) await themeToggleBtn.click();
+            for (const width of [1280, 390]) {
+                await page.setViewportSize({ width, height: 844 });
+                await transcript.evaluate(el => { el.scrollTop = 0; });
+                await page.waitForTimeout(250);
+                await assertNoHorizontalOverflow(page, 'history-' + width);
+                await snap(page, 'web-history-' + appearance + '-' + width + '.png');
+            }
+        }
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await transcript.evaluate(el => { el.scrollTop = 0; });
+        await page.waitForTimeout(250);
+        const anchor = page.getByText('文档问题 85', { exact: true });
+        const originalTop = (await anchor.boundingBox()).y;
+        await historyButton.click();
+        await page.getByText('文档问题 5', { exact: true }).waitFor();
+        await page.waitForTimeout(150);
+        assert.ok(Math.abs((await anchor.boundingBox()).y - originalTop) < 3, 'Prepending moved the reading position');
+        await historyButton.click();
+        await historyButton.waitFor({ state: 'detached' });
+        assert.equal(await page.locator('.messages-list .message').count(), firstPayload.totalMessageCount);
+
+        const longRow = page.locator(`.conversation-row[data-conversation-id="${longId}"] button.conversation`);
+        results.history5000 = [];
+        for (const pass of [1, 2]) {
+            // Register before Playwright clicks. Only count the last answer once visible in the viewport.
+            await longRow.evaluate(row => {
+                row.addEventListener('click', () => {
+                    const start = performance.now();
+                    window.historyOpenTime = null;
+                    function sample() {
+                        const last = document.querySelector('.messages-list .message:last-child');
+                        if (last?.textContent.includes('第 5000 条回复') &&
+                            last.getBoundingClientRect().top < document.querySelector('.transcript').getBoundingClientRect().bottom) {
+                            requestAnimationFrame(() => { window.historyOpenTime = performance.now() - start; });
+                        } else if (performance.now() - start < 15000) requestAnimationFrame(sample);
+                    }
+                    requestAnimationFrame(sample);
+                }, { capture: true, once: true });
+            });
+            const [response] = await Promise.all([
+                page.waitForResponse(res => res.url() === baseUrl + '/api/chat/conversations/' + longId + '/messages?window_only=true'),
+                longRow.click(),
+            ]);
+            await page.waitForFunction(() => window.historyOpenTime > 0, null, { timeout: 15000 });
+            const pageData = await response.json();
+            assert.equal(pageData.totalMessageCount, 5000);
+            assert.equal(pageData.messages.length, 80);
+            const elapsed = await page.evaluate(() => window.historyOpenTime);
+            results.history5000.push({ pass, elapsed });
+            await snap(page, 'web-5000-' + pass + '.png');
+            if (pass === 1) {
+                await otherRow.locator('button.conversation').click();
+                await page.getByText('文档问题 164', { exact: true }).waitFor();
+            }
+        }
 
         // Final global cleanliness assertions
         assert.equal(extraPages.length, 0, `Expected ZERO popup tabs/windows, saw: ${JSON.stringify(extraPages)}`);

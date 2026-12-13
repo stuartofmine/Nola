@@ -306,6 +306,118 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectoryKeepsDisconnectedHostHistoryVisible() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let runtime = try IOSApplicationRuntime(databaseURL: dir.appendingPathComponent("directory.db"))
+        let local = UUID().uuidString, second = UUID().uuidString, remote = UUID().uuidString
+        try runtime.createConversation(id: local, title: "本机对话", settingsJSON: "{}",
+            createdAtMs: 1000, updatedAtMs: 1000)
+        try runtime.createConversation(id: second, title: "本机笔记", settingsJSON: "{}",
+            createdAtMs: 1500, updatedAtMs: 1500)
+        try runtime.createConversation(id: remote, title: "离线主机对话",
+            settingsJSON: #"{"executionHostBinding":{"baseURL":"http://127.0.0.1:1"}}"#,
+            createdAtMs: 2000, updatedAtMs: 2000)
+        let container = ServiceContainer(applicationRuntime: runtime)
+        func list(in view: UIView) -> UICollectionView? {
+            if let collection = view as? UICollectionView { return collection }
+            for child in view.subviews {
+                if let found = list(in: child) { return found }
+            }
+            return nil
+        }
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            let root = NavigationStack {
+                ChatConversationsList(search: .constant(""), onSelect: { _ in })
+            }.environmentObject(container).environment(\.colorScheme, scheme)
+            window.rootViewController = UIHostingController(rootView: root)
+            window.isHidden = false
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(700))
+            let collection = try XCTUnwrap(list(in: window))
+            // The search field occupies one List cell above two local rows and one offline Host row.
+            let expectedCells = 1 + 3
+            for _ in 0..<30 where collection.visibleCells.count < expectedCells {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertEqual(collection.visibleCells.count, expectedCells)
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let shot = XCTAttachment(image: image)
+            shot.name = "offline-directory-\(scheme)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let rows = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
+        XCTAssertEqual(Set(rows.map(\.canonicalID)), [local, second, remote])
+        XCTAssertEqual(rows.first { $0.canonicalID == remote }?.hostBaseURL, "http://127.0.0.1:1")
+    }
+
+    @MainActor
+    func testStreamingAnswerKeepsVisiblePrefix() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for scheme in [ColorScheme.light, .dark] {
+            let window = UIWindow(windowScene: scene)
+            window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+            window.backgroundColor = .systemBackground
+            var answer = "回答中已经显示的文字"
+            func row(_ generation: Int, streaming: Bool = true) -> some View {
+                ChatSmoothStreamingMarkdownView(content: answer, isStreaming: streaming)
+                    .textSelection(.enabled)
+                    .id(generation)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(20)
+                    .environment(\.colorScheme, scheme)
+            }
+            let controller = UIHostingController(rootView: row(0))
+            window.rootViewController = controller
+            window.isHidden = false
+            defer { window.isHidden = true }
+            func frame() -> UIImage {
+                UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+            }
+            // Sample the original line only, excluding the moving activity dots.
+            func ink(_ image: UIImage) throws -> Int {
+                let rect = CGRect(x: 20, y: window.safeAreaInsets.top + 20, width: 145, height: 21)
+                let crop = try XCTUnwrap(image.cgImage?.cropping(to: rect.applying(
+                    .init(scaleX: image.scale, y: image.scale))))
+                var pixels = [UInt8](repeating: 0, count: crop.width * crop.height)
+                try pixels.withUnsafeMutableBytes { bytes in
+                    let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: crop.width,
+                        height: crop.height, bitsPerComponent: 8, bytesPerRow: crop.width,
+                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+                    context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+                }
+                return pixels.reduce(0) { $0 + (scheme == .dark ? Int($1) : 255 - Int($1)) }
+            }
+            try await Task.sleep(for: .milliseconds(450))
+            let baseline = try ink(frame())
+            XCTAssertGreaterThan(baseline, 10000)
+            for (index, chunk) in ["。", "\n\n", "**第二段**", "继续", "输出。", "\n\n- 第一项", "\n- 第二项", "。"].enumerated() {
+                answer += chunk
+                // A lazy timeline row can remount while returning to the live answer.
+                controller.rootView = row(index < 4 ? 0 : 1, streaming: index != 7)
+                try await Task.sleep(for: .milliseconds(55))
+                let image = frame()
+                if index == 4 || index == 7 {
+                    let shot = XCTAttachment(image: image)
+                    shot.name = "streaming-\(scheme)-\(index)"
+                    shot.lifetime = .keepAlways
+                    add(shot)
+                }
+                XCTAssertGreaterThan(try ink(image), baseline * 9 / 10, "Frame \(index), \(scheme)")
+            }
+        }
+    }
+
+    @MainActor
     func testReasoningDisclosureGeometry() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let part = IOSConversationProjectionV1.Part.reasoning(.init(

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { listV2Conversations } from '../lib/v2Chat';
     import { workspaceUnloadScope } from '../lib/workspacePageLocation';
     const acceptsWorkspaceUnload = workspaceUnloadScope();
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
@@ -11,7 +12,7 @@
     import ConversationRowDetails from './ConversationRowDetails.svelte';
     import PrototypeIcon from './PrototypeIcon.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { parseChatConversation, parseChatConversations, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle } from '../lib/chatConversations';
+    import { parseChatConversation, conversationUrl, conversationTitleRequest, conversationBranchRequest, conversationTruncateRequest, parseConversationExport, sameConversationOperation, displayConversationTitle } from '../lib/chatConversations';
     import type { ChatConversation, ConversationOperationOwner } from '../lib/chatConversations';
     import { conversationPinRequest, conversationPinConfirmed } from '../lib/chatConversations';
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
@@ -175,7 +176,7 @@
         const version = ++loadVersion;
         loadController?.abort(); const request = new AbortController(); loadController = request;
         loading = true;
-        try { const result = parseChatConversations(await api('/api/chat/conversations', { signal: request.signal })); if (current(captured) && version === loadVersion) {
+        try { const result = await listV2Conversations(request.signal); if (current(captured) && version === loadVersion) {
                 conversations = result; loadError = '';
                 const selected = result.find(item => item.conversationId === activeId);
                 if (selected) onchange?.({type: 'refreshed', conversationId: selected.conversationId, conversation: selected});

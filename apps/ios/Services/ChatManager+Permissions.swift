@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 extension ChatManager {
     func readPermissionConfigurationOwner(conversationID: UUID, execution: ChatManager) throws -> IOSPermissionConfigurationOwner {
         guard let store = container.conversationStore as? any ConversationRemoteTurnStore else {
-            execution.permissionConfigurationOwner = .unknown
+            if execution.permissionConfigurationOwner != .unknown { execution.permissionConfigurationOwner = .unknown }
             throw IOSApplicationRuntimeError.rejected("The canonical permission owner is unavailable")
         }
         let provider = execution.remoteSubmissionProviders[conversationID.uuidString]
@@ -36,10 +36,10 @@ extension ChatManager {
                 permissionCommittedModes[conversationID] = conversation.permissionMode
                 execution.permissionCommittedModes[conversationID] = conversation.permissionMode
             }
-            execution.permissionConfigurationOwner = facts
+            if execution.permissionConfigurationOwner != facts { execution.permissionConfigurationOwner = facts }
             return facts
         } catch {
-            execution.permissionConfigurationOwner = .unknown
+            if execution.permissionConfigurationOwner != .unknown { execution.permissionConfigurationOwner = .unknown }
             throw error
         }
     }
@@ -52,7 +52,11 @@ extension ChatManager {
         guard let requestID = permissionHydration[conversationID, default: .init()].begin(identity) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.permissionHydration[conversationID, default: .init()].finish(identity, request: requestID, succeeded: false) }
+            var offline = false
+            defer {
+                self.permissionHydration[conversationID, default: .init()].finish(
+                    identity, request: requestID, succeeded: false, offline: offline)
+            }
             do {
                 let saved = try await provider.permissionConfiguration(owner: identity)
                 guard self.permissionConfigurationOwner == .remote(identity),
@@ -62,7 +66,10 @@ extension ChatManager {
                 guard let mode = self.permissionCommittedModes[conversationID] else { return }
                 self.observeRemotePermissionPolicy(conversationID: conversationID, execution: self,
                     provider: provider, identity: identity, saved: saved, mode: mode)
-            } catch { /* Unconfirmed source remains checking, never a fabricated active ACK. */ }
+            } catch {
+                // Throttle automatic reads only. Never infer permission from a failed request.
+                offline = (error as? URLError).map { $0.code != .cancelled } ?? false
+            }
         }
     }
 

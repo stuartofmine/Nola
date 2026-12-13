@@ -54,6 +54,9 @@ import Foundation
             projected.parts.contains { $0.partID == activeID }
         } ?? false
         var metadata = ["nola.canonicalMessageID": projected.messageID]
+        if role == .user, let payload = projected.attachmentPayload {
+            metadata[ChatAttachmentMessagePayload.metadataKey] = payload
+        }
         metadata[ChatConversationSurfaceMeta.stateKey] = projected.state.rawValue
         if projected.state == .failed, let error = projected.error {
             metadata["nola.failureMessage"] = error

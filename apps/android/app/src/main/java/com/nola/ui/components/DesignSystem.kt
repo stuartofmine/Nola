@@ -207,8 +207,6 @@ object NolaMotion {
     const val streamReveal = 120
     const val messageEntrance = 190
     const val maximumVisualBacklog = 320
-    const val followInterval = 16
-    const val followPasses = 12
     const val tactileControlScale = 0.94f
     const val tactileRowScale = 0.98f
     const val tactilePressedAlpha = 0.88f

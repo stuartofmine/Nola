@@ -1699,6 +1699,35 @@ pub fn dispatch_command(
             else {
                 return Ok(Value::Null);
             };
+            // Settings reads must not replay the transcript, resolve model
+            // context or serialize potentially large attachment events.
+            if args.bool_any(&["header_only"]) == Some(true) {
+                let meta = store.get_kv(&crate::web_api::session_meta_key(&sess.id))
+                    .storage_err()?.unwrap_or(Value::Null);
+                let include_sources = args.bool_any(&["include_source_overrides"]) == Some(true);
+                let mut overrides = serde_json::Map::new();
+                if include_sources {
+                    for source in suite.list_records::<Value>("data_source").storage_err()? {
+                        if !source["deleted_at_ms"].is_null() { continue; }
+                        let Some(key) = source["id"].as_str() else { continue };
+                        let value = store.get_kv(&format!("ds_override:{}:{key}", sess.id))
+                            .storage_err()?.unwrap_or_else(|| json!("inherit"));
+                        overrides.insert(key.to_owned(), json!(
+                            nola_modules::source_access::canonical_override(&value).unwrap_or("disabled")
+                        ));
+                    }
+                }
+                return Ok(json!({
+                    "id": sess.id, "title": sess.title,
+                    "created_at_ms": sess.created_at_ms, "updated_at_ms": sess.updated_at_ms,
+                    "revision": meta.i64_any(&["revision"]).unwrap_or(1).max(1),
+                    "configuration_revision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
+                    "settings_json": load_conversation_settings_str(store, &sess.id),
+                    "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
+                    "source_overrides": include_sources.then_some(overrides),
+                    "messages": []
+                }));
+            }
             let before_ordinal = args.i64_any(&["before_ordinal"]);
             let limit = args.u64_any(&["limit"])
                 .map(|n| n.clamp(1, 500) as usize);
@@ -1722,6 +1751,9 @@ pub fn dispatch_command(
             let limit = args.u64_any(&["limit"])
                 .map(|n| n.clamp(1, 500) as usize);
             let effective_before = before_ordinal.or_else(|| limit.map(|_| i64::MAX));
+            if args.bool_any(&["window_only"]) == Some(true) {
+                return Ok(context::conversation_window_response(store, &sess, limit, effective_before));
+            }
             Ok(build_conversation_projection_response(
                 store,
                 &sess,

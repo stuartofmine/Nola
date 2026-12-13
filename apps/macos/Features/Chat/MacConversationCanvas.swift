@@ -11,6 +11,17 @@ private final class MacTranscriptScrollTrigger {
     var token: Int = 0
 }
 
+// Let SwiftUI evaluate the transcript and dock separately. A plain nested
+// VStack builds both result builders on the GeometryReader callback's stack.
+private struct MacCanvasStack<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: spacing, content: content)
+    }
+}
+
 struct MacConversationCanvas: View {
     @Bindable var model: MacWorkspaceModel
     var composerFocused: FocusState<Bool>.Binding
@@ -144,7 +155,7 @@ struct MacConversationCanvas: View {
     var body: some View {
         GeometryReader { viewport in
             VStack(spacing: 0) {
-                VStack(spacing: 0) {
+                MacCanvasStack(spacing: 0) {
                     if model.isTranscriptSearchVisible {
                         MacConversationSearchBar(model: model)
                             .transition(.move(edge: .top).combined(with: .opacity))
@@ -242,7 +253,7 @@ struct MacConversationCanvas: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("chat.transcript-region")
 
-                VStack(spacing: MacDesignTokens.Spacing.md) {
+                MacCanvasStack(spacing: MacDesignTokens.Spacing.md) {
                     if hasInterruption {
                     let interruptionMaxHeight = min(320, viewport.size.height * 0.42)
                     MacConversationInterruptionSurface(maxHeight: interruptionMaxHeight) {

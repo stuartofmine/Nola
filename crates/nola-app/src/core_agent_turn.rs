@@ -521,6 +521,7 @@ struct ParsedTurnRequest {
     user_message_id: String,
     assistant_message_id: String,
     persist_user_message: bool,
+    attachment_caption: Option<(String, String)>,
     resume: bool,
     prompt: String,
     media: Vec<MediaAttachment>,
@@ -710,6 +711,12 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         user_message_id,
         assistant_message_id,
         persist_user_message,
+        attachment_caption: obj.str_any(&["user_content_json"]).and_then(|raw| {
+            let meta = serde_json::from_str::<Value>(raw).ok()?;
+            let payload = meta["nola.attachments"].as_str().filter(|s| !s.is_empty())?;
+            let caption = meta.str_any(&["displayText", "nola.displayMessage"])?;
+            Some((caption.to_owned(), payload.to_owned()))
+        }),
         resume,
         prompt,
         media,
@@ -1066,7 +1073,8 @@ fn run_agent_turn_worker(
     if req.persist_user_message {
         let created_at_ms = now_ms();
         if store.get_session(&req.conversation_id).ok().flatten().is_none() {
-            let title: String = req.prompt.chars().take(48).collect();
+            let title = req.attachment_caption.as_ref().map(|(text, _)| text).unwrap_or(&req.prompt);
+            let title: String = title.chars().take(48).collect();
             let _ = store.upsert_session(&nola_types::Session {
                 id: req.conversation_id.clone(),
                 title,
@@ -1077,17 +1085,19 @@ fn run_agent_turn_worker(
                 updated_at_ms: created_at_ms,
             });
         }
-        let _ = store.append_event(
-            &req.conversation_id,
-            "user_message",
-            json!({
-                "id": req.user_message_id,
-                "role": "user",
-                "content": req.prompt,
-                "created_at_ms": created_at_ms,
-            }),
-            50_000,
-        );
+        // Keep the original model context for subsequent turns. Only the
+        // presentation projection uses the caption and native file references.
+        let mut event = json!({
+            "id": req.user_message_id,
+            "role": "user",
+            "content": req.prompt,
+            "created_at_ms": created_at_ms,
+        });
+        if let Some((caption, payload)) = &req.attachment_caption {
+            event["display_text"] = json!(caption);
+            event["attachment_payload"] = json!(payload);
+        }
+        let _ = store.append_event(&req.conversation_id, "user_message", event, 50_000);
         let _ = ev_tx.send(json!({
             "kind": "user_message_committed",
             "conversation_id": req.conversation_id,

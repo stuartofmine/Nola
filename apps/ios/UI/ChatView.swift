@@ -602,6 +602,36 @@ nonisolated enum ChatHostConnectionPhase: Equatable {
     case unavailable
 }
 
+// A computed property or Group builds its children on the caller's stack.
+// Store only the builder here so SwiftUI evaluates each large subtree in its
+// own body update, after the parent's Debug layout temporaries have unwound.
+private struct ChatRenderSection<Content: View>: View {
+    let content: () -> Content
+
+    var body: some View { content() }
+}
+
+// Keep the asynchronous modifier outside the optional panel/progress tuple.
+// The device runtime resolves this metadata even when the panel is hidden.
+private struct ChatComposerMentions: View {
+    let panel: ExpertMentionPanel
+    let joining: Bool
+    let load: @MainActor () async -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            panel.padding(.bottom, 6)
+            if joining {
+                ProgressView("experts.mention.joining")
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, DesignTokens.spacing_md)
+        .task { await load() }
+    }
+}
+
 struct ChatView: View {
     @State private var composerReasoningEfforts: [String] = []
     @State private var composerReasoningPreference = "automatic"
@@ -616,8 +646,8 @@ struct ChatView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.colorScheme) private var colorScheme
     @State private var messages: [ChatMessage] = []
-    @State private var scrollToBottomTrigger: Int = 0
     @State private var taskResultDestination: AppleTaskChildDestination?
+    @State private var openingHistory: Task<Void, Never>?
     @State private var conversationLoadRecovery = ChatConversationLoadRecovery()
     @State private var composerDrafts = ConversationComposerDraftStore(repository: FileConversationDraftRepository.application())
     private var inputText: String {
@@ -870,6 +900,7 @@ struct ChatView: View {
     @State private var showLocalAgentFileImporter: Bool = false
     @State private var deferredScopedResourceImporterTask: Task<Void, Never>?
     @State private var modelConfigurationNotice: String? = nil
+    @State private var hostPresentation: (baseURL: URL, name: String?)?
     @State private var hostConnectionPhase: ChatHostConnectionPhase = .notApplicable
     @State private var historyBeforeOrdinal: Int64?
     @State private var hasMoreHistory = false
@@ -1222,6 +1253,7 @@ struct ChatView: View {
                 )
             )
             .environmentObject(container)
+            .task(id: container.chatManager.currentConversationId) { await refreshContextUsage() }
     }
 
     private func prepareChatPresentation() {
@@ -1243,7 +1275,7 @@ struct ChatView: View {
         if container.chatManager.currentConversationId == nil { _ = restoreUnsentConfiguration() }
         else { selectedModel = container.chatManager.getCurrentModel() }
 
-        if let model = selectedModel {
+        if container.chatManager.currentConversationId == nil, let model = selectedModel {
             container.chatManager.selectModel(model, persistAsDefault: false)
         }
 
@@ -1441,8 +1473,9 @@ struct ChatView: View {
                 composerDrafts.select(convId)
                 activeResponseConversationID = convId.flatMap { responseAssistantIDs[$0] == nil ? nil : $0 }
                 activeAssistantMessageID = convId.flatMap { responseAssistantIDs[$0] }
-                loadMessages(for: convId)
-                loadConversationState(for: convId)
+                openHistory(for: convId)
+                currentContextUsage = nil
+                loadConversationState(for: convId, opening: true)
             }
 
     }
@@ -1771,7 +1804,7 @@ struct ChatView: View {
     }
 
     private var chatPrimaryContent: some View {
-        chatMainContent(showsHistoryToggle: false)
+        ChatRenderSection { chatMainContent(showsHistoryToggle: false) }
             .onReceive(NotificationCenter.default.publisher(for: .nolaModelConfigured)) { notification in
                 guard let model = notification.object as? ModelInfo,
                       notification.userInfo?["owner"] as? String == (container.chatManager.currentConversationId?.uuidString ?? "unsent") else { return }
@@ -1785,13 +1818,6 @@ struct ChatView: View {
             .navigationBarBackButtonHidden(true)
             .toolbar(horizontalSizeClass == .compact ? .hidden : .visible, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if horizontalSizeClass == .compact {
-                    compactConversationHeader
-                } else {
-                    chatTopBar(showsHistoryToggle: false)
-                }
-            }
             .task(id: "\(selectedModel?.id ?? ""):\(container.chatManager.currentConversationId?.uuidString ?? String(describing: composerDrafts.selected))") {
                 refreshComposerReasoning()
             }
@@ -1891,6 +1917,8 @@ struct ChatView: View {
                 attachmentImportTasks.removeAll()
                 stateObservers.removeAll()
                 convObserver?.cancel()
+                openingHistory?.cancel()
+                openingHistory = nil
                 for observer in responseStateObservers.values { observer.cancel() }
                 responseStateObservers.removeAll()
                 hostSkillsFetchTask?.cancel()
@@ -1904,7 +1932,7 @@ struct ChatView: View {
 
     var body: some View {
         Group {
-            chatPrimaryContent
+            ChatRenderSection { chatPrimaryContent }
             .environment(\.expertMentionProfile, mentionProfile)
             .environment(\.iosSourceAllowsMessageEditing, expertSourceOwner == .local)
             .environment(\.iosOpenAttachmentPreview) { url in
@@ -2136,11 +2164,16 @@ struct ChatView: View {
         let hostPermission = execution?.pendingHostPermissionRequest
         let permissionDecision = execution?.permissionDecisionHandler(
             localRequest: localPermission, hostRequest: hostPermission)
+        // Give the transcript its own viewport. Scroll offsets must not also
+        // include the header and the changing height of the keyboard dock.
         return VStack(spacing: 0) {
-            if let model = selectedModel,
-               model.isWebBackend, hostConnectionPhase != .connected,
-               let connection = model.pairedHostConnection {
-                hostWorkspacePillBar(connection: connection)
+            if horizontalSizeClass == .compact {
+                compactConversationHeader
+            } else {
+                chatTopBar(showsHistoryToggle: showsHistoryToggle)
+            }
+            if hostConnectionPhase != .connected, let hostName = composerHostName {
+                hostWorkspacePillBar(hostName: hostName)
             }
             if let expertSendError {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2218,8 +2251,7 @@ struct ChatView: View {
                     composerDrafts.current.text = existing.isEmpty ? blockquote : blockquote + existing
                     composerFocused = true
                 },
-                scrollToMessageID: $searchScrollTargetMessageID,
-                scrollToBottomTrigger: scrollToBottomTrigger
+                scrollToMessageID: $searchScrollTargetMessageID
             )
             .environment(\.submittingHostPermissionRequestID, submittingHostPermissionRequestID)
             .environmentObject(container)
@@ -2254,9 +2286,9 @@ struct ChatView: View {
                     AnyView(errorRecoveryBanner(message, occurrenceID: occurrenceID))
                 }
             )
+            ChatRenderSection { chatInputDock }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom, spacing: 0) { chatInputDock }
         .background(chatBackground)
     }
 
@@ -2265,8 +2297,7 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func hostWorkspacePillBar(connection: (baseURL: URL, token: String, hostID: String)) -> some View {
-        let hostName = activeHostDisplayName(for: connection)
+    private func hostWorkspacePillBar(hostName: String) -> some View {
         let isOnline = hostConnectionPhase == .connected
         let isChecking = hostConnectionPhase == .checking || hostConnectionPhase == .unconfigured
         let statusTint: Color = isOnline
@@ -2315,11 +2346,13 @@ struct ChatView: View {
         .padding(.vertical, 6)
     }
 
-    private func activeHostDisplayName(for connection: (baseURL: URL, token: String, hostID: String)) -> String {
-        IOSPairedHostRoster.profile(forBaseURL: connection.baseURL.absoluteString)?.displayName
+    private var composerHostName: String? {
+        guard let hostPresentation, selectedModel?.isWebBackend == true,
+              selectedModel?.baseURL == hostPresentation.baseURL.absoluteString else { return nil }
+        return hostPresentation.name
             ?? currentHostSettings?.host_identity?.effectiveDisplayName
-            ?? connection.baseURL.host
-            ?? connection.baseURL.absoluteString
+            ?? hostPresentation.baseURL.host
+            ?? hostPresentation.baseURL.absoluteString
     }
 
     private var activeHostModelDisplayName: String? {
@@ -2793,6 +2826,7 @@ struct ChatView: View {
             embeddedInNavigationStack: embeddedInNavigationStack
         )
         .environmentObject(container)
+        .task(id: container.chatManager.currentConversationId) { await refreshContextUsage() }
         .onAppear { contextEditorVisible = true }
         .onDisappear { contextEditorVisible = false }
     }
@@ -3066,76 +3100,72 @@ struct ChatView: View {
                 .padding(.bottom, 6)
             }
             if expertMentionsVisible {
-                ExpertMentionPanel(candidates: expertMentionCandidates, highlightedID: highlightedExpertID ?? expertMentionCandidates.first?.id,
-                                   error: canBrowseExpertDirectory ? expertDirectoryError : String(localized: "chat.experts.sourceUnavailable.detail"), select: selectExpertMention)
-                    .padding(.horizontal, DesignTokens.spacing_md)
-                    .padding(.bottom, 6)
-                    .task {
-                        guard requireLocalExpertOwner() else { return }
-                        await reloadExpertDirectory()
-                    }
-                if !joiningExpertIDs.isEmpty {
-                    ProgressView("experts.mention.joining").font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, DesignTokens.spacing_md)
+                let candidates = expertMentionCandidates
+                ChatComposerMentions(
+                    panel: ExpertMentionPanel(
+                        candidates: candidates,
+                        highlightedID: highlightedExpertID ?? candidates.first?.id,
+                        error: canBrowseExpertDirectory ? expertDirectoryError : String(localized: "chat.experts.sourceUnavailable.detail"),
+                        select: selectExpertMention
+                    ),
+                    joining: !joiningExpertIDs.isEmpty
+                ) {
+                    guard requireLocalExpertOwner() else { return }
+                    await reloadExpertDirectory()
                 }
             }
-            if let model = selectedModel,
-               model.isWebBackend,
-               model.pairedHostConnection != nil {
+            if composerHostName != nil {
                 hostComposerToolbar
             }
-            ChatComposer(
-                inputText: Binding(get: { inputText }, set: { inputText = $0 }),
-                attachments: pendingAttachments,
-                attachmentMessage: composerDrafts.persistenceError ?? attachmentImportMessage,
-                isImportingAttachments: isImportingAttachments,
-                isEditable: isEditable,
-                isGenerating: processingState.blocksInput && ComposerCommand.parse(inputText)?.command == nil,
-                focus: $composerFocused,
-                onBeginAttachFiles: beginAttachmentImport,
-                onRemoveAttachment: { id in
-                    pendingAttachments.removeAll { $0.id == id }
-                    if pendingAttachments.isEmpty {
-                        attachmentImportMessage = nil
-                    }
-                },
-                onSend: { sendMessage() },
-                onStop: stopGeneration,
-                mentionsVisible: commandsVisible || expertMentionsVisible,
-                mentionCommand: handleComposerKey,
-                mentionEditor: .init(mentions: composerDrafts.current.mentions, caretRequest: mentionCaret,
-                    selectionChanged: { range, marked in editorSelection = range; editorComposing = marked },
-                    applyEdit: { old, range, replacement in
-                        guard old.utf16.elementsEqual(inputText.utf16) else { return false }
-                        var draft = composerDrafts.current
-                        draft.mentions = AppleDraftMention.replacing(draft.mentions, range: range, with: replacement)
-                        draft.text = (old as NSString).replacingCharacters(in: range, with: replacement)
-                        composerDrafts.current = draft
-                        return true
-                    }, restore: { value, mentions in
-                        var draft = composerDrafts.current
-                        draft.text = value; draft.mentions = mentions
-                        composerDrafts.current = draft
-                    }, pasted: { dismissedExpertMention = $0 }),
-                draftOwner: composerDrafts.selected,
-                placeholderText: selectedModel?.isWebBackend == true
-                    ? selectedModel?.pairedHostConnection.map { connection in
-                        String(
-                            format: NSLocalizedString(
-                                "chat.composer.placeholder_host",
-                                value: "Message %@…",
-                                comment: "Composer placeholder when connected to a remote host"
-                            ),
-                            activeHostDisplayName(for: connection)
-                        )
-                    }
-                    : nil,
-                showsModelControl: horizontalSizeClass == .compact && !(selectedModel?.isWebBackend == true && selectedModel?.pairedHostConnection != nil),
-                modelControl: composerModelControl
-            )
-            .id(composerDrafts.selected)
-            .onChange(of: inputText) { _, _ in highlightedCommandID = nil; dismissedCommand = nil; commandError = nil; highlightedExpertID = nil; if dismissedExpertMention != inputText { dismissedExpertMention = nil } }
+            composerEditor
         }
+    }
+
+    private var composerEditor: some View {
+        let hostName = composerHostName
+        return ChatComposer(
+            inputText: Binding(get: { inputText }, set: { inputText = $0 }),
+            attachments: pendingAttachments,
+            attachmentMessage: composerDrafts.persistenceError ?? attachmentImportMessage,
+            isImportingAttachments: isImportingAttachments,
+            isEditable: isEditable,
+            isGenerating: processingState.blocksInput && ComposerCommand.parse(inputText)?.command == nil,
+            focus: $composerFocused,
+            onBeginAttachFiles: beginAttachmentImport,
+            onRemoveAttachment: { id in
+                pendingAttachments.removeAll { $0.id == id }
+                if pendingAttachments.isEmpty {
+                    attachmentImportMessage = nil
+                }
+            },
+            onSend: { sendMessage() },
+            onStop: stopGeneration,
+            mentionsVisible: commandsVisible || expertMentionsVisible,
+            mentionCommand: handleComposerKey,
+            mentionEditor: .init(mentions: composerDrafts.current.mentions, caretRequest: mentionCaret,
+                selectionChanged: { range, marked in editorSelection = range; editorComposing = marked },
+                applyEdit: { old, range, replacement in
+                    guard old.utf16.elementsEqual(inputText.utf16) else { return false }
+                    var draft = composerDrafts.current
+                    draft.mentions = AppleDraftMention.replacing(draft.mentions, range: range, with: replacement)
+                    draft.text = (old as NSString).replacingCharacters(in: range, with: replacement)
+                    composerDrafts.current = draft
+                    return true
+                }, restore: { value, mentions in
+                    var draft = composerDrafts.current
+                    draft.text = value; draft.mentions = mentions
+                    composerDrafts.current = draft
+                }, pasted: { dismissedExpertMention = $0 }),
+            draftOwner: composerDrafts.selected,
+            placeholderText: hostName.map {
+                String(format: NSLocalizedString("chat.composer.placeholder_host", value: "Message %@…",
+                    comment: "Composer placeholder when connected to a remote host"), $0)
+            },
+            showsModelControl: horizontalSizeClass == .compact && hostName == nil,
+            modelControl: ChatRenderSection { composerModelControl }
+        )
+        .id(composerDrafts.selected)
+        .onChange(of: inputText) { _, _ in highlightedCommandID = nil; dismissedCommand = nil; commandError = nil; highlightedExpertID = nil; if dismissedExpertMention != inputText { dismissedExpertMention = nil } }
     }
 
     @ViewBuilder private var composerModelControl: some View {
@@ -3173,7 +3203,7 @@ struct ChatView: View {
             parameters.reasoningPreference = preference
             parameters.reasoningTier = nil
             if let id = container.chatManager.currentConversationId {
-                guard let stored = try container.applicationRuntime.loadConversation(id: id.uuidString),
+                guard let stored = try container.applicationRuntime.loadConversationHeader(id: id.uuidString),
                       let revision = stored.configurationRevision else { throw IOSApplicationRuntimeError.invalidResponse }
                 let patch: [String: Any] = ["modelOverrides": [IOSConversationGenerationOverride.modelKey(for: model):
                     ["reasoningPreference": preference, "reasoningTier": NSNull()] as [String: Any]]]
@@ -3564,7 +3594,7 @@ struct ChatView: View {
         if expertSourceOwner == .local,
            let owner = container.chatManager.currentConversationId,
            let messageRevision = precedingUser.canonicalMessageRevision,
-           let sourceRevision = try? container.applicationRuntime.loadConversation(id: owner.uuidString)?.revision {
+           let sourceRevision = try? container.applicationRuntime.loadConversationHeader(id: owner.uuidString)?.revision {
             let draft = AppleMessageEditDraft(
                 sourceConversationID: owner.uuidString,
                 sourceMessageID: precedingUser.metadata["nola.canonicalMessageID"] ?? precedingUser.id.uuidString,
@@ -3706,7 +3736,6 @@ struct ChatView: View {
 
         messages.append(ChatMessage(id: assistantMessageId, role: .assistant, content: "", includeInContext: true))
         submittedTurns[conversationId] = messages.filter { $0.id == userMessageId || $0.id == assistantMessageId }
-        scrollToBottomTrigger &+= 1
         container.logger.log(.debug, "ChatView", "Submission presentation staged", metadata: [
             "conversationId": conversationId.uuidString,
             "visibleCount": String(messages.count),
@@ -4087,8 +4116,39 @@ struct ChatView: View {
         )
     }
 
-    private func loadMessages(for convId: UUID?) {
+    // Only navigation can defer the read. Rewind and live-run callbacks
+    // depend on the updated message identities before returning.
+    private func openHistory(for owner: UUID?) {
+        openingHistory?.cancel()
+        guard let owner, container.conversationStore is LocalConversationStore else {
+            loadMessages(for: owner)
+            return
+        }
+        if conversationLoadRecovery.confirmedConversationID != owner {
+            messages = submittedTurns[owner] ?? []
+            historyBeforeOrdinal = nil
+            hasMoreHistory = false
+            currentConversationTitle = L10n.chatConversationDefaultTitle
+        }
+        let runtime = container.applicationRuntime
+        openingHistory = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            let read = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                return try runtime.loadConversationProjectionWindowV1(
+                    id: owner.uuidString, beforeOrdinal: nil, limit: 80, contentByteLimit: 512_000)
+            }
+            let result = await withTaskCancellationHandler(operation: { await read.result }, onCancel: { read.cancel() })
+            guard !Task.isCancelled, container.chatManager.currentConversationId == owner else { return }
+            openingHistory = nil
+            loadMessages(for: owner, openedWindow: result)
+        }
+    }
+
+    private func loadMessages(for convId: UUID?, openedWindow: Result<IOSConversationProjectionWindowV1, Error>? = nil) {
         guard convId == container.chatManager.currentConversationId else { return }
+        openingHistory?.cancel()
+        openingHistory = nil
         container.logger.log(.debug, "ChatView", "Loading conversation presentation", metadata: [
             "conversationId": convId?.uuidString ?? "none",
             "visibleCount": String(messages.count),
@@ -4121,7 +4181,7 @@ struct ChatView: View {
                 return
             }
             if let projectionStore = store as? ConversationProjectionStore {
-                let window = try projectionStore.loadConversationProjectionWindow(
+                let window = try openedWindow?.get() ?? projectionStore.loadConversationProjectionWindow(
                     conversationId: id,
                     beforeOrdinal: nil,
                     limit: 80,
@@ -4344,9 +4404,19 @@ struct ChatView: View {
         return .exhausted
     }
 
-    private func loadConversationState(for convId: UUID?, reloadEditor: Bool = false) {
-        conversationResponseStyle = convId.flatMap { container.chatManager.conversation(for: $0)?.promptResponseStyle }
-        currentExecutionBackend = container.chatManager.conversation(for: convId)?.executionBackend ?? "nola"
+    // Computing the detailed token breakdown reads every message. Only the
+    // context and execution sheets display it, so keep it off the push path.
+    private func refreshContextUsage() async {
+        guard let owner = container.chatManager.currentConversationId else { return }
+        let usage = await container.chatManager.contextUsage(for: owner)
+        guard !Task.isCancelled, owner == container.chatManager.currentConversationId else { return }
+        currentContextUsage = usage
+    }
+
+    private func loadConversationState(for convId: UUID?, reloadEditor: Bool = false, opening: Bool = false) {
+        let selected = convId.flatMap { container.chatManager.conversation(for: $0) }
+        conversationResponseStyle = selected?.promptResponseStyle
+        currentExecutionBackend = selected?.executionBackend ?? "nola"
         if let convId,
            let localSnap = try? container.applicationRuntime.conversationRuntimeSnapshot(conversationID: convId.uuidString) {
             let localModel = localSnap.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -4359,7 +4429,7 @@ struct ChatView: View {
             selectedReasoningEffort = ""
             currentHostModelOverride = nil
         }
-        permissionMode = convId.flatMap { container.chatManager.conversation(for: $0)?.permissionMode } ?? container.chatManager.draftPermissionMode
+        permissionMode = selected?.permissionMode ?? container.chatManager.draftPermissionMode
         failedPermissionMode = nil
         permissionChangeID = nil
         permissionApplicationStatus = container.chatManager.permissionConfigurationStatus(conversationID: convId)
@@ -4372,7 +4442,7 @@ struct ChatView: View {
             currentUploadedSkills = profile.uploadedSkills
             currentUploadedDocuments = profile.uploadedDocuments
         }
-        guard let conversation = container.chatManager.conversation(for: convId) else {
+        guard let conversation = selected else {
             if convId != nil { selectedModel = nil }
             else { _ = restoreUnsentConfiguration() }
             if reloadEditor || !isShowingContextSheet {
@@ -4391,14 +4461,15 @@ struct ChatView: View {
         }
         currentPromptTemplateID = conversation.selectedPromptTemplateID
         selectedModel = conversation.selectedModelInfo
-        container.chatManager.selectedModelInfo = conversation.selectedModelInfo
+        let needsSelection = !opening || container.chatManager.selectedModelInfo != conversation.selectedModelInfo
+        if needsSelection { container.chatManager.selectedModelInfo = conversation.selectedModelInfo }
         container.chatManager.updateCachedHostPinnedSHA256(for: convId, model: conversation.selectedModelInfo)
         container.chatManager.modelFallbackNotice = conversation.modelUnavailableReason
         if let conversationModel = conversation.selectedModelInfo {
-            selectedModel = conversationModel
-            container.chatManager.selectModel(conversationModel, persistAsDefault: false)
+            if needsSelection { container.chatManager.selectModel(conversationModel, persistAsDefault: false) }
             refreshHostSkillsIfNeeded(for: conversationModel)
         }
+        guard !opening else { return }
         Task { @MainActor in
             let usage = await container.chatManager.contextUsage(for: convId)
             guard !Task.isCancelled,
@@ -4459,6 +4530,7 @@ struct ChatView: View {
         let resolvedModel = model ?? selectedModel
         guard let model = resolvedModel,
               let connection = model.pairedHostConnection else {
+            hostPresentation = nil
             hostConnectionPhase = resolvedModel?.isWebBackend == true ? .unconfigured : .notApplicable
             hostSkillsFetchTask?.cancel()
             hostSkillsFetchTask = nil
@@ -4470,6 +4542,8 @@ struct ChatView: View {
             return
         }
         let (baseURL, resolvedToken, expectedHostID) = connection
+        // Resolve pairing once per refresh, never while constructing the input dock.
+        hostPresentation = (baseURL, IOSPairedHostRoster.profile(forBaseURL: baseURL.absoluteString)?.displayName)
         let requestKey = "\(baseURL.absoluteString)|\(expectedHostID)|\(model.tlsCertificateSHA256 ?? "")|\(resolvedToken)"
         if let previous = hostSkillsLastSuccessKey, previous != requestKey { clearHostResources() }
         let now = Date()

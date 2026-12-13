@@ -51,6 +51,13 @@ impl HistoryBoundary<'_> {
 /// Recover displayable input only from a surviving, admitted paired reply. The original
 /// event log, its opaque sequence numbers, FTS index and remote-request ledger stay intact.
 fn recovered_paired_inputs(conn: &Connection, scope: &str) -> Result<Vec<(i64, Value)>, StoreError> {
+    // No local conversation needs the expensive paired-input JSON joins.
+    let paired: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM kv WHERE key >= ?1 AND key < ?2)",
+        params![format!("remote_sub_req:{scope}:"), format!("remote_sub_req:{scope};")],
+        |row| row.get(0),
+    )?;
+    if !paired { return Ok(Vec::new()); }
     let mut stmt = conn.prepare_cached(
         "SELECT e.seq, e.payload_json, q.value_json, r.value_json, q.updated_at_ms
          FROM events e
@@ -143,7 +150,54 @@ fn recovered_paired_inputs(conn: &Connection, scope: &str) -> Result<Vec<(i64, V
     Ok(candidates)
 }
 
+/// Derived in memory only. Never cache message bodies or attachment data.
+pub struct TranscriptIndex {
+    pub message_count: usize,
+    pub estimated_tokens: u64,
+    /// Projected zero-based ordinal and the first event of that turn.
+    pub turns: Vec<(usize, i64)>,
+}
+
+type Revision = (i64, i64);
+pub(super) type TranscriptIndexes =
+    std::collections::VecDeque<(String, Revision, std::sync::Arc<TranscriptIndex>)>;
+
 impl Store {
+    // total_changes covers this connection, data_version covers other writers,
+    // including rewinds that reuse a sequence and changes to paired input records.
+    pub fn transcript_revision(&self) -> Result<(i64, i64), StoreError> {
+        self.with_conn(|conn| {
+            Ok(conn.query_row("SELECT total_changes(), data_version FROM pragma_data_version",
+                [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        })
+    }
+
+    pub fn transcript_index(&self, scope: &str, revision: (i64, i64)) -> Option<std::sync::Arc<TranscriptIndex>> {
+        let cache = self.transcript_indexes.lock().ok()?;
+        cache.iter().find(|(id, stamp, _)| id == scope && *stamp == revision)
+            .map(|(_, _, index)| index.clone())
+    }
+
+    pub fn remember_transcript(&self, scope: &str, revision: (i64, i64), index: TranscriptIndex) {
+        if index.turns.len() > 50_000 { return; }
+        if let Ok(mut cache) = self.transcript_indexes.lock() {
+            cache.retain(|(id, stamp, _)| id != scope && *stamp == revision);
+            cache.truncate(15);
+            cache.push_front((scope.to_owned(), revision, std::sync::Arc::new(index)));
+        }
+    }
+
+    /// Only events used by the message projection. Raw event APIs remain unfiltered.
+    pub fn transcript_events(&self, scope: &str, first: i64, last: i64) -> Result<Vec<super::StoredEvent>, StoreError> {
+        self.with_conn(|conn| super::query_events(conn,
+            "SELECT scope, seq, kind, payload_json, created_at_ms FROM events
+             WHERE scope=?1 AND seq BETWEEN ?2 AND ?3
+               AND kind IN ('user_message','chat_user','assistant_message','chat_assistant',
+                            'turn_completed','tool_started','tool_finished','turn_failed','run_error')
+             ORDER BY seq", params![scope, first, last]))
+    }
+
+
     pub fn recovered_paired_inputs(&self, scope: &str) -> Result<Vec<(i64, Value)>, StoreError> {
         self.with_conn(|conn| recovered_paired_inputs(conn, scope))
     }

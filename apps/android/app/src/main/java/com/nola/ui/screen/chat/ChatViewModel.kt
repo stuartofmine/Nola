@@ -2052,11 +2052,18 @@ class ChatViewModel @Inject constructor(
                         row.id to id
                     }
                 }
-                val pins = webAgentProvider.conversationPins(config).read(remoteIds.values.filterNotNull().distinct())
+                val pins = try {
+                    webAgentProvider.conversationPins(config).read(remoteIds.values.filterNotNull().distinct())
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // An offline Host is normal. Keep all history and any explicit write error.
+                    return@launch
+                }
                 if (prefs.pairedWebHost()?.identity != config.expectedHostId || generation != directoryGeneration) return@launch
                 publish(current.map { row ->
-                    if (row.id !in remoteIds) row
-                    else row.copy(isPinned = pins[remoteIds[row.id]]?.pinned == true)
+                    val pin = remoteIds[row.id]?.let { pins[it] } ?: return@map row
+                    row.copy(isPinned = pin.pinned)
                 })
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

@@ -1,9 +1,10 @@
 <script lang="ts">
+    import { listV2Conversations } from '../lib/v2Chat';
     import { onMount } from 'svelte';
     import { api as unscopedApi } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, t } from '../lib/i18n';
-    import { parseChatConversations, type ChatConversation } from '../lib/chatConversations';
+    import { type ChatConversation } from '../lib/chatConversations';
     import { knowledgeDocument, knowledgeUrl } from '../lib/chatKnowledge';
     import { conversationHref } from '../lib/conversations';
     import RefreshButton from './RefreshButton.svelte';
@@ -20,7 +21,7 @@
         controller?.abort(); const request = new AbortController(); controller = request;
         const token = ++revision; loading = true; failed = '';
         try {
-            const rows = parseChatConversations(await api('/api/chat/conversations', {signal: request.signal}));
+            const rows = await listV2Conversations(request.signal);
             if (disposed || token !== revision) return;
             conversations = rows; loaded = true;
             if (selected && rows.some(row => row.conversationId === selected)) {

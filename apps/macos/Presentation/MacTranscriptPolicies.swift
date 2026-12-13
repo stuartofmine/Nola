@@ -215,7 +215,7 @@ final class MacTranscriptScrollController {
     }
 
     func contentChanged() {
-        guard scrollView != nil, !userInteracting else { return }
+        guard scrollView != nil, !userInteracting, programmaticAnimationGeneration == nil else { return }
         guard pendingLayout == nil else { return }
         let generation = generation
         let work = DispatchWorkItem { [weak self] in
@@ -338,19 +338,17 @@ final class MacTranscriptScrollController {
                 clip.animator().setBoundsOrigin(targetPoint)
             } completionHandler: { [weak self, weak scrollView, weak clip] in
                 Task { @MainActor in
-                    guard let scrollView, let clip else { return }
-                    if let self {
-                        if self.programmaticAnimationGeneration == animationGeneration {
-                            self.programmaticAnimationGeneration = nil
-                        }
-                        self.isProgrammaticScroll = true
-                        scrollView.reflectScrolledClipView(clip)
-                        self.lastObservedOrigin = clip.bounds.origin
-                        self.lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? self.lastObservedDocumentHeight
-                        self.isProgrammaticScroll = false
-                    } else {
-                        scrollView.reflectScrolledClipView(clip)
-                    }
+                    guard let self, let scrollView, let clip,
+                          self.scrollView === scrollView, self.generation == animationGeneration,
+                          self.programmaticAnimationGeneration == animationGeneration else { return }
+                    self.programmaticAnimationGeneration = nil
+                    self.isProgrammaticScroll = true
+                    scrollView.reflectScrolledClipView(clip)
+                    self.lastObservedOrigin = clip.bounds.origin
+                    self.lastObservedDocumentHeight = scrollView.documentView?.bounds.height ?? self.lastObservedDocumentHeight
+                    self.isProgrammaticScroll = false
+                    // Catch up once if streaming changed the target during the animation.
+                    self.contentChanged()
                 }
             }
             lastObservedOrigin = clip.bounds.origin

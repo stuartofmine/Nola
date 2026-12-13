@@ -3685,12 +3685,14 @@ nonisolated final class MacApplicationPort:
         let beforeOrdinal: Int64?
         let limit: Int
         let contentByteLimit: Int
+        let windowOnly = true
 
         private enum CodingKeys: String, CodingKey {
             case type, limit
             case conversationID = "conversation_id"
             case beforeOrdinal = "before_ordinal"
             case contentByteLimit = "content_byte_limit"
+            case windowOnly = "window_only"
         }
     }
 

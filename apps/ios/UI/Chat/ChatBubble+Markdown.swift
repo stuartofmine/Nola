@@ -113,13 +113,6 @@ enum ChatMarkdownDisplayNormalizer {
     }
 }
 
-private struct ChatMarkdownInputBridge: UIViewRepresentable {
-    let input: AppleMarkdownRenderSnapshot
-    let scheduler: AppleMarkdownPresentationScheduler
-    func makeUIView(context: Context) -> UIView { UIView(frame: .zero) }
-    func updateUIView(_ uiView: UIView, context: Context) { scheduler.submit(input) }
-}
-
 struct ChatSmoothStreamingMarkdownView: View {
     let content: String
     let isStreaming: Bool
@@ -137,7 +130,7 @@ struct ChatSmoothStreamingMarkdownView: View {
         let blocks = presentation.buffer.renderBlocks(settleTail: !current.isStreaming)
         VStack(alignment: .leading, spacing: 6) {
             ForEach(blocks) { block in
-                ChatStableStreamingMarkdownBlockView(block: block, isStreaming: current.isStreaming)
+                ChatStableStreamingMarkdownBlockView(block: block)
                     .equatable()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .contain)
@@ -151,38 +144,25 @@ struct ChatSmoothStreamingMarkdownView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ChatMarkdownInputBridge(
-            input: .init(content: content, isStreaming: isStreaming), scheduler: presentation)
-            .frame(width: 0, height: 0))
+        .onChange(of: AppleMarkdownRenderSnapshot(content: content, isStreaming: isStreaming),
+                  initial: true) { _, next in
+            presentation.submit(next)
+        }
         .onDisappear { presentation.cancel() }
     }
 }
 
 private struct ChatStableStreamingMarkdownBlockView: View, Equatable {
     let block: AppleStreamingMarkdownRenderBlock
-    let isStreaming: Bool
-
-    static func == (
-        lhs: ChatStableStreamingMarkdownBlockView,
-        rhs: ChatStableStreamingMarkdownBlockView
-    ) -> Bool {
-        lhs.block.hasSameRenderedContent(as: rhs.block)
-            && lhs.isStreaming == rhs.isStreaming
-    }
-
+    // A lazy row can be recreated with a whole answer already present.
+    // Keep its ink stable and animate only the activity indicator.
     var body: some View {
         ChatMarkdownView(
             content: block.isMutableTail
                 ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown)
-                : block.markdown
+                : block.markdown,
+            isMutableTail: block.isMutableTail
         )
-        .environment(\.appleStreamingRevealActive, isStreaming)
-    }
-}
-
-extension AppleStreamingMarkdownRenderBlock {
-    func hasSameRenderedContent(as other: Self) -> Bool {
-        ordinal == other.ordinal && markdown == other.markdown
     }
 }
 
@@ -259,6 +239,7 @@ final class ChatMarkdownBlockCache: @unchecked Sendable {
 
 struct ChatMarkdownView: View {
     let content: String
+    var isMutableTail = false
 
     private var blocks: [ChatMarkdownRenderedBlock] {
         ChatMarkdownBlockCache.shared.blocks(for: content)
@@ -326,7 +307,7 @@ struct ChatMarkdownView: View {
             }
             .padding(.vertical, 2)
         case .code(let language, let text):
-            if language?.lowercased() == "svg" {
+            if !isMutableTail, language?.lowercased() == "svg" {
                 AppleSafeSvgDiagramView(source: text)
             } else {
                 ChatMarkdownCodeBlock(language: language, text: text)
@@ -334,7 +315,11 @@ struct ChatMarkdownView: View {
         case .math(let text):
             ChatMarkdownMathBlock(text: text)
         case .mermaid(let text):
-            ChatMarkdownMermaidBlock(source: text)
+            if isMutableTail {
+                ChatMarkdownCodeBlock(language: "mermaid", text: text)
+            } else {
+                ChatMarkdownMermaidBlock(source: text)
+            }
         case .table(let table):
             ChatMarkdownTableBlock(table: table)
         case .rule:
@@ -425,14 +410,14 @@ private struct ChatMarkdownInlineText: View {
 
     var body: some View {
         if tokens.allSatisfy(\.isPlainText) {
-            AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: text))
+            Text(ChatMarkdownInlineCache.attributed(for: text))
         } else {
             ChatInlineFlowLayout(horizontalSpacing: 0, verticalSpacing: 3) {
                 ForEach(tokens.indices, id: \.self) { index in
                     switch tokens[index] {
                     case .text(let value):
                         if !value.isEmpty {
-                            AppleStreamingAttributedText(value: ChatMarkdownInlineCache.attributed(for: value))
+                            Text(ChatMarkdownInlineCache.attributed(for: value))
                         }
                     case .math(let value):
                         ChatMathLabel(
@@ -547,7 +532,7 @@ private struct ChatMarkdownCodeBlock: View {
                 .frame(height: 0.5)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                AppleStreamingAttributedText(value: AttributedString(text))
+                Text(AttributedString(text))
                     .font(.system(size: 13.5, design: .monospaced))
                     .lineSpacing(4.5)
                     .foregroundColor(.primary)

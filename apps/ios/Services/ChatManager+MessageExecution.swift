@@ -1551,6 +1551,7 @@ extension ChatManager {
                 userMessageID: canonicalIdentity.userMessageID,
                 assistantMessageID: canonicalIdentity.assistantMessageID,
                 prompt: input,
+                userContentJSON: userContentJSON,
                 systemPrompt: systemPrompt,
                 media: mediaPayloads,
                 systemBlocks: systemBlocks,

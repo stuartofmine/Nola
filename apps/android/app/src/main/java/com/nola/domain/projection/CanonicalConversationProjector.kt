@@ -92,6 +92,9 @@ object CanonicalConversationProjector {
                         phase = message.state.name.lowercase(),
                     ),
                 )
+                if (message.role == ConversationProjectionV1.Role.User) {
+                    message.attachmentPayload?.let { put("nola.attachments", it) }
+                }
                 put("nola.canonicalMessageID", message.messageId)
                 put("nola.canonicalMessageRevision", message.revision.toString())
                 if (message.role == ConversationProjectionV1.Role.Assistant) {

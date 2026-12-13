@@ -764,7 +764,7 @@ export function formatPermissionSummary(prompt: V2PermissionPrompt): {
 }
 
 export async function listV2Conversations(signal?: AbortSignal): Promise<ChatConversation[]> {
-    return parseChatConversations(await api('/api/chat/conversations', { signal }));
+    return parseChatConversations(await api('/api/chat/conversations?header_only=true', { signal }));
 }
 
 export async function createV2Conversation(
@@ -788,7 +788,7 @@ export async function createV2Conversation(
 }
 
 export async function getV2Conversation(id: string, signal?: AbortSignal): Promise<ChatConversation> {
-    return parseChatConversation(await api(conversationUrl(id), { signal }));
+    return parseChatConversation(await api(`${conversationUrl(id)}?header_only=true`, { signal }));
 }
 
 export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
@@ -954,22 +954,25 @@ export function parseV2ExpertReplies(raw: unknown): V2ExpertReply[] {
 export async function loadV2MessagesWithUsage(
     id: string,
     signal?: AbortSignal,
-    limit = 200,
+    options: { beforeOrdinal?: number; fromOrdinal?: number; preview?: boolean } = {},
 ): Promise<{
     messages: V2Message[];
+    beforeOrdinal: number | null;
     usage: V2TokenUsage;
     contextBreakdown?: V2ContextBreakdown | null;
 }> {
+    const query = new URLSearchParams();
+    query.set(options.preview ? 'preview_only' : 'window_only', 'true');
+    if (options.beforeOrdinal != null) query.set('before_ordinal', String(options.beforeOrdinal));
+    if (options.fromOrdinal != null) query.set('from_ordinal', String(options.fromOrdinal));
     const res = await api<{
         messages?: unknown[];
+        beforeOrdinal?: number;
         events?: unknown[];
         usage?: unknown;
         context_breakdown?: unknown;
         contextBreakdown?: unknown;
-    }>(
-        `${conversationUrl(id)}/messages?limit=${Math.max(1, Math.trunc(limit))}`,
-        { signal },
-    );
+    }>(`${conversationUrl(id)}/messages?${query}`, { signal });
     const messages = Array.isArray(res.messages)
         ? res.messages.map((raw, idx) => {
               const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -1046,19 +1049,16 @@ export async function loadV2MessagesWithUsage(
     const directUsage = parseV2TokenUsage(res.usage);
     const usage = directUsage ?? (Array.isArray(res.events) ? extractUsageFromEvents(res.events) : emptyV2TokenUsage());
     const contextBreakdown = parseV2ContextBreakdown(res.context_breakdown ?? res.contextBreakdown);
-    return { messages, usage, contextBreakdown };
-}
-
-export async function loadV2Messages(id: string, signal?: AbortSignal, limit = 200): Promise<V2Message[]> {
-    const loaded = await loadV2MessagesWithUsage(id, signal, limit);
-    return loaded.messages;
+    const cursor = res.beforeOrdinal;
+    const beforeOrdinal = typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
+    return { messages, usage, contextBreakdown, beforeOrdinal };
 }
 
 export async function getV2ConversationConfiguration(
     conversationId: string,
     signal?: AbortSignal,
 ): Promise<V2ConversationConfiguration> {
-    const res = await api<Record<string, unknown>>(`${conversationUrl(conversationId)}/configuration`, { signal });
+    const res = await api<Record<string, unknown>>(`${conversationUrl(conversationId)}/configuration?header_only=true`, { signal });
     const rawKnowledge = res.knowledge;
     let keyPointsMarkdown = '';
     let wikiMarkdown = '';

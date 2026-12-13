@@ -1269,6 +1269,12 @@ class AndroidApplicationRuntime(
         exec("load_conversation") { put("conversation_id", id) }
             .takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
 
+    fun loadConversationHeader(id: String): CanonicalConversation? =
+        exec("load_conversation") {
+            put("conversation_id", id)
+            put("header_only", true)
+        }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
+
     fun loadConversationSettingsJson(id: String): String? =
         exec("load_conversation_settings") { put("conversation_id", id) }
             .takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
@@ -1312,6 +1318,7 @@ class AndroidApplicationRuntime(
         id: String, beforeOrdinal: Long?, limit: Int, contentByteLimit: Int,
     ): ConversationProjectionWindowV1 = ConversationProjectionV1Decoder.decodeWindow(
         exec("load_conversation_projection_window_v1") {
+            put("window_only", true)
             put("conversation_id", id)
             beforeOrdinal?.let { put("before_ordinal", it) }
             put("limit", limit); put("content_byte_limit", contentByteLimit)

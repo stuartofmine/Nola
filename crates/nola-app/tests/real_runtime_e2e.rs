@@ -2593,6 +2593,115 @@ fn real_mobile_directory_paging_and_pin_restart() {
     select(3, json!({"kind":"model","model_id":"configured:test"}));
     assert!(settings().get("executionHostBinding").is_none());
     assert_eq!(settings()["modelSelectionID"], "configured:test");
+
+    // Reopen a document-heavy conversation from the directory. Only the
+    // requested rows should cross the native bridge, even on a cold read.
+    let document = "附件正文".repeat(700);
+    for index in 0..200 {
+        store.append_event(id.as_str().unwrap(), "user_message", json!({
+            "id": format!("doc-{index}"), "content": document, "display_text": format!("问题 {index}")
+        }), 50_000).unwrap();
+    }
+    let read = |kind, options: serde_json::Value| {
+        let mut args = options;
+        args["conversation_id"] = id.clone();
+        let start = Instant::now();
+        let response = nola_app::daemon::dispatch_command(&store, &suite, kind, &args).unwrap();
+        let bytes = serde_json::to_vec(&response).unwrap().len();
+        eprintln!("{kind} {options_label}: {bytes} bytes in {:?}", start.elapsed(),
+            options_label = if args["window_only"] == true || args["header_only"] == true { "compact" } else { "full" });
+        response
+    };
+    let header = read("load_conversation", json!({"header_only":true, "include_source_overrides":true}));
+    let full = read("load_conversation", json!({}));
+    for field in ["id", "title", "revision", "configuration_revision", "created_at_ms", "updated_at_ms", "settings_json"] {
+        assert_eq!(header[field], full[field]);
+    }
+    assert_eq!(header["isPinned"], true);
+    assert!(header["messages"].as_array().unwrap().is_empty());
+    assert!(header.get("events").is_none());
+    assert_eq!(full["messages"].as_array().unwrap().len(), 200);
+    for limit in [2, 80] {
+        let kind = "load_conversation_projection_window_v1";
+        let window = read(kind, json!({"limit":limit, "window_only":true}));
+        let original = read(kind, json!({"limit":limit}));
+        assert!(window.get("events").is_none() && window.get("messages").is_none());
+        for (key, value) in window.as_object().unwrap() {
+            assert_eq!(value, &original[key], "{key}");
+        }
+        assert_eq!(window["projection"]["messages"].as_array().unwrap().len(), limit);
+        assert_eq!(window["before_ordinal"], 200 - limit);
+        let page = nola_app::web_api::conversation_message_window(
+            &store, id.as_str().unwrap(), None, None, Some(limit as i64),
+        );
+        assert_eq!(page["beforeOrdinal"], window["before_ordinal"]);
+        assert_eq!(page["totalMessageCount"], 200);
+        assert!(page.get("events").is_none());
+        assert!(!page.to_string().contains("附件正文"));
+        assert_eq!(page["messages"][0]["content"], format!("问题 {}", 200 - limit));
+        assert_eq!(page["messages"][limit - 1]["content"], "问题 199");
+    }
+    let mut before = None;
+    for (start, end) in [(120, 200), (40, 120), (0, 40)] {
+        let page = nola_app::web_api::conversation_message_window(
+            &store, id.as_str().unwrap(), before, None, None,
+        );
+        let rows = page["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), end - start);
+        for (ordinal, row) in (start..end).zip(rows) {
+            assert_eq!(row["content"], format!("问题 {ordinal}"));
+        }
+        before = page["beforeOrdinal"].as_i64();
+        assert_eq!(before, (start > 0).then_some(start as i64));
+    }
+
+    // An external writer may replace the same sequence range with a different
+    // number of visible rows. A max-sequence-only index would return stale pages.
+    let scope = id.as_str().unwrap();
+    let writer = nola_store::Store::open(&path).unwrap();
+    let window = |before, limit| nola_app::web_api::conversation_message_window(
+        &store, scope, before, None, Some(limit),
+    );
+    let check_index = |count| {
+        let stamp = store.transcript_revision().unwrap();
+        let index = store.transcript_index(scope, stamp).expect("indexed history");
+        assert_eq!(index.message_count, count);
+        index
+    };
+    let started = Instant::now();
+    let cold = window(None, 2);
+    let cold_time = started.elapsed();
+    let index = check_index(200);
+    let started = Instant::now();
+    let warm = window(None, 2);
+    eprintln!("200 documents, last two rows: cold {cold_time:?}, indexed {:?}", started.elapsed());
+    assert_eq!(warm, cold);
+    assert!(std::sync::Arc::ptr_eq(&index, &check_index(200)));
+    let last = writer.latest_event_sequence(scope).unwrap();
+    writer.truncate_events_from(scope, last - 4).unwrap();
+    for (kind, payload) in [
+        ("user_message", json!({"content":"Retry"})),
+        ("tool_started", json!({"id":"tool-1","name":"read_file"})),
+        ("turn_completed", json!({"final_text":"answer"})),
+        ("chat_assistant", json!({"content":"answer","reasoning":"detail"})),
+        ("turn_failed", json!({"error":"interrupted"})),
+    ] {
+        writer.append_event(scope, kind, payload, 50_000).unwrap();
+    }
+    let expected = nola_app::web_api::reconstruct_v2_messages(&store, scope).0;
+    let tail = window(None, 1);
+    assert_eq!(tail["totalMessageCount"], 197);
+    assert_eq!(tail["messages"][0]["status"], "failed");
+    assert!(!std::sync::Arc::ptr_eq(&index, &check_index(197)));
+    for end in [197usize, 196, 195, 1, 0] {
+        let page = window(Some(end as i64), 1);
+        assert_eq!(page["messages"], json!(&expected[end.saturating_sub(1usize)..end]));
+        assert_eq!(page["usage"], tail["usage"]);
+    }
+    store.append_event(scope, "user_message", json!({"content":"Follow up"}), 50_000).unwrap();
+    assert_eq!(window(None, 1)["messages"][0]["content"], "Follow up");
+    check_index(198);
+
 }
 
 #[test]
@@ -2608,10 +2717,14 @@ fn real_embedded_approval_scope_and_cancellation() {
     ));
     let owner = nola_types::new_id();
     let other = nola_types::new_id();
+    let caption = "Save the updated document";
+    let file = "nola-attachments-v1\nnotes.txt\tTXT\t3\tcontent://docs/notes\ttext/plain\n";
     let launch = |id: &str, profile: &str| {
         CoreAgentTurnPump::start(store.clone(), suite.clone(), root.clone(), &json!({
             "conversation_id": id, "route": {"mode": "local_host", "model": "device"},
-            "prompt": "Save the updated document", "mobile_safe_builtins": true,
+            "prompt": format!("{caption}\n\n[User Attachments]\n<attachment name=\"notes.txt\" type=\"TXT\" size=\"3 B\">\nnew\n</attachment>"),
+            "user_content_json": json!({"nola.displayMessage": caption, "nola.attachments": file}).to_string(),
+            "mobile_safe_builtins": true,
             "permission_profile": profile, "resume": false,
         }))
     };
@@ -2676,6 +2789,12 @@ fn real_embedded_approval_scope_and_cancellation() {
             }
         }
         assert_eq!(requested, decision != "reuse", "{decision}");
+        let (history, events) = nola_app::web_api::reconstruct_v2_messages(&store, id);
+        let user = history.iter().rev().find(|m| m["role"] == "user").unwrap();
+        assert_eq!(user["content"], caption);
+        assert_eq!(user["attachment_payload"], file);
+        assert!(events.iter().any(|e| e["payload"]["content"].as_str()
+            .is_some_and(|text| text.ends_with("\nnew\n</attachment>"))));
         let expected = if matches!(decision, "cancel" | "deny") { "old" } else { "new" };
         assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), expected, "{decision}");
         assert!(nola_app::shared_conversation_runtime().interactions().pending_for_conversation(id).is_empty());
