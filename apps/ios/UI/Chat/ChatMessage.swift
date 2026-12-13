@@ -43,9 +43,9 @@ nonisolated enum ChatConversationSurfaceMeta {
     static let stateKey = "nola.surface.messageState"
 }
 
-struct ChatMessage: Identifiable {
+nonisolated struct ChatMessage: Identifiable, Sendable {
     let id: UUID
-    enum Role { case user, assistant }
+    enum Role: Sendable { case user, assistant }
     let role: Role
     let content: String
     let includeInContext: Bool

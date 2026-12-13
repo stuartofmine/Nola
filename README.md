@@ -28,11 +28,11 @@ Nola can launch a managed browser. The numbers mark interactive controls. After 
 
 ![The browser tool identifies controls, searches for photography, filters by day and saves a session](docs/demos/browser.gif)
 
-### Inspect a Mac desktop
+### Inspect a Mac or Windows desktop
 
 > List the displays on the host without taking a screenshot.
 
-Nola can query displays, windows and accessibility controls. When layout matters, request a specific screen or region. The execution machine's system permissions govern clicks, typing and shortcuts.
+The same `computer` tool uses the execution host’s native desktop APIs. Nola can query displays, windows and accessibility controls. When layout matters, request a specific screen or region. The execution machine's system permissions govern clicks, typing and shortcuts.
 
 ![A chat queries the main display dimensions and scale and expands the desktop tool record](docs/demos/desktop.gif)
 

@@ -3043,10 +3043,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/orchestration/runs") => {
             let conv_filter = parse_query_str(query, "conversation_id");
-            let mut runs = crate::orchestrator::ExternalAgentOrchestrator::global().list_runs(&store);
-            if let Some(cid) = conv_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                runs.retain(|r| r.get("conversation_id").and_then(Value::as_str) == Some(cid));
-            }
+            let runs = crate::orchestrator::ExternalAgentOrchestrator::global()
+                .list_runs_for_conversation(&store, conv_filter.as_deref().map(str::trim).filter(|s| !s.is_empty()));
             reply_ok(req, &json!({"ok": true, "runs": runs}), crypto_tok);
         }
         (Method::Post, "/api/orchestration/runs") => {

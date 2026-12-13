@@ -1450,7 +1450,7 @@ class ChatViewModel @Inject constructor(
                     agentRoomPresentation.publish(latest?.takeIf { it.retainsLoadedPresentation() }?.state?.value
                         ?: ChatUiState(conversationId = participant.contextConversationId,
                             messages = CanonicalConversationProjector.project(window.projection),
-                            historyBeforeOrdinal = window.beforeOrdinal, hasMoreHistory = window.hasMore))
+                            historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence, hasMoreHistory = window.hasMore))
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -1733,7 +1733,7 @@ class ChatViewModel @Inject constructor(
             val currentIds = current.messages.map { it.id }.toSet()
             val updated = current.copy(
                 messages = CanonicalConversationProjector.project(window.projection).filterNot { it.id in currentIds } + current.messages,
-                historyBeforeOrdinal = window.beforeOrdinal, hasMoreHistory = window.hasMore,
+                historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence, hasMoreHistory = window.hasMore,
             )
             val session = runRegistry.find(composerDrafts.ownerKey(contextId))
             if (session != null) session.state.value = updated
@@ -1887,10 +1887,7 @@ class ChatViewModel @Inject constructor(
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 Log.w("ChatViewModel", "loadConversations failed", it)
             }
-            runCatching { loadAvailableModels() }.onFailure {
-                if (it is kotlinx.coroutines.CancellationException) throw it
-                Log.w("ChatViewModel", "loadAvailableModels failed", it)
-            }
+            loadAvailableModels()
             runCatching { loadPreferences() }.onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 Log.w("ChatViewModel", "loadPreferences failed", it)
@@ -1953,50 +1950,64 @@ class ChatViewModel @Inject constructor(
         val request = ++modelCatalogGeneration
         val owner = composerDrafts.captureRead(_uiState.value.conversationId, modelSelectionGeneration)
         viewModelScope.launch {
-            val configured = modelRepo.listConfiguredModels()
-            val models = mutableListOf<ModelInfo>()
-            models.addAll(configured)
-
-            // Configured options come from canonical model profiles above; the
-            // endpoint's comma-separated display value is not a model identity.
-            models.addAll(deviceModelStore.installedModels().map { record ->
-                ModelInfo(id = record.id, name = record.displayName, source = ModelInfo.ModelSource.Local)
-            })
-            val host = prefs.webHostConfiguration()
-            if (host != null) {
-                models.add(ModelInfo("web-host", "Nola Web Host", ModelInfo.ModelSource.WebHost))
+            try {
+                refreshAvailableModels(request, owner)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("ChatViewModel", "Model catalog read failed", failure)
+                if (request == modelCatalogGeneration &&
+                    composerDrafts.ownsRead(owner, _uiState.value.conversationId, modelSelectionGeneration)) {
+                    _uiState.update { it.copy(error = it.error ?: context.getString(R.string.model_connections_failed)) }
+                }
             }
+        }
+    }
 
-            val activeModel = models.firstOrNull { model ->
-                model.id == modelService.currentModelId &&
-                    model.profileId == modelService.currentProfileId &&
-                    model.source == modelService.currentModelSource.toModelSource()
-            } ?: models.firstOrNull {
-                it.source == ModelInfo.ModelSource.Local && modelService.currentProfileId == null &&
-                    it.profileId == null && it.id == modelService.currentModelId
-            } ?: prefs.defaultModelSelection(models)
-            val activeParameters = activeModel?.let { modelParamsStore.loadParameters(it.parameterProfileId) }
-            val defaultHostBinding = if (activeModel?.source == ModelInfo.ModelSource.WebHost && host != null)
-                com.nola.domain.model.ExecutionHostBinding(host.address, host.pin.takeIf { it.isNotBlank() }) else null
-            if (request != modelCatalogGeneration) return@launch
-            // The directory is application-scoped; only selection/defaults belong
-            // to the captured conversation or pending draft.
-            _uiState.update { it.copy(availableModels = models) }
-            if (!composerDrafts.ownsRead(owner, _uiState.value.conversationId, modelSelectionGeneration)) return@launch
+    private suspend fun refreshAvailableModels(request: Long, owner: ConversationComposerDrafts.ReadOwner) {
+        val configured = modelRepo.listConfiguredModels()
+        val models = mutableListOf<ModelInfo>()
+        models.addAll(configured)
 
-            _uiState.update {
-                it.copy(
-                    currentModel = if (it.conversationId == null) it.currentModel ?: activeModel else it.currentModel,
-                    currentParameters = if (it.conversationId == null && it.currentModel == null) activeParameters ?: it.currentParameters else it.currentParameters,
-                    executionHostBinding = if (it.conversationId == null && it.currentModel == null) defaultHostBinding else it.executionHostBinding,
-                )
-            }
-            val pendingState = _uiState.value
-            if (pendingState.conversationId == null && composerDrafts.pendingConfiguration() == null) {
-                composerDrafts.savePendingConfiguration(owner.key,
-                    ConversationDraftRepository.Configuration(pendingState.currentModel, pendingState.currentParameters,
-                        userConfigured = false, hostBinding = pendingState.executionHostBinding))
-            }
+        // Configured options come from canonical model profiles above; the
+        // endpoint's comma-separated display value is not a model identity.
+        models.addAll(deviceModelStore.installedModels().map { record ->
+            ModelInfo(id = record.id, name = record.displayName, source = ModelInfo.ModelSource.Local)
+        })
+        val host = prefs.webHostConfiguration()
+        if (host != null) {
+            models.add(ModelInfo("web-host", "Nola Web Host", ModelInfo.ModelSource.WebHost))
+        }
+
+        val activeModel = models.firstOrNull { model ->
+            model.id == modelService.currentModelId &&
+                model.profileId == modelService.currentProfileId &&
+                model.source == modelService.currentModelSource.toModelSource()
+        } ?: models.firstOrNull {
+            it.source == ModelInfo.ModelSource.Local && modelService.currentProfileId == null &&
+                it.profileId == null && it.id == modelService.currentModelId
+        } ?: prefs.defaultModelSelection(models)
+        val activeParameters = activeModel?.let { modelParamsStore.loadParameters(it.parameterProfileId) }
+        val defaultHostBinding = if (activeModel?.source == ModelInfo.ModelSource.WebHost && host != null)
+            com.nola.domain.model.ExecutionHostBinding(host.address, host.pin.takeIf { it.isNotBlank() }) else null
+        if (request != modelCatalogGeneration) return
+        // The directory is application-scoped; only selection/defaults belong
+        // to the captured conversation or pending draft.
+        _uiState.update { it.copy(availableModels = models) }
+        if (!composerDrafts.ownsRead(owner, _uiState.value.conversationId, modelSelectionGeneration)) return
+
+        _uiState.update {
+            it.copy(
+                currentModel = if (it.conversationId == null) it.currentModel ?: activeModel else it.currentModel,
+                currentParameters = if (it.conversationId == null && it.currentModel == null) activeParameters ?: it.currentParameters else it.currentParameters,
+                executionHostBinding = if (it.conversationId == null && it.currentModel == null) defaultHostBinding else it.executionHostBinding,
+            )
+        }
+        val pendingState = _uiState.value
+        if (pendingState.conversationId == null && composerDrafts.pendingConfiguration() == null) {
+            composerDrafts.savePendingConfiguration(owner.key,
+                ConversationDraftRepository.Configuration(pendingState.currentModel, pendingState.currentParameters,
+                    userConfigured = false, hostBinding = pendingState.executionHostBinding))
         }
     }
 
@@ -2104,9 +2115,109 @@ class ChatViewModel @Inject constructor(
         }
     }
 
+    internal suspend fun loadEarlierHistory() {
+        val state = displayedState.value
+        val owner = state.conversationId ?: return
+        val cursor = state.historyBeforeOrdinal ?: return
+        val generation = conversationLoads.currentGeneration()
+        fun current(now: ChatUiState) = now.conversationId == owner &&
+            generation == conversationLoads.currentGeneration() &&
+            now.historyBeforeOrdinal == cursor && now.historyEventSequence == state.historyEventSequence &&
+            !now.processingState.isGenerating && now.compactionSourceStatus != CompactionSourceStatus.Loading
+        if (!current(state)) return
+        try {
+            val (window, older) = withContext(Dispatchers.IO) {
+                val page = conversationRepo.getProjectionWindow(owner, cursor)
+                check(!page.hasMore || (page.beforeOrdinal ?: cursor) < cursor)
+                page to CanonicalConversationProjector.project(page.projection)
+            }
+            if (!current(displayedState.value)) return
+            if (window.eventSequence != state.historyEventSequence) {
+                loadConversation(owner)
+                return
+            }
+            displayedState.update { now ->
+                if (!current(now)) now else now.copy(
+                    messages = CompactionSourceNavigator.mergeFetchedOlderPages(listOf(older), now.messages),
+                    historyBeforeOrdinal = window.beforeOrdinal,
+                    hasMoreHistory = window.hasMore,
+                )
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            displayedState.update { now ->
+                if (!current(now)) now else now.copy(error = context.getString(R.string.compaction_source_failed))
+            }
+        }
+    }
+
+    private class OpeningPresentation(
+        val conversation: Conversation,
+        val remoteBacked: Boolean,
+        val tasks: AgentCoreTaskProjection?,
+        val window: com.nola.domain.projection.ConversationProjectionWindowV1,
+        val messages: List<ConversationMessage>,
+        val trace: AgentTraceProjection,
+        val privatePending: Result<com.nola.data.local.AndroidPendingExpertAdmission?>,
+        val remotePending: RemoteExpertRetryIntent?,
+        val expertParent: String?,
+        val snapshot: com.nola.data.local.ConversationRuntimeSnapshot?,
+        val parameters: ModelParameters?,
+    )
+
+    // Stay off Main between reads. Compose can animate the navigation while Core
+    // prepares the transcript. The caller checks the load generation before applying it.
+    private suspend fun prepareOpening(convId: String, mark: (String) -> Unit): OpeningPresentation? =
+        withContext(Dispatchers.IO) {
+            mark("Worker started")
+            val (conv, parameters) = conversationRepo.getConversationWithParameters(convId) ?: return@withContext null
+            mark("Header ready")
+            val sourceOwner = applicationRuntime.conversationSourceOwner(convId)
+            val local = sourceOwner == com.nola.data.local.ConversationSourceOwner.Local
+            val remoteBacked = conv.selectedModelInfo?.source == ModelInfo.ModelSource.WebHost ||
+                (conv.executionHostBinding != null && sourceOwner is com.nola.data.local.ConversationSourceOwner.Remote)
+            val trace = async { agentTraceRepository.latestProjection(convId) ?: AgentTraceProjection() }
+            // A newly created conversation may not have a task checkpoint yet.
+            val tasks = if (!local) null else runCatching {
+                val read = applicationRuntime.executeQuery(buildJsonObject {
+                    put("type", "load_conversation_task_projection_v1")
+                    put("conversation_id", convId)
+                }).jsonObject
+                decodeAgentCoreTaskProjection(read["task_projection"], read.getValue("core_session_id").jsonPrimitive.content)
+            }.getOrNull()
+            mark("Task projection ready")
+            val window = conversationRepo.getProjectionWindow(convId, beforeOrdinal = null)
+            mark("Window decoded")
+            val messages = CanonicalConversationProjector.project(window.projection)
+            mark("History prepared")
+            val privatePending = runCatching {
+                if (local) applicationRuntime.expertHostFactory.pendingAdmission(convId) else null
+            }
+            val remotePending = conv.executionHostBinding?.let { readRemoteExpertRetry(resolveBoundHost(it), convId) }
+            val expertParent = conv.agentRoomOwner?.let { owner ->
+                val remoteKey = "remote_expert_context_source/v1/$convId"
+                val key = if (conv.executionHostBinding != null) remoteKey else "agent_chat_room_conversation/${owner.roomId}"
+                val record = applicationRuntime.executeQuery(buildJsonObject { put("type", "get_product_setting"); put("key", key) })
+                if (record == JsonNull) null else Json.parseToJsonElement(record.jsonObject.getValue("value_json").jsonPrimitive.content).jsonObject.let { link ->
+                    require(link["room_id"]?.jsonPrimitive?.content == owner.roomId)
+                    if (conv.executionHostBinding != null) { require(link["conversation_id"]?.jsonPrimitive?.content == convId); link["parent_conversation_id"]?.jsonPrimitive?.content }
+                    else link["conversation_id"]?.jsonPrimitive?.content
+                }
+            }
+            val snapshot = runCatching { applicationRuntime.conversationRuntimeSnapshot(convId) }.getOrNull()
+            OpeningPresentation(conv, remoteBacked, tasks, window, messages, trace.await(),
+                privatePending, remotePending, expertParent, snapshot, parameters).also { mark("Worker finished") }
+        }
+
     fun loadConversation(convId: String) = loadConversation(convId, background = false)
 
     private fun loadConversation(convId: String, background: Boolean, reconcileNativeIntent: Boolean = false) {
+        val measureOpening = !background && android.util.Log.isLoggable("HistoryOpening", android.util.Log.DEBUG)
+        val started = if (measureOpening) android.os.SystemClock.elapsedRealtime() else 0L
+        fun markOpening(stage: String) {
+            if (measureOpening) android.util.Log.d("HistoryOpening", "$stage in ${android.os.SystemClock.elapsedRealtime() - started}ms")
+        }
         if (!background) {
             composerDrafts.flushPendingDebounces()
             modelSelectionGeneration += 1
@@ -2140,50 +2251,20 @@ class ChatViewModel @Inject constructor(
         loadingScope.launch {
             try {
                 fun canCommitLoad(): Boolean = isExecutionCurrent(loadGeneration)
-                val conv = conversationRepo.getConversation(convId)
+                val prepared = prepareOpening(convId, ::markOpening)
                 if (!canCommitLoad()) return@launch
-                if (conv == null) {
+                if (prepared == null) {
                     markConversationUnavailable()
                     return@launch
                 }
-                val sourceOwner = withContext(Dispatchers.IO) {
-                    applicationRuntime.conversationSourceOwner(convId)
-                }
-                val remoteBacked = conv.selectedModelInfo?.source == ModelInfo.ModelSource.WebHost ||
-                    (conv.executionHostBinding != null && sourceOwner is com.nola.data.local.ConversationSourceOwner.Remote)
-                val localTasks = withContext(Dispatchers.IO) {
-                    if (sourceOwner != com.nola.data.local.ConversationSourceOwner.Local) null
-                    else {
-                        val consumer = "android-task-view:${java.util.UUID.randomUUID()}"
-                        try {
-                            while (applicationRuntime.execute(buildJsonObject {
-                                put("type", "apply_pending_task_notice"); put("conversation_id", convId)
-                                put("consumer_id", consumer); put("now_ms", System.currentTimeMillis())
-                            }) != JsonNull) { }
-                        } catch (failure: Exception) {
-                            if (failure is kotlinx.coroutines.CancellationException) throw failure
-                            Log.w("ChatViewModel", "Task notice delivery remains pending; inspection is still read-only")
-                        }
-                        // Delivery failure cannot hide already committed Core facts.
-                        // New conversations do not yet have a Run checkpoint.
-                        runCatching {
-                            val read = applicationRuntime.executeQuery(buildJsonObject {
-                                put("type", "load_conversation_task_projection_v1"); put("conversation_id", convId)
-                            }).jsonObject
-                            decodeAgentCoreTaskProjection(read["task_projection"], read.getValue("core_session_id").jsonPrimitive.content)
-                        }.getOrNull()
-                    }
-                }
-                val (window, messages) = withContext(Dispatchers.IO) {
-                    val loadedWindow = conversationRepo.getProjectionWindow(convId, beforeOrdinal = null)
-                    loadedWindow to CanonicalConversationProjector.project(loadedWindow.projection)
-                }
-                val privatePending = withContext(Dispatchers.IO) { runCatching {
-                    if (sourceOwner == com.nola.data.local.ConversationSourceOwner.Local)
-                        applicationRuntime.expertHostFactory.pendingAdmission(convId) else null
-                } }
-                val remotePending = conv.executionHostBinding?.let { binding -> withContext(Dispatchers.IO) { readRemoteExpertRetry(resolveBoundHost(binding), convId) } }
-                if (!isExecutionCurrent(loadGeneration)) return@launch
+                val conv = prepared.conversation
+                val remoteBacked = prepared.remoteBacked
+                val localTasks = prepared.tasks
+                val window = prepared.window
+                val messages = prepared.messages
+                val traceProjection = prepared.trace
+                val privatePending = prepared.privatePending
+                val remotePending = prepared.remotePending
                 remotePending?.let { saved ->
                     pendingExpertAdmissionByDraft.restore(composerDrafts.ownerKey(convId), saved.input)
                     selectedConversationAgentIds.value = saved.input.selectedParticipants.map { it.agentId }.toSet()
@@ -2195,16 +2276,7 @@ class ChatViewModel @Inject constructor(
                 }
                 val nativePending = privatePending.getOrNull()
                 nativePending?.let { pendingExpertAdmissionByDraft.restore(composerDrafts.ownerKey(convId), it.input) }
-                val expertParent = conv.agentRoomOwner?.let { owner -> withContext(Dispatchers.IO) {
-                    val remoteKey = "remote_expert_context_source/v1/$convId"
-                    val key = if (conv.executionHostBinding != null) remoteKey else "agent_chat_room_conversation/${owner.roomId}"
-                    val record = applicationRuntime.executeQuery(buildJsonObject { put("type", "get_product_setting"); put("key", key) })
-                    if (record == JsonNull) null else Json.parseToJsonElement(record.jsonObject.getValue("value_json").jsonPrimitive.content).jsonObject.let { link ->
-                        require(link["room_id"]?.jsonPrimitive?.content == owner.roomId)
-                        if (conv.executionHostBinding != null) { require(link["conversation_id"]?.jsonPrimitive?.content == convId); link["parent_conversation_id"]?.jsonPrimitive?.content }
-                        else link["conversation_id"]?.jsonPrimitive?.content
-                    }
-                } }
+                val expertParent = prepared.expertParent
                 val childOwner = window.projection.taskChildOwner
                 val restoredLiveMessage = messages.lastOrNull { message ->
                     message.meta?.get(CONVERSATION_SURFACE_LIVE_META_KEY) == "true"
@@ -2215,12 +2287,9 @@ class ChatViewModel @Inject constructor(
                 val restoredToolEvents = restoredLiveMessage
                     ?.let { decodeHostToolEventsFromMeta(it.meta) }
                     .orEmpty()
-                val traceProjection = agentTraceRepository.latestProjection(convId) ?: AgentTraceProjection()
-                val runtimeSnapshot = withContext(Dispatchers.IO) {
-                    runCatching { applicationRuntime.conversationRuntimeSnapshot(convId) }.getOrNull()
-                }
+                val runtimeSnapshot = prepared.snapshot
                 val selectedModel = conv.selectedModelInfo
-                val savedParameters = selectedModel?.let { conversationRepo.modelParameters(convId, it) }
+                val savedParameters = prepared.parameters
                 val baseParams = savedParameters ?: ModelParameters()
                 val hydratedReasoningEffort = runtimeSnapshot?.control?.reasoningEffort?.trim()?.takeIf { it.isNotEmpty() }
                 val params = when {
@@ -2242,12 +2311,8 @@ class ChatViewModel @Inject constructor(
                     com.nola.domain.model.ConversationGenerationOverride.modelKeyOrNull(it)
                         ?.let(conv.generationOverrides::get)
                 } ?: com.nola.domain.model.ConversationGenerationOverride()
-                val restoredContext = RestoredConversationContextUsage(
-                    usedTokens = window.projection.contextUsage.usedTokens.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
-                    limitTokens = window.projection.contextUsage.windowTokens.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
-                )
-                val restoredPercent = restoredContext.fraction * 100f
                 if (!canCommitLoad()) return@launch
+                markOpening("Ready to publish")
                 _uiState.update {
                     val stagedToolEvents = capabilityActivationBuffer.events(convId)
                     val liveProcessingState = when {
@@ -2269,7 +2334,7 @@ class ChatViewModel @Inject constructor(
                         unknownEffectRecovery = null,
                         resolvingUnknownEffects = false,
                         messages = messages,
-                        historyBeforeOrdinal = window.beforeOrdinal,
+                        historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence,
                         hasMoreHistory = window.hasMore,
                         compactionSourceTargetId = null,
                         compactionSourceStatus = CompactionSourceStatus.Idle,
@@ -2302,17 +2367,7 @@ class ChatViewModel @Inject constructor(
                         knowledgePoints = conv.knowledgePoints,
                         conversationWiki = conv.wiki,
                         selectedDataSourceIds = conv.dataSourceIds,
-                        contextUsage = restoredContext.fraction,
-                        contextTokens = restoredContext.usedTokens,
-                        contextUsageDetail = com.nola.domain.model.ContextUsage(
-                            totalTokens = restoredContext.usedTokens,
-                            maxTokens = restoredContext.limitTokens,
-                            usagePercent = restoredPercent,
-                            breakdown = com.nola.domain.model.ContextBreakdown(),
-                            cachedInputTokens = restoredContext.cachedInputTokens,
-                            cacheWriteInputTokens = restoredContext.cacheWriteInputTokens,
-                            promptCacheStatus = restoredContext.promptCacheStatus,
-                        ),
+                        contextUsageDetail = null,
                         currentParameters = params,
                         generationOverride = generationOverride,
                         responseStyleOverride = conv.promptResponseStyle,
@@ -2325,13 +2380,9 @@ class ChatViewModel @Inject constructor(
                         permissionPolicyRunId = null,
                         permissionPolicyRevision = 0,
                         remotePermissionPolicy = null,
-    remotePermissionApplicationState = null,
-                        contextMaxTokens = restoredContext.limitTokens,
+                        remotePermissionApplicationState = null,
                         traceProjection = traceProjection,
-                    )
-                }
-                _uiState.update { state ->
-                    if (state.conversationId == conv.id) state.applyCanonicalContextUsage(window.projection.contextUsage) else state
+                    ).applyCanonicalContextUsage(window.projection.contextUsage)
                 }
                 // Task workers own their execution. Opening history never starts a second pump.
                 if (childOwner != null) return@launch
@@ -2745,7 +2796,7 @@ class ChatViewModel @Inject constructor(
                         val messages = CanonicalConversationProjector.project(window.projection)
                         val root = messages.find { it.id == owner.assistantMessageId }
                         _uiState.update { state -> if (!current()) state else state.copy(
-                            messages = messages, historyBeforeOrdinal = window.beforeOrdinal, hasMoreHistory = window.hasMore,
+                            messages = messages, historyBeforeOrdinal = window.beforeOrdinal, historyEventSequence = window.eventSequence, hasMoreHistory = window.hasMore,
                             activeResponseId = owner.assistantMessageId, activeResponseStartedAt = root?.createdAt,
                             journalResponse = root, currentResponse = root?.text.orEmpty(),
                             thinking = root?.let { decodeAgentThinkingFromMeta(it.meta) }.orEmpty(),

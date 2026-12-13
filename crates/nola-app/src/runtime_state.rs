@@ -228,7 +228,9 @@ pub fn load_conversation_background_tasks(
     if store.get_session(conversation_id).ok().flatten().is_none() {
         return Vec::new();
     }
-    let Ok(records) = store.list_module_records::<Value>("durable_task") else {
+    let Ok(records) = store.list_module_records_matching::<Value>(
+        "durable_task", "$.parent_session_id", &[conversation_id],
+    ) else {
         return Vec::new();
     };
     let mut tasks = Vec::new();

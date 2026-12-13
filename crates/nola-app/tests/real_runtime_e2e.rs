@@ -2702,6 +2702,84 @@ fn real_mobile_directory_paging_and_pin_restart() {
     assert_eq!(window(None, 1)["messages"][0]["content"], "Follow up");
     check_index(198);
 
+    let runtime = nola_app::shared_conversation_runtime();
+    runtime.begin_turn(scope, "stream-perf".into(), "test".into(), Default::default());
+    let delta = nola_engine::AgentEvent::ReasoningDelta { delta: "计划 **分析** ".into() };
+    let started = Instant::now();
+    for _ in 0..2000 {
+        runtime.apply_event(scope, &delta);
+    }
+    eprintln!("2000 reasoning deltas: {:?}", started.elapsed());
+    let snapshot = || nola_app::daemon::dispatch_command(&store, &suite,
+        "conversation_runtime_snapshot", &json!({"conversation_id":scope})).unwrap();
+    let turn = &snapshot()["live_turn"];
+    assert_eq!(turn["reasoning"], "计划 **分析** ".repeat(2000));
+    assert_eq!(turn["stage_detail"], format!("{}计划 …", "计划 分析 ".repeat(7)));
+    runtime.apply_event(scope, &nola_engine::AgentEvent::StreamReset);
+    runtime.apply_event(scope, &nola_engine::AgentEvent::ReasoningDelta {
+        delta: "重试中\n# 新的标题".into(),
+    });
+    assert_eq!(snapshot()["live_turn"]["stage_detail"], "新的标题");
+    runtime.finish_turn_ok(scope, "Done", Default::default(), false);
+
+    let session = store.get_session(scope).unwrap().unwrap();
+    let summary = || nola_app::web_api::session_to_conversation_json(&store, &session);
+    assert_eq!(summary()["message_count"], 198);
+    let started = Instant::now();
+    for _ in 0..20 {
+        assert_eq!(summary()["message_count"], 198);
+    }
+    eprintln!("20 warm summaries: {:?}", started.elapsed());
+    writer.append_event(scope, "chat_user", json!({"content":"External"}), 50_000).unwrap();
+    assert_eq!(summary()["message_count"], 199);
+
+    let payload = "payload".repeat(600);
+    for i in 0..1000 {
+        let task = format!("task-{i}");
+        store.put_module_record("durable_task", &task, &json!({
+            "task_id": task, "parent_session_id": if i == 0 { scope } else { "other" },
+            "status":"completed", "output": payload
+        })).unwrap();
+    }
+    let started = Instant::now();
+    for _ in 0..10 {
+        let snap = nola_app::daemon::dispatch_command(&store, &suite,
+            "conversation_runtime_snapshot", &json!({"conversation_id":scope})).unwrap();
+        assert_eq!(snap["background_tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["background_tasks"][0]["id"], "task-0");
+    }
+    eprintln!("10 runtime snapshots: {:?}", started.elapsed());
+    let started = Instant::now();
+    for _ in 0..5 {
+        let result = nola_app::daemon::dispatch_command(&store, &suite, "list_root_conversations",
+            &json!({"query":{"directory_only":true,"limit":1024}})).unwrap();
+        assert_eq!(result["conversations"].as_array().unwrap().len(), 1024);
+    }
+    eprintln!("5 directory pages: {:?}", started.elapsed());
+
+    for i in 0..100 {
+        let run = format!("run-{i}");
+        let item = format!("work-{i}");
+        store.put_module_record("orchestration_run", &run, &json!({
+            "id":run, "title":run, "conversation_id": if i == 0 { scope } else { "other" },
+            "workspace_root":".", "merge_policy":"cautious", "status":"completed",
+            "work_item_ids":[item], "created_at_ms":i, "updated_at_ms":i
+        })).unwrap();
+        store.put_module_record("orchestration_work_item", &item, &json!({
+            "id":item, "run_id":run, "title":item, "prompt":payload, "backend":"nola",
+            "workspace_mode":"inherit", "status":"completed", "created_at_ms":i, "updated_at_ms":i
+        })).unwrap();
+    }
+    let runs = |args| nola_app::daemon::dispatch_command(&store, &suite, "orchestration_list", &args).unwrap();
+    let started = Instant::now();
+    let all = runs(json!({}));
+    eprintln!("100 orchestration runs: {:?}", started.elapsed());
+    assert_eq!(all["runs"].as_array().unwrap().len(), 100);
+    assert_eq!(all["runs"][0]["work_items"][0]["id"], "work-99");
+    let filtered = runs(json!({"conversation_id":scope}));
+    assert_eq!(filtered["runs"], json!([all["runs"][99]]));
+    assert_eq!(snapshot()["background_tasks"].as_array().unwrap().len(), 2);
+
 }
 
 #[test]

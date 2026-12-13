@@ -157,7 +157,7 @@ enum ChatCompactionSourceLookupResult: Equatable {
     case failed
 }
 
-/// Geometry preferences arrive during layout. Publish only the last viewport
+/// Geometry changes arrive during layout. Publish only the last viewport
 /// result after a display interval, rather than feeding scrollTo back into the
 /// same layout frame. A main-queue hop alone can still run within that frame.
 @MainActor
@@ -167,8 +167,14 @@ final class ChatTimelineGeometryUpdates: ObservableObject {
     private var scheduled = false
     private var generation: UInt64 = 0
 
-    func submit(distance: CGFloat, apply: @escaping () -> Void) {
-        self.distance = distance
+    private var contentBottom: CGFloat?
+    private var viewportHeight: CGFloat = 0
+
+    func submit(bottom: CGFloat? = nil, height: CGFloat? = nil, apply: @escaping () -> Void) {
+        if let bottom { contentBottom = bottom }
+        if let height { viewportHeight = height }
+        guard let contentBottom, viewportHeight > 0 else { return }
+        distance = max(0, contentBottom - viewportHeight)
         pending = apply
         guard !scheduled else { return }
         scheduled = true
@@ -189,124 +195,23 @@ final class ChatTimelineGeometryUpdates: ObservableObject {
     }
 }
 
-private struct ChatTimelineGeometryPreference: PreferenceKey {
-    static var defaultValue: [String: CGFloat] { [:] }
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private struct ChatTimelineContentGeometry: ViewModifier {
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content
-        } else {
-            content.background(GeometryReader { geometry in
-                Color.clear.preference(key: ChatTimelineGeometryPreference.self,
-                    value: ["bottom": geometry.frame(in: .named("chat-timeline-viewport")).maxY])
-            })
-        }
-    }
-}
-
-private struct ChatTimelineViewportGeometry: ViewModifier {
-    let changed: (CGFloat) -> Void
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
-                let height = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
-                guard height > 0, geometry.contentSize.height > height else { return 0 }
-                return max(0, geometry.contentSize.height + geometry.contentInsets.bottom
-                    - geometry.containerSize.height - geometry.contentOffset.y)
-            } action: { _, distance in
-                changed(distance)
-            }
-        } else {
-            content.background(GeometryReader { geometry in
-                Color.clear.preference(key: ChatTimelineGeometryPreference.self,
-                    value: ["viewportHeight": geometry.size.height])
-            })
-            .onPreferenceChange(ChatTimelineGeometryPreference.self) { geometry in
-                guard let bottom = geometry["bottom"], let height = geometry["viewportHeight"], height > 0 else { return }
-                changed(max(0, bottom - height))
-            }
-        }
-    }
-}
-
 // Navigation-only state: never owns transcript or execution state.
 @MainActor
 final class ChatReadingPositions {
-    final class Viewport {
-        var offset: CGFloat = 0
+    struct Bookmark {
         var visibleID: UUID?
-    }
-    struct Bookmark: Equatable {
-        var firstLoadedID: UUID?
-        var visibleID: UUID?
-        var offset: CGFloat
         var followsLatest: Bool
     }
     var conversations: [UUID: Bookmark] = [:]
 }
 
-private struct ChatReadingPositionModifier: ViewModifier {
-    let conversationID: UUID?
-    let messageIDs: [UUID]
-    let restore: ChatReadingPositions.Bookmark?
-    let viewport: ChatReadingPositions.Viewport
-    @State private var visibleID: ChatTimelineMessageIdentity?
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.modifier(ChatReadingPosition18(conversationID: conversationID,
-                messageIDs: messageIDs, restore: restore, viewport: viewport))
-        } else {
-            content.scrollPosition(id: $visibleID, anchor: .top)
-                .onChange(of: visibleID) { _, id in viewport.visibleID = id?.messageID }
-                .onChange(of: restore, initial: true) { _, bookmark in
-                    guard let id = bookmark?.visibleID else { return }
-                    visibleID = .init(conversationID: conversationID, messageID: id)
-                }
-        }
-    }
-}
-
-@available(iOS 18.0, *)
-private struct ChatReadingPosition18: ViewModifier {
-    let conversationID: UUID?
-    let messageIDs: [UUID]
-    let restore: ChatReadingPositions.Bookmark?
-    let viewport: ChatReadingPositions.Viewport
-    @State private var position = ScrollPosition(idType: ChatTimelineMessageIdentity.self)
-
-    func body(content: Content) -> some View {
-        content.scrollPosition($position)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.contentOffset.y + geometry.contentInsets.top)
-            } action: { _, offset in viewport.offset = offset }
-            .onScrollTargetVisibilityChange(idType: ChatTimelineMessageIdentity.self, threshold: 0.01) { ids in
-                let visible = Set(ids.map(\.messageID))
-                viewport.visibleID = messageIDs.first { visible.contains($0) }
-            }
-            .onChange(of: restore, initial: true) { _, bookmark in
-                guard let bookmark else { return }
-                if bookmark.firstLoadedID == messageIDs.first {
-                    position.scrollTo(y: bookmark.offset)
-                } else if let id = bookmark.visibleID {
-                    position.scrollTo(id: ChatTimelineMessageIdentity(conversationID: conversationID, messageID: id), anchor: .top)
-                }
-            }
-    }
-}
-
 struct ChatMessageTimeline: View {
     @EnvironmentObject var container: ServiceContainer
-    private let bottomAnchorID = "chat-message-timeline-bottom-anchor"
+    private let bottomAnchorID = "chat.timeline.end"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followsLatest = true
-    @State private var readingRestore: ChatReadingPositions.Bookmark?
-    @State private var readingViewport = ChatReadingPositions.Viewport()
+    @State private var visibleRow: ChatTimelineMessageIdentity?
+    @State private var visibleMessageID: UUID?
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
     @State private var followGeneration: UInt64 = 0
@@ -336,6 +241,10 @@ struct ChatMessageTimeline: View {
     let onHostPermissionDecision: (String, HostAgentPermissionDecision) -> Void
     var readingPositions: ChatReadingPositions? = nil
     var ownerIsRunning: Bool = false
+    var hasEarlierHistory = false
+    var onLoadEarlier: () async throws -> Bool = { false }
+    @State private var prependAnchor: ChatTimelineMessageIdentity?
+    @State private var earlierTask: Task<Void, Never>?
     @State private var messageEditorSource: IOSMessageEditorSource?
     var onEditAndResend: ((AppleMessageEditSubmission) async throws -> Void)? = nil
     var onRetryAssistantMessage: ((ChatMessage) -> Void)? = nil
@@ -344,13 +253,29 @@ struct ChatMessageTimeline: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                timelineContent.modifier(ChatTimelineContentGeometry())
+                timelineContent
+                    .containerRelativeFrame(.horizontal, alignment: .leading)
+                    .onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named("chat-timeline-viewport"))
+                    } action: { frame in
+                        geometryUpdates.submit(bottom: frame.maxY) {
+                            updateFollowState(with: proxy)
+                        }
+                    }
+            }
+            .scrollPosition(id: $visibleRow, anchor: .top)
+            .onChange(of: visibleRow) { _, id in
+                if let id, id.conversationID == conversationID { visibleMessageID = id.messageID }
+            }
+            .onChange(of: prependAnchor) { _, anchor in
+                guard let anchor else { return }
+                prependAnchor = nil
+                guard anchor.conversationID == conversationID, !userScrolling else { return }
+                proxy.scrollTo(anchor, anchor: .top)
             }
             // The chat uses its own header rather than a system navigation bar.
             // Clip to the explicit viewport so bounced/scrolled text cannot paint
             // over that header or the status bar's safe area.
-            .modifier(ChatReadingPositionModifier(conversationID: conversationID,
-                messageIDs: messages.map(\.id), restore: readingRestore, viewport: readingViewport))
             .clipped()
             .accessibilityIdentifier("chat.timeline.viewport")
             .scrollDismissesKeyboard(.interactively)
@@ -373,25 +298,24 @@ struct ChatMessageTimeline: View {
                 }
                 guard !ids.isEmpty, !restoredReadingPosition else { return }
                 restoredReadingPosition = true
-                if !appendedUserMessage, let conversationID, let bookmark = readingPositions?.conversations[conversationID] {
-                    followsLatest = bookmark.followsLatest
-                    if !bookmark.followsLatest {
-                        cancelFollow()
-                        readingRestore = bookmark
-                    }
+                // Lazy row estimates change as rich text is measured. Restore a real
+                // row in the loaded window, never a pixel offset from a prior layout.
+                if !appendedUserMessage, let conversationID,
+                   let bookmark = readingPositions?.conversations[conversationID],
+                   !bookmark.followsLatest, let id = bookmark.visibleID, ids.contains(id) {
+                    followsLatest = false
+                    cancelFollow()
+                    proxy.scrollTo(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: id), anchor: .top)
+                } else {
+                    followsLatest = true
+                    scrollToLatest(with: proxy)
                 }
             }
-            .modifier(ChatTimelineViewportGeometry { distance in
-                geometryUpdates.submit(distance: distance) {
-                    let latest = geometryUpdates.distance <= 36
-                    if isAtLatest != latest { isAtLatest = latest }
-                    if latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
-                        reengageFollowAtLatestOnDeceleration = false
-                        followsLatest = true
-                    }
-                    followMeasuredContent(with: proxy)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                geometryUpdates.submit(height: height) {
+                    updateFollowState(with: proxy)
                 }
-            })
+            }
             .modifier(ChatUserScrollObserver(began: {
                     reengageFollowAtLatestOnDeceleration = false
                     userScrolling = true
@@ -478,16 +402,16 @@ struct ChatMessageTimeline: View {
             }
             .onChange(of: conversationID) { oldID, _ in
                 if let oldID, restoredReadingPosition {
-                    let previousFirstLoadedID = knownMessageConversationID == oldID ? knownMessageIDs?.first : messages.first?.id
                     readingPositions?.conversations[oldID] = .init(
-                        firstLoadedID: previousFirstLoadedID, visibleID: readingViewport.visibleID,
-                        offset: readingViewport.offset, followsLatest: followsLatest)
+                        visibleID: visibleMessageID, followsLatest: followsLatest)
                 }
                 // Do not treat the first hydrated history for a newly selected
                 // conversation as a live append from the previous transcript.
                 knownMessageIDs = nil
                 knownMessageConversationID = conversationID
                 geometryUpdates.cancel()
+                earlierTask?.cancel()
+                earlierTask = nil
                 sourceLookupTask?.cancel()
                 sourceLookupTask = nil
                 sourceLookupID = nil
@@ -496,7 +420,7 @@ struct ChatMessageTimeline: View {
                 cancelFollow()
                 userScrolling = false
                 reengageFollowAtLatestOnDeceleration = false
-                readingRestore = nil
+                visibleMessageID = nil
                 restoredReadingPosition = false
                 followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
                 if followsLatest {
@@ -510,10 +434,11 @@ struct ChatMessageTimeline: View {
             .onDisappear {
                 if let conversationID, restoredReadingPosition {
                     readingPositions?.conversations[conversationID] = .init(
-                        firstLoadedID: messages.first?.id, visibleID: readingViewport.visibleID,
-                        offset: readingViewport.offset, followsLatest: followsLatest)
+                        visibleID: visibleMessageID, followsLatest: followsLatest)
                 }
                 geometryUpdates.cancel()
+                earlierTask?.cancel()
+                earlierTask = nil
                 sourceLookupTask?.cancel()
                 sourceLookupTask = nil
                 sourceLookupID = nil
@@ -567,8 +492,9 @@ struct ChatMessageTimeline: View {
         let enteringIDs = activeAssistantMessageID == nil ? Set<UUID>() : appendedMessageIDs
         if messages.isEmpty {
             if isHydrating {
-                Color.clear
-                    .frame(maxWidth: .infinity, minHeight: 1)
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .containerRelativeFrame(.vertical)
             } else {
                 ZStack {
                     // Center short content, but let large text grow beyond the viewport.
@@ -588,6 +514,29 @@ struct ChatMessageTimeline: View {
             let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
                 ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
             LazyVStack(alignment: .leading, spacing: 20) {
+                if hasEarlierHistory {
+                    Button("chat.history.loadEarlier") {
+                        guard earlierTask == nil, let anchor = messages.first?.id else { return }
+                        cancelFollow()
+                        followsLatest = false
+                        let generation = followGeneration
+                        earlierTask = Task { @MainActor in
+                            defer { if !Task.isCancelled { earlierTask = nil } }
+                            do {
+                                guard try await onLoadEarlier() else { return }
+                                guard !Task.isCancelled, generation == followGeneration else { return }
+                                // Resolve the target after SwiftUI has applied the prepended rows.
+                                prependAnchor = ChatTimelineMessageIdentity(conversationID: conversationID, messageID: anchor)
+                            } catch {
+                                if !Task.isCancelled { sourceLookupMessage = String(localized: "chat.history.load_failed") }
+                            }
+                        }
+                    }
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .disabled(earlierTask != nil || ownerIsRunning || sourceLookupInProgress)
+                    .accessibilityIdentifier("chat.history.loadEarlier")
+                }
                 ForEach(messages) { message in
                     let isLatestAssistant = (messages.last?.id == message.id) && message.role == .assistant
                     let isActiveAssistant = message.role == .assistant
@@ -629,7 +578,7 @@ struct ChatMessageTimeline: View {
                         }
                     }
                 }
-
+                // Keep the end independent of the final bubble's changing measured height.
                 Color.clear.frame(height: 8)
                     .id(bottomAnchorID)
             }
@@ -718,13 +667,28 @@ struct ChatMessageTimeline: View {
         return ChatLearningFeedbackDraft.didPersist(response)
     }
 
+    private func updateFollowState(with proxy: ScrollViewProxy) {
+        let latest = geometryUpdates.distance <= 36
+        if isAtLatest != latest { isAtLatest = latest }
+        if latest && !userScrolling && reengageFollowAtLatestOnDeceleration {
+            reengageFollowAtLatestOnDeceleration = false
+            followsLatest = true
+        }
+        followMeasuredContent(with: proxy)
+    }
+
     private func followMeasuredContent(with proxy: ScrollViewProxy) {
         guard followsLatest, !userScrolling, !messages.isEmpty, geometryUpdates.distance > 1 else { return }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            proxy.scrollTo(bottomAnchorID, anchor: .bottom)
+            scrollToLatest(with: proxy)
         }
+    }
+
+    private func scrollToLatest(with proxy: ScrollViewProxy) {
+        guard !messages.isEmpty else { return }
+        proxy.scrollTo(bottomAnchorID, anchor: .bottom)
     }
 
     private func cancelFollow() {

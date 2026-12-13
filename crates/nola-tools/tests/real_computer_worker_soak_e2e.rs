@@ -610,3 +610,62 @@ fn tcc_error_honesty_check() {
 
     println!("TCC error honesty check PASSED");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn localized_permission_guidance_across_turns() {
+    let _guard = WORKER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ctx = ToolContext::new(".");
+    for (locale, settings) in [
+        ("zh-Hans", "隐私与安全性"),
+        ("zh-Hant", "隱私權與安全性"),
+        ("en", "Privacy & Security"),
+        ("ja", "プライバシーとセキュリティ"),
+        ("ko", "개인정보 보호 및 보안"),
+        ("de", "Datenschutz & Sicherheit"),
+        ("es", "Privacidad y seguridad"),
+        ("fr", "Confidentialité et sécurité"),
+        ("ru", "Конфиденциальность и безопасность"),
+    ] {
+        ctx.locale = locale;
+        let status = ComputerTool.execute(&ctx, json!({"action":"status"}));
+        assert!(!status.is_error);
+        let details = &payload_json(&status)["details"];
+        let ax = details["accessibility_permission"] == false;
+        let screen = details["screen_recording_permission"] == false;
+        if ax || screen {
+            assert!(status.payload.ui_summary().contains(settings));
+        }
+        for (denied, action, kind) in [
+            (ax, "accessibility_snapshot", "accessibility"),
+            (screen, "screenshot", "screen_recording"),
+        ] {
+            if !denied {
+                continue;
+            }
+            let result = ComputerTool.execute(&ctx, json!({"action":action, "locale":"invalid"}));
+            assert!(result.is_error);
+            assert_eq!(payload_json(&result)["permission_required"], kind);
+            assert!(result.payload.ui_summary().contains(settings));
+            println!("{locale}: {}", result.payload.ui_summary());
+        }
+        if ax && screen {
+            for args in [
+                json!({"action":"read_text"}),
+                json!({"action":"find_text", "text":"Nola"}),
+            ] {
+                let result = ComputerTool.execute(&ctx, args);
+                assert!(result.is_error);
+                assert!(result.payload.ui_summary().contains(settings));
+            }
+        }
+        if screen {
+            let wait = ComputerTool.execute(&ctx, json!({
+                "action":"wait", "duration_ms":0, "include_screenshot":true, "settle_ms":0
+            }));
+            assert!(!wait.is_error);
+            assert_eq!(payload_json(&wait)["post_action_screenshot"], false);
+            assert!(wait.payload.ui_summary().contains(settings));
+        }
+    }
+}

@@ -958,6 +958,7 @@ export async function loadV2MessagesWithUsage(
 ): Promise<{
     messages: V2Message[];
     beforeOrdinal: number | null;
+    eventSequence: number | null;
     usage: V2TokenUsage;
     contextBreakdown?: V2ContextBreakdown | null;
 }> {
@@ -968,6 +969,7 @@ export async function loadV2MessagesWithUsage(
     const res = await api<{
         messages?: unknown[];
         beforeOrdinal?: number;
+        eventSequence?: number;
         events?: unknown[];
         usage?: unknown;
         context_breakdown?: unknown;
@@ -1051,7 +1053,9 @@ export async function loadV2MessagesWithUsage(
     const contextBreakdown = parseV2ContextBreakdown(res.context_breakdown ?? res.contextBreakdown);
     const cursor = res.beforeOrdinal;
     const beforeOrdinal = typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
-    return { messages, usage, contextBreakdown, beforeOrdinal };
+    const eventSequence = typeof res.eventSequence === 'number' && Number.isSafeInteger(res.eventSequence)
+        ? res.eventSequence : null;
+    return { messages, usage, contextBreakdown, beforeOrdinal, eventSequence };
 }
 
 export async function getV2ConversationConfiguration(

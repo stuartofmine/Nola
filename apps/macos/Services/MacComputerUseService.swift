@@ -130,7 +130,7 @@ enum MacComputerUseService {
             "default_target_application": targetApplication?.localizedName ?? "",
             "default_target_bundle_id": targetApplication?.bundleIdentifier ?? "",
             "screen": ["x": screen.minX, "y": screen.minY, "width": screen.width, "height": screen.height],
-        ], "Mac computer status")
+        ], String(localized: "mac.capabilities.screen.status"))
     }
 
     private static func listDisplays() -> Result {
@@ -250,13 +250,13 @@ enum MacComputerUseService {
                 "origin_y": sourceRect.minY,
                 "screen_recording_permission": true,
                 "permission_subject": MacSystemPermissionProbe.permissionSubject(),
-            ], "Mac screenshot captured")
+            ], String(localized: "mac.capabilities.screen.success"))
         } catch {
             let permission = CGPreflightScreenCaptureAccess()
             return .failure(
                 permission
-                    ? "Nola could not capture the Mac display: \(error.localizedDescription)"
-                    : "Screen Recording permission is not active for the current Nola app. Grant Nola access in System Settings; if it was just granted, quit and reopen Nola once."
+                    ? String.localizedStringWithFormat(String(localized: "mac.capabilities.screen.failure"), error.localizedDescription)
+                    : String(localized: "mac.capabilities.screen.enable")
             )
         }
     }
@@ -284,11 +284,7 @@ enum MacComputerUseService {
             _ = MacSystemPermissionProbe.accessibility(prompt: true)
             return accessibilityPermissionFailure()
         case .targetUnavailable:
-            return .failure(
-                "Accessibility is authorized for Nola, but \(requestedApplicationName(arguments)) "
-                    + "did not expose a readable accessibility tree. Bring the target app to the front, "
-                    + "open a normal app window, and retry."
-            )
+            return .failure(MacAccessibilityGuidance.unavailableTarget(requestedApplicationName(arguments)))
         }
         let maxNodes = integer(arguments["max_nodes"], default: 500, range: 1...2_000)
         let maxDepth = integer(arguments["max_depth"], default: 8, range: 1...20)
@@ -299,9 +295,7 @@ enum MacComputerUseService {
         switch toolName {
         case "computer_accessibility_snapshot", "computer_observe":
             guard hasReadableDescendants else {
-                return .failure(
-                    "Accessibility is authorized, but \(applicationName) exposed no readable windows or child elements. Bring the target app to the front and retry."
-                )
+                return .failure(MacAccessibilityGuidance.unavailableTarget(applicationName))
             }
             return .ok([
                 "node_count": nodes.count,
@@ -392,21 +386,10 @@ enum MacComputerUseService {
     }
 
     private static func accessibilityPermissionFailure() -> Result {
-        let subject = MacSystemPermissionProbe.permissionSubject()
-        let bundleID = subject["bundle_id"] ?? "unknown"
-        let executable = subject["executable"] ?? "unknown"
-        let signingIdentifier = subject["signing_identifier"] ?? "unknown"
-        let teamIdentifier = subject["team_identifier"] ?? "none"
-        let stableIdentity = subject["stable_signing_identity"] == "true"
-        let identityGuidance = stableIdentity
-            ? "Grant that exact app access in System Settings, then return to Nola and retry."
-            : "This build has an unstable ad-hoc signing identity, so an enabled older Nola entry does not authorize the current binary. Run a normally signed Nola build, remove the stale Accessibility entry, and grant the current app again."
-        return .failure(
-            "Accessibility is not active for the current Nola process "
-                + "(bundle: \(bundleID), signing identifier: \(signingIdentifier), "
-                + "team: \(teamIdentifier), executable: \(executable)). "
-                + identityGuidance
-        )
+        // Keep process identifiers and the local executable path in the explicit
+        // status probe. A denied action only needs actionable recovery steps.
+        let message = MacAccessibilityGuidance.failure
+        return Result(output: ["error": message, "accessibility_permission": false], display: message, isError: true)
     }
 
     private static func perform(
@@ -940,7 +923,8 @@ enum MacComputerUseService {
             }
         case "click_text":
             let axResult = executeAccessibility(toolName: "computer_click_text", arguments: merged)
-            if !axResult.isError {
+            // OCR can locate text, but cannot grant permission to click it.
+            if !axResult.isError || (axResult.output as? [String: Any])?["accessibility_permission"] as? Bool == false {
                 primary = axResult
             } else {
                 primary = await visionFindText(merged, clickMatch: true)

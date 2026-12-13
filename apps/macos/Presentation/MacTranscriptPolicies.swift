@@ -141,6 +141,19 @@ final class MacTranscriptScrollController {
         contentChanged()
     }
 
+    // Mounted AppKit markers can disappear during layout. Only a populated
+    // projection can tell us that the bookmarked row has actually gone away.
+    func validateReadingAnchor(in ids: [UUID]) {
+        guard intent == .reading, !userInteracting, !ids.isEmpty else { return }
+        if let readingAnchor, ids.contains(readingAnchor.messageID) { return }
+        readingAnchor = nil
+        intent = .latest
+        animatesNextReconcile = false
+        saveViewport()
+        invalidateLayout()
+        contentChanged()
+    }
+
     func returnToLatest() {
         generation &+= 1
         intent = .latest

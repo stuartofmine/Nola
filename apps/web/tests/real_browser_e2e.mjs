@@ -1360,6 +1360,22 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await waitUI("document.querySelector('button:enabled .toolset-label')?.innerText === 'E2E Edited'");
         await cdp.navigate(baseUrl + '/conversations');
         await waitUI("!!document.querySelector('.mobile-primary-navigation')");
+        // Opening the final row must expose Delete above the fixed mobile navigation.
+        await waitUI("!!document.querySelector('.page-list .row-actions summary')");
+        await cdp.evalJson(`(() => {
+            const rows = document.querySelectorAll('.page-list .row-actions summary');
+            const last = rows[rows.length - 1];
+            last.scrollIntoView({ block: 'end' });
+            last.click();
+            return true;
+        })()`);
+        await waitUI(`(() => {
+            const button = document.querySelector('.page-list .row-actions[open] button.danger');
+            if (button?.innerText.trim() !== '删除会话') return false;
+            const rect = button.getBoundingClientRect();
+            const nav = document.querySelector('.mobile-primary-navigation').getBoundingClientRect();
+            return rect.bottom <= nav.top && document.elementFromPoint(rect.x + 8, rect.y + 8) === button;
+        })()`);
         await cdp.navigate(chatURL);
         await waitUI("document.querySelector('.toolset-label')?.innerText === 'E2E Edited'");
         await clickUI(setPicker);

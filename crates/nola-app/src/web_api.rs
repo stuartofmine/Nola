@@ -361,13 +361,13 @@ pub fn infer_model_capabilities(
 }
 
 pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
-    let history = reconstruct_v2_messages_only(store, &s.id);
+    let history = history_summary(store, &s.id);
     let mut header = session_header_json(store, s);
     let ctx = crate::daemon::context::context_usage_with_history(store, &s.id, 1, || {
-        crate::daemon::context::estimate_history_tokens(&history)
+        history.estimated_tokens
     });
     header["tokenUsage"] = session_usage_with_context(store, &s.id, &ctx);
-    header["message_count"] = json!(history.len());
+    header["message_count"] = json!(history.total);
     header
 }
 
@@ -385,6 +385,11 @@ pub(crate) struct HistorySlice {
     pub estimated_tokens: u64,
 }
 
+/// Use the same revision-checked counts as paging without materializing any rows.
+pub(crate) fn history_summary(store: &Store, id: &str) -> HistorySlice {
+    history_slice(store, id, |_| (0, 0))
+}
+
 pub(crate) fn history_slice(
     store: &Store, id: &str, bounds: impl Fn(usize) -> (usize, usize),
 ) -> HistorySlice {
@@ -393,6 +398,12 @@ pub(crate) fn history_slice(
     if let Some(stamp) = revision {
         if let Some(index) = store.transcript_index(id, stamp) {
             let (start, end) = bounds(index.message_count);
+            if start == end {
+                return HistorySlice {
+                    rows: Vec::new(), start, total: index.message_count,
+                    estimated_tokens: index.estimated_tokens,
+                };
+            }
             // Expand both ends to whole turns. A trailing chat_assistant can
             // replace turn_completed, and failures can modify the preceding reply.
             let left = index.turns.partition_point(|&(ordinal, _)| ordinal <= start);

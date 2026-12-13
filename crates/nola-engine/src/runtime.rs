@@ -1319,20 +1319,31 @@ pub fn extract_reasoning_headline(reasoning: &str) -> Option<String> {
             .unwrap_or("")
             .trim()
     });
-    let clean = raw
-        .trim_start_matches(['-', '*', '•', '>', '#'])
-        .trim()
-        .replace("**", "");
-    let single_line = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    if single_line.chars().count() < 3 {
-        return None;
+    // Bound normalization while holding the runtime lock. A 47th character
+    // distinguishes an exact 46-character title from one needing an ellipsis.
+    let clean = raw.trim_start_matches(['-', '*', '•', '>', '#']).trim();
+    let mut headline = String::new();
+    let mut space = false;
+    let mut count = 0;
+    for ch in clean.split("**").flat_map(str::chars) {
+        if ch.is_whitespace() {
+            space = count > 0;
+            continue;
+        }
+        if space {
+            headline.push(' ');
+            count += 1;
+            space = false;
+        }
+        headline.push(ch);
+        count += 1;
+        if count > 46 {
+            headline.truncate(headline.char_indices().nth(45).unwrap().0);
+            headline.push('…');
+            break;
+        }
     }
-    if single_line.chars().count() <= 46 {
-        Some(single_line)
-    } else {
-        let head: String = single_line.chars().take(45).collect();
-        Some(format!("{head}…"))
-    }
+    (count >= 3).then_some(headline)
 }
 
 fn default_permission_profile() -> String {

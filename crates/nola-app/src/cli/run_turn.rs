@@ -1291,6 +1291,7 @@ pub(super) fn execute_agent_turn(
     }
 
     let mut ctx = ToolContext::new(workspace);
+    ctx.locale = crate::tui::tool_locale(opts.lang.as_deref());
     ctx.output_store = Arc::new(OutputStore::new(PathBuf::from(format!(
         "{}.outputs",
         db_path.display()
@@ -2194,6 +2195,12 @@ pub(super) fn execute_agent_turn(
                         } else {
                             eprintln!("\x1b[2m⚙ {title}\x1b[0m");
                         }
+                    }
+                    AgentEvent::ToolFinished {
+                        name, is_error, summary, ..
+                    } if name == "computer" && (is_error || summary.starts_with('⚠')) => {
+                        let message: String = summary.chars().filter(|c| !c.is_control()).take(800).collect();
+                        eprintln!("computer · {message}");
                     }
                     AgentEvent::ToolFinished {
                         name,

@@ -18,6 +18,7 @@
 //
 
 import SwiftUI
+import os
 import UIKit
 
 struct MainTabView: View {
@@ -281,18 +282,36 @@ struct ChatNavigationView<RootFooter: View>: View {
     @State private var search = ""
     @State private var expertContinuation: IOSExpertHistoryContinuation?
 
+    @State private var selection: Task<Void, Never>?
+    @State private var initialHistory: IOSOpeningHistory?
+
+    private func selectConversation(_ id: UUID) {
+        let started = ContinuousClock.now
+        selection?.cancel()
+        expertContinuation = nil
+        initialHistory = nil
+        let runtime = container.applicationRuntime
+        let local = container.conversationStore is LocalConversationStore
+        selection = Task { @MainActor in
+            // A failed prefetch still opens the normal recovery/retry path.
+            let history = local ? try? await IOSOpeningHistory.read(owner: id, runtime: runtime, started: started) : nil
+            guard !Task.isCancelled, path.isEmpty else { return }
+            initialHistory = history
+            if container.chatManager.currentConversationId != id {
+                container.chatManager.currentConversationId = id
+            }
+            IOSOpeningHistory.log.debug("Selection to push \(String(describing: started.duration(to: .now)), privacy: .public)")
+            path.append(id)
+            selection = nil
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
-                ChatConversationsList(search: $search, onSelect: { id in
-                    expertContinuation = nil
-                    if container.chatManager.currentConversationId != id {
-                        container.chatManager.currentConversationId = id
-                    }
-                    if path.last != id {
-                        path.append(id)
-                    }
-                }, onContinueExpert: { request in
+                ChatConversationsList(search: $search, onSelect: selectConversation, onContinueExpert: { request in
+                    selection?.cancel()
+                    initialHistory = nil
                     expertContinuation = request
                     container.chatManager.currentConversationId = request.parentID
                     path = [request.parentID]
@@ -302,21 +321,35 @@ struct ChatNavigationView<RootFooter: View>: View {
                 rootFooter()
             }
             .navigationDestination(for: UUID.self) { id in
-                ChatView(readingPositions: readingPositions, expertHistoryContinuation: expertContinuation).id(id)
+                ChatView(readingPositions: readingPositions, expertHistoryContinuation: expertContinuation,
+                         history: initialHistory?.owner == id ? initialHistory : nil)
+                    .id(id)
+                    .onAppear {
+                        guard let history = initialHistory, history.owner == id else { return }
+                        IOSOpeningHistory.log.debug("Selection to appear \(String(describing: history.started.duration(to: .now)), privacy: .public)")
+                        initialHistory = nil
+                    }
                     .toolbar(.hidden, for: .tabBar)
             }
         }
+        .onDisappear { selection?.cancel() }
         .onChange(of: path, initial: true) { _, value in
-            if value.isEmpty { expertContinuation = nil }
+            if value.isEmpty {
+                expertContinuation = nil
+                initialHistory = nil
+            }
         }
         .onChange(of: requestedConversationID, initial: true) { _, id in
             guard let id else { return }
+            selection?.cancel()
+            initialHistory = nil
             expertContinuation = nil
             container.chatManager.currentConversationId = id
             path = [id]
             requestedConversationID = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .nolaSearchConversations)) { note in
+            selection?.cancel()
             search = note.object as? String ?? ""
             path = []
         }

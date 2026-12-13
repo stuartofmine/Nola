@@ -87,10 +87,13 @@ struct MacTranscriptView: View {
     @State private var knownMessageConversationID: String?
 
     var body: some View {
+        let windowLimit = trackedConversationID == conversationID
+            ? visibleMessageLimit
+            : (viewportStore?.snapshot(for: conversationID)?.visibleMessageLimit ?? 20)
         let transcriptWindow = MacTranscriptWindowPolicy.project(
             messages,
             isRunning: isRunning,
-            visibleMessageLimit: visibleMessageLimit
+            visibleMessageLimit: windowLimit
         )
         let messageIDs = messages.map(\.id)
         let enteringMessageIDs: Set<UUID> = if isRunning,
@@ -237,9 +240,14 @@ struct MacTranscriptView: View {
                     trackedConversationID = conversationID
                     compactionNavigationID = nil
                     compactionSourceNotice = nil
-                    visibleMessageLimit = viewportStore?.snapshot(for: conversationID)?.visibleMessageLimit ?? 20
+                    visibleMessageLimit = windowLimit
                     scrollController.reset(conversationID: conversationID, viewportStore: viewportStore)
+                    scrollController.validateReadingAnchor(in: transcriptWindow.messages.map(\.id))
                 }
+            }
+            .onChange(of: transcriptWindow.messages.map(\.id)) { _, ids in
+                guard trackedConversationID == conversationID else { return }
+                scrollController.validateReadingAnchor(in: ids)
             }
             .onChange(of: transcriptWindow.messages.compactMap { $0.journalReference?.ownerKey }, initial: true) { _, keys in
                 journalResidency.retain(Set(keys))

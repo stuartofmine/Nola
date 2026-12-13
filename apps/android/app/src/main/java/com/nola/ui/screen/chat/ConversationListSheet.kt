@@ -117,7 +117,7 @@ fun ConversationListScreen(
     onSearchChange: (String) -> Unit,
     listState: LazyListState,
     previews: Map<String, String>,
-    drafts: Map<String, String> = emptyMap(),
+    draftFor: (String) -> String = { "" },
     activity: Map<String, ChatUiState>,
     experts: Map<String, List<String>> = emptyMap(),
     onLoadPreview: (String) -> Unit,
@@ -280,10 +280,13 @@ fun ConversationListScreen(
                     }
                 }
             }
-            val visible = conversations.filter {
+            // The lazy rows request their own drafts. Only a text search needs
+            // to inspect drafts outside the viewport.
+            val query = search.trim()
+            val visible = if (!needsResponseOnly && query.isEmpty()) conversations else conversations.filter {
                 (!needsResponseOnly || activity[it.id]?.isWaitingForUser == true) &&
-                    (search.isBlank() || it.title.orEmpty().contains(search.trim(), true) || drafts[it.id].orEmpty().contains(search.trim(), true) ||
-                        previews[it.id].orEmpty().contains(search.trim(), true))
+                    (query.isEmpty() || it.title.orEmpty().contains(query, true) || previews[it.id].orEmpty().contains(query, true) ||
+                        draftFor(it.id).contains(query, true))
             }
             val partitioned = remember(visible, pinnedConversationIds, archivedConversationIds) {
                 partitionConversations(visible, pinnedConversationIds, archivedConversationIds)
@@ -335,7 +338,7 @@ fun ConversationListScreen(
                             },
                             onDelete = { deleteTargetId = conv.id },
                             live = activity[conv.id],
-                            draft = drafts[conv.id].orEmpty(),
+                            draft = draftFor(conv.id),
                             previewText = previews[conv.id].orEmpty(),
                             timeFmt = timeFmt,
                             dayFmt = dayFmt,
@@ -373,7 +376,7 @@ fun ConversationListScreen(
                         },
                         onDelete = { deleteTargetId = conv.id },
                         live = activity[conv.id],
-                        draft = drafts[conv.id].orEmpty(),
+                        draft = draftFor(conv.id),
                         previewText = previews[conv.id].orEmpty(),
                         timeFmt = timeFmt,
                         dayFmt = dayFmt,
@@ -425,7 +428,7 @@ fun ConversationListScreen(
                                 },
                                 onDelete = { deleteTargetId = conv.id },
                                 live = activity[conv.id],
-                                draft = drafts[conv.id].orEmpty(),
+                                draft = draftFor(conv.id),
                                 previewText = previews[conv.id].orEmpty(),
                                 timeFmt = timeFmt,
                                 dayFmt = dayFmt,

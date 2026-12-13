@@ -687,7 +687,7 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
 }
 
 struct ChatAttachmentMessagePayload: Codable, Equatable, Sendable {
-    static let metadataKey = "nola.attachments"
+    nonisolated static let metadataKey = "nola.attachments"
 
     struct Item: Codable, Equatable, Sendable {
         let name: String

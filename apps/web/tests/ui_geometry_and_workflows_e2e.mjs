@@ -1956,10 +1956,26 @@ async function run() {
         await page.waitForTimeout(250);
         const anchor = page.getByText('文档问题 85', { exact: true });
         const originalTop = (await anchor.boundingBox()).y;
+        // Exercise the app's own anchoring even in browsers without scroll anchoring.
+        await transcript.evaluate(el => { el.style.overflowAnchor = 'none'; });
         await historyButton.click();
         await page.getByText('文档问题 5', { exact: true }).waitFor();
         await page.waitForTimeout(150);
         assert.ok(Math.abs((await anchor.boundingBox()).y - originalTop) < 3, 'Prepending moved the reading position');
+        const earlier = page.getByText('文档问题 5', { exact: true });
+        await earlier.evaluate(el => { el.closest('.message').style.minHeight = '320px'; });
+        await page.waitForTimeout(150);
+        assert.ok(Math.abs((await anchor.boundingBox()).y - originalTop) < 3, 'Late reflow moved the reading position');
+        const beforeWheel = await transcript.evaluate(el => el.scrollTop);
+        assert.ok(beforeWheel > 180, 'History prepend did not leave earlier rows above the viewport');
+        await transcript.hover();
+        await page.mouse.wheel(0, -180);
+        await page.waitForFunction(top => document.querySelector('.transcript').scrollTop < top - 150,
+            beforeWheel, { timeout: 3000 });
+        const readerTop = (await anchor.boundingBox()).y;
+        assert.ok(readerTop > originalTop + 150, `History scroll moved from ${originalTop} to ${readerTop}`);
+        await earlier.evaluate(el => { el.closest('.message').style.minHeight = ''; });
+        await transcript.evaluate(el => { el.style.overflowAnchor = ''; });
         await historyButton.click();
         await historyButton.waitFor({ state: 'detached' });
         assert.equal(await page.locator('.messages-list .message').count(), firstPayload.totalMessageCount);
@@ -1974,8 +1990,10 @@ async function run() {
                     window.historyOpenTime = null;
                     function sample() {
                         const last = document.querySelector('.messages-list .message:last-child');
-                        if (last?.textContent.includes('第 5000 条回复') &&
-                            last.getBoundingClientRect().top < document.querySelector('.transcript').getBoundingClientRect().bottom) {
+                        const bounds = last?.getBoundingClientRect();
+                        const viewport = document.querySelector('.transcript')?.getBoundingClientRect();
+                        if (last?.textContent.includes('第 5000 条回复') && bounds && viewport &&
+                            bounds.top < viewport.bottom && bounds.bottom > viewport.top && bounds.height > 0) {
                             requestAnimationFrame(() => { window.historyOpenTime = performance.now() - start; });
                         } else if (performance.now() - start < 15000) requestAnimationFrame(sample);
                     }
@@ -1993,11 +2011,38 @@ async function run() {
             const elapsed = await page.evaluate(() => window.historyOpenTime);
             results.history5000.push({ pass, elapsed });
             await snap(page, 'web-5000-' + pass + '.png');
+            if (pass === 2) {
+                await page.setViewportSize({ width: 390, height: 844 });
+                await assertNoHorizontalOverflow(page, 'history-5000-phone');
+                const lastAnswer = page.locator('.messages-list .message:last-child');
+                await page.waitForFunction(() => {
+                    const viewport = document.querySelector('.transcript').getBoundingClientRect();
+                    const answer = document.querySelector('.messages-list .message:last-child').getBoundingClientRect();
+                    return answer.top < viewport.bottom && answer.bottom > viewport.top;
+                }, null, { timeout: 3000 });
+                assert.match(await lastAnswer.textContent(), /第 5000 条回复/);
+                await snap(page, 'web-5000-phone.png');
+                await page.setViewportSize({ width: 1280, height: 800 });
+            }
             if (pass === 1) {
                 await otherRow.locator('button.conversation').click();
                 await page.getByText('文档问题 164', { exact: true }).waitFor();
             }
         }
+
+        // A second client edits the same conversation while this tab retains the old cursor.
+        const longApi = baseUrl + '/api/chat/conversations/' + longId;
+        const rewind = await context.request.post(longApi + '/truncate', {
+            headers: { Origin: baseUrl }, data: { fromSeq: 4951 },
+        });
+        assert.equal(rewind.status(), 200);
+        assert.equal((await rewind.json()).deletedEvents, 50);
+        await historyButton.click();
+        await page.waitForFunction(() => !document.querySelector('.messages-list > button.toolbar-btn')?.disabled);
+        const renderedHistory = await page.locator('.messages-list').textContent();
+        assert.ok(!renderedHistory.includes('第 5000 条回复'), 'Paging restored a reply removed by a second client');
+        assert.ok(renderedHistory.includes('第 4950 条回复'));
+        await snap(page, 'web-history-rewind.png');
 
         // Final global cleanliness assertions
         assert.equal(extraPages.length, 0, `Expected ZERO popup tabs/windows, saw: ${JSON.stringify(extraPages)}`);

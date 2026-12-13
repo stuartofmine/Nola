@@ -255,6 +255,9 @@ struct AppleMarkdownRenderSnapshot: Equatable {
 final class AppleMarkdownPresentationScheduler: ObservableObject {
     @Published private(set) var snapshot: AppleMarkdownRenderSnapshot
     private(set) var buffer = AppleStreamingMarkdownBuffer()
+    // A recreated lazy row already displayed these blocks before it left the viewport.
+    private(set) var initialBlockCount = 0
+    private(set) var hasStreamed = false
     private var pending: AppleMarkdownRenderSnapshot?
     private var scheduled: Task<Void, Never>?
     private var generation = 0
@@ -262,6 +265,8 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
     init(_ snapshot: AppleMarkdownRenderSnapshot) {
         self.snapshot = snapshot
         buffer.receive(snapshot.content, isStreaming: snapshot.isStreaming)
+        initialBlockCount = buffer.renderBlocks(settleTail: false).count
+        hasStreamed = snapshot.isStreaming
     }
 
     func submit(_ next: AppleMarkdownRenderSnapshot) {
@@ -280,6 +285,7 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
             transaction.disablesAnimations = true
             withTransaction(transaction) {
                 self.buffer.receive(latest.content, isStreaming: latest.isStreaming)
+                self.hasStreamed = self.hasStreamed || latest.isStreaming
                 self.snapshot = latest
             }
         }
@@ -408,8 +414,9 @@ private struct ApplePhraseTextRenderer: TextRenderer {
             if !active { context.draw(line); continue }
             for run in line {
                 if let mark = run[ApplePhraseRevealAttribute.self], let start = startedAt[mark.id] {
-                    for index in stride(from: run.startIndex, to: run.endIndex, by: AppleStreamingRevealTiming.glyphsPerDraw) {
-                        let end = min(run.endIndex, index + AppleStreamingRevealTiming.glyphsPerDraw)
+                    let step = AppleStreamingRevealTiming.glyphsPerDraw
+                    for index in stride(from: run.startIndex, to: run.endIndex, by: step) {
+                        let end = min(run.endIndex, index + step)
                         let glyphs = run[index..<end]
                         let offset = offsets[mark.id, default: 0]
                         offsets[mark.id] = offset + glyphs.count
@@ -489,9 +496,15 @@ struct AppleStreamingInlineText: View {
     }
 }
 
-private struct AppleStreamingRevealActiveKey: EnvironmentKey { static let defaultValue = false }
+enum AppleStreamingRevealMode {
+    case inactive, appendOnly, newBlock, settling
+}
+
+private struct AppleStreamingRevealActiveKey: EnvironmentKey {
+    static let defaultValue = AppleStreamingRevealMode.inactive
+}
 extension EnvironmentValues {
-    var appleStreamingRevealActive: Bool {
+    var appleStreamingRevealMode: AppleStreamingRevealMode {
         get { self[AppleStreamingRevealActiveKey.self] }
         set { self[AppleStreamingRevealActiveKey.self] = newValue }
     }
@@ -499,9 +512,18 @@ extension EnvironmentValues {
 
 struct AppleStreamingAttributedText: View {
     let value: AttributedString
-    @Environment(\.appleStreamingRevealActive) private var streaming
+    @Environment(\.appleStreamingRevealMode) private var mode
     var body: some View {
-        AppleStreamingInlineText(renderedText: String(value.characters), streaming: streaming) { segments in
+        if mode == .inactive {
+            Text(value)
+        } else {
+            liveText
+        }
+    }
+
+    private var liveText: some View {
+        AppleStreamingInlineText(renderedText: String(value.characters), streaming: mode != .settling,
+                                 visiblePrefixCount: mode == .appendOnly ? Int.max : 0) { segments in
             if segments.isEmpty { return Text(value) }
             let characters = value.characters
             var text = Text("")

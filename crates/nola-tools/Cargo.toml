@@ -37,3 +37,13 @@ reqwest = { workspace = true, features = ["native-tls"] }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
 reqwest = { workspace = true, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com",
+    "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading",
+    "Win32_System_StationsAndDesktops", "Win32_System_WinRT",
+    "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell",
+    "Graphics_Imaging", "Media_Ocr", "Globalization", "Storage_Streams"
+] }

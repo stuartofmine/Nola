@@ -129,8 +129,8 @@ private func decodeBoolish<Key: CodingKey>(
     return nil
 }
 
-nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable {
-    nonisolated public enum Status: String, Codable {
+nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, Sendable {
+    nonisolated public enum Status: String, Codable, Sendable {
         case running
         case succeeded
         case failed
@@ -3392,6 +3392,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         request.httpBody = try JSONSerialization.data(withJSONObject: encryptedPayload)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue(Bundle.main.preferredLocalizations.first ?? Locale.current.identifier, forHTTPHeaderField: "Accept-Language")
         Self.applyMobileAuth(to: &request, token: config.token)
         request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
 

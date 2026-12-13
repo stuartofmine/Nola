@@ -100,6 +100,8 @@ function Draft-Value($control) {
     return [Windows.Forms.Clipboard]::GetText()
 }
 if (!(Test-Path -LiteralPath $env:NOLA_INSTALLED_DESKTOP -PathType Leaf)) { throw 'Set NOLA_INSTALLED_DESKTOP to the installed executable' }
+$hostBinary = Join-Path (Split-Path -Parent $env:NOLA_INSTALLED_DESKTOP) 'bin\nola.exe'
+& (Join-Path $PSScriptRoot 'test-computer-use.ps1') -Binary $hostBinary
 $env:NOLA_HOME = Join-Path ([IO.Path]::GetTempPath()) ('nola-desktop-acceptance-' + [Guid]::NewGuid())
 $env:NOLA_E2E_USER_DATA = Join-Path $env:NOLA_HOME 'desktop'
 $env:NOLA_DB_PATH = Join-Path $env:NOLA_HOME 'nola.db'

@@ -61,6 +61,8 @@ pub type CodeModeDispatcher = Arc<dyn Fn(&str, Value) -> Result<Value, String> +
 pub struct ToolContext {
     pub workspace_root: PathBuf,
     pub session_id: String,
+    /// Canonical UI locale for this turn, independent of tool arguments.
+    pub locale: &'static str,
     /// Whether results may leave this machine for the active model route.
     route_disclosure: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub file_state: Arc<FileAccessState>,
@@ -87,6 +89,7 @@ impl ToolContext {
         Self {
             workspace_root: root,
             session_id: "default".to_string(),
+            locale: "en",
             route_disclosure: None,
             file_state: Arc::new(FileAccessState::default()),
             file_locks: Arc::new(FileLockRegistry::default()),

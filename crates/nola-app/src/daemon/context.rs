@@ -613,7 +613,7 @@ pub(crate) fn compute_cache_usage_metrics(
 
 pub(crate) fn build_context_usage_json(store: &Store, conv_id: &str, rev: i64) -> Value {
     context_usage_with_history(store, conv_id, rev, || {
-        estimate_history_tokens(&crate::web_api::reconstruct_v2_messages_only(store, conv_id))
+        crate::web_api::history_summary(store, conv_id).estimated_tokens
     })
 }
 

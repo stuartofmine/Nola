@@ -113751,7 +113751,6 @@
     },
     "mac.capabilities.item.accessibility.title": {
       "comment": "Accessibility",
-      "extractionState": "stale",
       "localizations": {
         "de": {
           "stringUnit": {
@@ -113810,61 +113809,60 @@
       }
     },
     "mac.capabilities.item.accessibility.unstable_detail": {
-      "comment": "This Nola build has an unstable signing identity. macOS may show an older Nola entry as enabled while denying the current build. Run a normally signed build, remove the stale entry, and grant the current Nola app access again.",
-      "extractionState": "stale",
+      "extractionState": "manual",
       "localizations": {
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dieser Nola-Build hat keine stabile Signaturidentität. macOS kann einen älteren Nola-Eintrag als aktiviert anzeigen und den aktuellen Build dennoch ablehnen. Starte einen regulär signierten Build, entferne den alten Eintrag und erteile der aktuellen Nola-App erneut Zugriff."
+            "value": "Die Signatur kann sich bei jedem Build ändern. Verwende eine mit einem Entwicklerzertifikat signierte Version."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This Nola build has an unstable signing identity. macOS may show an older Nola entry as enabled while denying the current build. Run a normally signed build, remove the stale entry, and grant the current Nola app access again."
+            "value": "This build’s signature may change when rebuilt. Use a version signed with a developer certificate."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Esta compilación de Nola tiene una identidad de firma inestable. macOS puede mostrar una entrada anterior de Nola como activada mientras rechaza la compilación actual. Ejecuta una compilación firmada normalmente, elimina la entrada antigua y vuelve a autorizar la app Nola actual."
+            "value": "La firma puede cambiar al recompilar. Usa una versión firmada con un certificado de desarrollador."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cette version de Nola possède une identité de signature instable. macOS peut afficher une ancienne entrée Nola comme autorisée tout en refusant la version actuelle. Lancez une version normalement signée, supprimez l’ancienne entrée et autorisez de nouveau l’app Nola actuelle."
+            "value": "La signature peut changer à chaque compilation. Utilisez une version signée avec un certificat de développeur."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この Nola ビルドの署名 ID は安定していません。macOS では古い Nola が有効と表示されていても、現在のビルドが拒否されることがあります。通常どおり署名したビルドを実行し、古い項目を削除して現在の Nola を再度許可してください。"
+            "value": "ビルドのたびに署名が変わる可能性があります。開発者証明書で署名されたバージョンをお使いください。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 Nola 빌드의 서명 ID가 불안정합니다. macOS에서 이전 Nola 항목이 활성화되어 보여도 현재 빌드는 거부될 수 있습니다. 정상 서명된 빌드를 실행하고 오래된 항목을 제거한 뒤 현재 Nola 앱에 다시 권한을 부여하세요."
+            "value": "빌드할 때마다 서명이 바뀔 수 있습니다. 개발자 인증서로 서명한 버전을 사용하세요."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "У этой сборки Nola нестабильная идентификация подписи. macOS может показывать старую запись Nola как разрешённую, но отклонять текущую сборку. Запустите обычную подписанную сборку, удалите устаревшую запись и снова предоставьте доступ текущему приложению Nola."
+            "value": "Подпись может меняться при пересборке. Используйте версию, подписанную сертификатом разработчика."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "当前 Nola 构建的签名身份不稳定。macOS 可能显示旧的 Nola 已开启，但仍拒绝当前构建。请运行正常签名的构建，移除旧条目后重新授权当前 Nola。"
+            "value": "此版本的签名可能随构建变化，建议使用正式签名的版本。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "目前 Nola 建置的簽章身分不穩定。macOS 可能顯示舊的 Nola 已開啟，但仍拒絕目前建置。請執行正常簽章的建置，移除舊項目後重新授權目前的 Nola。"
+            "value": "此版本的簽章可能會隨建置變更，建議使用正式簽署的版本。"
           }
         }
       }
@@ -132365,7 +132363,8 @@
             "value": "工具與工具集"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "mac.extensions.title.all": {
       "extractionState": "manual",
@@ -177048,7 +177047,8 @@
             "value": "取消"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.close": {
       "localizations": {
@@ -177106,7 +177106,8 @@
             "value": "關閉"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.create": {
       "localizations": {
@@ -177164,7 +177165,8 @@
             "value": "建立"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.delete": {
       "localizations": {
@@ -177222,7 +177224,8 @@
             "value": "刪除"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.export_json": {
       "localizations": {
@@ -177280,7 +177283,8 @@
             "value": "匯出 JSON"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.import": {
       "localizations": {
@@ -177338,7 +177342,8 @@
             "value": "匯入"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.import_json": {
       "localizations": {
@@ -177396,7 +177401,8 @@
             "value": "匯入 JSON"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.new_tool": {
       "localizations": {
@@ -177454,7 +177460,8 @@
             "value": "新增自訂工具"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.new_toolset": {
       "localizations": {
@@ -177512,7 +177519,8 @@
             "value": "新增工具集"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.refresh": {
       "localizations": {
@@ -177628,7 +177636,8 @@
             "value": "執行測試"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.action.test": {
       "localizations": {
@@ -177686,7 +177695,8 @@
             "value": "測試"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.activation.always_active": {
       "localizations": {
@@ -177744,7 +177754,8 @@
             "value": "始終啟用"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.activation.on_demand": {
       "localizations": {
@@ -177802,7 +177813,8 @@
             "value": "按需載入"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.badge.preset": {
       "localizations": {
@@ -177860,7 +177872,8 @@
             "value": "內建預設"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.badge.read_only": {
       "localizations": {
@@ -177976,7 +177989,8 @@
             "value": "保險庫金鑰"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.count.builtin": {
       "localizations": {
@@ -178092,7 +178106,8 @@
             "value": "%d 個自訂"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.count.mcp": {
       "localizations": {
@@ -178208,7 +178223,8 @@
             "value": "確定刪除此自訂工具？"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.delete_toolset.confirm_title": {
       "localizations": {
@@ -178266,7 +178282,8 @@
             "value": "確定刪除此工具集？"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.empty.custom_tools.subtitle": {
       "localizations": {
@@ -178324,7 +178341,8 @@
             "value": "建立基於 Nola 沙盒與金鑰保險庫的 HTTP、Shell、QuickJS 或 SQLite 工具。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.empty.custom_tools.title": {
       "localizations": {
@@ -178382,7 +178400,8 @@
             "value": "尚無自訂工具"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.empty.toolsets.subtitle": {
       "localizations": {
@@ -178440,7 +178459,8 @@
             "value": "將內建工具、MCP 服務與自訂工具組合為可重複使用的工具集。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.empty.toolsets.title": {
       "localizations": {
@@ -178498,7 +178518,8 @@
             "value": "尚無工具集"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.error.clipboard_failed": {
       "localizations": {
@@ -178556,7 +178577,8 @@
             "value": "無法將 JSON 複製到剪貼簿。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.error.invalid_json": {
       "localizations": {
@@ -178614,7 +178636,8 @@
             "value": "JSON 格式無效。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.activation_mode": {
       "localizations": {
@@ -178672,7 +178695,8 @@
             "value": "啟用模式"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.auth_header": {
       "localizations": {
@@ -178730,7 +178754,8 @@
             "value": "認證標頭（選填）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.auth_prefix": {
       "localizations": {
@@ -178788,7 +178813,8 @@
             "value": "認證前綴"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.body_template": {
       "localizations": {
@@ -178846,7 +178872,8 @@
             "value": "請求本文範本（選填）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.builtin_tools": {
       "localizations": {
@@ -178904,7 +178931,8 @@
             "value": "內建工具（逗號分隔）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.command_template": {
       "localizations": {
@@ -178962,7 +178990,8 @@
             "value": "命令範本"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.db_path": {
       "localizations": {
@@ -179020,7 +179049,8 @@
             "value": "SQLite 資料庫路徑"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.description": {
       "localizations": {
@@ -179078,7 +179108,8 @@
             "value": "描述"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.display_name": {
       "localizations": {
@@ -179136,7 +179167,8 @@
             "value": "顯示名稱"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.domain": {
       "localizations": {
@@ -179194,7 +179226,8 @@
             "value": "能力域"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.driver": {
       "localizations": {
@@ -179252,7 +179285,8 @@
             "value": "驅動類型"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.excluded_tools": {
       "localizations": {
@@ -179310,7 +179344,8 @@
             "value": "排除工具（逗號分隔）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.http_method": {
       "localizations": {
@@ -179368,7 +179403,8 @@
             "value": "HTTP 方法"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.identifier": {
       "localizations": {
@@ -179426,7 +179462,8 @@
             "value": "識別碼（例如 fetch_weather）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.js_script": {
       "localizations": {
@@ -179484,7 +179521,8 @@
             "value": "JavaScript 指令碼"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.max_rows": {
       "localizations": {
@@ -179542,7 +179580,8 @@
             "value": "最大列數：%d"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.mcp_servers": {
       "localizations": {
@@ -179600,7 +179639,8 @@
             "value": "MCP 服務（逗號分隔）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.name": {
       "localizations": {
@@ -179658,7 +179698,8 @@
             "value": "名稱"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.param_order": {
       "localizations": {
@@ -179716,7 +179757,8 @@
             "value": "參數順序（逗號分隔）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.parameters_schema": {
       "localizations": {
@@ -179774,7 +179816,8 @@
             "value": "參數 JSON Schema"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.query_template": {
       "localizations": {
@@ -179832,7 +179875,8 @@
             "value": "唯讀 SQL 查詢"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.read_only_only": {
       "localizations": {
@@ -179890,7 +179934,8 @@
             "value": "僅允許唯讀工具"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.test_arguments": {
       "localizations": {
@@ -179948,7 +179993,8 @@
             "value": "參數（JSON 物件）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.timeout_secs": {
       "localizations": {
@@ -180006,7 +180052,8 @@
             "value": "逾時時間：%d 秒"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.url_template": {
       "localizations": {
@@ -180064,7 +180111,8 @@
             "value": "URL 範本"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.field.vault_secret": {
       "localizations": {
@@ -180122,7 +180170,8 @@
             "value": "保險庫金鑰（選填）"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.loading": {
       "localizations": {
@@ -180180,7 +180229,8 @@
             "value": "正在載入工具與工具集…"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.notice.exported_clipboard": {
       "localizations": {
@@ -180238,7 +180288,8 @@
             "value": "工具集 JSON 已複製到剪貼簿。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.notice.tool_created": {
       "localizations": {
@@ -180296,7 +180347,8 @@
             "value": "自訂工具已建立。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.notice.tool_deleted": {
       "localizations": {
@@ -180354,7 +180406,8 @@
             "value": "自訂工具已刪除。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.notice.toolset_created": {
       "localizations": {
@@ -180412,7 +180465,8 @@
             "value": "工具集已建立。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.notice.toolset_deleted": {
       "localizations": {
@@ -180470,7 +180524,8 @@
             "value": "工具集已刪除。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.notice.toolset_imported": {
       "localizations": {
@@ -180528,7 +180583,8 @@
             "value": "工具集已匯入。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.section.custom_tools": {
       "localizations": {
@@ -180586,7 +180642,8 @@
             "value": "自訂工具"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.section.driver": {
       "localizations": {
@@ -180644,7 +180701,8 @@
             "value": "執行驅動"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.section.general": {
       "localizations": {
@@ -180702,7 +180760,8 @@
             "value": "一般"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.section.toolsets": {
       "localizations": {
@@ -180760,7 +180819,8 @@
             "value": "工具集"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.sheet.import_toolset.hint": {
       "localizations": {
@@ -180818,7 +180878,8 @@
             "value": "在下方貼上匯出的 Nola 工具集 JSON 資料。"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.sheet.import_toolset.title": {
       "localizations": {
@@ -180876,7 +180937,8 @@
             "value": "匯入工具集 JSON"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.sheet.new_tool.title": {
       "localizations": {
@@ -180934,7 +180996,8 @@
             "value": "新增自訂工具"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.sheet.new_toolset.title": {
       "localizations": {
@@ -180992,7 +181055,8 @@
             "value": "新增工具集"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.sheet.test.title": {
       "localizations": {
@@ -181050,7 +181114,8 @@
             "value": "試執行測試"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.test.failed": {
       "localizations": {
@@ -181108,7 +181173,8 @@
             "value": "測試失敗"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "tools.test.passed": {
       "localizations": {
@@ -181166,7 +181232,8 @@
             "value": "測試通過"
           }
         }
-      }
+      },
+      "extractionState": "stale"
     },
     "update %@": {
       "localizations": {
@@ -184701,6 +184768,429 @@
           "stringUnit": {
             "state": "translated",
             "value": "Отправка ввода задаче"
+          }
+        }
+      }
+    },
+    "%@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$@ (%2$@)"
+          }
+        }
+      }
+    },
+    "mac.capabilities.accessibility.enable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Nola-Version hat keinen Zugriff auf die Bedienungshilfen. Erlaube Nola unter Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen, diesen Mac zu steuern."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accessibility access is inactive for this copy of Nola. Allow Nola to control this Mac in System Settings → Privacy & Security → Accessibility."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta copia de Nola no tiene acceso a Accesibilidad. Permite que Nola controle este Mac en Ajustes del Sistema → Privacidad y seguridad → Accesibilidad."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette copie de Nola n’a pas accès aux fonctions d’accessibilité. Autorisez Nola à contrôler ce Mac dans Réglages Système → Confidentialité et sécurité → Accessibilité."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在の Nola ではアクセシビリティの許可が有効になっていません。「システム設定 → プライバシーとセキュリティ → アクセシビリティ」で Nola にこの Mac の制御を許可してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 실행 중인 Nola의 손쉬운 사용 권한이 적용되지 않았습니다. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 Nola가 이 Mac을 제어하도록 허용하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этой версии Nola не разрешено управлять компьютером. Разрешите Nola управлять этим Mac в разделе «Системные настройки → Конфиденциальность и безопасность → Универсальный доступ»."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 Nola 的辅助功能权限未生效。请在“系统设置 → 隐私与安全性 → 辅助功能”中允许 Nola 控制这台 Mac。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前的 Nola 尚未取得輔助使用權限。請在「系統設定 → 隱私權與安全性 → 輔助使用」中允許 Nola 控制這部 Mac。"
+          }
+        }
+      }
+    },
+    "mac.capabilities.accessibility.reconnect": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schon aktiviert? Der Eintrag gehört möglicherweise zu einer älteren Version. Wähle Nola aus und entferne den Eintrag mit −. Füge die laufende Nola.app mit + hinzu und aktiviere sie. Beende Nola, öffne es erneut und versuche es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Already enabled? The entry may belong to an older build. Select Nola and click − to remove it. Click + to add the running Nola.app and turn it on. Quit and reopen Nola, then try again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Ya está activado? La entrada puede corresponder a una versión anterior. Selecciona Nola y pulsa − para eliminarla. Pulsa + para añadir la copia de Nola.app en ejecución y actívala. Sal de Nola, vuelve a abrirla e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accès déjà activé ? L’entrée peut correspondre à une ancienne version. Sélectionnez Nola et cliquez sur − pour la retirer. Cliquez sur + pour ajouter la copie de Nola.app en cours d’exécution et activez-la. Quittez puis rouvrez Nola et réessayez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すでにオンの場合、古いバージョンに対する許可の可能性があります。Nola を選んで「−」で削除し、「+」で実行中の Nola.app を追加してオンにしてください。Nola を終了して開き直し、再試行してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이미 켜져 있다면 이전 버전에 부여된 권한일 수 있습니다. Nola를 선택하고 −를 눌러 삭제한 다음 +를 눌러 실행 중인 Nola.app을 추가하고 권한을 켜세요. Nola를 종료하고 다시 연 뒤 재시도하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доступ уже включён? Запись может относиться к старой версии. Выберите Nola и нажмите «−», чтобы удалить запись. Нажмите «+», добавьте запущенную копию Nola.app и включите доступ. Закройте Nola, откройте снова и повторите попытку."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果开关已打开，授权可能仍对应旧版本。选中旧的 Nola，点“−”移除，再点“+”添加正在运行的 Nola.app 并开启权限。退出并重新打开 Nola 后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "若開關已開啟，授權可能仍對應舊版。選取舊的 Nola，按「−」移除，再按「+」加入正在執行的 Nola.app 並開啟權限。結束並重新開啟 Nola 後再試一次。"
+          }
+        }
+      }
+    },
+    "mac.capabilities.accessibility.target_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola hat Zugriff auf die Bedienungshilfen, kann aber die Fenster von %@ nicht lesen. Hole die App in den Vordergrund, öffne ein normales Fenster und versuche es erneut."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola has Accessibility access but can’t read the windows of %@. Bring the app to the front, open a regular window, and try again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola tiene acceso a Accesibilidad, pero no puede leer las ventanas de %@. Pon la app en primer plano, abre una ventana normal y vuelve a intentarlo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola dispose de l’accès aux fonctions d’accessibilité, mais ne peut pas lire les fenêtres de %@. Placez l’app au premier plan, ouvrez une fenêtre normale et réessayez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola にはアクセシビリティの権限がありますが、%@ のウインドウを読み取れません。対象のアプリを前面に移動し、通常のウインドウを開いて再試行してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola에 손쉬운 사용 권한이 있지만 %@ 앱의 윈도우를 읽을 수 없습니다. 해당 앱을 맨 앞으로 가져와 일반 윈도우를 열고 다시 시도하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У Nola есть права на управление компьютером, но окна приложения %@ недоступны для чтения. Выведите приложение на передний план, откройте обычное окно и повторите попытку."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 已获得辅助功能权限，但无法读取“%@”的窗口。请将该应用切到前台，打开普通窗口后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 已取得輔助使用權限，但無法讀取「%@」的視窗。請將該 App 切到前景，開啟一般視窗後再試一次。"
+          }
+        }
+      }
+    },
+    "mac.capabilities.screen.enable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erlaube Nola für Bildschirmfotos unter Systemeinstellungen → Datenschutz & Sicherheit die Bildschirmaufnahme. Beende Nola, öffne es erneut und versuche es noch einmal."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To take screenshots, allow Nola to record the screen in System Settings → Privacy & Security. Quit and reopen Nola, then try again."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Para hacer capturas, permite que Nola grabe la pantalla en Ajustes del Sistema → Privacidad y seguridad. Sal de Nola, vuelve a abrirla e inténtalo de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pour effectuer des captures, autorisez Nola à enregistrer l’écran dans Réglages Système → Confidentialité et sécurité. Quittez puis rouvrez Nola et réessayez."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スクリーンショットを撮るには、「システム設定 → プライバシーとセキュリティ」で Nola に画面収録を許可してください。Nola を終了して開き直し、再試行してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "스크린샷을 찍으려면 시스템 설정 → 개인정보 보호 및 보안에서 Nola에 화면 기록 권한을 허용하세요. Nola를 종료하고 다시 연 뒤 재시도하세요."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы делать снимки экрана, разрешите Nola запись экрана в разделе «Системные настройки → Конфиденциальность и безопасность». Закройте Nola, откройте снова и повторите попытку."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截图需要屏幕录制权限。请在“系统设置 → 隐私与安全性”中允许 Nola 录制屏幕，退出并重新打开 Nola 后重试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "截圖需要螢幕錄製權限。請在「系統設定 → 隱私權與安全性」中允許 Nola 錄製螢幕，結束並重新開啟 Nola 後再試一次。"
+          }
+        }
+      }
+    },
+    "mac.capabilities.screen.failure": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola konnte den Bildschirm nicht aufnehmen. %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola couldn’t capture the screen. %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola no pudo capturar la pantalla. %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola n’a pas pu capturer l’écran. %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola で画面を撮影できませんでした。%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola가 화면을 캡처할 수 없습니다. %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola не удалось сделать снимок экрана. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 无法截取屏幕。%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nola 無法擷取螢幕。%@"
+          }
+        }
+      }
+    },
+    "mac.capabilities.screen.status": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac-Berechtigungen geprüft"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac permissions checked"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Permisos del Mac comprobados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autorisations du Mac vérifiées"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac の権限を確認しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac 권한을 확인했습니다"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешения на Mac проверены"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已检查 Mac 权限"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已檢查 Mac 權限"
+          }
+        }
+      }
+    },
+    "mac.capabilities.screen.success": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bildschirmfoto aufgenommen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screenshot captured"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captura de pantalla realizada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Capture d’écran effectuée"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スクリーンショットを撮りました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "화면을 캡처했습니다"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Снимок экрана сделан"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已截取屏幕"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已擷取螢幕"
           }
         }
       }

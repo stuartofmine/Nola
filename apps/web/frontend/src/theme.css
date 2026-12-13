@@ -124,7 +124,7 @@
         --surface-highlight: transparent;
         --surface-shadow: none;
         --control-shadow: none;
-        --danger: #EB7A7A; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
+        --danger: #EB7A7A; --danger-button-text: #FF9494; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
         --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
         --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
         --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);
@@ -162,7 +162,7 @@ button.primary:disabled, .button.primary[aria-disabled="true"] { color: var(--mu
 button:not(:disabled):active, .button:not([aria-disabled="true"]):active { background: var(--control-active-bg); }
 button.primary:not(:disabled):active, .button.primary:not([aria-disabled="true"]):active { background: var(--primary-active-bg); border-color: var(--primary-hover-border); color: var(--on-primary); }
 button.danger:not(:disabled):active { background: var(--danger-active-bg); border-color: var(--danger); }
-button.danger { color: var(--danger); background: var(--danger-bg); border-color: var(--danger-border); font-weight: 550; }
+button.danger { color: var(--danger-button-text, var(--danger)); background: var(--danger-bg); border-color: var(--danger-border); font-weight: 550; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent); }
 a { color: inherit; text-decoration: none; }
 .workspace { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100dvh; }
@@ -399,7 +399,7 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     --surface-highlight: transparent;
     --surface-shadow: none;
     --control-shadow: none;
-    --danger: #EB7A7A; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
+    --danger: #EB7A7A; --danger-button-text: #FF9494; --danger-bg: rgba(235, 122, 122, 0.14); --danger-border: rgba(235, 122, 122, 0.28); --danger-hover-bg: rgba(235, 122, 122, 0.22); --danger-active-bg: rgba(235, 122, 122, 0.28); --success: #58C98A; --warning: #E6B25E; --info: #6CA8FF;
     --a2ui-color-text: var(--content); --a2ui-color-text-muted: var(--muted);
     --a2ui-color-primary: var(--primary); --a2ui-color-on-primary: var(--on-primary); --a2ui-color-accent: var(--accent);
     --a2ui-color-surface: var(--surface); --a2ui-color-surface-raised: var(--panel);

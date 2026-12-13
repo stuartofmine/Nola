@@ -126,6 +126,30 @@ struct MacCapabilityCenterView: View {
     }
 
     private func capabilityRow(_ capability: MacCapabilitySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            capabilitySummary(capability)
+            if capability.kind == .accessibility && capability.state == .permissionRequired {
+                Divider()
+                Text(MacAccessibilityGuidance.reconnect)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                } label: {
+                    Label("Reveal in Finder", systemImage: "folder")
+                }
+                .buttonStyle(.link)
+                .help(Bundle.main.bundleURL.path)
+                .accessibilityIdentifier("capabilities.accessibility.reveal")
+            }
+        }
+        .padding(16)
+        .macPanel()
+    }
+
+    private func capabilitySummary(_ capability: MacCapabilitySnapshot) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 13) {
                 capabilityIdentity(capability)
@@ -139,8 +163,6 @@ struct MacCapabilityCenterView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(16)
-        .macPanel()
     }
 
     private func capabilityIdentity(_ capability: MacCapabilitySnapshot) -> some View {
@@ -189,7 +211,11 @@ struct MacCapabilityCenterView: View {
                 Button {
                     service.request(capability.kind)
                 } label: {
-                    Label(macCapabilityText("mac.capabilities.review_access", "Review Access"), systemImage: "lock.open")
+                    if capability.kind == .accessibility {
+                        Label(macCapabilityText("mac.capabilities.open_settings", "Open Settings"), systemImage: "gear")
+                    } else {
+                        Label(macCapabilityText("mac.capabilities.review_access", "Review Access"), systemImage: "lock.open")
+                    }
                 }
                 .buttonStyle(MacActionButtonStyle())
             } else {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Native Computer Use desktop automation tool (`computer`) wrapping `computer_helper.py`:
+//! Desktop automation via the macOS Python helper or the native Windows worker:
 //! - Persistent warm `--serve` NDJSON worker process (eliminates per-call Python cold-start!)
 //! - Strongly-typed top-level schema (plus backwards-compatible `params`/`args` object merge)
 //! - Cooperative cancellation (`ctx.cancel`) + subprocess timeout + process-group `SIGKILL`
@@ -27,6 +27,7 @@ use serde_json::{json, Map, Value};
 use crate::process_util::configure_process_group;
 use crate::{ToolContext, ToolHandler};
 
+#[cfg(not(windows))]
 const COMPUTER_HELPER_PY: &str = include_str!("computer_helper.py");
 const COMPUTER_TIMEOUT_SECS: u64 = 30;
 const MAX_COMPUTER_TIMEOUT_SECS: u64 = 120;
@@ -159,6 +160,12 @@ pub(crate) fn effective_timeout(params: &Value) -> Duration {
     Duration::from_secs(clamped)
 }
 
+#[cfg(windows)]
+fn materialize_private_helper() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
 fn materialize_private_helper() -> Result<PathBuf, String> {
     let base = std::env::var("HOME")
         .map(PathBuf::from)
@@ -167,6 +174,7 @@ fn materialize_private_helper() -> Result<PathBuf, String> {
     materialize_private_helper_in(&base)
 }
 
+#[cfg(not(windows))]
 fn materialize_private_helper_in(base: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(base).map_err(|e| format!("failed to create helper dir: {e}"))?;
     #[cfg(unix)]
@@ -244,6 +252,17 @@ fn load_and_scale_screenshot(
     #[allow(unused_variables)]
     let clamped_max = max_width.clamp(320, 4096);
 
+    #[cfg(windows)]
+    if orig_w > clamped_max || orig_bytes.len() > 20 * 1024 * 1024 {
+        let image = image::load_from_memory_with_format(&orig_bytes, image::ImageFormat::Png).ok()?;
+        let scaled = image.resize(clamped_max.min(orig_w), 4096, image::imageops::FilterType::Triangle);
+        let mut data = std::io::Cursor::new(Vec::new());
+        scaled.write_to(&mut data, image::ImageFormat::Png).ok()?;
+        return Some((
+            data.into_inner(),
+            compute_coordinate_space(orig_w, orig_h, scaled.width(), scaled.height(), true, logical),
+        ));
+    }
     #[cfg(target_os = "macos")]
     if orig_w > clamped_max {
         let scaled_path = path.with_extension("scaled.png");
@@ -290,16 +309,26 @@ struct ComputerWorker {
 
 impl ComputerWorker {
     fn spawn(helper_path: &Path) -> Result<Self, String> {
-        let mut cmd = Command::new("python3");
-        cmd.arg(helper_path)
-            .arg("--serve")
-            .stdin(Stdio::piped())
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new(helper_path);
+            cmd.arg("--internal-computer-worker").creation_flags(0x08000000);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = Command::new("python3");
+            cmd.arg(helper_path).arg("--serve");
+            cmd
+        };
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         configure_process_group(&mut cmd);
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("python3 computer worker failed to start: {e}"))?;
+            .map_err(|e| format!("computer worker failed to start: {e}"))?;
         let stdin = child
             .stdin
             .take()
@@ -587,11 +616,29 @@ pub(crate) fn merge_computer_params(args: &Value) -> Value {
 
 pub struct ComputerTool;
 
+mod guidance;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::serve as serve_windows_worker;
+
+// Preserve the structured error code for integrations without showing it in localized UI copy.
+fn guided_error(message: &str, extra: Option<Value>) -> ToolExecutionResult {
+    let mut result = ToolExecutionResult::err_structured("computer_error", message, extra);
+    if let nola_types::ToolModelPayload::Structured { ui_summary, .. } = &mut result.payload {
+        *ui_summary = message.to_owned();
+    }
+    result
+}
+
 impl ToolHandler for ComputerTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             schema: ToolSchema {
                 name: "computer".into(),
+                #[cfg(windows)]
+                description: "Control the Windows host desktop via Win32 and UI Automation. Start with status and observe. Coordinates are physical pixels. Use coordinate_space origin and scale to map screenshot pixels. Use element_id from a fresh snapshot. Specify a unique window title or process name for window actions. open_item accepts HTTP(S) URLs only. quit_app requests closure of one uniquely matched window. Use maximize/restore for window size. If post_action_screenshot is false, observe again without repeating input.".into(),
+                #[cfg(not(windows))]
                 description: "Control the local desktop GUI via native OS automation (persistent warm worker, auto-scaled logical screenshots with coordinate_space metadata, regional zoom, accessibility tree, OCR text search, and optional post-action screenshot). Prefer accessibility/text targeting (click_element, click_text, type_element, select_menu) over raw coordinates when available; use zoom on dense areas before clicking tiny icons.".into(),
                 parameters: json!({
                     "type": "object",
@@ -677,6 +724,7 @@ impl ToolHandler for ComputerTool {
                         "window": { "type": "string", "description": "Target window title or substring" },
                         "window_action": { "type": "string", "description": "Sub-action for perform_window_action (raise, minimize, zoom, enter_full_screen, exit_full_screen, toggle_full_screen)" },
                         "query": { "type": "string", "description": "Accessibility/OCR search query" },
+                        "source": { "type": "string", "enum": ["any", "accessibility", "ocr"], "description": "Text search source" },
                         "element_id": { "type": "string", "description": "Element ID from accessibility_snapshot/observe" },
                         "element_action": { "type": "string", "description": "AX sub-action for perform_element_action (e.g. 'AXPress', 'AXShowMenu')" },
                         "role": { "type": "string", "description": "Optional AX role filter (e.g. 'AXButton', 'AXTextField')" },
@@ -713,6 +761,19 @@ impl ToolHandler for ComputerTool {
                 None,
             );
         };
+        let guide = guidance::Guide::for_locale(ctx.locale);
+        let status = matches!(action, "status" | "computer_status");
+        if !cfg!(any(target_os = "macos", windows)) && !matches!(action, "wait" | "computer_wait") {
+            if status {
+                return ToolExecutionResult::ok_structured(
+                    json!({"ok": true, "text": guide.unsupported, "details": {
+                        "platform": std::env::consts::OS, "desktop_control_supported": false
+                    }}),
+                    guide.unsupported,
+                );
+            }
+            return guided_error(guide.unsupported, None);
+        }
         let helper = match materialize_private_helper() {
             Ok(p) => p,
             Err(e) => return ToolExecutionResult::err_structured("helper_error", e, None),
@@ -795,12 +856,45 @@ impl ToolHandler for ComputerTool {
             }
         }
 
+        #[cfg(windows)]
+        if shot_path.is_some() && media.is_empty() {
+            if parsed["post_action_screenshot"] == true {
+                parsed["post_action_screenshot"] = json!(false);
+            } else {
+                return guided_error(win::message(ctx.locale, "capture"), None);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(code) = parsed["windows_error"].as_str() {
+            let message = win::message(ctx.locale, code);
+            parsed["text"] = json!(message);
+            parsed["display"] = json!(message);
+            return guided_error(message, Some(parsed));
+        }
+        #[cfg(windows)]
+        let warning = if status && parsed["interactive"] == false {
+            let msg = win::message(ctx.locale, "desktop");
+            parsed["permission_guidance"] = json!(msg);
+            Some(msg.to_owned())
+        } else if parsed["post_action_screenshot"] == false {
+            let msg = win::message(ctx.locale, "post_capture");
+            parsed["screenshot_warning"] = json!(msg);
+            Some(msg.to_owned())
+        } else {
+            None
+        };
+        let guidance = guide.apply(&mut parsed, status);
+        #[cfg(windows)]
+        let guidance = guidance.or(warning);
         let is_err = parsed
             .get("ok")
             .and_then(|v| v.as_bool())
             .map(|ok| !ok)
             .unwrap_or(false);
         if is_err {
+            if let Some(hint) = guidance {
+                return guided_error(&hint, Some(parsed));
+            }
             let msg = parsed
                 .get("error")
                 .or_else(|| parsed.get("message"))
@@ -814,7 +908,9 @@ impl ToolHandler for ComputerTool {
         } else {
             ToolExecutionResult::ok_structured(
                 parsed,
-                format!("Computer action '{action}' completed"),
+                guidance
+                    .map(|hint| format!("⚠ {hint}"))
+                    .unwrap_or_else(|| format!("Computer action '{action}' completed")),
             )
             .with_media(media)
         }

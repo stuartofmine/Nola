@@ -82,9 +82,15 @@ export const messageCatalogs: readonly Record<string, Record<string, string>>[] 
     localModelCenterMessages,
     recoveryMessages, executionScopeMessages, workspaceWorkflowMessages, securityPolicyMessages,
 ];
-const messages = Object.fromEntries(supportedLocales.map(language => [language,
-    Object.assign({}, ...messageCatalogs.map(catalog => catalog[language] ?? {})) as Record<string, string>,
-])) as Record<Locale, Record<string, string>>;
+// Most sessions use a single locale. Merge fallback and switched languages on first use.
+const messages = new Map<Locale, Record<string, string>>();
+function catalogFor(language: Locale): Record<string, string> {
+    const cached = messages.get(language);
+    if (cached) return cached;
+    const merged = Object.assign({}, ...messageCatalogs.map(catalog => catalog[language] ?? {}));
+    messages.set(language, merged);
+    return merged;
+}
 
 export function normalizeLocale(value: string): Locale | undefined {
     const normalized = value.trim().replaceAll('_', '-').toLowerCase();
@@ -111,7 +117,8 @@ export function resolveLocale(preference: string | null, languages: readonly str
 }
 
 export function t(language: Locale, key: string, params: Record<string, string | number> = {}): string {
-    const template = messages[language]?.[key] ?? messages.en[key] ?? key;
+    const template = catalogFor(language)[key] ?? catalogFor('en')[key] ?? key;
+    if (!template.includes('{')) return template;
     // Values remain text. Never recursively interpolate or turn messages into HTML.
     return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (token, name: string) =>
         Object.hasOwn(params, name) ? String(params[name]) : token);
