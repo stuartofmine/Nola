@@ -438,7 +438,7 @@ impl ToolHandler for WebFetchTool {
     }
 }
 
-fn extract_html_text(html: &str) -> String {
+pub(crate) fn extract_html_text(html: &str) -> String {
     const MAX_DOM_DEPTH: usize = 64;
     let doc = Html::parse_document(html);
     let mut chunks = Vec::new();

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { mathPreviewText } from '../lib/markdown';
     import { onMount } from 'svelte';
     import { loadV2MessagesWithUsage } from '../lib/v2Chat';
 
@@ -10,13 +11,10 @@
     const identity = $derived(JSON.stringify([conversationId, version]));
 
     function stripMarkdownPreview(raw: string): string {
-        return raw
-            .slice(0, 640)
+        return mathPreviewText(raw.slice(0, 640))
             .replace(/```[\w-]*\n?/g, ' ')
             .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ')
             .replace(/\|/g, ' ')
-            .replace(/\$\$([\s\S]*?)\$\$/g, ' ')
-            .replace(/\$([^$\n]+)\$/g, '$1')
             .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
             .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
             .replace(/`([^`]+)`/g, '$1')

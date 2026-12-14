@@ -13,6 +13,7 @@ export type ExecutionStageKind =
     | 'command'
     | 'web'
     | 'memory'
+    | 'savingMemory'
     | 'delegating'
     | 'compacting'
     | 'analyzing'
@@ -167,6 +168,7 @@ export function classifyToolStage(toolName: string): ExecutionStageKind {
     ) {
         return 'web';
     }
+    if (normalized === 'memory_save' || normalized === 'save_memory') return 'savingMemory';
     if (
         MEMORY_EXACT.has(normalized) ||
         normalized.startsWith('memory_') ||

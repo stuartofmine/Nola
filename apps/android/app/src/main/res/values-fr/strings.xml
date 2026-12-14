@@ -1621,4 +1621,10 @@
     <string name="conversation_refresh_failed">Impossible d’actualiser les conversations. Réessayez.</string>
     <string name="chat_calendar_reminders">Rappels du calendrier</string>
     <string name="chat_calendar_events">Événements du calendrier</string>
+    <string name="personal_intelligence_kind_procedure">Procédure</string>
+    <string name="personal_intelligence_kind_decision">Décision</string>
+    <string name="personal_intelligence_kind_other">Autre</string>
+    <string name="execution_stage_saving_memory_live">Enregistrement des souvenirs…</string>
+    <string name="execution_stage_saving_memory_header">Enregistrer les souvenirs</string>
+    <string name="execution_stage_saving_memory_done">Souvenirs enregistrés : %1$d</string>
 </resources>

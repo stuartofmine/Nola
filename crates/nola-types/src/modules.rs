@@ -57,6 +57,21 @@ pub struct MemoryItem {
     pub updated_at_ms: i64,
 }
 
+impl MemoryItem {
+    /// Leave historical imports and turn traces available for explicit inspection,
+    /// but never inject them as personal facts in unrelated conversations.
+    pub fn eligible_for_context_recall(&self) -> bool {
+        if self.tags.iter().any(|t| matches!(t.as_str(), "auto_distilled" | "pre_compaction_flush")) {
+            return false;
+        }
+        match self.namespace.as_str() {
+            "intelligence:memory" => !self.id.starts_with("mem:document."),
+            "intelligence:event" | "intelligence:outcome" | "code_memory" => false,
+            _ => true,
+        }
+    }
+}
+
 /// Discovered Skill definition (`SKILL.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillDescriptor {

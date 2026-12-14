@@ -46,7 +46,7 @@ use nola_modules::{
     effective_mcp_servers,
     built_in_role_templates, index_data_source, save_memory_v2, search_memory_v2,
     ExtendedGoalRecord, GoalWorker, MemoryKind, MemoryMetadata, MemoryOwner, MemoryProvenance,
-    MemoryScope, MemorySearchFilter, MemorySensitivity, MemoryWorker, ModulesSuite, RoomRuntime,
+    MemoryScope, MemorySearchFilter, MemorySensitivity, ModulesSuite, RoomRuntime,
 };
 use nola_store::{Store, Vault};
 use nola_tools::{
@@ -3423,7 +3423,7 @@ impl TuiApp {
         }
     }
 
-    fn finish_turn(&mut self, prompt: String, result: Result<AgentRunResult, String>) {
+    fn finish_turn(&mut self, _prompt: String, result: Result<AgentRunResult, String>) {
         self.running = false;
         self.turn_started_at = None;
         self.active_tools.clear();
@@ -3462,7 +3462,6 @@ impl TuiApp {
                         "本轮未生成最终回复（工具调用被拦截或已取消）。",
                     ));
                 }
-                let _ = MemoryWorker::distill_turn(&self.suite, "default", &prompt, &res.final_text);
                 let step_usage = self
                     .last_step_usage
                     .lock()

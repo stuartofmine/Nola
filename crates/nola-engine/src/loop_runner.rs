@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use nola_llm::{adapter_for, CallParams, LlmClient, LlmError, RetryNotice};
 use nola_store::{
-    bilingual_jaccard, extract_bilingual_terms, EventPage, Store, StoreError,
+    extract_bilingual_terms, EventPage, Store, StoreError,
     DEFAULT_MAX_EVENTS_PER_SCOPE,
 };
 use nola_tools::{CodeModeDispatcher, ToolContext, ToolRegistry};
@@ -1464,21 +1464,7 @@ impl AgentEngine {
                 )
             };
 
-            // Pre-Compaction Memory Flush: harvest durable user preferences/constraints/decisions
-            // from messages about to be folded so key directives persist into SQLite long-term memory.
-            let flush_store = self.store.clone();
-            let flush_ws_ns = workspace_memory_namespace(&run_ctx.workspace_root);
-            let flush_sid = session_id.clone();
-            let pre_compaction_flush = move |slice: &[HistoryMessage]| {
-                if nola_store::conversation_access::blocked(&flush_store, &flush_sid)
-                    .map(|g| g.contains("memory"))
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-                flush_durable_memories_before_fold(&flush_store, &flush_ws_ns, &flush_sid, slice);
-            };
-
+            // Folding context must never grant a durable memory write.
             // Three-tier compaction:
             // - Tier-1 (lossless micro-compaction) triggers early at `micro_compact_threshold()` (75%)
             //   when it reclaims >= 10% of history tokens, keeping sessions out of high-context drift.
@@ -1497,7 +1483,7 @@ impl AgentEngine {
                         calibrated_budget,
                         raw_overhead,
                         &llm_summarizer,
-                        Some(&pre_compaction_flush),
+                        None,
                         false,
                     );
                     if pre_tokens > summary_trigger || comp.saved_tokens() > 0 {
@@ -1561,6 +1547,12 @@ impl AgentEngine {
                 });
             }
 
+            if steps == 1 && tools.iter().any(|schema| schema.name == "memory_search") {
+                pending_reminders.push(RuntimeReminder {
+                    tag: "memory_lookup_guidance".into(),
+                    text: "For questions about the user's saved information, check memory_search before saying a detail is unknown or missing. A different language can hide lexical matches. Respect requests not to use memory.".into(),
+                });
+            }
             let step_reminders = std::mem::take(&mut pending_reminders);
             let mut request = StructuredModelRequest {
                 frozen_system_prefix: cfg.frozen_system_blocks.clone(),
@@ -1596,7 +1588,7 @@ impl AgentEngine {
                 if !groups.is_empty() {
                     request.prefix_stable_tools.retain(|schema| registry.get(&schema.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups,&h.spec())));
                     if groups.contains("memory") {
-                        request.ephemeral_tail_reminders.retain(|reminder| reminder.tag != "recalled_memory");
+                        request.ephemeral_tail_reminders.retain(|reminder| !matches!(reminder.tag.as_str(), "recalled_memory" | "memory_lookup_guidance"));
                     }
                 }
                 Ok(())
@@ -1856,7 +1848,7 @@ impl AgentEngine {
                                 calibrated_budget,
                                 raw_overhead,
                                 &overflow_summarizer,
-                                Some(&pre_compaction_flush),
+                                None,
                                 true,
                             );
                             total_tokens_before.get_or_insert(forced.tokens_before);
@@ -2893,6 +2885,9 @@ fn recall_scoped_memories(
         session_ns.as_str(),
         "default",
         "intelligence:memory",
+        "global:fact", "global:preference", "global:decision", "global:procedure",
+        "global:episode", "global:identity", "global:project", "global:feedback",
+        "global:reference", "global:other",
     ];
     let fetch_cap = limit.saturating_mul(6).clamp(24, 120);
     let mut candidate_map: std::collections::HashMap<String, (MemoryItem, f64)> =
@@ -2925,7 +2920,8 @@ fn recall_scoped_memories(
     let mut ranked: Vec<(MemoryItem, Value, f64)> = Vec::new();
 
     for (item, rel) in candidates {
-        if rel < 0.20 {
+        if !(namespaces.contains(&item.namespace.as_str()))
+            || !item.eligible_for_context_recall() || rel < 0.20 {
             continue;
         }
         if item.namespace == "code_memory" || item.tags.iter().any(|t| t == "code_memory") {
@@ -2944,6 +2940,13 @@ fn recall_scoped_memories(
             .ok()
             .flatten()
             .unwrap_or_else(|| json!({}));
+        if let Some(scope) = meta_val.get("scope").and_then(Value::as_str) {
+            if scope != "global" && scope.strip_prefix("conversation:") != Some(session_id)
+                && scope.strip_prefix("workspace:") != Some(ws_ns.as_str())
+            {
+                continue;
+            }
+        }
         // Never recall superseded/tombstoned or bi-temporally expired memories!
         if meta_val
             .get("superseded_by")
@@ -3043,115 +3046,6 @@ fn recall_scoped_memories(
         out.push(item);
     }
     out
-}
-
-/// Deterministic zero-latency Pre-Compaction Memory Flush:
-/// extracts explicit user preferences, constraints, and decisions from messages about to be
-/// folded in Tier-2 compaction and consolidates them (deduped via `bilingual_jaccard`) into SQLite.
-fn flush_durable_memories_before_fold(
-    store: &Store,
-    workspace_ns: &str,
-    session_id: &str,
-    slice: &[HistoryMessage],
-) {
-    let mut flushed = 0usize;
-    for msg in slice {
-        if flushed >= 5 {
-            break;
-        }
-        let HistoryMessage::User { content, .. } = msg else {
-            continue;
-        };
-        let trimmed = content.trim();
-        if trimmed.starts_with("<compacted_history_summary>") || trimmed.chars().count() < 12 {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        let kind = if lower.contains("prefer ")
-            || lower.contains("always use")
-            || lower.contains("never use")
-            || lower.contains("remember that")
-            || lower.contains("from now on")
-            || trimmed.contains("记住")
-            || trimmed.contains("偏好")
-            || trimmed.contains("以后都")
-            || trimmed.contains("统一使用")
-            || trimmed.contains("不要用")
-        {
-            "preference"
-        } else if lower.contains("decided ")
-            || lower.contains("we chose ")
-            || trimmed.contains("决定")
-            || trimmed.contains("方案确定")
-        {
-            "decision"
-        } else {
-            continue;
-        };
-
-        let clean = nola_llm::PrivacyRedactor::redact_text(trimmed);
-        let title: String = clean
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("User directive")
-            .trim()
-            .chars()
-            .take(80)
-            .collect();
-        let body: String = clean.chars().take(600).collect();
-        if title.is_empty() || body.is_empty() {
-            continue;
-        }
-        let ts = now_ms();
-        let existing = store
-            .search_memory(&format!("{title} {body}"), Some(workspace_ns), 6)
-            .unwrap_or_default();
-        let mut matched_id: Option<String> = None;
-        let mut created_at_ms = ts;
-        let mut supersedes: Vec<String> = Vec::new();
-        for cand in existing {
-            if cand.title.trim().eq_ignore_ascii_case(title.trim())
-                || bilingual_jaccard(
-                    &format!("{} {}", cand.title, cand.content),
-                    &format!("{title} {body}"),
-                ) >= 0.45
-            {
-                matched_id = Some(cand.id.clone());
-                created_at_ms = cand.created_at_ms;
-                supersedes.push(cand.id);
-                break;
-            }
-        }
-        let id = matched_id.unwrap_or_else(new_id);
-        let item = MemoryItem {
-            id: id.clone(),
-            namespace: workspace_ns.to_string(),
-            title,
-            content: body,
-            tags: vec!["pre_compaction_flush".into(), workspace_ns.to_string()],
-            created_at_ms,
-            updated_at_ms: ts,
-        };
-        if store.upsert_memory(&item).is_ok() {
-            let meta = json!({
-                "owner": "user",
-                "scope": format!("conversation:{session_id}"),
-                "kind": kind,
-                "confidence": 0.85,
-                "importance": 0.82,
-                "sensitivity": "normal",
-                "provenance": {
-                    "source": "pre_compaction_flush",
-                    "session_id": session_id,
-                    "supersedes": supersedes
-                },
-                "access_count": 0,
-                "pinned": false
-            });
-            let _ = store.put_module_record("memory_meta", &id, &meta);
-            flushed += 1;
-        }
-    }
 }
 
 fn format_compaction_transcript_entry(msg: &HistoryMessage, concise_retry: bool) -> String {

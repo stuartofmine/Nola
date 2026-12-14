@@ -2948,3 +2948,12 @@
 "tools.ui.inherit" = "Standardtools verwenden";
 "tools.ui.unavailable" = "Toolset nicht verfügbar";
 "tools.ui.strict" = "Ausgewählte Sets werden kombiniert. Ausschlüsse und Leseschutz haben Vorrang.";
+
+"personal.intelligence.memory.procedure" = "Ablauf";
+
+"personal.intelligence.memory.decision" = "Entscheidung";
+
+"personal.intelligence.memory.other" = "Sonstiges";
+"chat.execution.stage.savingMemory.active" = "Erinnerungen werden gespeichert…";
+"chat.execution.stage.savingMemory.group" = "Erinnerungen speichern";
+"chat.execution.stage.savingMemory.completed_count" = "%d gespeichert";

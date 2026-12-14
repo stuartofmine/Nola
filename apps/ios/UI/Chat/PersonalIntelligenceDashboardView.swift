@@ -31,6 +31,9 @@ struct PersonalIntelligenceDashboardView: View {
         (snapshot["events"]?.jsonArray ?? []).compactMap(\.jsonObject)
     }
     private var memories: [[String: AgentCoreJSONValue]] {
+        if let active = snapshot["active_memories"]?.jsonArray {
+            return active.compactMap(\.jsonObject)
+        }
         let canonicalObjects: [[String: AgentCoreJSONValue]] = canonicalMemories.map { item in
             let normalizedKind: String
             switch item.record.kind.lowercased() {
@@ -38,8 +41,12 @@ struct PersonalIntelligenceDashboardView: View {
                 normalizedKind = "procedural"
             case "episode", "episodic", "event", "conversation":
                 normalizedKind = "episodic"
-            default:
+            case "procedure", "decision":
+                normalizedKind = item.record.kind.lowercased()
+            case "fact", "semantic", "identity":
                 normalizedKind = "semantic"
+            default:
+                normalizedKind = "other"
             }
             let evidenceIDs = item.record.provenance.itemIDs.map(AgentCoreJSONValue.string)
             return [
@@ -67,7 +74,7 @@ struct PersonalIntelligenceDashboardView: View {
     }
     private var filteredMemories: [[String: AgentCoreJSONValue]] {
         guard let kind = selectedFilter.kind else { return activeMemories }
-        return activeMemories.filter { $0["kind"]?.jsonString == kind }
+        return activeMemories.filter { normalizedKind($0["kind"]?.jsonString) == kind }
     }
     private var strategies: [[String: AgentCoreJSONValue]] {
         (snapshot["strategies"]?.jsonArray ?? []).compactMap(\.jsonObject)
@@ -389,7 +396,7 @@ struct PersonalIntelligenceDashboardView: View {
     }
 
     private func memoryCard(_ memory: [String: AgentCoreJSONValue]) -> some View {
-        let rawKind = memory["kind"]?.jsonString
+        let rawKind = normalizedKind(memory["kind"]?.jsonString)
         let confidence = min(max(memory["confidence"]?.jsonNumber ?? 0, 0), 1)
         let evidenceCount = memory["source_event_ids"]?.jsonArray?.count ?? 0
         let color = memoryColor(rawKind)
@@ -548,14 +555,28 @@ struct PersonalIntelligenceDashboardView: View {
     private func filterTitle(_ filter: MemoryFilter) -> String {
         switch filter {
         case .all: return text("personal.intelligence.filter.all", "All")
+        case .decisions: return text("personal.intelligence.memory.decision", "Decision")
+        case .procedures: return text("personal.intelligence.memory.procedure", "Procedure")
         case .facts: return text("personal.intelligence.filter.facts", "Facts")
         case .preferences: return text("personal.intelligence.filter.preferences", "Preferences")
         case .episodes: return text("personal.intelligence.filter.episodes", "Episodes")
         }
     }
 
+    private func normalizedKind(_ value: String?) -> String {
+        switch value {
+        case "preference": return "procedural"
+        case "episode": return "episodic"
+        case "fact": return "semantic"
+        default: return value ?? "other"
+        }
+    }
+
     private func memoryKind(_ raw: String?) -> String {
         switch raw {
+        case "decision": return text("personal.intelligence.memory.decision", "Decision")
+        case "procedure": return text("personal.intelligence.memory.procedure", "Procedure")
+        case "other": return text("personal.intelligence.memory.other", "Other")
         case "procedural": return text("personal.intelligence.memory.preference", "Preference")
         case "episodic": return text("personal.intelligence.memory.episode", "Episode")
         default: return text("personal.intelligence.memory.fact", "Fact")
@@ -564,6 +585,8 @@ struct PersonalIntelligenceDashboardView: View {
 
     private func memoryIcon(_ raw: String?) -> String {
         switch raw {
+        case "decision": return "checkmark.circle"
+        case "procedure": return "list.number"
         case "procedural": return "slider.horizontal.3"
         case "episodic": return "clock.arrow.circlepath"
         default: return "checkmark.seal"
@@ -602,6 +625,12 @@ struct PersonalIntelligenceDashboardView: View {
 
     private func reload() {
         contextProfile = container.chatMemoryProfileStore.loadProfile()
+        if let updated = container.applicationRuntime.intelligenceSnapshot(),
+           updated["active_memories"]?.jsonArray != nil {
+            snapshot = updated
+            loadError = nil
+            return
+        }
         var loadedCanonical = false
         do {
             canonicalMemories = try container.applicationRuntime
@@ -1611,6 +1640,8 @@ private enum MemoryFilter: String, CaseIterable, Identifiable {
     case facts
     case preferences
     case episodes
+    case decisions
+    case procedures
 
     var id: String { rawValue }
 
@@ -1620,6 +1651,8 @@ private enum MemoryFilter: String, CaseIterable, Identifiable {
         case .facts: return "semantic"
         case .preferences: return "procedural"
         case .episodes: return "episodic"
+        case .decisions: return "decision"
+        case .procedures: return "procedure"
         }
     }
 }

@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use nola_modules::ModulesSuite;
-use nola_tools::extract_document_text_from_bytes;
 use nola_types::{sha256_hex, MediaAttachment};
 use serde_json::{json, Value};
 
@@ -352,24 +351,13 @@ pub(super) fn decode_attachment_media(att: &Value) -> Option<MediaAttachment> {
 }
 
 pub(super) fn parse_attachment_payload(filename: &str, mime_type: &str, bytes: &[u8]) -> Value {
-    let (text, extracted) = match extract_document_text_from_bytes(filename, mime_type, bytes) {
-        Some(s) => (s.chars().take(200_000).collect::<String>(), true),
-        None => (
-            format!(
-                "[Binary attachment '{filename}' ({mime_type}, {} bytes, sha256={})]",
-                bytes.len(),
-                &sha256_hex(bytes)[..16]
-            ),
-            false,
-        ),
-    };
-    json!({
-        "ok": true,
-        "filename": filename,
-        "mime_type": mime_type,
-        "bytes": bytes.len(),
-        "extracted": extracted,
-        "text": text,
-        "content": text
-    })
+    let mut result = nola_tools::parse_document(filename, mime_type, bytes).into_json();
+    // Keep both text keys for existing Host clients. A failed parse must never
+    // masquerade as a document containing a synthetic binary description.
+    result["ok"] = json!(true);
+    result["filename"] = json!(filename);
+    result["mime_type"] = json!(mime_type);
+    result["bytes"] = json!(bytes.len());
+    result["content"] = result["text"].clone();
+    result
 }

@@ -129,6 +129,11 @@ char *nola_core_redact_model_request_for_endpoint(
 /* Software update manifest check */
 char *nola_core_software_update_json(const uint8_t *input, size_t size);
 
+/* Stateless document extraction. Metadata is UTF-8 JSON {name,mime}; file bytes
+ * are borrowed only for this call. Free the JSON result with nola_core_free_c_string. */
+char *nola_core_extract_document_json(const uint8_t *metadata, size_t metadata_len,
+                                      const uint8_t *bytes, size_t bytes_len);
+
 /* Core-owned tool metadata, capability defaults & provider model catalog parsing */
 char *nola_core_tool_metadata_json(const uint8_t *name_ptr, size_t name_len);
 char *nola_core_default_capabilities_json(void);

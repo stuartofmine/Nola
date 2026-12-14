@@ -1612,4 +1612,10 @@
     <string name="conversation_refresh_failed">대화 목록을 새로 고치지 못했습니다. 다시 시도하세요.</string>
     <string name="chat_calendar_reminders">캘린더 알림</string>
     <string name="chat_calendar_events">캘린더 일정</string>
+    <string name="personal_intelligence_kind_procedure">절차</string>
+    <string name="personal_intelligence_kind_decision">결정</string>
+    <string name="personal_intelligence_kind_other">기타</string>
+    <string name="execution_stage_saving_memory_live">기억 저장 중…</string>
+    <string name="execution_stage_saving_memory_header">기억 저장</string>
+    <string name="execution_stage_saving_memory_done">기억 %1$d개 저장</string>
 </resources>

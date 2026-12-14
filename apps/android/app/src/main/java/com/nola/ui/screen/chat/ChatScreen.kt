@@ -5538,6 +5538,7 @@ private fun recordLearningFeedback(
                 listOf(
                     IntelligenceMemoryCandidate(
                         semantic_key = semanticKey,
+                        kind = "procedural",
                         statement = statement,
                         confidence = 1.0,
                         source_event_ids = listOf(eventID),

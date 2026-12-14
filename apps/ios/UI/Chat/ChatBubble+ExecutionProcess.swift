@@ -252,6 +252,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     case command
     case web
     case memory
+    case savingMemory
     case delegating
     case compacting
     case analyzing
@@ -278,6 +279,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
             return .delegating
         }
 
+        if normalized == "memory_save" || normalized == "save_memory" { return .savingMemory }
         if tokens.contains("memory") || tokens.contains("recall") || tokens.contains("knowledge")
             || tokens.contains("wiki") || tokens.contains("preference") || tokens.contains("remember") {
             return .memory
@@ -340,6 +342,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .command: return "terminal"
         case .web: return "globe"
         case .memory: return "brain"
+        case .savingMemory: return "bookmark"
         case .delegating: return "person.2"
         case .compacting: return "rectangle.compress.vertical"
         case .analyzing: return "sparkles"
@@ -368,6 +371,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .command: return "Running commands…"
         case .web: return "Searching the web…"
         case .memory: return "Checking memory…"
+        case .savingMemory: return "Saving memories…"
         case .delegating: return "Coordinating sub-tasks…"
         case .compacting: return "Compacting context…"
         case .analyzing: return "Thinking process"
@@ -384,6 +388,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .command: return "Commands"
         case .web: return "Web lookup"
         case .memory: return "Memory"
+        case .savingMemory: return "Save memories"
         case .delegating: return "Delegation"
         case .compacting: return "Compacted context"
         case .analyzing: return "Analysis"
@@ -400,6 +405,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .command: return "Ran %d"
         case .web: return "Looked up %d"
         case .memory: return "Memory %d"
+        case .savingMemory: return "Saved %d to memory"
         case .delegating: return "Delegated %d"
         case .compacting: return "Compacted %d"
         case .analyzing: return "Analyzed %d"

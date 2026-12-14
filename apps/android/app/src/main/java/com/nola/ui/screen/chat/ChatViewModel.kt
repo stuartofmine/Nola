@@ -5832,18 +5832,14 @@ class ChatViewModel @Inject constructor(
     ): Boolean {
         executionSession.hasCommittedTerminalSeal = false
         val executionMode = AndroidAgentExecutionMode.DeviceLocal
-        val hasPreparedAttachments = prepared?.turnContextComponents?.any { it.kind == "attachment" } == true
-        val modelInput = if (hasPreparedAttachments) {
-            input.replace(CHAT_ATTACHMENT_BLOCK, "").trim()
-        } else {
-            input
-        }
+        // Core persists the user prompt for follow-ups. Never promote document
+        // text to system instructions via either prepared context path.
         val turn = agentTurnService.start(
             AndroidAgentTurnRequest(
                 model = if (recoverExistingRun) null else modelSnapshot ?: agentTurnService.captureModel(
                     checkNotNull(state.currentModel) { "Select a model before starting" }, state.effectiveGenerationParameters),
                 sessionId = convId,
-                input = modelInput,
+                input = input,
                 history = prepared?.modelInput?.canonicalMessages?.dropLastUserMessage()
                     ?.mapNotNull(::agentCoreMessage).orEmpty(),
                 tools = modelSnapshot?.modelFacingTools(prepared?.modelInput?.tools ?: toolPlan.tools)
@@ -5856,8 +5852,8 @@ class ChatViewModel @Inject constructor(
                     compactThresholdTokens = state.effectiveGenerationParameters.compactThresholdTokens,
                     grantedCapabilities = toolPlan.grantedCapabilities,
                 ),
-                turnContextComponents = prepared?.turnContextComponents.orEmpty(),
-                preparedReferences = prepared?.modelReferences().orEmpty(),
+                turnContextComponents = prepared?.turnContextComponents.orEmpty().filterNot { it.kind == "attachment" },
+                preparedReferences = prepared?.modelReferences().orEmpty().filterNot { it.contextKind == "attachment" },
                 responseStyle = state.responseStyle,
                 customSystemPrompt = state.currentParameters.customSystemPrompt,
                 enableThinking = state.currentParameters.enableThinking,

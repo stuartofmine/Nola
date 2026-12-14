@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { memoryKinds } from '../lib/memoryCenter';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     const pageLocation = workspacePageLocation();
     import { workspacePageApi } from '../lib/workspacePageLocation';
@@ -29,7 +30,9 @@
     let consolidating = $state(false), consolidateNotice = $state('');
     let loading = $state(false), failed = $state(false), loaded = $state(false);
     let disposed = false, controller: AbortController | undefined;
-    const visible = $derived(memoryView(records, query, $locale));
+    let selectedKind = $state('');
+    const visible = $derived(memoryView(records, query, $locale)
+        .filter(({record}) => !selectedKind || record.kind === selectedKind));
     async function load() {
         if (loading || disposed) return;
         loading = true; controller = new AbortController();
@@ -136,15 +139,28 @@
             {/if}
         </section>
     {/if}
-    <label>{t($locale, 'memoryCenter.search')}<input type="search" bind:value={query} /></label>
+    <div class="memory-filters">
+        <label>{t($locale, 'memoryCenter.search')}<input type="search" bind:value={query} /></label>
+        <label>{t($locale, 'memoryCenter.kind')}
+            <select bind:value={selectedKind}>
+                <option value="">{t($locale, 'memoryCenter.allKinds')}</option>
+                {#each memoryKinds as kind}
+                    {#if kind === selectedKind || records.some(r => r.kind === kind)}
+                        <option value={kind}>{t($locale, `memoryCenter.kind.${kind}`)}</option>
+                    {/if}
+                {/each}
+            </select>
+        </label>
+    </div>
     {#if loading && !loaded}<p role="status">{t($locale, 'memoryCenter.loading')}</p>{/if}
     {#if failed}<p role="alert" class="error">{t($locale, 'memoryCenter.failed')}{#if loaded} {t($locale, 'data_sources.stale')}{/if}</p>{/if}
     {#if deletionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.deleteFailed')}</p>{/if}
     {#if promotionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.promoteFailed')}</p>{/if}
     {#if loaded}
-        <p class="muted">{t($locale, 'memoryCenter.limit')}</p>
+        <!-- Only show the loading cap when the result may actually be incomplete. -->
+        {#if records.length >= 2000}<p class="muted">{t($locale, 'memoryCenter.limit')}</p>{/if}
         {#each visible as {record, superseded} (record.id)}
-            <article class:superseded><div class="row between"><strong>{['global', 'workspace', 'conversation', 'turn'].includes(record.scope) ? t($locale, `memoryCenter.scope.${record.scope}`) : record.scope} · {['preference', 'identity', 'decision', 'project', 'feedback', 'reference', 'other'].includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong>{#if superseded}<span>{t($locale, 'memoryCenter.superseded')}</span>{/if}</div>
+            <article class:superseded><div class="row between"><strong>{['global', 'workspace', 'conversation', 'turn'].includes(record.scope) ? t($locale, `memoryCenter.scope.${record.scope}`) : record.scope} · {memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong>{#if superseded}<span>{t($locale, 'memoryCenter.superseded')}</span>{/if}</div>
                 <p class="memory-content">{record.content}</p>
                 {#if record.summary}<p>{record.summary}</p>{/if}
                 <p class="muted">{t($locale, 'memoryCenter.source')}: {record.source} · {t($locale, 'memoryCenter.confidence')}: {new Intl.NumberFormat($locale, {style: 'percent', maximumFractionDigits: 0}).format(record.confidence)}</p>
@@ -158,10 +174,10 @@
                 </div>
             </article>
         {:else}
-            {#if query.trim() && records.length > 0}
+            {#if (query.trim() || selectedKind) && records.length > 0}
                 <div class="empty-search">
                     <p role="status">{t($locale, 'memoryCenter.empty')}</p>
-                    <button type="button" onclick={() => (query = '')}>{t($locale, 'memoryCenter.clearSearch')}</button>
+                    <button type="button" onclick={() => { query = ''; selectedKind = ''; }}>{t($locale, 'memoryCenter.clearSearch')}</button>
                 </div>
             {:else}
                 <p role="status" class="muted">{t($locale, 'memoryCenter.noMemories')}</p>
@@ -175,7 +191,8 @@
     .memory-heading h2 { margin: 0; font-size: 1.0625rem; }
     .memory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
     section, article, label { display: grid; gap: 12px; min-width: 0; }
-    input { width: 100%; min-width: 0; box-sizing: border-box; }
+    .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
+    input, select { width: 100%; min-width: 0; box-sizing: border-box; }
     section { overflow-wrap: anywhere; }
     article { border-top: 1px solid var(--border); padding-top: 16px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; } p { margin: 0; }

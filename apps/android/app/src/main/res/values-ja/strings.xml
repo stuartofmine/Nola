@@ -1623,4 +1623,10 @@
     <string name="conversation_refresh_failed">会話一覧を更新できませんでした。もう一度お試しください。</string>
     <string name="chat_calendar_reminders">カレンダーの通知</string>
     <string name="chat_calendar_events">カレンダーの予定</string>
+    <string name="personal_intelligence_kind_procedure">手順</string>
+    <string name="personal_intelligence_kind_decision">決定</string>
+    <string name="personal_intelligence_kind_other">その他</string>
+    <string name="execution_stage_saving_memory_live">記憶を保存中…</string>
+    <string name="execution_stage_saving_memory_header">記憶を保存</string>
+    <string name="execution_stage_saving_memory_done">記憶を%1$d件保存</string>
 </resources>

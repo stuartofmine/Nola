@@ -27,6 +27,7 @@ internal enum class AndroidExecutionStage {
     COMMAND,
     WEB,
     MEMORY,
+    SAVING_MEMORY,
     DELEGATING,
     COMPACTING,
     ANALYZING,
@@ -40,6 +41,7 @@ internal enum class AndroidExecutionStage {
         COMMAND -> R.string.execution_stage_command_live
         WEB -> R.string.execution_stage_web_live
         MEMORY -> R.string.execution_stage_memory_live
+        SAVING_MEMORY -> R.string.execution_stage_saving_memory_live
         DELEGATING -> R.string.execution_stage_delegating_live
         COMPACTING -> R.string.execution_stage_compacting_live
         ANALYZING -> R.string.chat_thinking
@@ -54,6 +56,7 @@ internal enum class AndroidExecutionStage {
         COMMAND -> R.string.execution_stage_command_done
         WEB -> R.string.execution_stage_web_done
         MEMORY -> R.string.execution_stage_memory_done
+        SAVING_MEMORY -> R.string.execution_stage_saving_memory_done
         DELEGATING -> R.string.execution_stage_delegating_done
         COMPACTING -> R.string.execution_stage_compacting_done
         ANALYZING -> R.string.execution_stage_analyzing_done
@@ -68,6 +71,7 @@ internal enum class AndroidExecutionStage {
         COMMAND -> R.string.execution_stage_command_header
         WEB -> R.string.execution_stage_web_header
         MEMORY -> R.string.execution_stage_memory_header
+        SAVING_MEMORY -> R.string.execution_stage_saving_memory_header
         DELEGATING -> R.string.execution_stage_delegating_header
         COMPACTING -> R.string.execution_stage_compacting_header
         ANALYZING -> R.string.execution_stage_analyzing_header
@@ -149,6 +153,7 @@ internal enum class AndroidExecutionStage {
                     normalized.startsWith("cdp_") ||
                     normalized.startsWith("playwright_") -> WEB
 
+                normalized == "memory_save" || normalized == "save_memory" -> SAVING_MEMORY
                 normalized in MEMORY_EXACT ||
                     normalized.startsWith("memory_") ||
                     normalized.startsWith("knowledge_") ||

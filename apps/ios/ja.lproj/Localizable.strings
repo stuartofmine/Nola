@@ -2935,3 +2935,12 @@
 "tools.ui.inherit" = "既定のツールを使用";
 "tools.ui.unavailable" = "利用できないツールセット";
 "tools.ui.strict" = "選択したセットを組み合わせます。除外と読み取り専用の制限が優先されます。";
+
+"personal.intelligence.memory.procedure" = "手順";
+
+"personal.intelligence.memory.decision" = "決定";
+
+"personal.intelligence.memory.other" = "その他";
+"chat.execution.stage.savingMemory.active" = "記憶を保存中…";
+"chat.execution.stage.savingMemory.group" = "記憶を保存";
+"chat.execution.stage.savingMemory.completed_count" = "記憶を%d件保存";

@@ -8,7 +8,6 @@ import Foundation
 import PDFKit
 import UIKit
 import UniformTypeIdentifiers
-import Vision
 
 enum ChatAttachmentPipeline {
     // Keep the client import contract aligned with Agent Host and the model
@@ -52,9 +51,6 @@ enum ChatAttachmentPipeline {
     private static func recordImportedAttachment(_ attachment: ChatAttachmentDraft, runtime: IOSApplicationRuntime?) {
         guard let runtime else { return }
         let eventID = UUID().uuidString
-        let normalizedContent = attachment.extractedContent
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let excerpt = String(normalizedContent.prefix(1_600))
         let tags = [
             "attachment",
             "document",
@@ -68,26 +64,13 @@ enum ChatAttachmentPipeline {
             kind: attachment.isImage ? "image.imported" : "document.imported",
             subject: attachment.contentDigest,
             summary: "Imported \(attachment.name) (\(attachment.typeLabel), \(attachment.extractionLabel), \(attachment.sizeBytes) bytes)",
-            importance: normalizedContent.isEmpty ? 0.35 : 0.7,
+            importance: 0.35,
             confidence: attachment.importWarning == nil ? 1.0 : 0.72,
             tags: tags,
             dedupeKey: "attachment.import.\(attachment.contentDigest)"
         )
-        let candidates: [IntelligenceMemoryCandidate]
-        if attachment.isImage || excerpt.isEmpty {
-            candidates = []
-        } else {
-            candidates = [IntelligenceMemoryCandidate(
-                semanticKey: "document.\(attachment.contentDigest)",
-                kind: .semantic,
-                statement: "File \(attachment.name) (\(attachment.typeLabel), \(attachment.extractionLabel)) contains: \(excerpt)",
-                confidence: attachment.importWarning == nil ? 0.92 : 0.68,
-                sourceEventIDs: [eventID],
-                tags: tags
-            )]
-        }
         _ = runtime.ingestIntelligence(
-            IntelligenceIngestRequest(events: [event], memoryCandidates: candidates)
+            IntelligenceIngestRequest(events: [event])
         )
     }
 
@@ -162,7 +145,24 @@ enum ChatAttachmentPipeline {
                 )
             }
 
-            if contentType?.conforms(to: .pdf) == true || url.pathExtension.lowercased() == "pdf" || isPDFData(data) {
+            let parsed = await Task.detached(priority: .userInitiated) {
+                AppleDocumentExtraction.parse(data, name: filename, mime: mimeType)
+            }.value
+            try Task.checkCancellation()
+            if let parsed, parsed.extracted, !(parsed.format == "pdf" && parsed.truncated) {
+                return ChatAttachmentDraft(
+                    name: filename,
+                    typeLabel: typeLabel,
+                    sizeBytes: data.count,
+                    extractedContent: limited(parsed.text),
+                    isImage: false,
+                    extractionLabel: localized("chat.attachment.extraction.local_text", "Local text"),
+                    contentDigest: digest,
+                    importWarning: truncationWarning(for: parsed.text, partial: parsed.truncated)
+                )
+            }
+            // Retain Vision for scanned pages and PDFKit for mixed or long PDFs.
+            if parsed?.format == "pdf" || isPDFData(data) {
                 return try await parsePDF(
                     data: data,
                     filename: filename,
@@ -172,149 +172,26 @@ enum ChatAttachmentPipeline {
                     parserHost: parserHost
                 )
             }
-
-            let lowerExt = url.pathExtension.lowercased()
-            if lowerExt == "docx" || mimeType.contains("wordprocessingml.document") {
-                do {
-                    let text = try await Task.detached(priority: .userInitiated) {
-                        try OfficeDocumentTextExtractor.extractDOCX(from: data)
-                    }.value
-                    return ChatAttachmentDraft(
-                        name: filename,
-                        typeLabel: typeLabel,
-                        sizeBytes: data.count,
-                        extractedContent: limited(text),
-                        isImage: false,
-                        extractionLabel: localized("chat.attachment.extraction.docx", "DOCX text"),
-                        contentDigest: digest,
-                        importWarning: truncationWarning(for: text)
-                    )
-                } catch {
-                    if parserHost == nil {
-                        return unavailableDraft(
-                            filename: filename,
-                            typeLabel: typeLabel,
-                            sizeBytes: data.count,
-                            digest: digest,
-                            warning: error.localizedDescription
-                        )
-                    }
-                }
+            if let parsed, parsed.status != "unsupported" {
+                throw AttachmentPipelineError.unreadableText
             }
 
-            if lowerExt == "pptx" || mimeType.contains("presentationml.presentation") {
-                do {
-                    let text = try await Task.detached(priority: .userInitiated) {
-                        try OfficeDocumentTextExtractor.extractPPTX(from: data)
-                    }.value
-                    return ChatAttachmentDraft(
-                        name: filename,
-                        typeLabel: url.pathExtension.isEmpty ? "PPTX" : typeLabel,
-                        sizeBytes: data.count,
-                        extractedContent: limited(text),
-                        isImage: false,
-                        extractionLabel: localized("chat.attachment.extraction.pptx", "PPTX text"),
-                        contentDigest: digest,
-                        importWarning: truncationWarning(for: text)
-                    )
-                } catch {
-                    if parserHost == nil {
-                        return unavailableDraft(
-                            filename: filename,
-                            typeLabel: typeLabel,
-                            sizeBytes: data.count,
-                            digest: digest,
-                            warning: error.localizedDescription
-                        )
-                    }
-                }
-            }
-
-            if lowerExt == "xlsx" || mimeType.contains("spreadsheetml.sheet") {
-                do {
-                    let text = try await Task.detached(priority: .userInitiated) {
-                        try OfficeDocumentTextExtractor.extractXLSX(from: data)
-                    }.value
-                    return ChatAttachmentDraft(
-                        name: filename,
-                        typeLabel: url.pathExtension.isEmpty ? "XLSX" : typeLabel,
-                        sizeBytes: data.count,
-                        extractedContent: limited(text),
-                        isImage: false,
-                        extractionLabel: localized("chat.attachment.extraction.xlsx", "XLSX text"),
-                        contentDigest: digest,
-                        importWarning: truncationWarning(for: text)
-                    )
-                } catch {
-                    if parserHost == nil {
-                        return unavailableDraft(
-                            filename: filename,
-                            typeLabel: typeLabel,
-                            sizeBytes: data.count,
-                            digest: digest,
-                            warning: error.localizedDescription
-                        )
-                    }
-                }
-            }
-
-            if isLocallyReadableText(contentType: contentType, fileExtension: url.pathExtension) {
-                let text = try await Task.detached(priority: .userInitiated) {
-                    try Self.extractText(data: data, contentType: contentType)
-                }.value
-                return ChatAttachmentDraft(
-                    name: filename,
-                    typeLabel: typeLabel,
-                    sizeBytes: data.count,
-                    extractedContent: limited(text),
-                    isImage: false,
-                    extractionLabel: localized("chat.attachment.extraction.local_text", "Local text"),
-                    contentDigest: digest,
-                    importWarning: truncationWarning(for: text)
-                )
-            }
-
-            if let parserHost {
-                do {
-                    let parsed = try await parseWithWebHost(
-                        data: data,
-                        filename: filename,
-                        mimeType: mimeType,
-                        parserHost: parserHost
-                    )
-                    return ChatAttachmentDraft(
-                        name: filename,
-                        typeLabel: typeLabel,
-                        sizeBytes: data.count,
-                        extractedContent: limited(parsed),
-                        isImage: false,
-                        extractionLabel: localized("chat.attachment.extraction.web_host", "Host parser"),
-                        contentDigest: digest,
-                        importWarning: truncationWarning(for: parsed)
-                    )
-                } catch {
-                    return unavailableDraft(
-                        filename: filename,
-                        typeLabel: typeLabel,
-                        sizeBytes: data.count,
-                        digest: digest,
-                        warning: String(
-                            format: localized("chat.attachment.warning.web_host_failed", "Host parsing failed: %@"),
-                            error.localizedDescription
-                        )
-                    )
-                }
-            }
-
-            return unavailableDraft(
+            guard let parserHost else { throw AttachmentPipelineError.unreadableText }
+            let text = try await parseWithWebHost(
+                data: data,
                 filename: filename,
+                mimeType: mimeType,
+                parserHost: parserHost
+            )
+            return ChatAttachmentDraft(
+                name: filename,
                 typeLabel: typeLabel,
                 sizeBytes: data.count,
-                digest: digest,
-                warning: localized(
-                    "chat.attachment.warning.web_host_required",
-                    "This format needs a connected host for text extraction."
-                )
+                extractedContent: limited(text),
+                isImage: false,
+                extractionLabel: localized("chat.attachment.extraction.web_host", "Host parser"),
+                contentDigest: digest,
+                importWarning: truncationWarning(for: text)
             )
         } catch {
             if !existedBefore {
@@ -359,7 +236,7 @@ enum ChatAttachmentPipeline {
                     continue
                 }
                 ocrPageCount += 1
-                if let recognized = (try? Self.recognizeText(on: page)) ?? nil, !recognized.isEmpty {
+                if let recognized = try? AppleDocumentExtraction.recognizeText(on: page), !recognized.isEmpty {
                     usedOCR = true
                     sections.append("[Page \(index + 1), OCR]\n\(recognized)")
                     extractedCharacterCount += recognized.count
@@ -403,16 +280,7 @@ enum ChatAttachmentPipeline {
                 if !pdfResult.openedLocally {
                     throw AttachmentPipelineError.invalidPDF
                 }
-                return unavailableDraft(
-                    filename: filename,
-                    typeLabel: typeLabel,
-                    sizeBytes: data.count,
-                    digest: digest,
-                    warning: String(
-                        format: localized("chat.attachment.warning.web_host_failed", "Host parsing failed: %@"),
-                        error.localizedDescription
-                    )
-                )
+                throw error
             }
         }
 
@@ -420,6 +288,7 @@ enum ChatAttachmentPipeline {
             throw AttachmentPipelineError.invalidPDF
         }
 
+        guard !extracted.isEmpty else { throw AttachmentPipelineError.unreadableText }
         let warning: String?
         if skippedPDFPages > 0 {
             warning = String(
@@ -431,8 +300,6 @@ enum ChatAttachmentPipeline {
                 format: localized("chat.attachment.warning.ocr_page_limit", "%d scanned pages were not OCR-processed."),
                 skippedOCRPages
             )
-        } else if extracted.isEmpty {
-            warning = localized("chat.attachment.warning.no_pdf_text", "No readable text was found in this PDF.")
         } else {
             warning = truncationWarning(for: extracted)
         }
@@ -461,21 +328,6 @@ enum ChatAttachmentPipeline {
         }.value
     }
 
-    nonisolated private static func recognizeText(on page: PDFPage) throws -> String? {
-        let image = page.thumbnail(of: CGSize(width: 1_600, height: 2_200), for: .mediaBox)
-        guard let cgImage = image.cgImage else { return nil }
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.automaticallyDetectsLanguage = true
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try handler.perform([request])
-        return request.results?
-            .compactMap { $0.topCandidates(1).first?.string }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private static func parseWithWebHost(
         data: Data,
         filename: String,
@@ -493,93 +345,6 @@ enum ChatAttachmentPipeline {
             base64Data: data.base64EncodedString(),
             pinnedCertificateSHA256: parserHost.pinnedCertificateSHA256
         )
-    }
-
-    nonisolated private static func extractText(data: Data, contentType: UTType?) throws -> String {
-        if contentType?.conforms(to: .rtf) == true {
-            if let attributed = try? NSAttributedString(
-                data: data,
-                options: [.documentType: NSAttributedString.DocumentType.rtf],
-                documentAttributes: nil
-            ) {
-                return attributed.string
-            }
-        }
-
-        for encoding in [String.Encoding.utf8, .utf16, .unicode, .isoLatin1] {
-            if let text = String(data: data, encoding: encoding) {
-                if contentType?.conforms(to: .html) == true {
-                    return stripHTML(text)
-                }
-                return text
-            }
-        }
-        throw AttachmentPipelineError.unreadableText
-    }
-
-    nonisolated private static func stripHTML(_ html: String) -> String {
-        var result = html
-        let patterns: [(String, String)] = [
-            (#"(?is)<script\b[^>]*>.*?</script>"#, ""),
-            (#"(?is)<style\b[^>]*>.*?</style>"#, ""),
-            (#"(?is)<!--.*?-->"#, ""),
-            (#"(?i)<br\s*/?>"#, "\n"),
-            (#"(?i)</(p|div|li|tr|h[1-6]|section|article|blockquote)>"#, "\n"),
-            (#"<[^>]+>"#, "")
-        ]
-        for (pattern, replacement) in patterns {
-            result = result.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
-        }
-        result = decodeHTMLEntities(result)
-        result = result.replacingOccurrences(of: #"[ \t]+\n"#, with: "\n", options: .regularExpression)
-        result = result.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    nonisolated private static func decodeHTMLEntities(_ text: String) -> String {
-        var decoded = text
-        let named: [(String, String)] = [
-            ("&nbsp;", " "),
-            ("&quot;", "\""),
-            ("&apos;", "'"),
-            ("&#39;", "'"),
-            ("&lt;", "<"),
-            ("&gt;", ">"),
-            ("&amp;", "&")
-        ]
-        for (entity, value) in named {
-            decoded = decoded.replacingOccurrences(of: entity, with: value)
-        }
-        if let regex = try? NSRegularExpression(pattern: #"&#(x[0-9A-Fa-f]+|\d+);"#) {
-            let nsString = decoded as NSString
-            let matches = regex.matches(in: decoded, range: NSRange(location: 0, length: nsString.length))
-            if !matches.isEmpty {
-                var mutable = decoded
-                for match in matches.reversed() {
-                    guard match.numberOfRanges >= 2,
-                          let fullRange = Range(match.range, in: mutable),
-                          let codeRange = Range(match.range(at: 1), in: mutable) else { continue }
-                    let token = String(mutable[codeRange])
-                    let scalarValue: UInt32?
-                    if token.hasPrefix("x") || token.hasPrefix("X") {
-                        scalarValue = UInt32(token.dropFirst(), radix: 16)
-                    } else {
-                        scalarValue = UInt32(token, radix: 10)
-                    }
-                    if let scalarValue, let scalar = UnicodeScalar(scalarValue) {
-                        mutable.replaceSubrange(fullRange, with: String(Character(scalar)))
-                    }
-                }
-                decoded = mutable
-            }
-        }
-        return decoded
-    }
-
-    private static func isLocallyReadableText(contentType: UTType?, fileExtension: String) -> Bool {
-        if contentType?.conforms(to: .text) == true { return true }
-        return ["txt", "md", "markdown", "json", "xml", "csv", "html", "htm", "rtf", "yaml", "yml", "log"]
-            .contains(fileExtension.lowercased())
     }
 
     nonisolated private static let universalImageMimeTypes: Set<String> = [
@@ -611,31 +376,12 @@ enum ChatAttachmentPipeline {
         return (jpeg, "image/jpeg")
     }
 
-    private static func unavailableDraft(
-        filename: String,
-        typeLabel: String,
-        sizeBytes: Int,
-        digest: String,
-        warning: String
-    ) -> ChatAttachmentDraft {
-        ChatAttachmentDraft(
-            name: filename,
-            typeLabel: typeLabel,
-            sizeBytes: sizeBytes,
-            extractedContent: "",
-            isImage: false,
-            extractionLabel: localized("chat.attachment.extraction.unavailable", "Text unavailable"),
-            contentDigest: digest,
-            importWarning: warning
-        )
-    }
-
     private static func limited(_ text: String) -> String {
         String(text.prefix(maximumExtractedCharacters))
     }
 
-    private static func truncationWarning(for text: String) -> String? {
-        guard text.count > maximumExtractedCharacters else { return nil }
+    private static func truncationWarning(for text: String, partial: Bool = false) -> String? {
+        guard partial || text.count > maximumExtractedCharacters else { return nil }
         return localized(
             "chat.attachment.warning.text_truncated",
             "The extracted text was shortened to fit the conversation context."

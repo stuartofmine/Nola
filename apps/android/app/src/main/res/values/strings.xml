@@ -1632,4 +1632,10 @@
     <string name="conversation_refresh_failed">Could not refresh conversations. Please try again.</string>
     <string name="chat_calendar_reminders">Calendar reminders</string>
     <string name="chat_calendar_events">Calendar events</string>
+    <string name="personal_intelligence_kind_procedure">Procedure</string>
+    <string name="personal_intelligence_kind_decision">Decision</string>
+    <string name="personal_intelligence_kind_other">Other</string>
+    <string name="execution_stage_saving_memory_live">Saving memories…</string>
+    <string name="execution_stage_saving_memory_header">Save memories</string>
+    <string name="execution_stage_saving_memory_done">Saved %1$d to memory</string>
 </resources>

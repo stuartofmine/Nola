@@ -1282,8 +1282,8 @@ export async function setV2ConversationDataSource(
 export async function parseV2Attachment(
     payload: { filename: string; mimeType: string; dataBase64: string },
     signal?: AbortSignal,
-): Promise<{ text: string; extracted: boolean }> {
-    const res = await api<{ text?: string; content?: string; extracted?: boolean }>('/api/attachments/parse', {
+): Promise<{ text: string; extracted: boolean; truncated: boolean; ocrPages: number[] }> {
+    const res = await api<{ text?: string; content?: string; extracted?: boolean; truncated?: boolean; ocr_pages?: number[] }>('/api/attachments/parse', {
         method: 'POST',
         body: JSON.stringify({
             filename: payload.filename,
@@ -1293,7 +1293,10 @@ export async function parseV2Attachment(
         signal,
     });
     const text = typeof res.text === 'string' ? res.text : typeof res.content === 'string' ? res.content : '';
-    return { text, extracted: res.extracted !== false && text.trim().length > 0 };
+    const ocrPages = Array.isArray(res.ocr_pages)
+        ? res.ocr_pages.filter(page => Number.isInteger(page) && page > 0 && page <= 50)
+        : [];
+    return { text, extracted: res.extracted !== false && text.trim().length > 0, truncated: res.truncated === true, ocrPages };
 }
 
 export async function cancelV2Turn(conversationId: string): Promise<void> {

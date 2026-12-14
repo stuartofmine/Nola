@@ -1621,4 +1621,10 @@
     <string name="conversation_refresh_failed">Не удалось обновить список диалогов. Повторите попытку.</string>
     <string name="chat_calendar_reminders">Напоминания календаря</string>
     <string name="chat_calendar_events">События календаря</string>
+    <string name="personal_intelligence_kind_procedure">Процедура</string>
+    <string name="personal_intelligence_kind_decision">Решение</string>
+    <string name="personal_intelligence_kind_other">Другое</string>
+    <string name="execution_stage_saving_memory_live">Сохранение воспоминаний…</string>
+    <string name="execution_stage_saving_memory_header">Сохранить воспоминания</string>
+    <string name="execution_stage_saving_memory_done">Сохранено записей: %1$d</string>
 </resources>

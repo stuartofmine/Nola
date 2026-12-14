@@ -40,7 +40,7 @@ use nola_types::{
 };
 use serde_json::{json, Value};
 
-pub use binary_docs::extract_document_text_from_bytes;
+pub use binary_docs::{extract_document_text_from_bytes, parse_document, DocumentExtraction};
 pub use browser::{BrowserManager, NativeBrowserBridge};
 pub use code_tools::CheckpointManager;
 pub use file_pipeline::{

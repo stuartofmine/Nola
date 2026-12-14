@@ -185,6 +185,8 @@
     let draft = $state('');
     const conversationDrafts = new Map<string, ConversationDraftState>();
     let attachments = $state<V2Attachment[]>([]);
+    let pendingImports = $state<Record<string, number>>({});
+    const importingFiles = $derived((pendingImports[currentDraftKey()] ?? 0) > 0);
     let reasoningOpenByMessage = $state<Record<string, boolean>>({});
     let inspectorPreview = $state<InspectorPreviewItem | null>(null);
     let loading = $state(false);
@@ -2220,11 +2222,13 @@
         const list = Array.from(files);
         if (!list.length) return;
         const targetDraftKey = currentDraftKey();
-        const serial = generation;
         error = '';
-        const { added, rejected } = await processAttachmentFiles(list);
+        pendingImports[targetDraftKey] = (pendingImports[targetDraftKey] ?? 0) + 1;
+        const { added, rejected, partial } = await processAttachmentFiles(list).finally(() => {
+            if (--pendingImports[targetDraftKey] === 0) delete pendingImports[targetDraftKey];
+        });
         if (added.length > 0) {
-            if (serial === generation && currentDraftKey() === targetDraftKey) {
+            if (currentDraftKey() === targetDraftKey) {
                 attachments = [...attachments, ...added];
                 saveDraftForKey(targetDraftKey);
             } else {
@@ -2237,12 +2241,16 @@
                 );
             }
         }
-        if (rejected.length) {
-            const msg = `${t($locale, 'chatTextAttachment.invalidFile')} (${rejected.join(', ')})`;
-            if (serial === generation) {
+        if (rejected.length || partial.length) {
+            const msg = [
+                rejected.length && `${t($locale, 'chatTextAttachment.invalidFile')} (${rejected.join(', ')})`,
+                partial.length && `${t($locale, 'chatTextAttachment.partialFile')} (${partial.join(', ')})`,
+            ].filter(Boolean).join(' ');
+            if (currentDraftKey() === targetDraftKey) {
                 error = msg;
+            } else {
+                pushToast(msg, 'error');
             }
-            pushToast(msg, 'error');
         }
     }
 
@@ -2314,6 +2322,7 @@
         options: { preserveDraft?: boolean; experts?: V2Expert[]; replacement?: { fromSeq: number; latestUserSeq: number } } = {},
     ) {
         const preserveDraft = Boolean(options.preserveDraft);
+        if (!preserveDraft && importingFiles) return;
         const draftKeyBeforeSend = currentDraftKey();
         const text = rawText.trim();
         if ((!text && !attached.length && !uiAction) || toolsetSaving || streaming || cancelling || sending) return;
@@ -3853,8 +3862,11 @@
                                     void send();
                                 }}
                             >
-                                {#if attachments.length || selectedExperts.length}
+                                {#if attachments.length || selectedExperts.length || importingFiles}
                                     <div class="attachment-chips composer-staged-chips">
+                                        {#if importingFiles}
+                                            <span role="status" class="attachment-chip">{t($locale, 'chatTextAttachment.reading')}</span>
+                                        {/if}
                                         {#each selectedExperts as exp (exp.id)}
                                             <span class="attachment-chip expert-chip">
                                                 @{exp.name}
@@ -3961,7 +3973,7 @@
                                                 class="primary composer-send-btn"
                                                 title={t($locale, 'chatPage.send')}
                                                 aria-label={t($locale, 'chatPage.send')}
-                                                disabled={(!draft.trim() && !attachments.length) || loading || sending}
+                                                disabled={importingFiles || (!draft.trim() && !attachments.length) || loading || sending}
                                             >
                                                 <svg class="composer-icon-svg" aria-hidden="true" viewBox="0 0 24 24">
                                                     <path d="M12 19V5M5 12l7-7 7 7" />

@@ -1612,4 +1612,10 @@
     <string name="conversation_refresh_failed">無法重新整理對話列表，請重試。</string>
     <string name="chat_calendar_reminders">行事曆提醒</string>
     <string name="chat_calendar_events">行事曆活動</string>
+    <string name="personal_intelligence_kind_procedure">流程</string>
+    <string name="personal_intelligence_kind_decision">決策</string>
+    <string name="personal_intelligence_kind_other">其他</string>
+    <string name="execution_stage_saving_memory_live">正在儲存記憶…</string>
+    <string name="execution_stage_saving_memory_header">儲存記憶</string>
+    <string name="execution_stage_saving_memory_done">儲存 %1$d 筆記憶</string>
 </resources>

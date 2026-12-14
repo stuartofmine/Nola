@@ -12,7 +12,6 @@ import ImageIO
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
-import PDFKit
 import UIKit
 
 struct ChatAttachmentParserHost: Sendable {
@@ -463,16 +462,12 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
             .xml,
             .commaSeparatedText
         ]
-        for ext in ["md", "markdown", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key"] {
+        for ext in ["md", "markdown", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "odt", "ppt", "pptx", "pages", "numbers", "key"] {
             if let type = UTType(filenameExtension: ext) {
                 types.append(type)
             }
         }
         return types
-    }
-
-    private static func tr(_ key: String, _ value: String, _ comment: String) -> String {
-        NSLocalizedString(key, value: value, comment: comment)
     }
 
     static func importFiles(
@@ -513,176 +508,6 @@ nonisolated struct ChatAttachmentDraft: Identifiable, Codable, Equatable, Sendab
                 base64Data: base64Data
             )
         }
-    }
-
-    private static func make(from url: URL, parserHost: ChatAttachmentParserHost?) async throws -> ChatAttachmentDraft {
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer {
-            if didAccess {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
-        let data = try Data(contentsOf: url)
-        let contentDigest = UUID().uuidString
-        _ = try ChatAttachmentStorage.persist(
-            data,
-            digest: contentDigest,
-            filename: url.lastPathComponent
-        )
-        let contentType = values.contentType ?? UTType(filenameExtension: url.pathExtension)
-        let typeLabel = contentType?.preferredMIMEType ?? contentType?.identifier ?? url.pathExtension.uppercased()
-        let sizeBytes = values.fileSize ?? data.count
-        let isImage = contentType?.conforms(to: .image) == true
-
-        let extracted: String
-        let imagePayload: (data: Data, mimeType: String)?
-        if isImage {
-            imagePayload = normalizedImagePayload(from: data, preferredMimeType: contentType?.preferredMIMEType)
-            extracted = tr(
-                "chat.attachments.image.multimodal_hint",
-                "Raw image attached for multimodal model input.",
-                "Hint shown for image attachments in prompt block"
-            )
-        } else {
-            imagePayload = nil
-            extracted = try await extractDocumentText(
-                filename: url.lastPathComponent,
-                data: data,
-                contentType: contentType,
-                typeLabel: typeLabel,
-                parserHost: parserHost
-            )
-        }
-
-        return ChatAttachmentDraft(
-            name: url.lastPathComponent,
-            typeLabel: imagePayload?.mimeType ?? (typeLabel.isEmpty ? "file" : typeLabel),
-            sizeBytes: sizeBytes,
-            extractedContent: String(extracted.prefix(40_000)),
-            isImage: isImage,
-            imageBase64Data: imagePayload?.data.base64EncodedString(),
-            imageMimeType: imagePayload?.mimeType,
-            contentDigest: contentDigest
-        )
-    }
-
-    private static func extractDocumentText(
-        filename: String,
-        data: Data,
-        contentType: UTType?,
-        typeLabel: String,
-        parserHost: ChatAttachmentParserHost?
-    ) async throws -> String {
-        if let parserHost,
-           data.count <= 20 * 1024 * 1024 {
-            do {
-                let text = try await WebAgentProvider.parseDocumentAttachment(
-                    baseURL: parserHost.baseURL,
-                    token: parserHost.token,
-                    filename: filename,
-                    mimeType: typeLabel.isEmpty ? "application/octet-stream" : typeLabel,
-                    base64Data: data.base64EncodedString(),
-                    pinnedCertificateSHA256: parserHost.pinnedCertificateSHA256
-                )
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    return trimmed
-                }
-            } catch {
-                await Logger.shared.log(.warn, "ChatAttachmentDraft", "MarkItDown host parse failed; using iOS fallback", metadata: [
-                    "filename": filename,
-                    "error": error.localizedDescription
-                ])
-            }
-        }
-
-        if contentType?.conforms(to: .pdf) == true {
-            return extractPDFText(from: data)
-        }
-        if let text = extractText(from: data, contentType: contentType) {
-            return text
-        }
-        return tr(
-            "chat.attachments.document.extract_failed",
-            "Document file attached, but Nola could not extract readable text locally from this format.",
-            "Fallback note when local text extraction fails for document attachment"
-        )
-    }
-
-    private static func extractText(from data: Data, contentType: UTType?) -> String? {
-        if contentType?.conforms(to: .rtf) == true,
-           let attributed = try? NSAttributedString(
-                data: data,
-                options: [.documentType: NSAttributedString.DocumentType.rtf],
-                documentAttributes: nil
-           ) {
-            return attributed.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        if contentType?.conforms(to: .html) == true,
-           let attributed = try? NSAttributedString(
-                data: data,
-                options: [.documentType: NSAttributedString.DocumentType.html],
-                documentAttributes: nil
-           ) {
-            return attributed.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        for encoding in [String.Encoding.utf8, .unicode, .utf16, .ascii] {
-            if let text = String(data: data, encoding: encoding)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !text.isEmpty {
-                return text
-            }
-        }
-        return nil
-    }
-
-    private static func extractPDFText(from data: Data) -> String {
-        guard let document = PDFDocument(data: data) else {
-            return tr(
-                "chat.attachments.pdf.parse_failed",
-                "PDF file attached, but local PDF parsing failed.",
-                "Fallback note when PDF parsing fails locally"
-            )
-        }
-        let pages = (0..<document.pageCount).compactMap { index in
-            document.page(at: index)?.string?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let joined = pages.filter { !$0.isEmpty }.joined(separator: "\n\n")
-        return joined.isEmpty
-            ? tr(
-                "chat.attachments.pdf.no_selectable_text",
-                "PDF file attached, but no selectable text was found.",
-                "Fallback note when a PDF has no selectable text"
-            )
-            : joined
-    }
-
-    private static func normalizedImagePayload(from data: Data, preferredMimeType: String?) -> (data: Data, mimeType: String)? {
-        let mimeType = preferredMimeType?.hasPrefix("image/") == true ? preferredMimeType! : "image/jpeg"
-        guard data.count > 4_000_000 else {
-            return (data, mimeType)
-        }
-        guard let image = UIImage(data: data) else {
-            return (data, mimeType)
-        }
-        let maxSide: CGFloat = 2048
-        let longestSide = max(image.size.width, image.size.height)
-        guard longestSide > maxSide else {
-            return (data, mimeType)
-        }
-        let scale = maxSide / longestSide
-        let targetSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        guard let jpeg = resized.jpegData(compressionQuality: 0.85) else {
-            return (data, mimeType)
-        }
-        return (jpeg, "image/jpeg")
     }
 }
 

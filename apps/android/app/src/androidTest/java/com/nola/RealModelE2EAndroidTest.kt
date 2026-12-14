@@ -216,6 +216,11 @@ class RealModelE2EAndroidTest {
         }
         captureScreenshot("android-01-models.png")
 
+        // On phones the Models detail screen covers the primary navigation.
+        if (composeRule.onAllNodes(primaryNavigation).fetchSemanticsNodes().isEmpty()) {
+            composeRule.onNodeWithContentDescription(context.getString(R.string.common_back)).performProductClick()
+        }
+
         // Verify a fresh calculation, a context-dependent follow-up, and a rewind to the original user turn.
         selectTab(R.string.tab_chat)
         composeRule.waitUntil(15_000) {

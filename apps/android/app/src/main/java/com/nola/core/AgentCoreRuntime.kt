@@ -92,6 +92,7 @@ internal object AgentCoreNative {
     external fun nativeLlmStreamPoll(handle: Long, waitMs: Int): ByteArray?
     external fun nativeLlmStreamCancel(handle: Long)
     external fun nativeLlmStreamFree(handle: Long)
+    external fun nativeExtractDocument(metadata: ByteArray, input: ByteArray): ByteArray?
     external fun nativeToolMetadata(name: ByteArray): ByteArray?
     external fun nativeDefaultCapabilities(): ByteArray?
     external fun nativeModelCatalogParse(input: ByteArray): ByteArray?

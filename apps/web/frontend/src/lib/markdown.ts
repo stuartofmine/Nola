@@ -61,17 +61,30 @@ type MathToken = Tokens.Generic & {
     text: string;
 };
 
+const MATH_OPENERS = /\$|\\[(\[]/g;
+
 function matchInlineMath(src: string, offset: number): { raw: string; text: string } | null {
-    if (src[offset] !== '$' || src[offset + 1] === '$') return null;
-    if (offset > 0 && (src[offset - 1] === '\\' || /[A-Za-z0-9]/.test(src[offset - 1]))) return null;
-    const afterOpen = src[offset + 1];
-    if (!afterOpen || afterOpen === ' ' || afterOpen === '\t' || afterOpen === '\n' || afterOpen === '\r') return null;
+    // Display delimiters can also follow a label on the same line.
+    const opener = src[offset] === '\\' ? src[offset + 1] : undefined;
+    const close = opener === '(' ? ')' : opener === '[' ? ']' : undefined;
+    const bodyStart = offset + (close ? 2 : 1);
+    if (!close) {
+        if (src[offset] !== '$' || src[offset + 1] === '$') return null;
+        if (offset > 0 && (src[offset - 1] === '\\' || /[A-Za-z0-9]/.test(src[offset - 1]))) return null;
+        if (!src[bodyStart] || /[ \t\n\r]/.test(src[bodyStart])) return null;
+    }
 
     let braceDepth = 0;
-    for (let i = offset + 1; i < src.length; i++) {
+    for (let i = bodyStart; i < src.length; i++) {
         const ch = src[i];
-        if (ch === '\n' || ch === '\r') return null;
+        if (close !== ']' && (ch === '\n' || ch === '\r')) return null;
         if (ch === '\\') {
+            if (close && src[i + 1] === close) {
+                const text = src.slice(bodyStart, i).trim();
+                if (braceDepth !== 0 || !text) return null;
+                return { raw: src.slice(offset, i + 2), text };
+            }
+            if (close && src[i + 1] === opener) return null;
             if (i + 1 < src.length && src[i + 1] !== '\n' && src[i + 1] !== '\r') {
                 i++;
                 continue;
@@ -87,7 +100,7 @@ function matchInlineMath(src: string, offset: number): { raw: string; text: stri
             if (braceDepth < 0) return null;
             continue;
         }
-        if (ch === '$') {
+        if (!close && ch === '$') {
             if (src[i + 1] === '$') return null;
             const beforeClose = src[i - 1];
             if (!beforeClose || beforeClose === ' ' || beforeClose === '\t') return null;
@@ -102,23 +115,46 @@ function matchInlineMath(src: string, offset: number): { raw: string; text: stri
     return null;
 }
 
+// Keep conversation previews plain text without exposing TeX delimiters.
+export function mathPreviewText(raw: string): string {
+    const source = raw.replace(/\$\$([\s\S]*?)\$\$/g, '\\[$1\\]');
+    let result = '';
+    let cursor = 0;
+    for (const { index } of source.matchAll(MATH_OPENERS)) {
+        if (index < cursor) continue;
+        const math = matchInlineMath(source, index);
+        if (!math) continue;
+        result += source.slice(cursor, index) + math.text.replace(/\\([A-Za-z]+)/g, (raw, name) => {
+            if (Object.hasOwn(MATH_GREEK, name)) return MATH_GREEK[name];
+            if (Object.hasOwn(MATH_SYMBOLS, name)) return MATH_SYMBOLS[name];
+            return raw;
+        });
+        cursor = index + math.raw.length;
+    }
+    return result + source.slice(cursor);
+}
+
 const mathBlockExtension: TokenizerExtension = {
     name: 'mathBlock',
     level: 'block',
     start(src: string) {
-        const match = src.match(/(?:^|\n)[ \t]{0,3}\$\$/);
+        const match = src.match(/(?:^|\n)[ \t]{0,3}(?:\$\$|\\\[)/);
         if (!match || match.index === undefined) return undefined;
         return match[0].startsWith('\n') ? match.index + 1 : match.index;
     },
     tokenizer(src: string) {
-        const singleLine = /^[ \t]{0,3}\$\$(?!\$)([^\n]+?)\$\$[ \t]*(?:\n|$)/.exec(src);
-        if (singleLine && !singleLine[1].includes('$$')) {
+        const bracket = /^[ \t]{0,3}\\\[/.test(src);
+        const close = bracket ? '\\]' : '$$';
+        const singleLine = bracket
+            ? /^[ \t]{0,3}\\\[([^\n]+?)\\\][ \t]*(?:\n|$)/.exec(src)
+            : /^[ \t]{0,3}\$\$(?!\$)([^\n]+?)\$\$[ \t]*(?:\n|$)/.exec(src);
+        if (singleLine && !singleLine[1].includes(close)) {
             const tex = singleLine[1].trim();
             if (tex.length > 0) {
                 return { type: 'mathBlock', raw: singleLine[0], text: tex };
             }
         }
-        const openLine = /^[ \t]{0,3}\$\$[ \t]*\n/.exec(src);
+        const openLine = /^[ \t]{0,3}(?:\$\$|\\\[)[ \t]*\n/.exec(src);
         if (openLine) {
             let cursor = openLine[0].length;
             const bodyStart = cursor;
@@ -126,7 +162,7 @@ const mathBlockExtension: TokenizerExtension = {
                 const nl = src.indexOf('\n', cursor);
                 const lineEnd = nl === -1 ? src.length : nl;
                 const line = src.slice(cursor, lineEnd);
-                if (/^[ \t]{0,3}\$\$[ \t]*$/.test(line)) {
+                if (line.trim() === close && !/^[ \t]{4}/.test(line)) {
                     const tex = src.slice(bodyStart, cursor).trim();
                     if (tex.length > 0) {
                         const rawEnd = nl === -1 ? src.length : nl + 1;
@@ -147,17 +183,9 @@ const mathInlineExtension: TokenizerExtension = {
     name: 'mathInline',
     level: 'inline',
     start(src: string) {
-        let idx = src.indexOf('$');
-        while (idx !== -1) {
-            const nextDollar = src.indexOf('$', idx + 1);
-            if (nextDollar === -1) return undefined;
-            const nl = src.indexOf('\n', idx + 1);
-            if (nl !== -1 && nextDollar > nl) {
-                idx = nextDollar;
-                continue;
-            }
-            if (matchInlineMath(src, idx)) return idx;
-            idx = nextDollar;
+        // Let the tokenizer consume TeX before Markdown treats \( as an escape.
+        for (const match of src.matchAll(MATH_OPENERS)) {
+            if (matchInlineMath(src, match.index)) return match.index;
         }
         return undefined;
     },

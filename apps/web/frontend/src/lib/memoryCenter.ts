@@ -1,3 +1,4 @@
+export const memoryKinds = ['fact', 'preference', 'episode', 'decision', 'procedure', 'identity', 'project', 'feedback', 'reference', 'other'];
 export interface MemoryRecord {
     id: string; scope: string; kind: string; content: string; summary: string | null;
     tags: string[]; source: string; confidence: number; supersedes: string[];
@@ -31,7 +32,7 @@ export function memoryRecords(value: unknown): MemoryRecord[] {
     });
 }
 export function memoryDraft(record?: MemoryRecord) {
-    return {scope: record?.scope ?? 'global', kind: record?.kind ?? 'preference', content: record?.content ?? '', summary: record?.summary ?? '',
+    return {scope: record?.scope ?? 'global', kind: record?.kind ?? 'fact', content: record?.content ?? '', summary: record?.summary ?? '',
         tags: [...(record?.tags ?? [])], confidence: record?.confidence ?? 1, importance: record?.importance ?? 0.5,
         sensitivity: record?.sensitivity ?? null, expires_at: record?.expires_at ?? null};
 }

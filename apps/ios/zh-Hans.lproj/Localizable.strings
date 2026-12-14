@@ -3079,3 +3079,12 @@
 "tools.ui.inherit" = "使用默认工具";
 "tools.ui.unavailable" = "工具集不可用";
 "tools.ui.strict" = "已选工具集合并使用。排除项和只读限制优先。";
+
+"personal.intelligence.memory.procedure" = "流程";
+
+"personal.intelligence.memory.decision" = "决策";
+
+"personal.intelligence.memory.other" = "其他";
+"chat.execution.stage.savingMemory.active" = "正在保存记忆…";
+"chat.execution.stage.savingMemory.group" = "保存记忆";
+"chat.execution.stage.savingMemory.completed_count" = "保存 %d 条记忆";
