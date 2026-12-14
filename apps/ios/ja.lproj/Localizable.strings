@@ -1788,6 +1788,7 @@
 
 /* Shared execution and history UI. */
 "Conversation %@" = "会話 %@";
+"The result is still unconfirmed. Refresh before trying again." = "結果を確認できていません。再試行する前に更新してください。";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "リクエスト %@ は受理されましたが、結果は未確認です。再送信する前に更新してください。";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "操作は %@ の新しいリビジョンと競合しました（想定 %llu、現在 %llu）。";
 "chat.execution_process" = "実行過程";
@@ -2772,7 +2773,6 @@
 "chat.execution.stage.web.active" = "Webを検索中…";
 "chat.execution.stage.memory.active" = "メモリを確認中…";
 "chat.execution.stage.delegating.active" = "サブタスクを調整中…";
-"chat.execution.stage.analyzing.active" = "結果を分析し次の手順を計画中…";
 "chat.execution.stage.working.active" = "処理を実行中…";
 "chat.execution.stage.exploring.group" = "探索・読み込み";
 "chat.execution.stage.editing.group" = "ファイル編集";
@@ -2931,6 +2931,7 @@
 "tools.ui.name" = "名前";
 "tools.ui.responsibility" = "役割";
 "tools.ui.sets" = "ツールセット";
+"tools.ui.default_set" = "既定のツール";
 "tools.ui.inherit" = "既定のツールを使用";
 "tools.ui.unavailable" = "利用できないツールセット";
 "tools.ui.strict" = "選択したセットを組み合わせます。除外と読み取り専用の制限が優先されます。";

@@ -11,6 +11,7 @@
     <string name="toolset_ui_name">Name</string>
     <string name="toolset_ui_responsibility">Aufgaben</string>
     <string name="toolset_ui_sets">Toolsets</string>
+    <string name="toolset_ui_default_set">Standardtools</string>
     <string name="toolset_ui_inherit">Standardtools verwenden</string>
     <string name="toolset_ui_unavailable">Toolset nicht verfügbar</string>
     <string name="toolset_ui_strict">Ausgewählte Sets werden kombiniert. Ausschlüsse und Leseschutz haben Vorrang.</string>

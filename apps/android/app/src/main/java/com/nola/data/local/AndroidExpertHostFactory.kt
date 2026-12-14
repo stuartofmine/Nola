@@ -150,7 +150,7 @@ internal class AndroidExpertHostFactory(private val context: Context, private va
 
     fun peerTaskAction(request: JsonObject, actor: JsonObject): JsonObject {
         val operation = buildJsonObject { put("kind", "peer_task_action"); put("request", request); put("authority", actor) }
-        return if (request.getValue("payload").jsonObject.getValue("input").jsonObject["action"]?.jsonPrimitive?.content in setOf("directory", "read", "wait"))
+        return if (ApplicationCommandEffect.isExpertObservation(operation))
             runtime.executeExpertHostQuery(operation).jsonObject else runtime.executeExpertHostMutation(operation).jsonObject
     }
 

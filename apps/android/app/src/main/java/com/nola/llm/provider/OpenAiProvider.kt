@@ -250,6 +250,14 @@ class OpenAiProvider @Inject constructor(
             var finishReason = "stop"
             generateEventStream(input).collect { event ->
                 when (event) {
+                    LlmStreamEvent.StreamReset -> {
+                        text.clear()
+                        reasoning.clear()
+                        toolStates.clear()
+                        usage = LlmStreamUsage()
+                        continuation = null
+                        finishReason = "stop"
+                    }
                     is LlmStreamEvent.TextDelta -> text.append(event.text)
                     is LlmStreamEvent.ReasoningDelta -> reasoning.append(event.text)
                     is LlmStreamEvent.ToolCallDelta -> {

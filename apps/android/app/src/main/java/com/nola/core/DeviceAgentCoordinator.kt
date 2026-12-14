@@ -754,6 +754,15 @@ class DeviceAgentCoordinator internal constructor(
                 acceptTransition(admitted, toolPlan, state, emitEvent)
                 modelClient.generateAgentTurn(modelRequest).coalesceQueuedTextDeltas().collect { modelEvent ->
                     when (modelEvent) {
+                        AgentModelEvent.StreamReset -> {
+                            streamedText.clear()
+                            streamedReasoning.clear()
+                            emittedToolCall = false
+                            val reset = submitHostResponse(runtime, request, buildJsonObject {
+                                put("type", "model_stream_reset")
+                            }, state)
+                            acceptTransition(reset, toolPlan, state, emitEvent)
+                        }
                         is AgentModelEvent.TextDelta -> {
                             val firstText = !observedFirstText
                             val receivedAt = SystemClock.elapsedRealtime()

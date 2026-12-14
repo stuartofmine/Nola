@@ -621,6 +621,7 @@ struct MacConversationCanvas: View {
                     if !modelSetupRequired || !model.selectedMessages.isEmpty { modelControls }
                     conversationControls
                     MacComposerView(
+                        toolsetRuntime: model.composerToolsetRuntime,
                         state: model.selectedComposerState,
                         actions: composerActions,
                         composerFocused: composerFocused,

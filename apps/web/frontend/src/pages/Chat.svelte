@@ -134,6 +134,7 @@
     const ownDialog = workspaceDialog();
 
     let moreActions = $state<ActionDisclosure>();
+    let contentTitle = $state<ConversationContentTabsView>();
     let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
     let sidebarOpen = $state(true);
     let inspectorOpen = $state(false);
@@ -354,17 +355,25 @@
     }
     let availableToolsets = $state<ChatToolsetOption[]>([]);
     let toolsetsLoaded = $state(false);
-    let toolsetPickerOpen = $state(false);
+    let accessOpen = $state(false);
+    let setsExpanded = $state(false);
+    let accessButton = $state<HTMLButtonElement>();
+    let accessPanel = $state<HTMLDivElement>();
+    const accessLabel = $derived(selectedExecutionBackend !== 'nola' ? t($locale, 'customTools.chatToolsetsLabel')
+        : permissionProfile === 'allow_all' ? t($locale, 'chatSession.allowAll')
+        : permissionProfile === 'cautious' ? t($locale, 'chatSession.cautious')
+        : t($locale, 'chatSession.workspaceAuto'));
     let activeToolsetIds = $state<string[]>([]);
     let toolsetSaving = $state(false);
     const expertSetIds = $derived([...new Set(selectedExperts.flatMap(expert =>
         Array.isArray(expert.defaults?.toolsetIds) ? expert.defaults.toolsetIds.map(String) : []))]);
-    const shownSetIds = $derived(activeToolsetIds.length ? activeToolsetIds : expertSetIds);
-    const selectedSetNames = $derived(shownSetIds.map(id => {
+    const selectedSetNames = $derived(activeToolsetIds.map(id => {
         const set = availableToolsets.find(s => s.id === id);
         return set ? localizedChatToolsetName(set) : t($locale, 'customTools.unavailable');
     }));
-    const hasReadOnlySet = $derived(availableToolsets.some(s => s.read_only_only && [...activeToolsetIds, ...expertSetIds].includes(s.id)));
+    const toolsetSummary = $derived(selectedSetNames.join(' · ') || t($locale, 'customTools.defaultSet'));
+    const accessSummary = $derived([accessLabel, toolsetSummary].join(' · '));
+    const hasReadOnlySet = $derived(availableToolsets.some(s => s.read_only_only && activeToolsetIds.includes(s.id)));
 
     // Plan Mode & Active Stream Reconnection
     let conversationPlan = $state<V2ConversationPlan>({ enabled: false, status: 'idle', steps: [] });
@@ -957,10 +966,11 @@
         questionSubmitting = false;
         questionAnswerDraft = '';
         streaming = false;
-        cancelling = false;
+        cancellationNotice = null;
     }
 
-    let cancelling = $state(false);
+    let cancellationNotice = $state<'chatPage.cancelPending' | 'chatPage.cancelStillStopping' | null>(null);
+    const cancelling = $derived(cancellationNotice !== null);
     let observeRetry: ReturnType<typeof setTimeout> | undefined;
     let conversationLoadController: AbortController | null = null;
     const RECONNECT_BACKOFF_MS = [2000, 4000, 8000, 15000] as const;
@@ -975,9 +985,9 @@
             return;
         }
         const serial = generation;
-        cancelling = true;
+        cancellationNotice = 'chatPage.cancelPending';
         error = '';
-        setStatusNotice(t($locale, 'chatPage.cancelPending'));
+        setStatusNotice('');
         let stillRunningAfterDeadline = false;
         try {
             await cancelV2Turn(targetId);
@@ -1002,7 +1012,7 @@
             }
             if (serial === generation && streaming) {
                 stillRunningAfterDeadline = true;
-                setStatusNotice(t($locale, 'chatPage.cancelStillStopping'));
+                cancellationNotice = 'chatPage.cancelStillStopping';
                 if (!streamController) {
                     queueObservation(targetId, serial, 0);
                 }
@@ -1016,7 +1026,7 @@
             pushToast(msg, 'error');
         } finally {
             if (serial === generation && !stillRunningAfterDeadline) {
-                cancelling = false;
+                cancellationNotice = null;
             }
         }
     }
@@ -1350,7 +1360,7 @@
                     if (serial !== generation) return;
                 }
                 streaming = false;
-                cancelling = false;
+                cancellationNotice = null;
                 reconnecting = false;
                 pendingPermissions = [];
                 pendingQuestions = [];
@@ -1439,7 +1449,7 @@
                                 }
                             }
                             streaming = false;
-                            cancelling = false;
+                            cancellationNotice = null;
                         },
                         onError: msg => {
                             if (serial !== generation) return;
@@ -1464,7 +1474,7 @@
                     await reloadActiveConversation(convId, serial);
                     if (serial === generation) {
                         streaming = false;
-                        cancelling = false;
+                        cancellationNotice = null;
                         setStatusNotice('');
                     }
                 }
@@ -1648,9 +1658,12 @@
         }
     }
 
-    function toggleToolsetPicker() {
-        toolsetPickerOpen = !toolsetPickerOpen;
-        if (toolsetPickerOpen) {
+    function toggleAccess() {
+        accessOpen = !accessOpen;
+        setsExpanded = selectedExecutionBackend !== 'nola';
+        if (accessOpen) {
+            closeSlashPicker();
+            void tick().then(() => accessPanel?.querySelector<HTMLElement>('select:enabled, summary')?.focus({ preventScroll: true }));
             expertPickerOpen = false;
             void ensureToolsetsLoaded(true);
         }
@@ -1865,7 +1878,7 @@
         historySequence = null;
         activeToolsetIds = [];
         toolsetSaving = false;
-        toolsetPickerOpen = false;
+        accessOpen = false;
         ++generation;
         clearTimeout(observeRetry);
         cancelPendingScroll();
@@ -1873,7 +1886,7 @@
         conversationLoadController = null;
         detachStream();
         sending = false;
-        cancelling = false;
+        cancellationNotice = null;
         reconnecting = false;
         loading = false;
     }
@@ -2407,6 +2420,10 @@
             if (!conv || serial !== generation) return;
 
             const sentText = text;
+            if (!uiAction && !options.replacement && !preserveDraft) {
+                // A platform without haptics must still send normally.
+                try { navigator.vibrate?.(8); } catch { /* unsupported WebView */ }
+            }
             const sentAttachments = [...attached];
             const sentExperts = options.experts ?? (preserveDraft ? [] : [...selectedExperts]);
             const boundary = options.replacement?.fromSeq;
@@ -2740,7 +2757,7 @@
                         messages = messages.filter(m => m.id !== assistantId);
                     }
                     streaming = false;
-                    cancelling = false;
+                    cancellationNotice = null;
                     pendingPermissions = [];
                     permissionSubmitting = false;
                     pendingQuestions = [];
@@ -3155,10 +3172,35 @@
     });
 </script>
 
+{#snippet modelPicker()}
+    <RuntimePickerPopover
+        executionBackend={selectedExecutionBackend}
+        externalModelId={selectedExternalModelId}
+        selectedNolaModelId={selectedModelId}
+        {reasoningEffort}
+        nolaModels={modelChoices}
+        {externalBackends}
+        disabled={streaming || loading}
+        onSelectExecutionBackend={backendId => {
+            selectedExecutionBackend = backendId;
+            selectedExternalModelId = '';
+        }}
+        onSelectNolaModel={modelId => void handleModelChange(modelId)}
+        onSelectExternalModel={modelId => {
+            selectedExternalModelId = modelId;
+        }}
+        onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
+        onConfigureModels={() => openManagementTab('/models')}
+    />
+{/snippet}
+
 <svelte:window
     bind:innerWidth={viewportWidth}
     onclick={event => {
         const target = event.target;
+        if (accessOpen && target instanceof Node && !accessPanel?.contains(target) && !accessButton?.contains(target)) {
+            accessOpen = false;
+        }
         if (
             slashPickerOpen &&
             target instanceof Node &&
@@ -3180,7 +3222,11 @@
     onkeydown={event => {
         if (event.defaultPrevented) return;
         if (event.key === 'Escape') {
-            if (slashPickerOpen) {
+            if (accessOpen) {
+                event.preventDefault();
+                accessOpen = false;
+                accessButton?.focus();
+            } else if (slashPickerOpen) {
                 event.preventDefault();
                 closeSlashPicker(true);
             } else if (expertPickerOpen) {
@@ -3365,6 +3411,8 @@
                 </button>
             {/if}
             <ConversationContentTabsView
+                bind:this={contentTitle}
+                modelPicker={viewportWidth <= 760 && isConversationTabActive ? modelPicker : undefined}
                 state={contentTabs}
                 title={activeTabTitle}
                 {ownerKey}
@@ -3466,6 +3514,15 @@
                     {#if viewportWidth <= 600}
                         <div class="topbar-more">
                             <ActionDisclosure bind:this={moreActions} iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                                {#if active}
+                                    <button type="button" class="topbar-pill topbar-icon-pill" disabled={streaming}
+                                        onclick={() => { moreActions?.close(); void contentTitle?.beginRename(); }}>
+                                        <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+                                            <path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 .7.7-3z" />
+                                        </svg>
+                                        <span class="topbar-btn-label">{t($locale, 'chatConversations.rename')}</span>
+                                    </button>
+                                {/if}
                                 {@render secondaryActions()}
                             </ActionDisclosure>
                         </div>
@@ -3614,8 +3671,8 @@
                                 ondecision={action => void handlePlanDecision(action)}
                             />
                         {/if}
-                        {#if statusNotice}
-                            <p class="notice" role="status">{statusNotice}</p>
+                        {#if cancellationNotice || statusNotice}
+                            <p class="notice" role="status">{cancellationNotice ? t($locale, cancellationNotice) : statusNotice}</p>
                         {/if}
                         {#if formattedError}
                             <ChatErrorStrip
@@ -3673,60 +3730,84 @@
                                 />
                             {/if}
 
-                            {#if toolsetPickerOpen}
-                                <div class="toolset-popover" role="menu">
-                                    <button
-                                        type="button"
-                                        class="toolset-popover-item"
-                                        class:selected={activeToolsetIds.length === 0}
-                                        disabled={toolsetSaving}
-                                        onclick={() => {
-                                            void updateActiveToolsets([]);
-                                            toolsetPickerOpen = false;
-                                        }}
-                                    >
-                                        <span class="toolset-popover-title">{t($locale, 'customTools.inherit')}</span>
-                                    </button>
-                                    {#if availableToolsets.length === 0}
-                                        <div class="toolset-popover-empty">{t($locale, 'customTools.chatToolsetsEmpty')}</div>
-                                    {:else}
-                                        {#each availableToolsets as ts (ts.id)}
-                                            <button
-                                                type="button"
-                                                class="toolset-popover-item"
-                                                class:selected={activeToolsetIds.includes(ts.id)}
-                                                aria-pressed={activeToolsetIds.includes(ts.id)}
-                                                disabled={toolsetSaving}
-                                                onclick={() => toggleConversationToolset(ts.id)}
+                            {#if accessOpen}
+                                <div class="toolset-popover" bind:this={accessPanel}>
+                                    {#if selectedExecutionBackend === 'nola'}
+                                        <label class="access-mode">
+                                            {t($locale, 'chatSession.permission')}
+                                            <select
+                                                class="toolbar-select"
+                                                aria-label={t($locale, 'chatSession.permission')}
+                                                value={permissionProfile}
+                                                disabled={permissionSaving || loading}
+                                                onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}
                                             >
-                                                <span class="toolset-popover-row">
-                                                    <span class="toolset-popover-title">{localizedChatToolsetName(ts)}</span>
-                                                    {#if expertSetIds.includes(ts.id)}
-                                                        <span class="toolset-popover-badge">{t($locale, 'rooms.experts')}</span>
-                                                    {/if}
-                                                    {#if ts.read_only_only}
-                                                        <span class="toolset-popover-badge">{t($locale, 'customTools.readOnly')}</span>
-                                                    {/if}
-                                                </span>
-                                                {#if localizedChatToolsetDesc(ts)}
-                                                    <span class="toolset-popover-desc">{localizedChatToolsetDesc(ts)}</span>
-                                                {/if}
-                                            </button>
-                                        {/each}
+                                                <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
+                                                <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
+                                                <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
+                                            </select>
+                                        </label>
                                     {/if}
-                                    <small class="toolset-note">{t($locale, 'customTools.strict')}</small>
-                                    <div class="toolset-popover-foot">
+                                    <details bind:open={setsExpanded}>
+                                        <summary>
+                                            {t($locale, 'customTools.chatToolsetsLabel')}
+                                            <small>{toolsetSummary}</small>
+                                            {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
+                                        </summary>
                                         <button
                                             type="button"
-                                            class="toolset-popover-manage"
+                                            class="toolset-popover-item"
+                                            class:selected={activeToolsetIds.length === 0}
+                                            aria-pressed={activeToolsetIds.length === 0}
+                                            disabled={toolsetSaving || streaming || sending || loading}
                                             onclick={() => {
-                                                toolsetPickerOpen = false;
-                                                navigateWorkspace('/capabilities?tab=toolsets');
+                                                void updateActiveToolsets([]);
+                                                accessOpen = false;
                                             }}
                                         >
-                                            {t($locale, 'customTools.chatToolsetsManage')} →
+                                            <span class="toolset-popover-title">{t($locale, 'customTools.inherit')}</span>
                                         </button>
-                                    </div>
+                                        {#if availableToolsets.length === 0}
+                                            <div class="toolset-popover-empty">{t($locale, 'customTools.chatToolsetsEmpty')}</div>
+                                        {:else}
+                                            {#each availableToolsets as ts (ts.id)}
+                                                <button
+                                                    type="button"
+                                                    class="toolset-popover-item"
+                                                    class:selected={activeToolsetIds.includes(ts.id)}
+                                                    aria-pressed={activeToolsetIds.includes(ts.id)}
+                                                    disabled={toolsetSaving || streaming || sending || loading}
+                                                    onclick={() => toggleConversationToolset(ts.id)}
+                                                >
+                                                    <span class="toolset-popover-row">
+                                                        <span class="toolset-popover-title">{localizedChatToolsetName(ts)}</span>
+                                                        {#if expertSetIds.includes(ts.id)}
+                                                            <span class="toolset-popover-badge">{t($locale, 'rooms.experts')}</span>
+                                                        {/if}
+                                                        {#if ts.read_only_only}
+                                                            <span class="toolset-popover-badge">{t($locale, 'customTools.readOnly')}</span>
+                                                        {/if}
+                                                    </span>
+                                                    {#if localizedChatToolsetDesc(ts)}
+                                                        <span class="toolset-popover-desc">{localizedChatToolsetDesc(ts)}</span>
+                                                    {/if}
+                                                </button>
+                                            {/each}
+                                        {/if}
+                                        <small class="toolset-note">{t($locale, 'customTools.strict')}</small>
+                                        <div class="toolset-popover-foot">
+                                            <button
+                                                type="button"
+                                                class="toolset-popover-manage"
+                                                onclick={() => {
+                                                    accessOpen = false;
+                                                    navigateWorkspace('/capabilities?tab=toolsets');
+                                                }}
+                                            >
+                                                {t($locale, 'customTools.chatToolsetsManage')} →
+                                            </button>
+                                        </div>
+                                    </details>
                                 </div>
                             {/if}
 
@@ -3758,22 +3839,6 @@
                                 >
                                     <span class="context-at">@</span>
                                     <span>{t($locale, 'rooms.experts')}</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    class="composer-context-pill"
-                                    class:active={toolsetPickerOpen || shownSetIds.length > 0}
-                                    title={selectedSetNames.join(' · ')}
-                                    disabled={streaming || sending || loading || toolsetSaving}
-                                    aria-expanded={toolsetPickerOpen}
-                                    onclick={toggleToolsetPicker}
-                                >
-                                    <svg class="inline-icon-svg" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                                    </svg>
-                                    <span class="toolset-label">{selectedSetNames[0] ?? t($locale, 'customTools.chatToolsetsLabel')}</span>
-                                    {#if selectedSetNames.length > 1}+{selectedSetNames.length - 1}{/if}
-                                    {#if hasReadOnlySet}<small>{t($locale, 'customTools.readOnly')}</small>{/if}
                                 </button>
                             </div>
 
@@ -3855,44 +3920,40 @@
                                     <div class="composer-footer-spacer"></div>
                                     <div class="composer-toolbar-wrap" class:has-overflow-right={toolbarHasOverflowRight}>
                                     <div class="composer-toolbar" bind:this={toolbarEl} onscroll={updateToolbarOverflow}>
-                                        <RuntimePickerPopover
-                                            executionBackend={selectedExecutionBackend}
-                                            externalModelId={selectedExternalModelId}
-                                            selectedNolaModelId={selectedModelId}
-                                            {reasoningEffort}
-                                            nolaModels={modelChoices}
-                                            {externalBackends}
-                                            disabled={streaming || loading}
-                                            onSelectExecutionBackend={backendId => {
-                                                selectedExecutionBackend = backendId;
-                                                selectedExternalModelId = '';
-                                            }}
-                                            onSelectNolaModel={modelId => void handleModelChange(modelId)}
-                                            onSelectExternalModel={modelId => {
-                                                selectedExternalModelId = modelId;
-                                            }}
-                                            onSelectReasoningEffort={effort => void handleReasoningEffortChange(effort)}
-                                            onConfigureModels={() => openManagementTab('/models')}
-                                        />
-                                        {#if selectedExecutionBackend === 'nola'}
-                                            <select
-                                                class="toolbar-select"
-                                                aria-label={t($locale, 'chatSession.permission')}
-                                                value={permissionProfile}
-                                                disabled={permissionSaving || loading}
-                                                onchange={e => void handlePermissionModeChange(e.currentTarget.value as V2PermissionProfile)}
-                                            >
-                                                <option value="workspace_auto">{t($locale, 'chatSession.workspaceAuto')}</option>
-                                                <option value="cautious">{t($locale, 'chatSession.cautious')}</option>
-                                                <option value="allow_all">{t($locale, 'chatSession.allowAll')}</option>
-                                            </select>
-                                        {/if}
+                                        {#if viewportWidth > 760}{@render modelPicker()}{/if}
+                                        <button type="button" class="permission-control toolbar-select"
+                                            bind:this={accessButton}
+                                            class:unrestricted={selectedExecutionBackend === 'nola' && permissionProfile === 'allow_all'}
+                                            aria-expanded={accessOpen}
+                                            aria-label={[t($locale, 'chatSession.permission'), accessSummary].join(' · ')}
+                                            title={accessSummary}
+                                            onclick={toggleAccess}>
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M12 3 4 6v6c0 4.5 4 7.5 8 9 4-1.5 8-4.5 8-9V6Z" />
+                                                {#if permissionProfile === 'allow_all'}
+                                                    <path d="M12 8v4m0 3v.1" />
+                                                {:else if permissionProfile === 'cautious'}
+                                                    <rect x="9" y="11" width="6" height="5" rx="1" />
+                                                    <path d="M10 11V9a2 2 0 0 1 4 0v2" />
+                                                {:else}
+                                                    <path d="m8.5 12 2.5 2.5 4.5-5" />
+                                                {/if}
+                                            </svg>
+                                            <span class="permission-name">{accessLabel} ·</span>
+                                            <span class="set-name">{selectedSetNames[0] ?? toolsetSummary}</span>
+                                            {#if selectedSetNames.length > 1}<span>+{selectedSetNames.length - 1}</span>{/if}
+                                        </button>
                                     </div>
                                     </div>
                                     <div class="composer-actions">
                                         {#if streaming || cancelling}
-                                            <button type="button" class="danger composer-stop-btn" disabled={cancelling} onclick={() => void cancelActiveRun()}>
-                                                {t($locale, cancelling ? 'chatPage.cancelPending' : 'chatPage.stop')}
+                                            {@const stopLabel = t($locale, cancellationNotice ?? 'chatPage.stop')}
+                                            <button type="button" class="composer-stop-btn" disabled={cancelling}
+                                                title={stopLabel} aria-label={stopLabel} aria-busy={cancelling}
+                                                onclick={() => void cancelActiveRun()}>
+                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                                    <rect x="4" y="4" width="16" height="16" rx="3" />
+                                                </svg>
                                             </button>
                                         {:else}
                                             <button
@@ -4282,9 +4343,9 @@
         height: 52px;
         padding: 0 16px;
         border-bottom: 1px solid var(--hairline);
-        background: color-mix(in srgb, var(--canvas) 88%, transparent);
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
+        background: var(--glass-bg);
+        backdrop-filter: var(--glass-filter);
+        -webkit-backdrop-filter: var(--glass-filter);
         gap: 8px;
         flex: none;
     }
@@ -4359,13 +4420,25 @@
         background: var(--accent-subtle);
         border-color: var(--glass-rim);
     }
-    .toolset-label { max-width: min(24vw, 170px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .access-mode, .toolset-popover summary {
+        padding: 10px;
+        font-size: 13px;
+        color: var(--content);
+    }
+    .access-mode { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .access-mode select { max-width: 60%; }
+    .access-mode + details { border-top: 1px solid var(--hairline); }
+    .toolset-popover summary { cursor: pointer; }
+    .toolset-popover summary small { display: block; margin: 4px 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
     .toolset-note { padding: 4px 10px; font-size: 12px; color: var(--muted); }
     .toolset-popover {
-        align-self: flex-start;
-        margin-bottom: 6px;
+        position: absolute;
+        bottom: calc(100% + 6px);
+        right: 0;
+        z-index: 12;
         width: min(320px, 100%);
-        max-height: 280px;
+        max-height: min(380px, 48dvh);
+        overscroll-behavior: contain;
         overflow-y: auto;
         padding: 6px;
         border-radius: 14px;
@@ -4667,8 +4740,8 @@
         font-size: 12px;
         font-weight: 550;
         background: var(--glass-bg);
-        backdrop-filter: blur(22px) saturate(180%);
-        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        backdrop-filter: var(--glass-filter);
+        -webkit-backdrop-filter: var(--glass-filter);
         border: 1px solid var(--glass-rim);
         color: var(--content);
         box-shadow: var(--shadow-float);
@@ -4766,6 +4839,22 @@
         gap: 8px;
         padding-top: 4px;
     }
+    .permission-control {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: min(276px, 35vw);
+        flex: none;
+    }
+    .permission-control .set-name, .permission-control .permission-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .permission-control .permission-name { flex-shrink: 0; max-width: 55%; }
+    .toolset-popover-item.selected .toolset-popover-title::before { content: "✓ "; }
+    .permission-control svg { display: none; }
+    .permission-control.unrestricted { color: var(--warning); }
+
     .composer-toolbar-wrap {
         position: relative;
         flex: 0 1 auto;
@@ -4823,8 +4912,8 @@
         background:
             linear-gradient(180deg, color-mix(in srgb, var(--glass-specular-top) 22%, transparent) 0%, transparent 42%),
             var(--glass-bg);
-        backdrop-filter: blur(28px) saturate(185%);
-        -webkit-backdrop-filter: blur(28px) saturate(185%);
+        backdrop-filter: var(--glass-filter);
+        -webkit-backdrop-filter: var(--glass-filter);
         box-shadow: 0 4px 20px rgb(0 0 0 / 0.06);
         transition:
             border-color var(--motion-base) var(--motion-spring),
@@ -4870,7 +4959,8 @@
         align-items: center;
         gap: 6px;
     }
-    .composer-send-btn {
+    .composer-send-btn,
+    .composer-stop-btn {
         width: 32px;
         height: 32px;
         min-width: 32px;
@@ -4887,15 +4977,11 @@
         cursor: pointer;
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, opacity var(--motion-fast) ease;
     }
-    .composer-stop-btn {
-        height: 34px;
-        min-height: 34px;
-        padding: 0 14px;
-        border-radius: 999px;
-        font-size: 12.5px;
-        font-weight: 600;
-        white-space: nowrap;
-        transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    @media (prefers-reduced-motion: no-preference) {
+        .composer-stop-btn svg { animation: stop-in 200ms var(--motion-spring); }
+    }
+    @keyframes stop-in {
+        from { transform: scale(.72); opacity: .6; }
     }
     .composer-send-btn:not(:disabled):active,
     .composer-stop-btn:not(:disabled):active {
@@ -4908,14 +4994,8 @@
         opacity: 0.72;
         box-shadow: none;
     }
-    .composer-stop-btn {
-        border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
-        background: color-mix(in srgb, var(--danger) 12%, transparent);
-        color: var(--danger);
-    }
     .composer-stop-btn:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--danger) 20%, transparent);
-        border-color: var(--danger);
+        background: color-mix(in srgb, var(--accent) 85%, var(--canvas));
     }
     .notice {
         margin: 0;
@@ -5197,19 +5277,30 @@
             padding-inline: 4px;
             gap: 2px;
         }
-        .composer-footer {
-            align-items: flex-end;
-            gap: 6px;
+        .composer-footer { gap: 4px; }
+        .composer-footer-spacer { display: none; }
+        .composer-toolbar-wrap { flex: 1 1 0; }
+        .composer-toolbar { justify-content: flex-end; }
+        .composer-toolbar .permission-control {
+            width: auto;
+            max-width: min(100%, 220px);
+            height: 44px;
+            padding: 0 4px;
+            background: transparent;
+            align-items: center;
+            justify-content: center;
+            border-radius: 50%;
         }
+        .permission-control svg { display: block; width: 18px; height: 18px; flex: none; }
+        .permission-control .permission-name { display: none; }
         .composer-toolbar-wrap.has-overflow-right::after {
             display: none;
         }
         .composer-toolbar {
             height: auto;
-            min-height: 34px;
-            flex-wrap: wrap;
+            min-height: 44px;
             overflow: visible;
-            gap: 5px;
+            gap: 2px;
         }
         .topbar-actions { overflow: visible; max-width: none; }
         .topbar-more { --control-hit-size: 44px; }
@@ -5279,8 +5370,8 @@
         border-radius: 14px;
         border: 1px solid var(--glass-rim);
         background: var(--dialog-bg, var(--surface));
-        backdrop-filter: blur(22px) saturate(180%);
-        -webkit-backdrop-filter: blur(22px) saturate(180%);
+        backdrop-filter: var(--glass-filter);
+        -webkit-backdrop-filter: var(--glass-filter);
         box-shadow: var(--shadow-float);
     }
     .slash-option {

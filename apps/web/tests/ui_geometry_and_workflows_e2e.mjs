@@ -660,9 +660,9 @@ async function measureComposerRects(page) {
 }
 
 async function assertComposerStableAcrossModeSwitches(page, label) {
-    const permissionSelect = page.locator('.composer-toolbar select.toolbar-select');
+    const permissionSelect = page.locator('.access-mode select.toolbar-select');
     const picker = page.locator('.runtime-pill-trigger');
-    await permissionSelect.waitFor({ state: 'visible' });
+    await page.locator('.permission-control').waitFor({ state: 'visible' });
     await picker.waitFor({ state: 'visible' });
 
     const baseline = await measureComposerRects(page);
@@ -699,7 +699,9 @@ async function assertComposerStableAcrossModeSwitches(page, label) {
     await picker.click();
     const permissionModes = ['allow_all', 'cautious', 'allow_all'];
     for (const perm of permissionModes) {
+        await page.locator('.permission-control').click();
         await permissionSelect.selectOption(perm);
+        await page.keyboard.press('Escape');
         await page.waitForTimeout(180);
         const cur = await measureComposerRects(page);
         assert.ok(
@@ -1099,7 +1101,7 @@ async function run() {
         // Navigate to /chat at desktop 1280x800
         await page.goto(`${baseUrl}/chat`, { waitUntil: 'networkidle' });
         await page.locator('#chat-composer').waitFor({ state: 'visible' });
-        await page.locator('.composer-toolbar select.toolbar-select').first().waitFor({ state: 'visible' });
+        await page.locator('.permission-control').first().waitFor({ state: 'visible' });
 
         await page.locator('#chat-composer').fill('@Audit');
         const options = page.locator('.expert-option:visible');
@@ -1138,7 +1140,7 @@ async function run() {
         const initialUiPolish = await page.evaluate(() => {
             const topbarTitle = document.querySelector('.topbar-title-bar h1')?.textContent?.trim() || '';
             const sidebarTitle = document.querySelector('.conversation-list .conversation-heading > span')?.textContent?.trim() || '';
-            const firstSelect = document.querySelector('.composer-toolbar select.toolbar-select');
+            const firstSelect = document.querySelector('.permission-control');
             const selectBgImage = firstSelect ? getComputedStyle(firstSelect).backgroundImage : 'none';
             return { topbarTitle, sidebarTitle, selectBgImage };
         });
@@ -1191,8 +1193,10 @@ async function run() {
         // Suite 3: Multi-Turn Interleaved Tools (read_file OK + bash Fail Red)
         //          + CJK + Markdown Table + Code Block + Math
         // ==================================================================
-        const permissionSelect = page.locator('.composer-toolbar select.toolbar-select');
+        const permissionSelect = page.locator('.access-mode select.toolbar-select');
+        await page.locator('.permission-control').click();
         await permissionSelect.selectOption('allow_all');
+        await page.keyboard.press('Escape');
         await page.waitForTimeout(100);
 
         await sendChatMessage(
@@ -1504,7 +1508,9 @@ async function run() {
         // ==================================================================
         // Suite 5: Permission Approval (cautious Allow + Deny) + Upstream HTTP 400 + Reload Persistence
         // ==================================================================
+        await page.locator('.permission-control').click();
         await permissionSelect.selectOption('cautious');
+        await page.keyboard.press('Escape');
         await page.waitForTimeout(120);
 
         // 5a. Allow write_file in cautious mode
@@ -1773,7 +1779,9 @@ async function run() {
         const modelPicker = page.locator('.runtime-pill-trigger');
         await modelPicker.click();
         await page.locator('.runtime-model-option').nth(1).click();
+        await page.locator('.permission-control').click();
         await permissionSelect.selectOption('allow_all');
+        await page.keyboard.press('Escape');
         const otherRow = page.locator('.conversation-row').filter({ hasText: 'Cross-session settings QA' }).first();
         const otherId = await otherRow.getAttribute('data-conversation-id');
         // Leave a conversation while its first draft snapshot is still in flight.
@@ -1810,7 +1818,9 @@ async function run() {
             page.waitForResponse(res => res.url() === injectedConfigurationUrl && res.status() === 503),
             otherRow.locator('button.conversation').click(),
         ]);
-        await page.waitForFunction(() => document.querySelector('.composer-toolbar select.toolbar-select')?.value === 'cautious');
+        await page.locator('.permission-control').click();
+        await page.waitForFunction(() => document.querySelector('.access-mode select')?.value === 'cautious');
+        await page.keyboard.press('Escape');
         await modelPicker.click();
         await page.locator('.runtime-model-option').first().and(page.locator('[data-selected]')).waitFor();
         await modelPicker.click();

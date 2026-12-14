@@ -65,18 +65,63 @@ pub(super) fn host_worker_alive(_: &Value) -> Option<bool> {
     None
 }
 
-/// The host process died without emitting its final transcript event. Keep the
-/// exact journal attached to the interrupted message when the client reopens.
-pub(super) fn finish_dead_host_worker(
-    store: &Store,
-    owner: &Value,
-) -> Result<Value, nola_store::StoreError> {
-    let conv = owner["conversation_id"].as_str().unwrap_or_default();
-    let run = owner["run_id"].as_str().unwrap_or_default();
-    let assistant = owner["assistant_message_id"].as_str().unwrap_or_default();
-    if let Some(terminal) = store.get_kv(&format!("run_terminal:{run}"))? {
-        return Ok(terminal);
+/// Embedded clients can be killed between committing a streaming frame and
+/// committing the final transcript. Never retry the provider or a device tool.
+pub(crate) fn recover_embedded_turns(store: &Store) -> Result<(), nola_store::StoreError> {
+    for (key, owner) in store.list_kv_prefix("embedded_turn:")? {
+        if host_worker_alive(&owner) != Some(false) {
+            continue;
+        }
+        let (Some(conv), Some(run), Some(assistant), Some(seq), Some(user)) = (
+            owner["conversation_id"].as_str(),
+            owner["run_id"].as_str(),
+            owner["assistant_message_id"].as_str(),
+            owner["user_seq"].as_i64(),
+            owner["user_message_id"].as_str(),
+        ) else {
+            continue;
+        };
+        if key != format!("embedded_turn:{conv}") || run.is_empty() || assistant.is_empty() {
+            continue;
+        }
+        let (text, reasoning, tools) = match read_partial_output(store, conv, run, assistant) {
+            Ok(parts) => parts,
+            Err(error) => {
+                eprintln!("Embedded journal recovery deferred: {error}");
+                continue;
+            }
+        };
+        store.with_write_tx(|tx| {
+            if tx.get_kv(&key)?.as_ref() != Some(&owner) {
+                return Ok(());
+            }
+            if tx.get_session(conv)?.is_some()
+                && tx.get_kv(&format!("conversation_tombstone:{conv}"))?.is_none()
+                && tx.is_unanswered_message(conv, seq, user)?
+                && !(text.is_empty() && reasoning.is_empty() && tools.is_empty())
+            {
+                nola_engine::loop_runner::recover_interrupted_history(
+                    tx, conv, run, &text, &reasoning,
+                )?;
+                tx.append_event(conv, "chat_assistant", json!({
+                    "id": assistant, "message_id": assistant, "run_id": run,
+                    "role": "assistant", "content": text, "reasoning": reasoning,
+                    "toolCalls": tools, "status": "incomplete", "created_at_ms": owner["started_at_ms"]
+                }), 50_000)?;
+            }
+            tx.delete_kv(&key)?;
+            Ok(())
+        })?;
     }
+    Ok(())
+}
+
+fn read_partial_output(
+    store: &Store,
+    conv: &str,
+    run: &str,
+    assistant: &str,
+) -> Result<(String, String, Vec<Value>), nola_store::StoreError> {
     let mut parts = store.list_module_records_with_prefix::<Value>(
         "assistant_journal_part",
         &format!("{conv}:{run}:"),
@@ -91,7 +136,10 @@ pub(super) fn finish_dead_host_worker(
     let mut reasoning = String::new();
     let mut tools = Vec::new();
     for part in parts {
-        if part["identity"]["assistant_message_id"] != assistant {
+        if part["identity"]["assistant_message_id"] != assistant
+            || part["identity"]["conversation_id"] != conv
+            || part["identity"]["run_id"] != run
+        {
             continue;
         }
         let Some(id) = part["part_id"].as_str() else {
@@ -125,6 +173,22 @@ pub(super) fn finish_dead_host_worker(
             output.push_str(body["text"].as_str().unwrap_or_default());
         }
     }
+    Ok((text, reasoning, tools))
+}
+
+/// The host process died without emitting its final transcript event. Keep the
+/// exact journal attached to the interrupted message when the client reopens.
+pub(super) fn finish_dead_host_worker(
+    store: &Store,
+    owner: &Value,
+) -> Result<Value, nola_store::StoreError> {
+    let conv = owner["conversation_id"].as_str().unwrap_or_default();
+    let run = owner["run_id"].as_str().unwrap_or_default();
+    let assistant = owner["assistant_message_id"].as_str().unwrap_or_default();
+    if let Some(terminal) = store.get_kv(&format!("run_terminal:{run}"))? {
+        return Ok(terminal);
+    }
+    let (text, reasoning, tools) = read_partial_output(store, conv, run, assistant)?;
     let mut stopped = owner.clone();
     stopped["status"] = json!("incomplete");
     let key = format!("current_run:{conv}");

@@ -11,6 +11,7 @@
     <string name="toolset_ui_name">Nom</string>
     <string name="toolset_ui_responsibility">Responsabilités</string>
     <string name="toolset_ui_sets">Ensembles d’outils</string>
+    <string name="toolset_ui_default_set">Par défaut</string>
     <string name="toolset_ui_inherit">Utiliser les outils par défaut</string>
     <string name="toolset_ui_unavailable">Ensemble indisponible</string>
     <string name="toolset_ui_strict">Les ensembles se combinent. Les exclusions et la lecture seule sont prioritaires.</string>

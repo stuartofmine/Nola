@@ -95,16 +95,9 @@ nonisolated enum AppleExpertHostOperation<JSON: JournalJSONValue>: Encodable, Se
     case readableTemplates(authority: AppleExpertTemplateAuthority)
 
     var isReadOnly: Bool {
-        switch self {
-        case .admit, .prepareResend, .admitPeer, .clarifyPeer, .preparePeerTask, .abortPeerTaskPreparation: return false
-        case .peerTaskAction(let request, _):
-            guard let data = try? JSONEncoder().encode(request),
-                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let payload = object["payload"] as? [String: Any], let input = payload["input"] as? [String: Any],
-                  let action = input["action"] as? String else { return false }
-            return ["directory", "read", "wait"].contains(action)
-        default: return true
-        }
+        guard let data = try? JSONEncoder().encode(self),
+              let operation = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return AppleCommandContract.isObservation("native_expert_host_operation", arguments: ["operation": operation])
     }
     private enum CodingKeys: String, CodingKey {
         case kind, input, context, authority, conversation_id, message_id, expected_run_id

@@ -280,6 +280,17 @@ public final class TextAgentModelClient: AgentModelCancellationClient, AgentInde
                     )
                     func applyEvent(_ event: LLMStreamEvent, includeTextChannels: Bool) throws -> Bool {
                         switch event {
+                        case .streamReset:
+                            content = ""
+                            reasoning = ""
+                            finishReason = "stop"
+                            usage = AgentCoreTokenUsage()
+                            providerContinuation = nil
+                            nativeToolCalls = AgentNativeToolCallAccumulator(
+                                fallbackCallIdPrefix: "\(request.turnId)-\(request.iteration)-tool-call"
+                            )
+                            continuation.yield(.streamReset)
+                            return false
                         case .textDelta(let delta):
                             guard includeTextChannels else { return false }
                             content += delta

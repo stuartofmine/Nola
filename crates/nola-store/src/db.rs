@@ -676,6 +676,55 @@ fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i6
 }
 
 impl StoreTx<'_> {
+    pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
+        let ts = now_ms();
+        let tx = self.tx;
+        tx.execute(
+                "INSERT INTO sessions (id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   title = excluded.title,
+                   workspace_root = excluded.workspace_root,
+                   model_connection = excluded.model_connection,
+                   model_id = excluded.model_id,
+                   updated_at_ms = excluded.updated_at_ms",
+                params![
+                    session.id,
+                    session.title,
+                    session.workspace_root,
+                    session.model_connection,
+                    session.model_id,
+                    session.created_at_ms,
+                    session.updated_at_ms,
+                ],
+            )?;
+        Store::bump_conversations_projection_tx(tx, "session_upserted", &session.id, ts)?;
+        Ok(())
+    }
+
+    pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
+        let conn = self.tx;
+        Ok(conn
+                .query_row(
+                    "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
+                     FROM sessions WHERE id = ?1",
+                    params![id],
+                    row_to_session,
+                )
+                .optional()?)
+    }
+
+    pub fn update_session_model(&self, id: &str, model: Option<&str>) -> Result<(), StoreError> {
+        let ts = now_ms();
+        if self.tx.execute(
+            "UPDATE sessions SET model_id = ?2, updated_at_ms = ?3 WHERE id = ?1 AND model_id IS NOT ?2",
+            params![id, model, ts],
+        )? > 0 {
+            Store::bump_conversations_projection_tx(self.tx, "session_upserted", id, ts)?;
+        }
+        Ok(())
+    }
+
     /// An older binding may point to a pre-existing standalone goal, so detach it without removing that record.
     pub fn clear_conversation_goal(&self, conversation_id: &str) -> Result<(), StoreError> {
         let key = format!("conv_goal:{conversation_id}");
@@ -689,6 +738,18 @@ impl StoreTx<'_> {
         self.delete_kv(&key)?;
         self.delete_kv(&format!("conv_goal_ops:{conversation_id}"))?;
         Ok(())
+    }
+
+    /// Only recover into the original, still unanswered transcript tail.
+    pub fn is_unanswered_message(&self, scope: &str, seq: i64, id: &str) -> Result<bool, StoreError> {
+        let message = query_json_opt(
+            self.tx,
+            "SELECT payload_json FROM events WHERE scope = ?1 AND seq = ?2 AND kind = 'user_message'
+             AND NOT EXISTS (SELECT 1 FROM events WHERE scope = ?1 AND seq > ?2
+                 AND kind IN ('user_message','chat_user','assistant_message','chat_assistant'))",
+            params![scope, seq],
+        )?;
+        Ok(message.is_some_and(|v: Value| v["id"] == id))
     }
 
     pub fn append_event(
@@ -1228,30 +1289,7 @@ impl Store {
     }
 
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
-        let ts = now_ms();
-        self.run_write_tx(|tx| {
-            tx.execute(
-                "INSERT INTO sessions (id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(id) DO UPDATE SET
-                   title = excluded.title,
-                   workspace_root = excluded.workspace_root,
-                   model_connection = excluded.model_connection,
-                   model_id = excluded.model_id,
-                   updated_at_ms = excluded.updated_at_ms",
-                params![
-                    session.id,
-                    session.title,
-                    session.workspace_root,
-                    session.model_connection,
-                    session.model_id,
-                    session.created_at_ms,
-                    session.updated_at_ms,
-                ],
-            )?;
-            Self::bump_conversations_projection_tx(tx, "session_upserted", &session.id, ts)?;
-            Ok(())
-        })
+        self.with_write_tx(|tx| tx.upsert_session(session))
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
@@ -1359,6 +1397,7 @@ impl Store {
             "plan:",
             "product_setting:web_host_chat_session/",
             "current_run:",
+            "embedded_turn:",
             "prepared_in_place_resend:",
             "prepared_edited_resend:",
             "session_draft:",

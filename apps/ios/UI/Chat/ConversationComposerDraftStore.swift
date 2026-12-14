@@ -38,9 +38,9 @@ struct ConversationComposerDraftStore {
     private let repository: (any ConversationDraftRepository)?
     var repositoryIdentity: UUID? { repository?.identity }
     private var ownerErrors: [Owner: String] = [:]
-    private var repositoryError: String?
+    private var writeErrors: [Owner: String] = [:]
     private(set) var persistenceError: String? {
-        get { ownerErrors[selected] ?? repositoryError }
+        get { ownerErrors[selected] ?? writeErrors[selected] }
         set { ownerErrors[selected] = newValue }
     }
 
@@ -56,7 +56,7 @@ struct ConversationComposerDraftStore {
                 }
                 drafts[selected] = try repository.load(selected)
             }
-        } catch { repositoryError = error.localizedDescription }
+        } catch { persistenceError = error.localizedDescription }
     }
 
     private mutating func persist(_ owner: Owner) {
@@ -88,17 +88,16 @@ struct ConversationComposerDraftStore {
         return true
     }
     func draft(for owner: Owner) -> Draft? { drafts[owner] }
-    mutating func recordPersistenceFailure(owner: Owner, detail: String) {
+    mutating func recordWriteStatus(owner: Owner, detail: String?) {
         guard drafts[owner] != nil else { return }
-        drafts[owner]?.notice = detail
-        ownerErrors[owner] = detail
+        writeErrors[owner] = detail
     }
 
     mutating func select(_ conversationID: UUID?) {
         if let conversationID { selected = .conversation(conversationID) }
         else if case .conversation = selected {
             do { selected = .unsent(try repository?.newPendingOwner() ?? UUID()) }
-            catch { persistenceError = error.localizedDescription; selected = .unsent(UUID()) }
+            catch { selected = .unsent(UUID()); persistenceError = error.localizedDescription }
         }
         if drafts[selected] == nil {
             do { drafts[selected] = try repository?.load(selected) }
@@ -156,6 +155,7 @@ struct ConversationComposerDraftStore {
             userMessageID: identity.visibleUserMessageID, configurationRevision: configurationRevision, draft: current)
         drafts[sourceOwner] = nil
         ownerErrors[sourceOwner] = nil
+        writeErrors[sourceOwner] = nil
         selected = .conversation(conversationID)
         drafts[selected] = Draft()
         // Never overwrite `.conversation` on disk here: `stageSubmission` captured `ticket.draftRevision`,
@@ -197,6 +197,7 @@ struct ConversationComposerDraftStore {
         }
         drafts[selected] = nil
         ownerErrors[selected] = nil
+        writeErrors[selected] = nil
         selected = .conversation(conversationID)
         drafts[selected] = Draft()
         persist(selected)

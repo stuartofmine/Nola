@@ -129,7 +129,12 @@ internal fun CanonicalActivityCards(
         R.string.chat_execution_process
     }
     val completedStageCounts = summarizeCompletedStageCounts(visible)
-    val collapsedNarrative = if (isLive) {
+    val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
+    val collapsedNarrative = if (reasoningOnly) {
+        stringResource(R.string.thinking_process)
+    } else if (isLive && (hasStreamingText || completedStageCounts.isEmpty() || visible.any {
+        it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
+    })) {
         stringResource(resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
     } else if (completedStageCounts.isNotEmpty()) {
         val partsSummary = mutableListOf<String>()
@@ -142,8 +147,7 @@ internal fun CanonicalActivityCards(
     }
     val stepCount = visible.count {
         it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
-    }.takeIf { it > 0 } ?: visible.size
-    val stepCountLabel = stringResource(R.string.execution_steps_count, stepCount)
+    }
     val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
     // Keep the card surface steady as short-lived tools start and finish.
@@ -188,18 +192,20 @@ internal fun CanonicalActivityCards(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = stepCountLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (stepCount > 0) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.execution_steps_count, stepCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Spacer(Modifier.width(4.dp))
             NolaDisclosureChevron(expanded, reasoning = hasReasoning)
         }

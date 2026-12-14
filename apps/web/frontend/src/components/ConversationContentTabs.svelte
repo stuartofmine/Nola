@@ -1,11 +1,12 @@
 <script lang="ts">
-    import { tick, untrack } from 'svelte';
+    import { tick, untrack, type Snippet } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
 
     let {
         state: tabsState,
         title,
+        modelPicker,
         pageTitles = {},
         ownerKey,
         conversationId = null,
@@ -16,6 +17,7 @@
     }: {
         state: ConversationContentTabs;
         title: string;
+        modelPicker?: Snippet;
         pageTitles?: Record<string, string>;
         ownerKey: string;
         conversationId?: string | null;
@@ -50,7 +52,7 @@
         }
     });
 
-    async function beginRename() {
+    export async function beginRename() {
         if (!canRename || !isConversationSelected || !conversationId || renaming) return;
         renameTarget = { id: conversationId, baseline: title };
         draftTitle = title;
@@ -112,6 +114,9 @@
                 <span>{t($locale, 'chatPage.backToChat')}</span>
             </button>
         {/if}
+        {#if modelPicker}
+            <div class="phone-model">{@render modelPicker()}</div>
+        {/if}
         <div class="content-tab-strip" role="tablist" aria-label={t($locale, 'shell.workspace')}>
             <div class="content-tab-pill" class:active={isConversationSelected}>
                 <button
@@ -124,7 +129,7 @@
                     onclick={() => onselect?.(conversationTabKey)}
                     ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}
                 >
-                    <span class="content-tab-label">{title}</span>
+                    <span class="content-tab-label">{modelPicker ? t($locale, 'chatPage.backToChat') : title}</span>
                 </button>
                 {#if isConversationSelected && canRename}
                     <button
@@ -165,11 +170,17 @@
         </div>
     {:else}
         <div class="title-group">
-            <h1
-                id={contentTabDomId('tab', ownerKey, activeDomKey)}
-                class="topbar-title-text"
-                title={displayTitle}
-            ><span role="presentation" ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}>{displayTitle}</span></h1>
+            {#if modelPicker}
+                <div class="phone-model" id={contentTabDomId('tab', ownerKey, activeDomKey)}>
+                    {@render modelPicker()}
+                </div>
+            {:else}
+                <h1
+                    id={contentTabDomId('tab', ownerKey, activeDomKey)}
+                    class="topbar-title-text"
+                    title={displayTitle}
+                ><span role="presentation" ondblclick={() => { if (isConversationSelected && canRename) void beginRename(); }}>{displayTitle}</span></h1>
+            {/if}
             {#if isConversationSelected && canRename}
                 <button
                     type="button"
@@ -314,6 +325,23 @@
         height: 22px;
         min-width: 22px;
         min-height: 22px;
+    }
+    .phone-model {
+        min-width: 0;
+        display: flex;
+        justify-content: center;
+    }
+    @media (max-width: 600px) {
+        .topbar-title-bar:has(.phone-model) .edit-hint { display: none; }
+    }
+    .title-group:has(.phone-model) { flex: 1; justify-content: center; }
+    .phone-model :global(.runtime-picker-wrap) { min-width: 0; flex: 0 1 auto; }
+    .phone-model :global(.runtime-pill-trigger) {
+        min-height: 44px;
+        padding-inline: 4px;
+        background: transparent;
+        font-size: 14px;
+        font-weight: 600;
     }
     .title-group {
         display: inline-flex;

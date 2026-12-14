@@ -35,7 +35,9 @@ nonisolated protocol ConversationDraftRepository: Sendable {
 
 nonisolated final class FileConversationDraftRepository: ConversationDraftRepository, @unchecked Sendable {
     let identity = UUID()
-    static let writeFailed = Notification.Name("ConversationDraftRepository.writeFailed")
+    static let writeStatusChanged = Notification.Name("ConversationDraftRepository.writeStatusChanged")
+    // Accessed only on disk. Avoid publishing an event for every keystroke.
+    private var failedWrites: Set<ConversationComposerDraftStore.Owner> = []
     private static let disk = DispatchQueue(label: "nola.conversation-drafts.disk", qos: .utility)
     private struct AttachmentReference: Codable {
         let id: UUID
@@ -275,13 +277,13 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
                 }
                 return nil
             }
-            var draft = loaded.draft
+            let draft = loaded.draft
             if let pendingSync = loaded.pendingSync {
-                do { try syncDraft(pendingSync, owner: owner) }
-                catch {
-                    let combined = [draft.notice, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
-                    draft = .init(text: draft.text, mentions: draft.mentions, attachments: draft.attachments,
-                                  notice: combined, configuration: draft.configuration, restored: draft.restored)
+                do {
+                    try syncDraft(pendingSync, owner: owner)
+                    reportWrite(owner, error: nil)
+                } catch {
+                    reportWrite(owner, error: error)
                 }
             }
             return draft
@@ -340,15 +342,22 @@ nonisolated final class FileConversationDraftRepository: ConversationDraftReposi
                 if let pendingSync {
                     try syncDraft(pendingSync, owner: owner)
                 }
+                reportWrite(owner, error: nil)
             } catch {
-                let detail = error.localizedDescription
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: Self.writeFailed, object: nil,
-                        userInfo: ["repository": self.identity, "owner": owner, "detail": detail])
-                }
+                reportWrite(owner, error: error)
             }
         }
         pendingLock.unlock()
+    }
+    private func reportWrite(_ owner: ConversationComposerDraftStore.Owner, error: Error?) {
+        if error != nil { failedWrites.insert(owner) }
+        else if failedWrites.remove(owner) == nil { return }
+        let detail = error?.localizedDescription
+        DispatchQueue.main.async {
+            var info: [String: Any] = ["repository": self.identity, "owner": owner]
+            info["detail"] = detail
+            NotificationCenter.default.post(name: Self.writeStatusChanged, object: nil, userInfo: info)
+        }
     }
     @discardableResult
     private func saveToDisk(_ draft: ConversationComposerDraftStore.Draft, owner: ConversationComposerDraftStore.Owner) throws -> Manifest? {

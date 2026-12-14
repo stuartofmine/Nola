@@ -1789,6 +1789,7 @@
 
 /* Shared execution and history UI. */
 "Conversation %@" = "Диалог %@";
+"The result is still unconfirmed. Refresh before trying again." = "Результат пока не подтверждён. Обновите страницу перед повторной попыткой.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "Запрос %@ принят, но результат ещё не подтверждён. Обновите данные перед повторной отправкой.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "Операция конфликтует с более новой редакцией %@ (ожидалась %llu, текущая %llu).";
 "chat.execution_process" = "Ход выполнения";
@@ -2786,7 +2787,6 @@
 "chat.execution.stage.web.active" = "Поиск в сети…";
 "chat.execution.stage.memory.active" = "Проверка памяти…";
 "chat.execution.stage.delegating.active" = "Координация подзадач…";
-"chat.execution.stage.analyzing.active" = "Анализ результатов и планирование следующего шага…";
 "chat.execution.stage.working.active" = "Выполнение шага…";
 "chat.execution.stage.exploring.group" = "Исследование";
 "chat.execution.stage.editing.group" = "Изменения";
@@ -2945,6 +2945,7 @@
 "tools.ui.name" = "Название";
 "tools.ui.responsibility" = "Обязанности";
 "tools.ui.sets" = "Наборы инструментов";
+"tools.ui.default_set" = "По умолчанию";
 "tools.ui.inherit" = "По умолчанию";
 "tools.ui.unavailable" = "Набор недоступен";
 "tools.ui.strict" = "Наборы объединяются. Исключения и режим чтения имеют приоритет.";

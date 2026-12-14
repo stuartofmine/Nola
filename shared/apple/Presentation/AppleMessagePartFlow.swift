@@ -82,11 +82,13 @@ struct ReasoningReveal<Content: View>: View {
         ReasoningRevealLayout(fraction: fraction) {
             if expanded || retained {
                 VStack(alignment: .leading, spacing: 0) { content() }
+                    // Animate the clipping boundary only. Descendant labels
+                    // and nested scroll positions must not crossfade or move.
+                    .transaction { $0.animation = nil }
                     .transition(.identity)
             }
         }
         .clipped()
-        .opacity(Double(fraction))
         .allowsHitTesting(expanded)
         .accessibilityHidden(!expanded)
         .onChange(of: expanded) { _, open in

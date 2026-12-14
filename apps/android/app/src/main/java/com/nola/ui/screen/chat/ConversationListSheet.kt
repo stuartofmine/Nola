@@ -1,6 +1,7 @@
 package com.nola.ui.screen.chat
 
 import com.nola.ui.components.dismissImeOnBlankTap
+import com.nola.ui.components.normalizeLatexForMarkwon
 import com.nola.ui.components.NolaRootPageTitle
 import com.nola.ui.components.NolaListSearch
 import androidx.compose.ui.draw.drawBehind
@@ -509,8 +510,9 @@ private fun ConversationListRow(
                 else -> null
             }
             val message = live?.currentResponse?.takeIf { it.isNotBlank() } ?: previewText
+            val formulaLabel = stringResource(R.string.chat_formula_preview)
             val preview = if (draft.isNotBlank()) draft.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
-                else remember(message) { conversationExcerpt(message) }
+                else remember(message, formulaLabel) { conversationExcerpt(message, formulaLabel) }
             Text(
                 buildAnnotatedString {
                     if (status != null) {
@@ -603,9 +605,10 @@ private val pairedMarkers = Regex("""(\*\*|`+|~~)(.+?)\1""")
 private val excerptWhitespace = Regex("""\s+""")
 
 // Keep the source text intact for search and for the conversation itself.
-private fun conversationExcerpt(message: String): String = message.take(320)
-    .replace(headingMarker, "")
-    .replace(markdownLink, "$1")
-    .replace(pairedMarkers, "$2")
-    .replace(excerptWhitespace, " ")
-    .trim()
+private fun conversationExcerpt(message: String, formulaLabel: String): String =
+    normalizeLatexForMarkwon(message.take(320), previewLabel = formulaLabel)
+        .replace(headingMarker, "")
+        .replace(markdownLink, "$1")
+        .replace(pairedMarkers, "$2")
+        .replace(excerptWhitespace, " ")
+        .trim()

@@ -326,7 +326,7 @@ public struct LLMSummaryInvocation {
 
 #endif
 
-public struct LLMStreamUsage: Sendable, Equatable {
+nonisolated public struct LLMStreamUsage: Sendable, Equatable {
     public let promptTokens: Int?
     public let cachedInputTokens: Int?
     public let cacheWriteInputTokens: Int?
@@ -354,7 +354,7 @@ public struct LLMStreamUsage: Sendable, Equatable {
     }
 }
 
-public struct LLMToolCallDelta: Sendable, Equatable {
+nonisolated public struct LLMToolCallDelta: Sendable, Equatable {
     public let index: Int
     public let callId: String
     public let capabilityId: String
@@ -368,7 +368,8 @@ public struct LLMToolCallDelta: Sendable, Equatable {
     }
 }
 
-public enum LLMStreamEvent: Sendable, Equatable {
+nonisolated public enum LLMStreamEvent: Sendable, Equatable {
+    case streamReset
     case textDelta(String)
     case reasoningDelta(String)
     case toolCallDelta(LLMToolCallDelta)

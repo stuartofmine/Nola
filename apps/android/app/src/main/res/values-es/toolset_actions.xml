@@ -11,6 +11,7 @@
     <string name="toolset_ui_name">Nombre</string>
     <string name="toolset_ui_responsibility">Responsabilidades</string>
     <string name="toolset_ui_sets">Conjuntos de herramientas</string>
+    <string name="toolset_ui_default_set">Predeterminadas</string>
     <string name="toolset_ui_inherit">Usar herramientas predeterminadas</string>
     <string name="toolset_ui_unavailable">Conjunto no disponible</string>
     <string name="toolset_ui_strict">Los conjuntos se combinan. Las exclusiones y el modo de solo lectura tienen prioridad.</string>

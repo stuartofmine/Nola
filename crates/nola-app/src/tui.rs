@@ -31,8 +31,8 @@ use crossterm::terminal::{
 };
 use crossterm::QueueableCommand;
 use nola_engine::{
-    approve_agent_plan, compact_session_now, is_plan_mode, load_session_plan, load_session_todos,
-    load_session_usage, register_planning_tools, register_subagent_tools, set_plan_mode,
+    compact_session_now, is_plan_mode, load_session_plan, load_session_todos,
+    load_session_usage, register_planning_tools, register_subagent_tools,
     AgentEngine, AgentEvent, AgentRunConfig, AgentRunResult, ApprovalCallback, EffectivePolicy,
     ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState, SubagentManager,
     SubagentTaskSnapshot, TaskStatus, TodoItem,
@@ -4852,10 +4852,15 @@ impl TuiApp {
 
     fn cmd_plan_inner(&mut self, rest: &str) {
         let sub = rest.trim().to_ascii_lowercase();
+        let apply_mode = |enabled| {
+            crate::runtime_state::change_plan(
+                &self.store, &self.session_id, nola_engine::planning::PlanChange::Mode(enabled),
+            ).map(|_| ()).map_err(|(_, message)| message)
+        };
         match sub.as_str() {
             "" => {
                 let next = !self.current_plan_mode();
-                match set_plan_mode(&self.store, &self.session_id, next) {
+                match apply_mode(next) {
                     Ok(()) => {
                         self.base_policy.plan_mode = next;
                         self.cached_plan_mode = next;
@@ -4875,7 +4880,7 @@ impl TuiApp {
                     )),
                 }
             }
-            "on" | "enable" => match set_plan_mode(&self.store, &self.session_id, true) {
+            "on" | "enable" => match apply_mode(true) {
                 Ok(()) => {
                     self.base_policy.plan_mode = true;
                     self.cached_plan_mode = true;
@@ -4889,7 +4894,7 @@ impl TuiApp {
                     self.locale.t("plan error", "计划模式错误")
                 )),
             },
-            "off" | "disable" => match set_plan_mode(&self.store, &self.session_id, false) {
+            "off" | "disable" => match apply_mode(false) {
                 Ok(()) => {
                     self.base_policy.plan_mode = false;
                     self.cached_plan_mode = false;
@@ -4937,7 +4942,7 @@ impl TuiApp {
                 }
                 self.push_system(out);
             }
-            "approve" => match approve_agent_plan(&self.store, &self.session_id) {
+            "approve" => match crate::runtime_state::change_plan(&self.store, &self.session_id, nola_engine::planning::PlanChange::Approve).map_err(|(_, message)| message) {
                 Ok(plan) => {
                     self.base_policy.plan_mode = false;
                     self.cached_plan_mode = false;
@@ -6775,7 +6780,7 @@ impl TuiApp {
         out
     }
 
-    fn render_transcript_lines(&mut self, width: usize) -> Vec<String> {
+    fn render_transcript_lines(&mut self, width: usize, has_header: bool) -> Vec<String> {
         if self.transcript.is_empty()
             && !self.running
             && self.streaming_reasoning.is_empty()
@@ -6812,40 +6817,13 @@ impl TuiApp {
             }
         }
 
-        if !self.streaming_reasoning.is_empty() {
-            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
-            let elapsed = self
-                .turn_started_at
-                .map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32()))
-                .unwrap_or_default();
-            lines.push(format!(
-                "  \x1b[38;5;110m{spinner}\x1b[0m \x1b[2m{}{elapsed}\x1b[0m",
-                self.locale.pick([
-                    "Thinking...",
-                    "思考中...",
-                    "思考中...",
-                    "思考中...",
-                    "생각 중...",
-                    "Denkt nach...",
-                    "Pensando...",
-                    "Réflexion...",
-                    "Думает...",
-                ])
-            ));
-            let mut wrapped = Vec::new();
-            for l in self.streaming_reasoning.lines() {
-                wrapped.extend(wrap_ansi_line(
-                    &format!("\x1b[38;5;244m  │ {l}\x1b[0m"),
-                    width,
-                ));
-            }
-            if self.verbose_tools {
-                lines.extend(wrapped);
-            } else {
-                let tail_start = wrapped.len().saturating_sub(5);
-                lines.extend(wrapped.into_iter().skip(tail_start));
-            }
-        } else if self.running && self.active_tools.is_empty() && self.streaming_text.is_empty() {
+        // The header already owns the live phase. Keep an inline fallback
+        // for short terminals where the header has been removed.
+        if !has_header
+            && self.running
+            && self.active_tools.is_empty()
+            && self.streaming_text.is_empty()
+        {
             let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
             let elapsed = self
                 .turn_started_at
@@ -6865,6 +6843,21 @@ impl TuiApp {
                     "Думает...",
                 ])
             ));
+        }
+        if !self.streaming_reasoning.is_empty() {
+            let mut wrapped = Vec::new();
+            for l in self.streaming_reasoning.lines() {
+                wrapped.extend(wrap_ansi_line(
+                    &format!("\x1b[38;5;244m  │ {l}\x1b[0m"),
+                    width,
+                ));
+            }
+            if self.verbose_tools {
+                lines.extend(wrapped);
+            } else {
+                let tail_start = wrapped.len().saturating_sub(5);
+                lines.extend(wrapped.into_iter().skip(tail_start));
+            }
         }
         for call in &self.active_tools {
             let name = &call.name;
@@ -7032,7 +7025,8 @@ impl TuiApp {
         let header_height = fit.header;
         let viewport_height = fit.viewport;
 
-        let all_lines = self.render_transcript_lines(main_pane_cols.saturating_sub(3));
+        let all_lines =
+            self.render_transcript_lines(main_pane_cols.saturating_sub(3), header_height > 0);
         let max_scroll = all_lines.len().saturating_sub(viewport_height);
         self.reconcile_scroll_anchor(all_lines.len(), viewport_height);
         let end_idx = all_lines.len().saturating_sub(self.scroll_offset);

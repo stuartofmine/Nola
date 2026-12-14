@@ -317,13 +317,9 @@
             gap: 4px;
             padding: 5px;
             border-radius: 999px;
-            background: linear-gradient(
-                180deg,
-                color-mix(in srgb, var(--surface) 72%, transparent) 0%,
-                color-mix(in srgb, var(--surface) 54%, transparent) 100%
-            );
-            backdrop-filter: blur(26px) saturate(190%);
-            -webkit-backdrop-filter: blur(26px) saturate(190%);
+            background: var(--glass-bg);
+            backdrop-filter: var(--glass-filter);
+            -webkit-backdrop-filter: var(--glass-filter);
             border: 1px solid color-mix(in srgb, var(--glass-rim) 85%, rgba(255, 255, 255, 0.45));
             box-shadow:
                 inset 0 1px 0 rgba(255, 255, 255, 0.72),
@@ -332,11 +328,6 @@
                 0 2px 8px rgba(0, 0, 0, 0.05);
         }
         :global(:root[data-appearance='dark']) .mobile-primary-navigation {
-            background: linear-gradient(
-                180deg,
-                rgba(38, 38, 44, 0.62) 0%,
-                rgba(22, 22, 26, 0.56) 100%
-            );
             border-color: rgba(255, 255, 255, 0.16);
             box-shadow:
                 inset 0 1px 0 rgba(255, 255, 255, 0.22),
@@ -346,11 +337,6 @@
         }
         @media (prefers-color-scheme: dark) {
             :global(:root:not([data-appearance='light'])) .mobile-primary-navigation {
-                background: linear-gradient(
-                    180deg,
-                    rgba(38, 38, 44, 0.62) 0%,
-                    rgba(22, 22, 26, 0.56) 100%
-                );
                 border-color: rgba(255, 255, 255, 0.16);
                 box-shadow:
                     inset 0 1px 0 rgba(255, 255, 255, 0.22),

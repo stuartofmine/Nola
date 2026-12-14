@@ -64,8 +64,8 @@ use crate::config::{
 use crate::web_api::{
     build_agent_settings_snapshot, build_dashboard_snapshot, build_model_profiles_response,
     build_workspace_review, canonical_automation_format, conversation_configuration_json,
-    conversation_knowledge_key, ensure_host_id, ensure_source_store_epoch,
-    load_conversation_knowledge, memory_item_to_record_with_store,
+    ensure_host_id, ensure_source_store_epoch,
+    memory_item_to_record_with_store,
     memory_meta_key, ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
     persist_memory_v2_metadata, host_skills, reconstruct_v2_messages,
     session_meta_key,
@@ -2257,48 +2257,39 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             updated_at_ms: ts,
                         };
                         let sel_id = apply_selection(&mut sess, act.get("selection"));
-                        let _ = store.upsert_session(&sess);
-                        let _ = store.set_kv(
-                            &session_meta_key(&id),
-                            &json!({
-                                "isPinned": false,
-                                "revision": 1,
-                                "configurationRevision": 1,
-                                "permissionProfile": "workspace_auto",
-                                "modelSelectionId": sel_id
-                            }),
-                        );
-                        json!({
-                            "status": "created",
-                            "configuration_revision": 1,
-                            "model_selection_id": sel_id
-                        })
+                        let patch = json!({
+                            "selectedModelSource": sess.model_connection.as_deref().unwrap_or(""),
+                            "selectedModelId": sess.model_id, "modelSelectionId": sel_id,
+                        });
+                        match crate::runtime_state::configure_session(
+                            &store, &pending_interactions.runtime, &id, &patch, Some(sess),
+                        ) {
+                            Ok((_, revision)) => json!({"status":"created","configuration_revision":revision,"model_selection_id":sel_id}),
+                            Err((code, _)) => json!({"status":"rejected","error":code}),
+                        }
                     }
                     "select" => match store.get_session(&id) {
                         Ok(Some(mut sess)) => {
-                            let meta_key = session_meta_key(&id);
-                            let mut meta = store
-                                .get_kv(&meta_key)
-                                .ok()
-                                .flatten()
-                                .unwrap_or_else(|| json!({"configurationRevision": 1}));
-                            let cur_rev = meta.i64_any(&["configurationRevision"])
-                                .unwrap_or(1)
-                                .max(1);
-                            let next_rev = cur_rev + 1;
                             let sel_id = apply_selection(&mut sess, act.get("selection"));
-                            meta["configurationRevision"] = json!(next_rev);
-                            meta["modelSelectionId"] = sel_id.clone();
-                            sess.updated_at_ms = now_ms();
-                            let _ = store.set_kv(&meta_key, &meta);
-                            let _ = store.upsert_session(&sess);
-                            json!({
-                                "status": "committed",
-                                "configuration_revision": next_rev,
-                                "model_selection_id": sel_id
-                            })
+                            let mut patch = json!({
+                                "selectedModelId": sess.model_id, "modelSelectionId": sel_id,
+                            });
+                            if sel_id.is_null() || act.get("selection").and_then(|v| v["profile_id"].as_str()).is_some_and(|v| v.contains(':')) {
+                                patch["selectedModelSource"] = json!(sess.model_connection.as_deref().unwrap_or(""));
+                            }
+                            if let Some(expected) = act.i64_any(&["expected_revision", "expectedRevision"]) {
+                                patch["expectedRevision"] = json!(expected);
+                            }
+                            match crate::runtime_state::configure_session(
+                                &store, &pending_interactions.runtime, &id, &patch, None,
+                            ) {
+                                Ok((_, revision)) => json!({"status":"committed","configuration_revision":revision,"model_selection_id":sel_id}),
+                                Err(("revision_conflict", detail)) => serde_json::from_str(&detail).unwrap_or_else(|_| json!({"status":"conflict"})),
+                                Err((code, _)) => json!({"status":"rejected","error":code}),
+                            }
                         }
-                        _ => json!({"status": "not_found"}),
+                        Ok(None) => json!({"status":"not_found"}),
+                        Err(_) => json!({"status":"rejected","error":"storage_error"}),
                     },
                     _ => json!({"status": "not_found"}),
                 };
@@ -2457,123 +2448,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 return;
             }
-            let perm_opt = body.str_any(&["permissionProfile", "permission_profile"]);
-            if let Some(perm) = perm_opt {
-                if let Err(err) = PermissionProfile::parse_strict(perm) {
-                    reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
-                    return;
-                }
+            let mut config = body.clone();
+            let create = if paired && matches!(store.get_session(&id), Ok(None)) {
+                let ts = now_ms();
+                Some(Session {
+                    id: id.clone(), title: "Conversation".into(),
+                    workspace_root: suite.workspace_root.display().to_string(),
+                    model_connection: None, model_id: None,
+                    created_at_ms: ts, updated_at_ms: ts,
+                })
+            } else { None };
+            if let Some(fields) = config.as_object_mut() {
+                fields.remove("title");
+                fields.remove("modelSelectionId");
             }
-            match store.get_session(&id) {
-                Ok(Some(mut sess)) => {
-                    let meta_key = session_meta_key(&id);
-                    let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
-                        || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-                    );
-                    let current_cfg_rev = meta.i64_any(&["configurationRevision"])
-                        .unwrap_or(1);
-                    if let Some(expected) = body.i64_any(&["expectedRevision", "expected_revision"])
-                    {
-                        if expected != current_cfg_rev {
-                            let conflict = json!({
-                                "status": "conflict",
-                                "expected_revision": expected,
-                                "actual_revision": current_cfg_rev
-                            });
-                            let _ = respond_api_json(
-                                req,
-                                if paired { 409 } else { 200 },
-                                &conflict,
-                                crypto_tok,
-                            );
-                            return;
-                        }
-                    }
-                    if let Some(pinned) = body.bool_any(&["isPinned"]) {
-                        meta["isPinned"] = json!(pinned);
-                    }
-                    let model_override = body.str_any(&["selectedModelId"])
-                        .map(|mid| (!mid.is_empty()).then_some(mid));
-                    let reasoning_effort = body.str_any(&["reasoningEffort"])
-                        .map(|effort| (!effort.is_empty()).then_some(effort));
-                    if let Some(src) = body.str_any(&["selectedModelSource"]) {
-                        sess.model_connection = (!src.is_empty()).then(|| src.to_string());
-                    }
-                    if let Some(mid) = body.str_any(&["selectedModelId"]) {
-                        sess.model_id = (!mid.is_empty()).then(|| mid.to_string());
-                    }
-                    if let Some(perm) = perm_opt {
-                        meta["permissionProfile"] = json!(perm.trim());
-                    }
-                    if let Some(effort) = body.str_any(&["reasoningEffort"]) {
-                        meta["reasoningEffort"] = json!(effort);
-                    }
-                    match body.get("knowledge") {
-                        Some(Value::String(text)) => {
-                            let mut current_k = load_conversation_knowledge(&store, &id);
-                            if let Some(dst) = current_k.as_object_mut() {
-                                dst.insert("keyPointsMarkdown".into(), json!(text));
-                                dst.insert("summary".into(), json!(text));
-                                dst.insert("updatedAt".into(), json!(now_ms()));
-                            }
-                            let _ = store.set_kv(&conversation_knowledge_key(&id), &current_k);
-                        }
-                        Some(Value::Object(k_patch)) => {
-                            let mut current_k = load_conversation_knowledge(&store, &id);
-                            if let Some(dst) = current_k.as_object_mut() {
-                                if let Some(kp) =
-                                    k_patch.str_any(&["keyPointsMarkdown"])
-                                {
-                                    dst.insert("keyPointsMarkdown".into(), json!(kp));
-                                    dst.insert("summary".into(), json!(kp));
-                                }
-                                if let Some(wiki) =
-                                    k_patch.str_any(&["wikiMarkdown"])
-                                {
-                                    dst.insert("wikiMarkdown".into(), json!(wiki));
-                                }
-                                if let Some(summary) =
-                                    k_patch.str_any(&["summary"])
-                                {
-                                    dst.insert("summary".into(), json!(summary));
-                                }
-                                if let Some(entries) =
-                                    k_patch.arr_any(&["entries"])
-                                {
-                                    dst.insert("entries".into(), Value::Array(entries.clone()));
-                                }
-                                dst.insert("updatedAt".into(), json!(now_ms()));
-                            }
-                            let _ = store.set_kv(&conversation_knowledge_key(&id), &current_k);
-                        }
-                        _ => {}
-                    }
-                    let next_cfg_rev = current_cfg_rev + 1;
-                    meta["configurationRevision"] = json!(next_cfg_rev);
-                    if store.set_kv(&meta_key, &meta).is_err() {
-                        reply_err(req, 500, "storage_error", crypto_tok);
-                        return;
-                    }
-                    let pin_only = body.bool_any(&["isPinned"]).is_some()
-                        && model_override.is_none() && reasoning_effort.is_none()
-                        && perm_opt.is_none() && body.get("knowledge").is_none()
-                        && body.get("selectedModelSource").is_none();
-                    if !pin_only {
-                        sess.updated_at_ms = now_ms();
-                        if store.upsert_session(&sess).is_err() {
-                            reply_err(req, 500, "storage_error", crypto_tok);
-                            return;
-                        }
-                    }
-                    crate::runtime_state::sync_control_state_after_legacy_write(
-                        &store,
-                        &pending_interactions.runtime,
-                        &id,
-                        model_override,
-                        reasoning_effort,
-                        perm_opt.map(str::trim),
-                        None,
-                    );
+            match crate::runtime_state::configure_session(
+                &store, &pending_interactions.runtime, &id, &config, create,
+            ) {
+                Ok((sess, next_cfg_rev)) => {
                     let snapshot = conversation_configuration_json(&store, &sess);
                     let resp_val = if paired && body.get("isPinned").is_some() {
                         wrap_paired_result(&store, host_id, &body, json!({
@@ -2608,66 +2500,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     };
                     reply_ok(req, &resp_val, crypto_tok);
                 }
-                Ok(None) => {
-                    if paired {
-                        let next_rev = body.i64_any(&["expectedRevision", "expected_revision"])
-                            .unwrap_or(0)
-                            + 1;
-                        let perm = perm_opt.unwrap_or("workspace_auto").trim();
-                        let ts = now_ms();
-                        let sess = Session {
-                            id: id.clone(),
-                            title: "Conversation".into(),
-                            workspace_root: suite.workspace_root.display().to_string(),
-                            model_connection: None,
-                            model_id: None,
-                            created_at_ms: ts,
-                            updated_at_ms: ts,
-                        };
-                        let _ = store.upsert_session(&sess);
-                        let _ = store.set_kv(
-                            &session_meta_key(&id),
-                            &json!({
-                                "isPinned": false,
-                                "revision": 1,
-                                "configurationRevision": next_rev,
-                                "permissionProfile": perm
-                            }),
-                        );
-                        let settings_snap = build_agent_settings_snapshot(&store, &suite);
-                        let payload = wrap_paired_result(
-                            &store,
-                            host_id,
-                            &body,
-                            json!({
-                                "conversation_id": id,
-                                "configuration_revision": next_rev,
-                                "permission_profile": perm,
-                                "settings": settings_snap,
-                                "active_run_id": Value::Null,
-                                "active_policy": Value::Null,
-                                "owner": {
-                                    "kind": "inactive",
-                                    "run_id": Value::Null,
-                                    "assistant_message_id": Value::Null,
-                                    "identity": Value::Null
-                                },
-                                "state": "inactive"
-                            }),
-                        );
-                        reply_ok(req, &payload, crypto_tok);
-                    } else {
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({"status": "not_found", "conversation_id": id}),
-                            crypto_tok,
-                        );
-                    }
+                Err(("revision_conflict", message)) => {
+                    let conflict = serde_json::from_str::<Value>(&message).unwrap_or_else(|_| json!({"status":"conflict"}));
+                    let _ = respond_api_json(req, if paired { 409 } else { 200 }, &conflict, crypto_tok);
                 }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                Err(("conversation_not_found", _)) if !paired => {
+                    let _ = respond_api_json(req, 200, &json!({"status":"not_found","conversation_id":id}), crypto_tok);
+                }
+                Err((code, message)) => {
+                    let status = match code {
+                        "storage_error" => 500, "conversation_not_found" => 404,
+                        "conversation_exists" => 409, _ => 400,
+                    };
+                    reply_err_msg(req, status, code, message, crypto_tok);
                 }
             }
         }
@@ -4583,78 +4428,27 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 return;
             }
-            match store.get_session(&id) {
-                Ok(Some(mut sess)) => {
-                    let meta_key = session_meta_key(&id);
-                    let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
-                        || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-                    );
-                    if let Some(title) = body.str_any(&["title"]) {
-                        sess.title = title.to_string();
-                        let next_rev =
-                            meta.i64_any(&["revision"]).unwrap_or(1) + 1;
-                        meta["revision"] = json!(next_rev);
-                    }
-                    let mut cfg_changed = false;
-                    let model_override = body.str_any(&["selectedModelId"])
-                        .map(|mid| (!mid.is_empty()).then_some(mid));
-                    if let Some(src) = body.str_any(&["selectedModelSource"]) {
-                        sess.model_connection = (!src.is_empty()).then(|| src.to_string());
-                        cfg_changed = true;
-                    }
-                    if let Some(mid) = body.str_any(&["selectedModelId"]) {
-                        sess.model_id = (!mid.is_empty()).then(|| mid.to_string());
-                        cfg_changed = true;
-                    }
-                    if let Some(pinned) = body.bool_any(&["isPinned"]) {
-                        meta["isPinned"] = json!(pinned);
-                        cfg_changed = true;
-                    }
-                    if cfg_changed {
-                        let next_cfg = meta.i64_any(&["configurationRevision"])
-                            .unwrap_or(1)
-                            + 1;
-                        meta["configurationRevision"] = json!(next_cfg);
-                    }
-                    sess.updated_at_ms = now_ms();
-                    let _ = store.set_kv(&meta_key, &meta);
-                    match store.upsert_session(&sess) {
-                        Ok(()) => {
-                            if model_override.is_some() {
-                                crate::runtime_state::sync_control_state_after_legacy_write(
-                                    &store,
-                                    &pending_interactions.runtime,
-                                    &id,
-                                    model_override,
-                                    None,
-                                    None,
-                                    None,
-                                );
-                            }
-                            let conv = session_to_conversation_json(&store, &sess);
-                            let payload = if method == Method::Post {
-                                wrap_paired_result(&store, host_id, &body, conv)
-                            } else {
-                                conv
-                            };
-                            reply_ok(req, &payload, crypto_tok);
-                        }
-                        Err(e) => {
-                            let _ = respond_api_json(
-                                req,
-                                500,
-                                &json!({"error": e.to_string()}),
-                                crypto_tok,
-                            );
-                        }
-                    }
+            let mut patch = json!({});
+            for field in ["title", "selectedModelId", "selectedModelSource", "isPinned"] {
+                if let Some(value) = body.get(field) {
+                    patch[field] = value.clone();
                 }
-                Ok(None) => {
-                    reply_err(req, 404, "conversation_not_found", crypto_tok);
+            }
+            match crate::runtime_state::configure_session(
+                &store, &pending_interactions.runtime, &id, &patch, None,
+            ) {
+                Ok((sess, _)) => {
+                    let conv = session_to_conversation_json(&store, &sess);
+                    let payload = if method == Method::Post {
+                        wrap_paired_result(&store, host_id, &body, conv)
+                    } else { conv };
+                    reply_ok(req, &payload, crypto_tok);
                 }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                Err((code, message)) => {
+                    let status = match code {
+                        "storage_error" => 500, "conversation_not_found" => 404, _ => 400,
+                    };
+                    reply_err_msg(req, status, code, message, crypto_tok);
                 }
             }
         }

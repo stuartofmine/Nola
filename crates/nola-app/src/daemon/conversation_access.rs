@@ -344,29 +344,11 @@ pub(super) fn prepare_delivery(
     match request["payload"]["type"].as_str() {
         Some("execute_tool") => {
             // The grant profile may have changed since this request was queued.
-            // Prefer canonical `session_meta:<id>` (written by `runtime_state::patch_conversation_control_state`),
-            // with read-through fallback to legacy `conv_perm:<id>` for existing 2.0.0 DBs.
-            let explicit_stored = store
-                .get_kv(&crate::web_api::session_meta_key(conversation))
+            let profile = store
+                .with_kv_snapshot(|get| crate::runtime_state::stored_permission(get, conversation))
                 .map_err(storage_error)?
-                .and_then(|meta| {
-                    meta.get("permissionProfile")
-                        .or_else(|| meta.get("permission_profile"))
-                        .cloned()
-                })
-                .filter(|v| !v.is_null())
-                .or_else(|| {
-                    store
-                        .get_kv(&format!("conv_perm:{conversation}"))
-                        .ok()
-                        .flatten()
-                        .filter(|v| !v.is_null())
-                });
-            if let Some(value) = explicit_stored {
-                let profile = value
-                    .as_str()
-                    .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())
-                    .unwrap_or(nola_types::PermissionProfile::Cautious);
+                .unwrap_or_else(|| crate::web_api::global_default_permission_profile(store));
+            {
                 let queued = request["payload"]["permission_profile"]
                     .as_str()
                     .and_then(|s| nola_types::PermissionProfile::parse_strict(s).ok())

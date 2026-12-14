@@ -97,6 +97,7 @@
     <string name="chat_placeholder_ready">Nola 已就绪。请在“模型”中配置 LLM 端点后开始对话。</string>
     <string name="chat_placeholder_configure_model">请在“模型”中配置 LLM 端点以启用对话。</string>
     <string name="chat_thinking">思考中...</string>
+    <string name="chat_formula_preview">[公式]</string>
     <string name="chat_processing">Nola 正在处理中</string>
     <string name="chat_attachment_default_name">附件</string>
     <string name="chat_attachment_importing">正在导入附件…</string>
@@ -1447,7 +1448,6 @@
     <string name="execution_stage_web_live">正在检索网页…</string>
     <string name="execution_stage_memory_live">正在检索记忆…</string>
     <string name="execution_stage_delegating_live">正在协同处理子任务…</string>
-    <string name="execution_stage_analyzing_live">正在分析结果并规划下一步…</string>
     <string name="execution_stage_working_live">正在处理任务…</string>
     <string name="execution_stage_exploring_done">已探索 %1$d 处</string>
     <string name="execution_stage_editing_done">修改 %1$d 处</string>

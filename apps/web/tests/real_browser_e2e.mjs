@@ -1353,11 +1353,12 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await waitUI("Array.from(document.querySelectorAll('.tool-chip.selected')).some(b=>b.innerText.includes('E2E Edited'))");
         const chatURL = baseUrl + '/chat?conversation=' + encodeURIComponent(activeConversationId);
         await cdp.navigate(chatURL);
-        const setPicker = 'button:has(.toolset-label)';
+        const setPicker = '.permission-control';
         await clickUI(setPicker);
+        await clickUI(".toolset-popover summary");
         await waitUI("Array.from(document.querySelectorAll('.toolset-popover-title')).some(b=>b.innerText === 'E2E Edited')");
         await cdp.evalJson("Array.from(document.querySelectorAll('.toolset-popover-title')).find(b=>b.innerText === 'E2E Edited').click();true");
-        await waitUI("document.querySelector('button:enabled .toolset-label')?.innerText === 'E2E Edited'");
+        await waitUI("document.querySelector('.toolset-popover summary small')?.innerText === 'E2E Edited' && !!document.querySelector('.toolset-popover-item.selected:enabled')");
         await cdp.navigate(baseUrl + '/conversations');
         await waitUI("!!document.querySelector('.mobile-primary-navigation')");
         // Opening the final row must expose Delete above the fixed mobile navigation.
@@ -1377,10 +1378,14 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             return rect.bottom <= nav.top && document.elementFromPoint(rect.x + 8, rect.y + 8) === button;
         })()`);
         await cdp.navigate(chatURL);
-        await waitUI("document.querySelector('.toolset-label')?.innerText === 'E2E Edited'");
         await clickUI(setPicker);
+        await waitUI("document.querySelector('.toolset-popover summary small')?.innerText === 'E2E Edited'");
+        await clickUI('.toolset-popover summary');
         await clickUI('.toolset-popover-item');
-        await waitUI("document.querySelector('button:enabled .toolset-label')?.innerText === '工具集'");
+        await waitUI("!document.querySelector('.toolset-popover')");
+        await clickUI(setPicker);
+        await clickUI('.toolset-popover summary');
+        await waitUI("document.querySelector('.toolset-popover-item:enabled')?.classList.contains('selected')");
 
         // =========================================================================
         // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session

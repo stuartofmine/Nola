@@ -517,6 +517,8 @@ struct PersistedSessionState {
 /// never deep-clones the entire conversation `history`, `policy`, or `activated_tools`.
 #[derive(Serialize)]
 struct PersistedSessionStateRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_id: Option<&'a str>,
     #[serde(serialize_with = "serialize_session_history")]
     history: &'a [HistoryMessage],
     policy: &'a EffectivePolicy,
@@ -668,9 +670,55 @@ fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
 }
 
 struct SessionStatePersister {
+    run_id: Option<String>,
     session_id: String,
     key: String,
     revision: u64,
+}
+
+/// The streaming journal can advance more often than the engine checkpoint.
+/// Reconcile only the current run's prose, preserving tool pairs and metadata.
+pub fn recover_interrupted_history(
+    tx: &nola_store::StoreTx<'_>,
+    session_id: &str,
+    run_id: &str,
+    text: &str,
+    reasoning: &str,
+) -> Result<(), nola_store::StoreError> {
+    let key = format!("session_state:{session_id}");
+    let Some(mut state) = tx.get_kv(&key)? else {
+        return Ok(());
+    };
+    if state["run_id"] != run_id || (text.is_empty() && reasoning.is_empty()) {
+        return Ok(());
+    }
+    let Some(revision) = state["revision"].as_u64().and_then(|v| v.checked_add(1)) else {
+        return Ok(());
+    };
+    let Some(history) = state["history"].as_array_mut() else {
+        return Ok(());
+    };
+    match history.last().and_then(|message| message["role"].as_str()) {
+        Some("user" | "tool") => history.push(json!({"role": "assistant", "content": ""})),
+        Some("assistant") => {}
+        _ => return Ok(()),
+    }
+    let Some(last) = history.last_mut() else {
+        return Ok(());
+    };
+    if last["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty())
+        || !last["continuation"].is_null()
+    {
+        return Ok(());
+    }
+    for (field, recovered) in [("content", text), ("reasoning", reasoning)] {
+        let saved = last[field].as_str().unwrap_or_default();
+        if recovered.len() > saved.len() && recovered.starts_with(saved) {
+            last[field] = json!(recovered);
+        }
+    }
+    state["revision"] = json!(revision);
+    tx.set_kv(&key, &state)
 }
 
 impl SessionStatePersister {
@@ -687,6 +735,7 @@ impl SessionStatePersister {
     ) -> Result<(), AgentError> {
         let next_revision = self.revision.saturating_add(1);
         let val = serde_json::to_value(PersistedSessionStateRef {
+            run_id: self.run_id.as_deref(),
             history,
             policy,
             activated_tools,
@@ -961,6 +1010,7 @@ impl AgentEngine {
                 cfg,
                 on_event,
                 &session_id,
+                run_id,
                 started_at,
             );
             drop(done);
@@ -976,6 +1026,7 @@ impl AgentEngine {
         cfg: AgentRunConfig,
         mut on_event: impl FnMut(AgentEvent),
         session_id: &str,
+        run_id: Option<&str>,
         now: i64,
     ) -> Result<AgentRunResult, AgentError> {
         let session_id = session_id.to_owned();
@@ -1317,6 +1368,7 @@ impl AgentEngine {
             }
         }
         let mut persister = SessionStatePersister {
+            run_id: run_id.map(str::to_owned),
             session_id: session_id.clone(),
             key: state_key,
             revision: state_revision,

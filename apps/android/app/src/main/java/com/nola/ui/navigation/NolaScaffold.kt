@@ -62,8 +62,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -240,7 +238,7 @@ internal fun NolaBottomNavigation(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
+            .background(NolaColors.glassBrush)
             .navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -258,12 +256,11 @@ internal fun NolaBottomNavigation(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
-        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 10.dp)
+                .height(58.dp)
+                .padding(horizontal = 10.dp, vertical = 5.dp)
                 .testTag("navigation.bottom"),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -276,6 +273,11 @@ internal fun NolaBottomNavigation(
                     animationSpec = nolaTween(NolaMotion.fast),
                     label = "bottom-nav-tint",
                 )
+                val selection by animateColorAsState(
+                    targetValue = NolaColors.sideNavSelectionPill.copy(alpha = if (selected) 0.88f else 0f),
+                    animationSpec = nolaTween(NolaMotion.base),
+                    label = "bottom-nav-selection",
+                )
                 val interactionSource = remember { MutableInteractionSource() }
                 Column(
                     modifier = Modifier
@@ -285,13 +287,7 @@ internal fun NolaBottomNavigation(
                             interactionSource = interactionSource,
                             pressedScale = 0.93f,
                         )
-                        .drawBehind {
-                            if (selected) {
-                                val half = 10.dp.toPx()
-                                drawLine(tint, Offset(center.x - half, 1.dp.toPx()),
-                                    Offset(center.x + half, 1.dp.toPx()), strokeWidth = 2.dp.toPx())
-                            }
-                        }
+                        .background(selection, CircleShape)
                         .selectable(
                             selected = selected,
                             interactionSource = interactionSource,
@@ -345,13 +341,12 @@ private fun NolaWideNavigation(
         label = "sideNavigationWidth"
     )
     Row(modifier = Modifier.fillMaxHeight()) {
-        val isDark = NolaColors.isDark
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(navigationWidth)
                 .testTag(if (expanded) "navigation.side.expanded" else "navigation.side.compact"),
-            color = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
+            color = NolaColors.glassStrongFill,
             tonalElevation = 0.dp
         ) {
             Column(

@@ -141,11 +141,9 @@ struct MacThinkingProcessRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
-                    let nextValue = !showsTimeline
-                    hasExplicitDisclosureChoice = true
-                    isExpanded = nextValue
-                }
+                let nextValue = !showsTimeline
+                hasExplicitDisclosureChoice = true
+                isExpanded = nextValue
             } label: {
             HStack(alignment: .center, spacing: 8) {
                 Group {
@@ -159,8 +157,7 @@ struct MacThinkingProcessRow: View {
                 }
                 .frame(width: 16, height: 16)
 
-                MacFlowingStatusText(text: Text(showsTimeline ? title : collapsedTitle),
-                    isRunning: isStreaming)
+                Text(showsTimeline ? title : collapsedTitle)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -196,6 +193,7 @@ struct MacThinkingProcessRow: View {
                         .foregroundStyle(.tertiary)
                         .frame(width: 18, height: 18)
                         .rotationEffect(.degrees(showsTimeline ? 180 : 0))
+                        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: showsTimeline)
             }
             .contentShape(Rectangle())
             }
@@ -260,7 +258,6 @@ struct MacThinkingProcessRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: showsTimeline)
         .animation(nil, value: visibleTraces)
     }
 
@@ -376,9 +373,7 @@ private struct MacGroupedToolTraceRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
-                    isExpanded.toggle()
-                }
+                isExpanded.toggle()
             } label: {
                 HStack(spacing: 8) {
                     if group.state == .running {
@@ -389,7 +384,7 @@ private struct MacGroupedToolTraceRow: View {
                             .foregroundStyle(group.state == .failed ? MacDesignColor.danger : Color.secondary)
                             .frame(width: 16, height: 16)
                     }
-                    MacFlowingStatusText(text: Text(title), isRunning: group.state == .running)
+                    Text(title)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(group.state == .failed ? MacDesignColor.danger : Color.secondary)
                         .lineLimit(1)
@@ -399,6 +394,7 @@ private struct MacGroupedToolTraceRow: View {
                         .foregroundStyle(.tertiary)
                         .frame(width: 18, height: 18)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: isExpanded)
                 }
                 .contentShape(Rectangle())
             }
@@ -453,17 +449,15 @@ struct MacThinkingPhaseRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
-                    isExpanded.toggle()
-                    if isExpanded { journalOwner?.retainProcessExpansion(partIDs: trace.externalID.map { [$0] } ?? [], in: processPartIDs) }
-                }
+                isExpanded.toggle()
+                if isExpanded { journalOwner?.retainProcessExpansion(partIDs: trace.externalID.map { [$0] } ?? [], in: processPartIDs) }
             } label: {
                 HStack(alignment: .center, spacing: 8) {
                     Circle()
                         .fill(trace.state == .running ? Color.accentColor : Color.secondary.opacity(0.55))
                         .frame(width: 5, height: 5)
                         .frame(width: 16, height: 16)
-                    MacFlowingStatusText(text: Text(summary), isRunning: trace.state == .running)
+                    Text(summary)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -475,6 +469,7 @@ struct MacThinkingPhaseRow: View {
                             .foregroundStyle(.tertiary)
                             .frame(width: 18, height: 18)
                             .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                            .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: isExpanded)
                     }
                 }
             }

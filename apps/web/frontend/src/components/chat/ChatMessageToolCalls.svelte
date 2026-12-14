@@ -20,8 +20,6 @@
         isLive = false,
         hasContent = false,
         stage = null,
-        stageDetail = null,
-        stepCount = null,
         startedAtMs = null,
         updatedAtMs = null,
     }: {
@@ -29,8 +27,6 @@
         isLive?: boolean;
         hasContent?: boolean;
         stage?: string | null;
-        stageDetail?: string | null;
-        stepCount?: number | null;
         startedAtMs?: number | null;
         updatedAtMs?: number | null;
     } = $props();
@@ -40,11 +36,8 @@
     const activeStage = $derived(resolveActiveStage(toolCalls, stage, hasContent));
     const stageGroups = $derived(groupToolCallsByStage(toolCalls));
     const stageCounts = $derived(summarizeStageCounts(toolCalls, 3));
-    const totalSteps = $derived(
-        typeof stepCount === 'number' && stepCount > 0
-            ? Math.max(stepCount, toolCalls.length)
-            : toolCalls.length,
-    );
+    // The runtime cursor can include model rounds, not just the displayed tool rows.
+    const totalSteps = $derived(toolCalls.length);
 
     let nowMs = $state(Date.now());
     $effect(() => {
@@ -61,10 +54,13 @@
     );
     const elapsedText = $derived(formatElapsedDuration(elapsedMs));
 
-    const liveHeading = $derived(t($locale, `chatPage.execStageLive_${activeStage}`));
+    const betweenTools = $derived(!runningTools.length && !hasContent && toolCalls.length > 0);
+    const liveHeading = $derived(betweenTools || activeStage === 'analyzing'
+        ? t($locale, 'chatPage.execProcess')
+        : t($locale, `chatPage.execStageLive_${activeStage}`));
 
     const activeTarget = $derived.by(() => {
-        if (activeStage === 'draftingReply') return '';
+        if (betweenTools || activeStage === 'draftingReply') return '';
         const anchor = resolveAnchorToolCall(toolCalls);
         if (!anchor) return '';
         const preview = formatToolInlinePreview(anchor, '') || localizedToolName($locale, anchor.name);

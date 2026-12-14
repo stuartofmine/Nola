@@ -102,7 +102,9 @@ nonisolated enum CoreRemoteLlmStreamClient {
                         guard let ev = try? JSONSerialization.jsonObject(with: evData) as? [String: Any],
                               let kind = ev["kind"] as? String else { continue }
                         switch kind {
-                        case "idle", "stream_reset":
+                        case "stream_reset":
+                            continuation.yield(.streamReset)
+                        case "idle":
                             continue
                         case "eof":
                             continuation.finish()

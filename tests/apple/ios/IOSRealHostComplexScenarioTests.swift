@@ -459,7 +459,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
                     ChatComposer(inputText: .constant(""), attachments: [], attachmentMessage: nil,
                         isImportingAttachments: false, isEditable: true, isGenerating: true,
                         focus: .constant(focused), onBeginAttachFiles: { { _ in } }, onRemoveAttachment: { _ in },
-                        onSend: {}, onStop: {}, showsModelControl: true, modelControl: Text("Nola"))
+                        onSend: {}, onStop: {}, accessControl: Text("Nola"))
                 }
                 .environmentObject(container).environment(\.colorScheme, scheme)
             }
@@ -654,6 +654,92 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         saved.name = "代码检查"
         _ = try runtime.updateToolset(id: saved.id, toolset: saved)
         let id = owner.uuidString
+
+        // Interrupt a draft save before delivery. A second real conversation
+        // must still accept writes without replaying or dropping the first.
+        let other = try store.createConversation(title: "独立草稿", language: "zh-Hans").id.uuidString
+        let journal = ApplePendingCommandJournal(databaseURL: runtime.databaseURL, namespace: .application,
+                                                 validateOwners: IOSPendingCommandOwner.validateJournalOwners)
+        let requestID = UUID().uuidString.lowercased()
+        let arguments: [String: Any] = ["conversation_id": id, "patch": ["draft_text": "原草稿"]]
+        let intent: [String: Any] = [
+            "request_id": requestID, "client_id": "ios-application",
+            "protocol_version": IOSApplicationRuntime.expectedServiceProtocol,
+            "command": ["type": "conversation_control_patch", "arguments": arguments]
+        ]
+        func retainDraft() throws {
+            let tx = try journal.beginTransaction()
+            defer { tx.close() }
+            XCTAssertTrue(try tx.load().isEmpty)
+            try tx.save([requestID: intent])
+        }
+        try retainDraft()
+        let independent = try runtime.patchConversationControlState(conversationID: other, patch: .init(draftText: "独立内容"))
+        XCTAssertEqual(independent.control.draftText, "独立内容")
+        var pendingMessage: String?
+        XCTAssertThrowsError(try runtime.patchConversationControlState(conversationID: id, patch: .init(draftText: "后续编辑"))) {
+            guard case IOSApplicationRuntimeError.outcomePending(let blocker) = $0 else { return XCTFail(String(describing: $0)) }
+            XCTAssertEqual(blocker, requestID)
+            pendingMessage = $0.localizedDescription
+        }
+        let message = try XCTUnwrap(pendingMessage)
+        XCTAssertFalse(message.contains(requestID))
+        let pendingKey = "The result is still unconfirmed. Refresh before trying again."
+        for language in ["zh-Hans", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "ru"] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let localized = try XCTUnwrap(Bundle(path: path))
+            let text = localized.localizedString(forKey: pendingKey, value: "__missing__", table: nil)
+            XCTAssertNotEqual(text, "__missing__", language)
+            if language != "en" { XCTAssertNotEqual(text, pendingKey, language) }
+        }
+        if Bundle.main.preferredLocalizations.first?.hasPrefix("zh-Hans") == true {
+            XCTAssertEqual(message, "结果尚未确认。请先刷新，再重试。")
+        }
+        var presentation = ChatErrorPresentation()
+        presentation.observe(.error(message), conversationID: owner)
+        let occurrence = try XCTUnwrap(presentation.occurrenceID)
+        presentation.observe(.error(message), conversationID: owner)
+        XCTAssertFalse(presentation.dismiss(occurrenceID: occurrence, conversationID: UUID(uuidString: other)))
+        XCTAssertTrue(presentation.dismiss(occurrenceID: occurrence, conversationID: owner))
+        XCTAssertNil(presentation.message)
+        do {
+            let window = try XCTUnwrap(UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first)
+            let previousRoot = window.rootViewController
+            let previousStyle = window.overrideUserInterfaceStyle
+            defer {
+                window.rootViewController = previousRoot
+                window.overrideUserInterfaceStyle = previousStyle
+            }
+            for scheme in [ColorScheme.light, .dark] {
+                window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+                let banner = ChatSubmissionErrorBanner(message: message, onDismissPermissionError: {})
+                    .environment(\.colorScheme, scheme)
+                window.rootViewController = UIHostingController(rootView: banner)
+                try await Task.sleep(for: .milliseconds(200))
+                let bounds = CGRect(x: 0, y: window.bounds.midY - 78, width: window.bounds.width, height: 156)
+                let image = UIGraphicsImageRenderer(bounds: bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let screenshot = XCTAttachment(image: image)
+                screenshot.name = "pending-\(scheme)"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+            }
+        }
+        XCTAssertEqual(try runtime.conversationRuntimeSnapshot(conversationID: id).control.draftText, "")
+        _ = try runtime.recoverPendingCommands()
+        XCTAssertEqual(try runtime.conversationRuntimeSnapshot(conversationID: id).control.draftText, "原草稿")
+        // A later write makes the text differ. Only the original durable
+        // receipt can confirm the interrupted write.
+        _ = try runtime.patchConversationControlState(conversationID: id, patch: .init(draftText: "另一次编辑"))
+        try retainDraft()
+        _ = try runtime.patchConversationControlState(conversationID: id, patch: .init(draftText: ""))
+        XCTAssertEqual(try runtime.conversationRuntimeSnapshot(conversationID: id).control.draftText, "")
+        // A real rejection with canonical error_detail must release its journal entry.
+        XCTAssertThrowsError(try runtime.patchConversationControlState(conversationID: id, patch: .init(activeToolsetIDs: ["missing-toolset"]))) {
+            guard case IOSApplicationRuntimeError.rejected = $0 else { return XCTFail(String(describing: $0)) }
+        }
         _ = try runtime.patchConversationControlState(conversationID: id, patch: .init(activeToolsetIDs: [saved.id]))
         let reopened = try IOSApplicationRuntime(databaseURL: runtime.databaseURL)
         XCTAssertEqual(try reopened.conversationRuntimeSnapshot(conversationID: id).control.activeToolsetIDs, [saved.id])

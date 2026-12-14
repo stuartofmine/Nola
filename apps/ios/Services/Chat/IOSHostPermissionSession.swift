@@ -36,6 +36,11 @@ final class IOSHostPermissionSession {
     private var interactionToken: UUID?
     private var pendingQueue: [QueuedInteraction] = []
 
+    func dismissSubmissionError() {
+        // Keep the request, decision and queue untouched on dismissal.
+        submissionError = nil
+    }
+
     func resolve(requestID: String, decision: HostAgentPermissionDecision) {
         guard let request, request.id == requestID, let continuation else { return }
         guard !decision.isAllowed || request.canApprove else { return }

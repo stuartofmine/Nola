@@ -687,9 +687,19 @@ private func toolsetTitle(_ item: AppleToolsetDef) -> String {
     item.localizedName + (item.readOnlyOnly ? " · " + String(localized: "tools.badge.read_only") : "")
 }
 
-struct AppleConversationToolsetPicker: View {
+// Keep the task and error presentation on the persistent trigger, not in
+// the transient submenu, which disappears as soon as a choice is made.
+struct AppleConversationAccessMenu<Modes: View, Trigger: View>: View {
+    #if os(macOS)
+    let toolsetRuntime: MacApplicationPort
+    #endif
     let owner: String
+    let showsToolsets: Bool
+    let toolsetsEnabled: Bool
     let ensureOwner: () -> String?
+    @ViewBuilder let modes: () -> Modes
+    @ViewBuilder let trigger: (String?, Int) -> Trigger
+    @State private var loadedOwner: String?
     @State private var options: [AppleToolsetDef] = []
     @State private var selection: [String] = []
     @State private var failure: String?
@@ -697,38 +707,52 @@ struct AppleConversationToolsetPicker: View {
     @State private var pending: Task<Void, Never>?
     private var busy: Bool { pending != nil }
 
-    private var title: String {
-        let labels = selection.map { id in options.first { $0.id == id }.map(toolsetTitle) ?? String(localized: "tools.ui.unavailable") }
-        return labels.isEmpty ? String(localized: "tools.ui.sets") : labels.joined(separator: " · ")
+    private var activeNames: [String] {
+        guard showsToolsets else { return [] }
+        guard loadedOwner == owner else { return failure == nil ? [] : [String(localized: "tools.ui.unavailable")] }
+        if selection.isEmpty { return [String(localized: "tools.ui.default_set")] }
+        return selection.map { id in
+            options.first { $0.id == id }?.localizedName ?? String(localized: "tools.ui.unavailable")
+        }
     }
 
     var body: some View {
+        let names = activeNames
+        let summary = names.joined(separator: " · ")
         Menu {
-            Button("tools.ui.inherit") { save([]) }
-            Divider()
-            ForEach(options) { item in
-                let active = selection.contains(item.id)
-                Button {
-                    save(active ? selection.filter { $0 != item.id } : selection + [item.id])
+            modes()
+            if showsToolsets {
+                Divider()
+                Menu {
+                    Button { save([]) } label: {
+                        Label("tools.ui.inherit", systemImage: selection.isEmpty ? "checkmark.circle.fill" : "circle")
+                    }
+                    Divider()
+                    ForEach(options) { item in
+                        let active = selection.contains(item.id)
+                        Button {
+                            save(active ? selection.filter { $0 != item.id } : selection + [item.id])
+                        } label: {
+                            Label(toolsetTitle(item), systemImage: active ? "checkmark.circle.fill" : "circle")
+                        }
+                    }
+                    Text("tools.ui.strict")
+                    Button("tools.action.refresh") { refresh.toggle() }
                 } label: {
-                    Label(toolsetTitle(item), systemImage: active ? "checkmark.circle.fill" : "circle")
+                    Label("tools.ui.sets", systemImage: "wrench.and.screwdriver")
                 }
+                .disabled(busy || !toolsetsEnabled || (loadedOwner != owner && failure == nil))
+                .accessibilityIdentifier("chat.controls.toolsets")
             }
-            Text("tools.ui.strict")
-            Button("tools.action.refresh") { refresh.toggle() }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: selection.isEmpty ? "square.stack" : "square.stack.fill")
-                if !selection.isEmpty { Text(title).font(.caption).lineLimit(1).frame(maxWidth: 100) }
-            }.frame(minWidth: 28, minHeight: 28)
+            trigger(names.first, max(0, names.count - 1))
         }
-        .fixedSize()
-        .disabled(busy)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier("chat.controls.toolsets")
+        .accessibilityValue(summary)
         .alert("tools.ui.unavailable", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
         } message: { Text(failure ?? "") }
-        .task(id: owner + String(refresh)) {
+        .task(id: owner + String(refresh) + String(showsToolsets) + String(toolsetsEnabled)) {
+            // Reconcile changes made outside the picker once a turn finishes.
+            guard showsToolsets, toolsetsEnabled || loadedOwner != owner else { return }
             // Reread after the initial draft becomes a real conversation.
             if let pending { await pending.value }
             guard !Task.isCancelled else { return }
@@ -736,7 +760,7 @@ struct AppleConversationToolsetPicker: View {
                 let id = owner
                 let result = try await Task.detached {
                     #if os(macOS)
-                    let runtime = MacApplicationPort.shared
+                    let runtime = toolsetRuntime
                     #else
                     let runtime = try IOSApplicationRuntime.requireShared()
                     #endif
@@ -746,6 +770,7 @@ struct AppleConversationToolsetPicker: View {
                 }.value
                 guard !Task.isCancelled, !busy else { return }
                 (options, selection) = result
+                loadedOwner = id
             } catch { if !Task.isCancelled { failure = error.localizedDescription } }
         }
     }
@@ -760,7 +785,7 @@ struct AppleConversationToolsetPicker: View {
             do {
                 selection = try await Task.detached {
                     #if os(macOS)
-                    let runtime = MacApplicationPort.shared
+                    let runtime = toolsetRuntime
                     #else
                     let runtime = try IOSApplicationRuntime.requireShared()
                     #endif

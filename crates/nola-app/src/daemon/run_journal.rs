@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 use super::conversation_access;
-use super::{canonical_json_value, clear_active_run, lookup_active_run, register_active_run};
+use super::{canonical_json_value, clear_active_run, lookup_active_run};
 
 fn source_submission_key(identity: &Value) -> String {
     let host = identity.str_or(&["source_host_id"], "");
@@ -166,7 +166,7 @@ pub(crate) fn publish_journal_part(
     });
     store
         .with_write_tx(|tx| {
-            Ok(publish_journal_part_in_tx(
+            publish_journal_part_in_tx(
                 tx,
                 identity,
                 run,
@@ -175,7 +175,7 @@ pub(crate) fn publish_journal_part(
                 kind,
                 metadata_data,
                 bodies,
-            ))
+            )
         })
         .unwrap_or_else(|_| Value::Null)
 }
@@ -189,7 +189,7 @@ fn publish_journal_part_in_tx(
     kind: &str,
     metadata_data: Value,
     bodies: &[(&str, String)],
-) -> Value {
+) -> Result<Value, nola_store::StoreError> {
     let conv_id = run.str_or(&["conversation_id"], "")
         .to_string();
     let run_id = run.str_or(&["run_id"], "")
@@ -214,10 +214,10 @@ fn publish_journal_part_in_tx(
             "assistant_journal_content_by_root:{conv_id}:{run_id}:{part_id}:{field}:{digest}"
         );
         let payload_val = json!({"text": text});
-        let _ = tx.set_kv(&content_key, &payload_val);
-        let committed = is_final_part || tx.get_kv(&root_key).ok().flatten()
+        tx.set_kv(&content_key, &payload_val)?;
+        let committed = is_final_part || tx.get_kv(&root_key)?
             .is_some_and(|value| value["committed"] == true);
-        let _ = tx.set_kv(&root_key, &json!({"text":text, "committed":committed}));
+        tx.set_kv(&root_key, &json!({"text":text, "committed":committed}))?;
 
         // Keep at most 2 rolling intermediate root snapshots during streaming (so any 1-tick-behind
         // UI read still resolves byte-for-byte), and purge stale interim roots when this part finishes.
@@ -238,8 +238,8 @@ fn publish_journal_part_in_tx(
         let max_keep = if is_final_part { 1 } else { 2 };
         while tracked_roots.len() > max_keep {
             let old_key = tracked_roots.remove(0);
-            if old_key != root_key && !tx.get_kv(&old_key).ok().flatten().is_some_and(|v| v["committed"] == true) {
-                let _ = tx.delete_kv(&old_key);
+            if old_key != root_key && !tx.get_kv(&old_key)?.is_some_and(|v| v["committed"] == true) {
+                tx.delete_kv(&old_key)?;
             }
         }
         if !run
@@ -257,7 +257,11 @@ fn publish_journal_part_in_tx(
 
         // The finished tool replaces its entire artifact list. Reusing the running
         // generation would tell incremental readers to append to the empty JSON list.
-        let generation = if *field == "tool_artifacts" { jseq } else { 1 };
+        let generation = match *field {
+            "tool_artifacts" => jseq,
+            "markdown" | "reasoning_summary" => run["journal_stream_generation"].as_u64().unwrap_or(1),
+            _ => 1,
+        };
         body_refs.push(json!({
             "field": field,
             "content_generation": generation.to_string(),
@@ -283,7 +287,7 @@ fn publish_journal_part_in_tx(
         "bodies": body_refs
     });
     let part_key = format!("{conv_id}:{run_id}:{part_id}");
-    let _ = tx.put_module_record("assistant_journal_part", &part_key, &head);
+    tx.put_module_record("assistant_journal_part", &part_key, &head)?;
 
     let prev_digest = run.str_any(&["journal_last_digest"])
         .map(ToString::to_string)
@@ -316,19 +320,17 @@ fn publish_journal_part_in_tx(
     // During streaming deltas, reuse the active per-part slot so DB size stays O(parts), not O(ticks).
     let record_id = if is_final_part {
         let interim_id = format!("{conv_id}:{run_id}:live:{part_id}");
-        let _ = tx.delete_module_record("assistant_journal_record", &interim_id);
+        tx.delete_module_record("assistant_journal_record", &interim_id)?;
         format!("{conv_id}:{run_id}:{jseq:010}")
     } else {
         format!("{conv_id}:{run_id}:live:{part_id}")
     };
-    let _ = tx.put_module_record("assistant_journal_record", &record_id, &record);
-    let _ = tx.set_kv(&format!("journal_head:{conv_id}:{run_id}"), &cursor);
+    tx.put_module_record("assistant_journal_record", &record_id, &record)?;
+    tx.set_kv(&format!("journal_head:{conv_id}:{run_id}"), &cursor)?;
     if !conv_id.is_empty() {
         let idx_key = format!("journal_heads_by_conv:{conv_id}");
         let mut heads = tx
-            .get_kv(&idx_key)
-            .ok()
-            .flatten()
+            .get_kv(&idx_key)?
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
         if let Some(pos) = heads.iter().position(|h| {
@@ -341,9 +343,75 @@ fn publish_journal_part_in_tx(
         } else {
             heads.push(cursor.clone());
         }
-        let _ = tx.set_kv(&idx_key, &Value::Array(heads));
+        tx.set_kv(&idx_key, &Value::Array(heads))?;
     }
-    cursor
+    Ok(cursor)
+}
+
+/// Replace the previous attempt's bodies, including reasoning sealed before the
+/// first text delta. Incremental readers must discard their cached byte offsets.
+pub(super) fn reset_stream_parts(
+    store: &Store,
+    run: &mut Value,
+    parts: &[(String, u64, bool)],
+    persisted_key: Option<&str>,
+) -> Result<Vec<Value>, nola_store::StoreError> {
+    let mut next = run.clone();
+    let generation = next["journal_stream_generation"].as_u64().unwrap_or(1);
+    next["journal_stream_generation"] = json!(generation.saturating_add(1));
+    let identity = next.get("journal_identity").cloned().unwrap_or_else(|| {
+        journal_identity_value(
+            store,
+            run.str_or(&["conversation_id"], ""),
+            run.str_or(&["run_id"], ""),
+            run.str_or(&["assistant_message_id"], ""),
+        )
+    });
+    next["journal_identity"] = identity.clone();
+    let cursors = store.with_write_tx(|tx| {
+        let mut cursors = Vec::new();
+        for (id, position, reasoning) in parts {
+            let (kind, metadata, field) = if *reasoning {
+                (
+                    "reasoning",
+                    json!({"state":"completed","title":{"kind":"inline","value":""}}),
+                    "reasoning_summary",
+                )
+            } else {
+                (
+                    "text",
+                    json!({"visibility":"public","is_final":false}),
+                    "markdown",
+                )
+            };
+            let restored = if persisted_key.is_some() {
+                let name = if *reasoning {
+                    "journal_reasoning_text"
+                } else {
+                    "assistant_text"
+                };
+                next[name].as_str().unwrap_or("").to_owned()
+            } else {
+                String::new()
+            };
+            cursors.push(publish_journal_part_in_tx(
+                tx,
+                identity.clone(),
+                &mut next,
+                id,
+                *position,
+                kind,
+                metadata,
+                &[(field, restored)],
+            )?);
+        }
+        if let Some(key) = persisted_key {
+            tx.set_kv(key, &next)?;
+        }
+        Ok(cursors)
+    })?;
+    *run = next;
+    Ok(cursors)
 }
 
 pub(crate) fn build_and_store_terminal_seal(
@@ -966,32 +1034,6 @@ pub(super) fn dispatch_begin_assistant_turn(
         .unwrap_or_else(now_ms);
     let conv_title = input.str_or(&["conversation_title"], "Conversation");
 
-    if store.get_session(conv_id).ok().flatten().is_none() {
-        let sess = Session {
-            id: conv_id.to_string(),
-            title: conv_title.to_string(),
-            workspace_root: suite.workspace_root.display().to_string(),
-            model_connection: None,
-            model_id: None,
-            created_at_ms,
-            updated_at_ms: created_at_ms,
-        };
-        store
-            .upsert_session(&sess)
-            .storage_err()?;
-    }
-    let _ = store.append_event(
-        conv_id,
-        "user_message",
-        json!({
-            "id": user_msg_id,
-            "role": "user",
-            "content": user_text,
-            "created_at_ms": created_at_ms
-        }),
-        50_000,
-    );
-
     let inv_digest = sha256_hex(canonical_json_value(core_config).to_string().as_bytes());
     let host_catalog = core_config.get("host_catalog");
     let host_id = host_catalog
@@ -1049,24 +1091,6 @@ pub(super) fn dispatch_begin_assistant_turn(
         "created_at_ms": created_at_ms,
         "record_digest": admission_digest
     });
-    let _ = store.set_kv(
-        &format!("run_admission_head:{conv_id}:{run_id}"),
-        &admission_cursor,
-    );
-    let _ = store.set_kv(
-        &format!("run_admissions:{conv_id}:{run_id}"),
-        &json!([admission_record]),
-    );
-    if let Ok(Some(Value::String(sub_key))) =
-        store.get_kv(&format!("source_submission_by_run:{conv_id}:{run_id}"))
-    {
-        if let Ok(Some(mut sub_rec)) = store.get_kv(&sub_key) {
-            sub_rec["phase"] = json!("admitted");
-            sub_rec["admission"] = admission_cursor.clone();
-            let _ = store.set_kv(&sub_key, &sub_rec);
-        }
-    }
-
     let mut host_invocation = core_config
         .pointer("/turn_identity/host_invocation")
         .cloned()
@@ -1096,56 +1120,12 @@ pub(super) fn dispatch_begin_assistant_turn(
         .cloned()
         .unwrap_or(Value::Null);
     let checkpoint_sha256 = sha256_hex(format!("ckpt:{conv_id}:{run_id}:{inv_digest}").as_bytes());
-    let _ = store.set_kv(
-        &format!("exact_run_invocation:{conv_id}:{run_id}"),
-        &json!({
-            "conversation_id": conv_id,
-            "run_id": run_id,
-            "assistant_message_id": assistant_msg_id,
-            "invocation_config_digest": inv_digest,
-            "status": "running",
-            "core_session_id": session_id,
-            "host_invocation": host_invocation,
-            "context_budget": context_budget,
-            "checkpoint_sha256": checkpoint_sha256,
-            "checkpoint_revision": 1,
-            "checkpoint_event_cursor": 1,
-            "remote_tool_plan": remote_tool_plan
-        }),
-    );
-
     let automation_occ_id = args
         .pointer("/lease/occurrence_id")
         .or_else(|| input.pointer("/lease/occurrence_id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    if let Some(ref occ_id) = automation_occ_id {
-        let def_rev = args
-            .pointer("/lease/definition_revision")
-            .or_else(|| input.pointer("/lease/definition_revision"))
-            .and_then(|v| v.as_i64())
-            .unwrap_or(1);
-        let akey = format!("automation_exec_state:{occ_id}");
-        let mut obs = store
-            .get_kv(&akey)
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        obs.insert(
-            "binding".into(),
-            json!({
-                "occurrence_id": occ_id,
-                "definition_revision": def_rev,
-                "conversation_id": conv_id,
-                "run_id": run_id,
-                "assistant_message_id": assistant_msg_id
-            }),
-        );
-        let _ = store.set_kv(&akey, &Value::Object(obs));
-    }
-
     let input_origin = match submission["type"].as_str() {
         Some("user_input") => Some("interactive_user"),
         Some("goal_user_input") => Some("goal_interactive_user"),
@@ -1182,32 +1162,141 @@ pub(super) fn dispatch_begin_assistant_turn(
         "created_at_ms": created_at_ms
     });
     store
-        .set_kv(&format!("committed_run:{run_id}"), &run_record)
-        .storage_err()?;
-    let _ = store.set_kv(
-        &format!("run_identity:{run_id}"),
-        &json!({
-            "run_id": run_id,
-            "conversation_id": conv_id,
-            "user_message_id": user_msg_id,
-            "assistant_message_id": assistant_msg_id,
-            "host_id": host_id,
-            "invocation_config_digest": inv_digest
-        }),
-    );
-    register_active_run(
-        store,
-        conv_id,
-        json!({
-            "conversation_id": conv_id,
-            "run_id": run_id,
-            "kind": "local",
-            "assistant_message_id": assistant_msg_id,
-            "next_event_sequence": 1i64,
-            "invocation_config_digest": inv_digest,
-            "status": "running"
-        }),
-    );
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{conv_id}"))?
+                .is_some()
+            {
+                return Ok(Err((
+                    "conversation_not_found",
+                    "Conversation no longer exists".to_owned(),
+                )));
+            }
+            if tx
+                .get_kv(&format!("current_run:{conv_id}"))?
+                .is_some_and(|v| !v.is_null())
+            {
+                return Ok(Err((
+                    "conversation_busy",
+                    "Conversation already has an active run".to_owned(),
+                )));
+            }
+            if tx.get_kv(&format!("committed_run:{run_id}"))?.is_some()
+                || tx.get_kv(&format!("run_identity:{run_id}"))?.is_some()
+            {
+                return Ok(Err(("conflict", "Run ID is already owned".to_owned())));
+            }
+            if tx.get_session(conv_id)?.is_none() {
+                let sess = Session {
+                    id: conv_id.to_string(),
+                    title: conv_title.to_string(),
+                    workspace_root: suite.workspace_root.display().to_string(),
+                    model_connection: None,
+                    model_id: None,
+                    created_at_ms,
+                    updated_at_ms: created_at_ms,
+                };
+                tx.upsert_session(&sess)?;
+            }
+            tx.append_event(
+                conv_id,
+                "user_message",
+                json!({
+                    "id": user_msg_id,
+                    "role": "user",
+                    "content": user_text,
+                    "created_at_ms": created_at_ms
+                }),
+                50_000,
+            )?;
+
+            tx.set_kv(
+                &format!("run_admission_head:{conv_id}:{run_id}"),
+                &admission_cursor,
+            )?;
+            tx.set_kv(
+                &format!("run_admissions:{conv_id}:{run_id}"),
+                &json!([admission_record]),
+            )?;
+            if let Some(Value::String(sub_key)) =
+                tx.get_kv(&format!("source_submission_by_run:{conv_id}:{run_id}"))?
+            {
+                if let Some(mut sub_rec) = tx.get_kv(&sub_key)? {
+                    sub_rec["phase"] = json!("admitted");
+                    sub_rec["admission"] = admission_cursor.clone();
+                    tx.set_kv(&sub_key, &sub_rec)?;
+                }
+            }
+
+            tx.set_kv(
+                &format!("exact_run_invocation:{conv_id}:{run_id}"),
+                &json!({
+                    "conversation_id": conv_id,
+                    "run_id": run_id,
+                    "assistant_message_id": assistant_msg_id,
+                    "invocation_config_digest": inv_digest,
+                    "status": "running",
+                    "core_session_id": session_id,
+                    "host_invocation": host_invocation,
+                    "context_budget": context_budget,
+                    "checkpoint_sha256": checkpoint_sha256,
+                    "checkpoint_revision": 1,
+                    "checkpoint_event_cursor": 1,
+                    "remote_tool_plan": remote_tool_plan
+                }),
+            )?;
+
+            if let Some(ref occ_id) = automation_occ_id {
+                let def_rev = args
+                    .pointer("/lease/definition_revision")
+                    .or_else(|| input.pointer("/lease/definition_revision"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1);
+                let akey = format!("automation_exec_state:{occ_id}");
+                let mut obs = tx
+                    .get_kv(&akey)?
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                obs.insert(
+                    "binding".into(),
+                    json!({
+                        "occurrence_id": occ_id,
+                        "definition_revision": def_rev,
+                        "conversation_id": conv_id,
+                        "run_id": run_id,
+                        "assistant_message_id": assistant_msg_id
+                    }),
+                );
+                tx.set_kv(&akey, &Value::Object(obs))?;
+            }
+
+            tx.set_kv(&format!("committed_run:{run_id}"), &run_record)?;
+            tx.set_kv(
+                &format!("run_identity:{run_id}"),
+                &json!({
+                    "run_id": run_id,
+                    "conversation_id": conv_id,
+                    "user_message_id": user_msg_id,
+                    "assistant_message_id": assistant_msg_id,
+                    "host_id": host_id,
+                    "invocation_config_digest": inv_digest
+                }),
+            )?;
+            tx.set_kv(
+                &format!("current_run:{conv_id}"),
+                &json!({
+                    "conversation_id": conv_id,
+                    "run_id": run_id,
+                    "kind": "local",
+                    "assistant_message_id": assistant_msg_id,
+                    "next_event_sequence": 1i64,
+                    "invocation_config_digest": inv_digest,
+                    "status": "running"
+                }),
+            )?;
+            Ok(Ok(()))
+        })
+        .storage_err()??;
     Ok(json!({
         "run_id": run_id,
         "conversation_id": conv_id,
@@ -1838,13 +1927,52 @@ fn reduce_host_response(
     } else {
         ev_type
     };
+    if matches!(ev_type, "model_delta" | "model_stream_reset" | "model_completed")
+        && !run["stream_request_id"].is_null()
+        && (run["stream_request_id"] != response["request_id"]
+            || run["stream_attempt_id"] != response["attempt_id"])
+    {
+        return Err(("conflict", "Response does not match the current model attempt".into()));
+    }
     run["sequence"] = json!(seq);
     let mut is_terminal = false;
     let mut run_persisted = false;
     let mut durable_grant = None;
     let mut publications: Vec<Value> = Vec::new();
     match ev_type {
+        "model_stream_reset" => {
+            if req_id_str.is_empty()
+                || run["stream_request_id"].is_null()
+                || run["consumed_request_ids"].as_array().is_some_and(|ids| ids.contains(&response["request_id"]))
+            {
+                return Err(("conflict", "Reset does not match the current model attempt".into()));
+            }
+            let mut parts = Vec::new();
+            for (field, position, reasoning) in [
+                ("journal_reasoning_part_id", 0, true), ("journal_text_part_id", 2, false),
+            ] {
+                if let Some(id) = run[field].as_str() {
+                    parts.push((id.to_owned(), position, reasoning));
+                }
+            }
+            for (field, offset) in [
+                ("assistant_text", "committed_text_bytes"),
+                ("journal_reasoning_text", "committed_reasoning_bytes"),
+            ] {
+                let keep = run[offset].as_u64().unwrap_or_default() as usize;
+                run[field] = json!(run[field].as_str().and_then(|s| s.get(..keep)).unwrap_or(""));
+            }
+            run["journal_reasoning_sealed"] = json!(false);
+            publications = reset_stream_parts(store, &mut run, &parts, Some(&key)).storage_err()?;
+            run_persisted = true;
+        }
         "model_attempt_started" => {
+            if !req_id_str.is_empty() && run["stream_request_id"] != response["request_id"] {
+                run["committed_text_bytes"] = json!(run["assistant_text"].as_str().map_or(0, str::len));
+                run["committed_reasoning_bytes"] = json!(run["journal_reasoning_text"].as_str().map_or(0, str::len));
+            }
+            run["stream_request_id"] = response["request_id"].clone();
+            run["stream_attempt_id"] = response["attempt_id"].clone();
             if !req_id_str.is_empty() {
                 if let Some(obj) = run.as_object_mut() {
                     let arr = obj
@@ -1939,7 +2067,7 @@ fn reduce_host_response(
                                     "title": {"kind": "inline", "value": "Thinking"}
                                 }),
                                 &[("reasoning_summary", r_acc)],
-                            );
+                            )?;
                             publications.push(cursor);
                         } else {
                             // Seal any active reasoning part as soon as body text starts streaming so
@@ -1964,7 +2092,7 @@ fn reduce_host_response(
                                             "title": {"kind": "inline", "value": "Thinking"}
                                         }),
                                         &[("reasoning_summary", r_text)],
-                                    );
+                                    )?;
                                     run["journal_reasoning_sealed"] = json!(true);
                                     publications.push(r_cursor);
                                 }
@@ -1989,7 +2117,7 @@ fn reduce_host_response(
                                     "is_final": false
                                 }),
                                 &[("markdown", acc)],
-                            );
+                            )?;
                             publications.push(cursor);
                         }
                         tx.set_kv(&key, &run)?;

@@ -706,6 +706,7 @@ def main() -> int:
                             "-scheme", "Nola",
                             "-destination", f"platform=iOS Simulator,id={sim_id}",
                             "-parallel-testing-enabled", "NO",
+                            "-testLanguage", "zh-Hans", "-testRegion", "CN",
                             "-only-testing:NolaTests/IOSRealHostComplexScenarioTests",
                             "CODE_SIGNING_ALLOWED=NO",
                         ],

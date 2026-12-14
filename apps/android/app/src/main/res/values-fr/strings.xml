@@ -69,6 +69,7 @@
     <string name="chat_placeholder_ready">Nola est prêt. Configurez un endpoint LLM dans Modèles pour commencer à discuter.</string>
     <string name="chat_placeholder_configure_model">Configurez un endpoint LLM dans Modèles pour activer le chat.</string>
     <string name="chat_thinking">Réflexion...</string>
+    <string name="chat_formula_preview">[Formule]</string>
     <string name="chat_processing">Nola traite votre demande</string>
     <string name="chat_attachment_default_name">Pièce jointe</string>
     <string name="chat_attachment_importing">Import des pièces jointes…</string>
@@ -1447,7 +1448,6 @@
     <string name="execution_stage_web_live">Recherche sur le Web…</string>
     <string name="execution_stage_memory_live">Recherche en mémoire…</string>
     <string name="execution_stage_delegating_live">Coordination des sous-tâches…</string>
-    <string name="execution_stage_analyzing_live">Analyse des résultats et planification de la suite…</string>
     <string name="execution_stage_working_live">Traitement de la tâche…</string>
     <string name="execution_stage_exploring_done">%1$d explorés</string>
     <string name="execution_stage_editing_done">%1$d modifiés</string>

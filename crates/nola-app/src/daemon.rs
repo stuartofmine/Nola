@@ -41,7 +41,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,8 @@ use std::time::{Duration, Instant};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 mod compaction_aux;
+mod command_contract;
+use command_contract::is_mutating_command;
 pub(crate) mod context;
 pub(crate) mod conversation_access;
 pub(crate) mod live_journal;
@@ -59,7 +61,7 @@ pub(crate) mod rooms;
 pub(crate) use nola_modules::source_access::{conversation_source_allowed, SourceAccess};
 mod run_journal;
 mod host_run;
-pub(crate) use host_run::host_worker_birth;
+pub(crate) use host_run::{host_worker_birth, recover_embedded_turns};
 use host_run::{finish_dead_host_worker, host_worker_alive};
 
 #[allow(unused_imports)]
@@ -185,7 +187,6 @@ const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CONCURRENT_DAEMON_CLIENTS: usize = 32;
 
 static WRITE_MUTEX: Mutex<()> = Mutex::new(());
-static ACTIVE_RUNS: OnceLock<Mutex<BTreeMap<String, Value>>> = OnceLock::new();
 
 /// Route resolver for the background scheduler: reloads the active config and resolves the
 /// model route on every job run so model/config changes apply without restarting the daemon.
@@ -196,28 +197,19 @@ pub(crate) fn scheduler_route_resolver(store: Store) -> SchedulerRouteResolver {
     })
 }
 
-fn active_runs_map() -> &'static Mutex<BTreeMap<String, Value>> {
-    ACTIVE_RUNS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Register an active run for a conversation in daemon in-memory state and durable store KV.
+/// SQLite owns active runs, scoped to this Store. A process-wide map keyed
+/// only by conversation ID would expose other stores and stale completions.
 pub fn register_active_run(store: &Store, conv_id: &str, run_info: Value) {
     if conv_id.trim().is_empty() {
         return;
     }
-    if let Ok(mut map) = active_runs_map().lock() {
-        map.insert(conv_id.to_string(), run_info.clone());
-    }
     let _ = store.set_kv(&format!("current_run:{conv_id}"), &run_info);
 }
 
-/// Clear an active run for a conversation from daemon in-memory state and durable store KV.
+/// Clear the durable active run marker.
 pub fn clear_active_run(store: &Store, conv_id: &str) {
     if conv_id.trim().is_empty() {
         return;
-    }
-    if let Ok(mut map) = active_runs_map().lock() {
-        map.remove(conv_id);
     }
     let _ = store.set_kv(&format!("current_run:{conv_id}"), &Value::Null);
 }
@@ -511,13 +503,6 @@ fn build_daemon_task_projection(
 fn lookup_active_run(store: &Store, conv_id: &str) -> Option<Value> {
     if conv_id.trim().is_empty() {
         return None;
-    }
-    if let Ok(map) = active_runs_map().lock() {
-        if let Some(val) = map.get(conv_id) {
-            if !val.is_null() {
-                return Some(val.clone());
-            }
-        }
     }
     if let Ok(Some(val)) = store.get_kv(&format!("current_run:{conv_id}")) {
         if !val.is_null() {
@@ -1001,179 +986,64 @@ fn extract_sub_command(args: &Value) -> (&str, &Value) {
     ("list", args)
 }
 
-fn is_read_only_sub_op(op: &str) -> bool {
-    matches!(
-        op,
-        "list"
-            | "list_all"
-            | "list_profiles"
-            | "list_connections"
-            | "list_accounts"
-            | "list_editors"
-            | "list_usage"
-            | "list_rooms"
-            | "list_experts"
-            | "list_role_templates"
-            | "role_templates"
-            | "list_templates"
-            | "get"
-            | "get_profile"
-            | "get_connection"
-            | "get_account"
-            | "get_runtime"
-            | "get_editor"
-            | "get_conversation_override"
-            | "get_room"
-            | "read"
-            | "load"
-            | "directory"
-            | "for_conversation"
-            | "child_conversations"
-            | "child_history"
-            | "peer_exchanges"
-            | "submission"
-            | "submissions"
-            | "execution_intent"
-            | "resolve_sources"
-            | "resolve_for_conversation"
-            | "prepare_compaction"
-            | "prepare_maintenance"
-            | "count_checkpoints"
-            | "load_checkpoint"
-            | "search"
-            | "query"
-            | "recall"
-            | "observe"
-            | "status"
-    )
+// Keep the acknowledgement durable without archiving a copy of every draft,
+// attachment and live turn on every keystroke. The receipt identity and revision
+// are immutable. The returned runtime projection is always the current one.
+fn materialize_receipt(store: &Store, record: &Value) -> Value {
+    let mut receipt = record.get("receipt").unwrap_or(record).clone();
+    if let Some(id) = record.get("control_conversation_id").and_then(Value::as_str) {
+        let runtime = crate::shared_conversation_runtime();
+        receipt["result"] = json!(crate::runtime_state::hydrated_conversation_snapshot(
+            store, &runtime, id
+        ));
+    }
+    receipt
 }
 
-fn is_mutating_command(cmd_type: &str, cmd_args: &Value) -> bool {
-    match cmd_type {
-        "session_create"
-        | "create_conversation"
-        | "rename_conversation"
-        | "patch_conversation_configuration"
-        | "patch_conversation_metadata"
-        | "session_delete"
-        | "delete_conversation"
-        | "truncate_conversation"
-        | "compact_conversation"
-        | "branch_conversation"
-        | "render_ui_surface"
-        | "submit_ui_interaction"
-        | "delete_ui_surface"
-        | "module_upsert"
-        | "module_delete"
-        | "memory_save"
-        | "memory_delete"
-        | "put_product_setting"
-        | "put_product_setting_checked"
-        | "delete_product_setting"
-        | "set_conversation_system_source"
-        | "set_conversation_access"
-        | "security_policy_patch"
-        | "security_policy_revoke_rule"
-        | "set_conversation_permission"
-        | "select_conversation_execution"
-        | "step_goal"
-        | "respond_to_conversation_wait"
-        | "request_run_cancellation"
-        | "resolve_unknown_effect_recovery"
-        | "resolve_owned_task_recovery"
-        | "prepare_in_place_resend"
-        | "prepare_edited_resend"
-        | "reconcile_automation_execution"
-        | "observe_automation_worker"
-        | "ack_automation_notification"
-        | "prepare_remote_submission"
-        | "bind_remote_submission_request"
-        | "accept_remote_submission_receipt"
-        | "abandon_prepared_remote_submission"
-        | "adopt_observed_remote_run"
-        | "accept_remote_run_context_usage"
-        | "resolve_sync_change"
-        | "save_sync_cursor"
-        | "apply_remote_sync_page"
-        | "upsert_permission_grant"
-        | "revoke_permission_grant"
-        | "import_conversation_transcript"
-        | "submit_task_guidance"
-        | "request_owned_cancellation"
-        | "begin_archive_restore"
-        | "commit_archive_restore"
-        | "stage_archive_manifest"
-        | "begin_content_upload"
-        | "append_content_chunk"
-        | "seal_content_upload"
-        | "stage_assistant_journal_content"
-        | "put_conversation_pdf_resource"
-        | "delete_conversation_resource"
-        | "admit_conversation_user_message"
-        | "begin_queued_user_turn"
-        | "capture_mobile_delegation_configuration"
-        | "prepare_mobile_delegated_task"
-        | "prepare_mobile_task_guidance"
-        | "admit_mobile_task_child"
-        | "register_source_submission"
-        | "reject_source_submission"
-        | "begin_assistant_turn"
-        | "begin_automation_assistant_turn"
-        | "claim_committed_host_requests"
-        | "reduce_and_accept_host_response"
-        | "reduce_and_commit_active_submission"
-        | "open_assistant_journal_snapshot"
-        | "release_assistant_journal_snapshot"
-        | "receive_run_message_admissions"
-        | "receive_assistant_journal_record"
-        | "recover_expired_run_deliveries"
-        | "heartbeat_effect_delivery"
-        | "reconcile_room_routing"
-        | "begin_receive_assistant_run_terminal"
-        | "stage_assistant_run_terminal_manifest"
-        | "commit_received_assistant_run_terminal"
-        | "claim_next_agent_command"
-        | "release_agent_command_lease"
-        | "acknowledge_agent_command"
-        | "execute_ui_tool"
-        | "apply_active_permission_policy"
-        | "request_task_cancellation"
-        | "execute_task_cancellation_for_effect"
-        | "queue_task_guidance"
-        | "receive_remote_expert_parent_admission"
-        | "backup" => true,
-        "auxiliary_invocation" => {
-            let (op, _) = extract_sub_command(cmd_args);
-            !matches!(op, "inspect" | "inspect_source")
-        }
-        "automation" => {
-            let (op, payload) = extract_sub_command(cmd_args);
-            if matches!(op, "definition" | "run") {
-                let (sub_op, _) = extract_sub_command(payload);
-                !is_read_only_sub_op(sub_op)
-            } else {
-                !is_read_only_sub_op(op)
+fn control_receipt(
+    store: &Store,
+    args: &Value,
+    request_id: &str,
+    client_id: &str,
+    received_at: &str,
+    digest: &str,
+) -> Result<Value, (&'static str, String)> {
+    let id = args.req_str_non_empty(
+        &["conversation_id", "session_id", "id"], "invalid_params", "missing conversation_id",
+    )?;
+    let mut receipt = Value::Null;
+    let snapshot = crate::runtime_state::patch_control_with_commit(
+        store,
+        &crate::shared_conversation_runtime(),
+        id,
+        args.get("patch").unwrap_or(args),
+        |tx| {
+            let key = format!("cmd_receipt:{request_id}");
+            // Another process may have committed between lookup and BEGIN.
+            // Roll back instead of replacing its receipt or replaying its edit.
+            if tx.get_kv(&key)?.is_some() {
+                return Err(nola_store::StoreError::Other("receipt already exists".into()));
             }
-        }
-        "model"
-        | "skill"
-        | "memory"
-        | "mcp"
-        | "data_source"
-        | "agent_room"
-        | "context"
-        | "runtime_task"
-        | "host_expert_template_operation"
-        | "native_expert_host_operation" => {
-            let (op, _) = extract_sub_command(cmd_args);
-            !is_read_only_sub_op(op)
-        }
-        "conversation_plan" => {
-            let (op, _) = extract_sub_command(cmd_args);
-            cmd_args.get("plan").is_some() || !is_read_only_sub_op(op)
-        }
-        _ => false,
-    }
+            let revision = tx
+                .get_kv("app_committed_revision")?
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| nola_store::StoreError::Other("revision overflow".into()))?;
+            receipt = json!({
+                "protocol_version": PROTOCOL_VERSION,
+                "client_id": client_id, "request_id": request_id,
+                "received_at": received_at, "completed_at": Utc::now().to_rfc3339(),
+                "status": "committed", "committed_revision": revision
+            });
+            tx.set_kv("app_committed_revision", &json!(revision))?;
+            tx.set_kv(&key, &json!({
+                "payload_digest": digest, "control_conversation_id": id, "receipt": receipt
+            }))
+        },
+    )?;
+    receipt["result"] = json!(snapshot);
+    Ok(receipt)
 }
 
 /// Process a complete UDS / FFI JSON envelope with canonical-payload idempotent `request_id` receipts.
@@ -1220,8 +1090,8 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                 existing.str_any(&["payload_digest"]),
                 existing.get("receipt"),
             ) {
-                if stored_digest == digest {
-                    return stored_receipt.clone();
+                if stored_digest == digest && stored_receipt["client_id"] == client_id {
+                    return materialize_receipt(store, &existing);
                 }
                 return json!({
                     "protocol_version": PROTOCOL_VERSION,
@@ -1240,7 +1110,24 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
         }
     }
 
-    let dispatch_result = dispatch_command(store, suite, cmd_type, &cmd_args);
+    let dispatch_result = match (cmd_type, payload_digest.as_deref()) {
+        ("conversation_control_patch", Some(digest)) => {
+            match control_receipt(store, &cmd_args, &request_id, &client_id, &received_at, digest) {
+                Ok(receipt) => return receipt,
+                Err(error) => Err(error),
+            }
+        }
+        ("command_receipt", _) => {
+            let result = dispatch_command(store, suite, cmd_type, &cmd_args);
+            match result {
+                Ok(value) if !value.is_null() && value["client_id"] != client_id => {
+                    Err(("idempotency_conflict", "Receipt client mismatch".into()))
+                }
+                other => other,
+            }
+        }
+        _ => dispatch_command(store, suite, cmd_type, &cmd_args),
+    };
     let completed_at = Utc::now().to_rfc3339();
     let is_transient_storage_error = matches!(&dispatch_result, Err(("storage_error", _)));
     let resp = match dispatch_result {
@@ -1391,7 +1278,7 @@ pub fn dispatch_command(
                 .get_kv(&format!("cmd_receipt:{rid}"))
                 .storage_err()?;
             let unwrapped = match rec {
-                Some(v) => v.get("receipt").cloned().unwrap_or(v),
+                Some(v) => materialize_receipt(store, &v),
                 None => Value::Null,
             };
             Ok(unwrapped)
@@ -2009,10 +1896,8 @@ pub fn dispatch_command(
                     "conversation_id": cid
                 }))
             } else {
-                let runs: Vec<Value> = active_runs_map()
-                    .lock()
-                    .map(|m| m.values().cloned().collect())
-                    .unwrap_or_default();
+                let runs: Vec<Value> = store.list_kv_prefix("current_run:").storage_err()?
+                    .into_iter().map(|(_, run)| run).filter(|run| run.is_object()).collect();
                 Ok(json!({
                     "active": !runs.is_empty(),
                     "run": runs.first().cloned().unwrap_or(Value::Null),
@@ -3041,10 +2926,6 @@ pub fn dispatch_command(
                 .and_then(|v| v.as_str())
                 .ok_or(("invalid_argument", "missing conversation_id".into()))?;
             let (op, payload) = extract_sub_command(args);
-            let existing_opt = store
-                .get_kv(&format!("plan:{id}"))
-                .storage_err()?
-                .filter(|v| !v.is_null());
             if op == "save"
                 || op == "upsert"
                 || payload.get("todos").is_some()
@@ -3053,42 +2934,14 @@ pub fn dispatch_command(
                 || inner.get("plan").is_some()
                 || args.get("plan").is_some()
             {
-                let cur_rev = existing_opt
-                    .as_ref()
-                    .and_then(|r| r.get("revision"))
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0);
                 let expected_rev = payload
                     .get("expected_revision")
                     .or_else(|| inner.get("expected_revision"))
                     .or_else(|| args.get("expected_revision"))
-                    .and_then(|v| v.as_i64());
-                match expected_rev {
-                    Some(exp) if exp != cur_rev => {
-                        return Err((
-                            "revision_conflict",
-                            json!({
-                                "scope_id": format!("conversation_plan:{id}"),
-                                "expected_revision": exp.max(0) as u64,
-                                "actual_revision": cur_rev.max(0) as u64
-                            })
-                            .to_string(),
-                        ));
-                    }
-                    None if op == "save" && cur_rev > 0 => {
-                        return Err((
-                            "revision_conflict",
-                            json!({
-                                "scope_id": format!("conversation_plan:{id}"),
-                                "expected_revision": 0u64,
-                                "actual_revision": cur_rev as u64
-                            })
-                            .to_string(),
-                        ));
-                    }
-                    _ => {}
-                }
-                let next_rev = cur_rev + 1;
+                    .or_else(|| args.get("__envelope_expected_revision"))
+                    .map(|v| v.as_u64().ok_or(("invalid_argument", "invalid expected_revision".to_owned())))
+                    .transpose()?
+                    .or_else(|| (op == "save").then_some(0));
                 let updated_at_ms = payload
                     .get("updated_at_ms")
                     .or_else(|| inner.get("updated_at_ms"))
@@ -3108,44 +2961,25 @@ pub fn dispatch_command(
                     .or_else(|| inner.get("sop"))
                     .cloned()
                     .unwrap_or(Value::Null);
-                let record = json!({
-                    "conversation_id": id,
-                    "session_id": id,
-                    "todos": todos_val,
-                    "plan": todos_val,
-                    "sop": sop_val,
-                    "revision": next_rev,
-                    "updated_at_ms": updated_at_ms
-                });
-                store
-                    .set_kv(&format!("plan:{id}"), &record)
-                    .storage_err()?;
                 let plan_mode_opt = payload.val_any(&["plan_mode", "enabled"])
                     .or_else(|| inner.get("plan_mode"))
                     .or_else(|| inner.get("enabled"))
                     .and_then(|v| v.as_bool());
-                if let Some(enabled) = plan_mode_opt {
-                    let _ = crate::runtime_state::patch_conversation_control_state(
-                        store,
-                        &crate::shared_conversation_runtime(),
-                        id,
-                        &json!({ "plan_mode": enabled }),
-                    );
-                }
-                return Ok(record);
+                return crate::runtime_state::change_plan(
+                    store, id, nola_engine::planning::PlanChange::Save {
+                        todos: todos_val, sop: sop_val, updated_at_ms,
+                        expected: expected_rev, mode: plan_mode_opt,
+                    },
+                );
             }
             if op == "clear" || op == "delete" {
-                store
-                    .set_kv(&format!("plan:{id}"), &Value::Null)
-                    .storage_err()?;
-                let _ = crate::runtime_state::patch_conversation_control_state(
-                    store,
-                    &crate::shared_conversation_runtime(),
-                    id,
-                    &json!({ "plan_mode": false }),
-                );
+                crate::runtime_state::change_plan(store, id, nola_engine::planning::PlanChange::Clear)?;
                 return Ok(json!({"ok": true, "conversation_id": id, "plan": Value::Null}));
             }
+            let existing_opt = store
+                .get_kv(&format!("plan:{id}"))
+                .storage_err()?
+                .filter(|v| !v.is_null());
             if op == "get" {
                 return Ok(existing_opt.unwrap_or(Value::Null));
             }
@@ -3819,73 +3653,24 @@ pub fn dispatch_command(
                 .ok_or(("invalid_argument", "missing conversation_id".into()))?;
             let title = pick_str(&[input, args], &["title"])
                 .ok_or(("invalid_argument", "missing title".into()))?;
-            let mut sess = store
-                .get_session(id)
-                .storage_err()?
-                .ok_or(("not_found", format!("conversation '{id}' not found")))?;
-            let meta_key = crate::web_api::session_meta_key(id);
-            let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
-                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-            );
-            let cur_rev = meta.u64_any(&["revision"])
-                .unwrap_or(1)
-                .max(1);
-            if let Some(exp) = args
-                .get("__envelope_expected_revision")
-                .or_else(|| input.get("expected_revision"))
-                .or_else(|| args.get("expected_revision"))
-                .and_then(|v| v.as_u64())
-            {
-                if exp != cur_rev {
-                    return Err((
-                        "revision_conflict",
-                        json!({
-                            "scope_id": format!("conversation:{id}"),
-                            "expected_revision": exp,
-                            "actual_revision": cur_rev
-                        })
-                        .to_string(),
-                    ));
-                }
-            }
-            let title_source = input
-                .get("title_source")
-                .or_else(|| input.get("titleSource"))
-                .or_else(|| args.get("title_source"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("manual");
-            let mut settings_map = load_conversation_settings_str(store, id)
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            if title_source == "first_message" {
-                let existing_src = settings_map.str_or(&["titleSource"], "");
-                if matches!(existing_src, "user" | "manual") {
-                    return Err((
-                        "conflict",
-                        "cannot overwrite manual conversation title with first_message".into(),
-                    ));
-                }
-            }
-            settings_map.insert("titleSource".into(), json!(title_source));
-            if let Some(owner_id) = pick_str(&[input, args], &["first_message_id"])
-            {
-                settings_map.insert("titleOwnerMessageId".into(), json!(owner_id));
-            }
-            let merged_settings_str =
-                serde_json::to_string(&Value::Object(settings_map)).unwrap_or_else(|_| "{}".into());
-            let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
-
-            let next_rev = cur_rev + 1;
-            meta["revision"] = json!(next_rev);
-            let _ = store.set_kv(&meta_key, &meta);
-
-            sess.title = title.to_string();
-            sess.updated_at_ms = pick_i64(&[input, args], &["updated_at_ms"])
-                .unwrap_or_else(now_ms);
-            store
-                .upsert_session(&sess)
-                .storage_err()?;
+            let mut edit = crate::runtime_state::TitleEdit {
+                source: pick_str(&[input, args], &["title_source", "titleSource"]).unwrap_or("manual"),
+                owner: pick_str(&[input, args], &["first_message_id"]),
+                updated_at_ms: pick_i64(&[input, args], &["updated_at_ms"]),
+                expected: args.get("__envelope_expected_revision")
+                    .or_else(|| input.get("expected_revision"))
+                    .or_else(|| args.get("expected_revision")).and_then(Value::as_u64),
+                receipt: None,
+            };
+            let (sess, _) = crate::runtime_state::configure_with_settings(
+                store, &crate::shared_conversation_runtime(), id, &json!({"title": title}),
+                None, None, Some(&mut edit),
+            ).map_err(|(code, detail)| match code {
+                "conversation_not_found" => ("not_found", format!("conversation '{id}' not found")),
+                _ => (code, detail),
+            })?;
+            let (merged_settings_str, next_rev) = edit.receipt
+                .ok_or(("storage_error", "missing title receipt".to_owned()))?;
             append_projection_event(
                 store,
                 id,
@@ -3915,11 +3700,6 @@ pub fn dispatch_command(
             let input = args.get("input").unwrap_or(args);
             let id = pick_str(&[input, args], &["conversation_id", "id"])
                 .ok_or(("invalid_argument", "missing conversation_id".into()))?;
-            let mut sess = store
-                .get_session(id)
-                .storage_err()?
-                .ok_or(("not_found", format!("conversation '{id}' not found")))?;
-
             // Merge input + optional patch_json / patch / selection into one flat map.
             let mut merged = serde_json::Map::new();
             if let Some(obj) = input.as_object() {
@@ -3943,272 +3723,206 @@ pub fn dispatch_command(
             }
             let effective = Value::Object(merged);
 
-            if let Some(src) = effective.str_any(&["selected_model_source", "selectedModelSource", "model_connection", "connection_id"])
-            {
-                sess.model_connection = (!src.is_empty()).then(|| src.to_string());
-            }
-            let mut model_override: Option<Option<&str>> = effective.str_any(&["selected_model_id", "selectedModelId", "model_id"])
-                .map(|mid| (!mid.is_empty()).then_some(mid));
-            if let Some(mid) = effective.str_any(&["selected_model_id", "selectedModelId", "model_id"])
-            {
-                sess.model_id = (!mid.is_empty()).then(|| mid.to_string());
-            }
-            if let Some(title) = effective.str_any(&["title"]) {
-                if !title.trim().is_empty() {
-                    sess.title = title.to_string();
-                }
-            }
-            if let Some(ws) = effective.str_any(&["workspace_root"]) {
-                if !ws.trim().is_empty() {
-                    sess.workspace_root = ws.to_string();
-                }
-            }
-
-            let key = crate::web_api::session_meta_key(id);
-            let mut meta = store.get_kv(&key).ok().flatten().unwrap_or_else(
-                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-            );
-            let current_cfg = meta.i64_any(&["configurationRevision", "configuration_revision"])
-                .unwrap_or(1)
-                .max(1);
-            if let Some(expected_rev) = pick_i64(&[input, args], &["expected_revision"])
-            {
-                if expected_rev != current_cfg {
-                    return Ok(json!({
-                        "status": "conflict",
-                        "expected_revision": expected_rev,
-                        "actual_revision": current_cfg,
-                        "conversation_id": id
-                    }));
-                }
-            }
-            // Validate explicit permissionProfile / permission_profile BEFORE mutating anything.
-            let raw_perm_val = effective
-                .get("permission_profile")
-                .or_else(|| effective.get("permissionProfile"))
-                .or_else(|| effective.get("profile"));
-            let mut validated_perm: Option<Option<&'static str>> = None;
-            if let Some(pv) = raw_perm_val {
-                if pv.is_null() {
-                    validated_perm = Some(None);
-                } else if let Some(s) = pv.as_str() {
-                    match PermissionProfile::parse_strict(s) {
-                        Ok(parsed) => validated_perm = Some(Some(parsed.as_canonical_str())),
-                        Err(err) => {
-                            return Err((
-                                "invalid_command",
-                                format!("invalid permissionProfile '{s}': {err}"),
-                            ));
-                        }
-                    }
-                } else {
-                    return Err((
-                        "invalid_command",
-                        "invalid permissionProfile: expected string or null".into(),
-                    ));
-                }
-            }
-            if let Some(pinned) = effective.bool_any(&["is_pinned", "isPinned"])
-            {
-                meta["isPinned"] = json!(pinned);
-            }
-            let reasoning_effort: Option<Option<&str>> = effective.str_any(&["reasoning_effort", "reasoningEffort"])
-                .map(|eff| (!eff.is_empty()).then_some(eff));
-            let plan_mode_opt = effective.bool_any(&["plan_mode", "planMode"]);
-            let next_cfg = current_cfg + 1;
-            meta["configurationRevision"] = json!(next_cfg);
-            store.set_kv(&key, &meta).storage_err()?;
-
-            // Merge updated settings into `conv_settings:{id}` so `load_conversation`, `load_conversation_metadata`, & `load_conversation_settings` see them.
-            let mut settings_map = load_conversation_settings_str(store, id)
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            if let Some(sj) = effective.get("settings_json").filter(|v| !v.is_null()) {
-                let parsed = if let Some(s) = sj.as_str() {
-                    serde_json::from_str::<Value>(s).ok()
-                } else {
-                    Some(sj.clone())
-                };
-                if let Some(Value::Object(map)) = parsed {
-                    for (k, v) in map {
-                        settings_map.insert(k, v);
+            let mut patch = json!({});
+            for (field, aliases) in [
+                ("selectedModelSource", &["selected_model_source", "selectedModelSource", "model_connection", "connection_id"][..]),
+                ("selectedModelId", &["selected_model_id", "selectedModelId", "model_id"][..]),
+                ("reasoningEffort", &["reasoning_effort", "reasoningEffort"][..]),
+                ("title", &["title"][..]),
+                ("workspace_root", &["workspace_root"][..]),
+            ] {
+                if let Some(raw) = effective.str_any(aliases) {
+                    if field != "title" || !raw.trim().is_empty() {
+                        patch[field] = json!(raw);
                     }
                 }
             }
-            // Handle `select_conversation_execution` selection variants explicitly.
-            if let Some(selection_obj) = input
-                .get("selection")
-                .or_else(|| args.get("selection"))
-                .and_then(|v| v.as_object())
-            {
-                match selection_obj.str_any(&["kind"]) {
-                    Some("model") => {
-                        if let Some(mid) = selection_obj.str_any(&["model_id", "id"])
-                        {
-                            settings_map.remove("executionHostBinding");
-                            settings_map.insert("modelSelectionID".into(), json!(mid));
-                            if let Some(params) =
-                                selection_obj.get("parameters").filter(|v| !v.is_null())
-                            {
-                                let mut mo = settings_map
-                                    .get("modelOverrides")
-                                    .and_then(|v| v.as_object())
-                                    .cloned()
-                                    .unwrap_or_default();
-                                mo.insert(mid.to_string(), params.clone());
-                                settings_map.insert("modelOverrides".into(), Value::Object(mo));
-                            }
-                            if let Some(pres) =
-                                selection_obj.get("presentation").filter(|v| !v.is_null())
-                            {
-                                let mut cmp = settings_map
-                                    .get("clientModelPresentation")
-                                    .and_then(|v| v.as_object())
-                                    .cloned()
-                                    .unwrap_or_default();
-                                cmp.insert(mid.to_string(), pres.clone());
-                                settings_map
-                                    .insert("clientModelPresentation".into(), Value::Object(cmp));
-                            }
-                        }
-                    }
-                    Some("host") => {
-                        if let Some(binding) = selection_obj.get("binding").filter(|v| v.is_object()) {
-                            settings_map.insert("executionHostBinding".into(), binding.clone());
-                            settings_map.remove("modelSelectionID");
-                            model_override = Some(None);
-                            sess.model_id = None;
-                            sess.model_connection = None;
-                        }
-                        if let Some(presentation) = selection_obj.get("presentation").filter(|v| v.is_object()) {
-                            let mut clients = settings_map.get("clientModelPresentation")
-                                .and_then(Value::as_object).cloned().unwrap_or_default();
-                            clients.insert("execution-host".into(), presentation.clone());
-                            settings_map.insert("clientModelPresentation".into(), Value::Object(clients));
-                        }
-                        if let Some(host) = selection_obj.str_any(&["execution_host", "host"])
-                        {
-                            settings_map.insert("executionHostRawValue".into(), json!(host));
-                        }
-                        if let Some(params) =
-                            selection_obj.get("parameters").filter(|v| !v.is_null())
-                        {
-                            settings_map.insert("clientHostParameters".into(), params.clone());
-                        }
-                    }
-                    Some("inherit") => {
-                        settings_map.remove("executionHostBinding");
-                        settings_map.remove("modelSelectionID");
-                        model_override = Some(None);
-                        sess.model_id = None;
-                    }
-                    Some("location") => {
-                        if let Some(host) =
-                            selection_obj.str_any(&["execution_host"])
-                        {
-                            settings_map.insert("executionHostRawValue".into(), json!(host));
-                        }
+            if let Some(selection) = input.get("selection").or_else(|| args.get("selection")) {
+                match selection["kind"].as_str() {
+                    Some("inherit") => patch["selectedModelId"] = Value::Null,
+                    Some("host") if selection["binding"].is_object() => {
+                        patch["selectedModelId"] = Value::Null;
+                        patch["selectedModelSource"] = json!("");
                     }
                     _ => {}
                 }
             }
-            if let Some(host) = pick_str(&[input, args], &["execution_host"])
+            if let Some(expected) = pick_i64(&[input, args], &["expected_revision", "expectedRevision"]) {
+                patch["expectedRevision"] = json!(expected);
+            }
+            if let Some(pin) = effective.bool_any(&["is_pinned", "isPinned"]) {
+                patch["isPinned"] = json!(pin);
+            }
+            if let Some(mode) = effective.bool_any(&["plan_mode", "planMode"]) {
+                patch["planMode"] = json!(mode);
+            }
+            let settings = effective.get("settings_json").and_then(|raw| match raw.as_str() {
+                Some(text) => serde_json::from_str::<Value>(text).ok(),
+                None => Some(raw.clone()),
+            });
+            let permissions = ["permission_profile", "permissionProfile", "permissionModeRawValue"];
+            if let Some(profile) = effective.val_any(&permissions)
+                .or_else(|| effective.get("profile"))
+                .or_else(|| settings.as_ref()?.val_any(&permissions))
             {
-                settings_map.insert("executionHostRawValue".into(), json!(host));
+                patch["permissionProfile"] = profile.clone();
             }
-            // Apply patch_json / patch object recursively (RFC 7396 merge patch:
-            // nested objects merge recursively and null values remove keys while preserving
-            // an empty parent map if nested keys are cleared).
-            if let Some(patch_src) = input
-                .get("patch_json")
-                .or_else(|| input.get("patch"))
-                .or_else(|| args.get("patch_json"))
-                .or_else(|| args.get("patch"))
-            {
-                let parsed_patch = if let Some(s) = patch_src.as_str() {
-                    serde_json::from_str::<Value>(s).ok()
-                } else {
-                    Some(patch_src.clone())
-                };
-                if let Some(Value::Object(map)) = parsed_patch {
-                    fn apply_sparse_patch(
-                        target: &mut serde_json::Map<String, Value>,
-                        patch: serde_json::Map<String, Value>,
-                    ) {
-                        for (k, v) in patch {
-                            if v.is_null() {
-                                target.remove(&k);
-                            } else if let Value::Object(child_patch) = v {
-                                let mut child_target = target
-                                    .get(&k)
-                                    .and_then(|x| x.as_object())
-                                    .cloned()
-                                    .unwrap_or_default();
-                                apply_sparse_patch(&mut child_target, child_patch);
-                                target.insert(k, Value::Object(child_target));
-                            } else {
-                                target.insert(k, v);
-                            }
-                        }
-                    }
-                    apply_sparse_patch(&mut settings_map, map);
-                }
-            }
-            // Normalize permission fields in settings_map: store canonical `permissionModeRawValue`
-            // and never leave redundant `permissionProfile` or stale raw values on null reset.
-            match validated_perm {
-                Some(Some(canonical)) => {
-                    settings_map.insert("permissionModeRawValue".into(), json!(canonical));
-                    settings_map.remove("permissionProfile");
-                    settings_map.remove("permission_profile");
-                }
-                Some(None) => {
-                    settings_map.remove("permissionModeRawValue");
-                    settings_map.remove("permissionProfile");
-                    settings_map.remove("permission_profile");
-                }
-                None => {}
-            }
-            let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
-                .unwrap_or_else(|_| "{}".into());
-            let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
-
-            // A pin changes organization only. Leave last activity and resume order intact.
             let pin_only = effective.bool_any(&["isPinned", "is_pinned"]).is_some()
                 && effective.as_object().is_some_and(|fields| fields.keys().all(|key| matches!(
                     key.as_str(), "conversation_id" | "id" | "expected_revision" | "updated_at_ms"
                         | "patch_json" | "patch" | "isPinned" | "is_pinned" | "type"
                 )));
-            if !pin_only {
-                sess.updated_at_ms = now_ms();
-                store.upsert_session(&sess).storage_err()?;
-            }
-            let rt = crate::shared_conversation_runtime();
-            if matches!(validated_perm, Some(None)) {
-                crate::runtime_state::clear_conversation_permission_override(store, &rt, id)?;
-            }
-            let mut control_patch = serde_json::Map::new();
-            if let Some(Some(canonical)) = validated_perm {
-                control_patch.insert("permission_profile".into(), json!(canonical));
-            }
-            if let Some(opt_mid) = model_override {
-                control_patch.insert("model_override".into(), json!(opt_mid.unwrap_or("")));
-            }
-            if let Some(opt_eff) = reasoning_effort {
-                control_patch.insert("reasoning_effort".into(), json!(opt_eff.unwrap_or("")));
-            }
-            if let Some(enabled) = plan_mode_opt {
-                control_patch.insert("plan_mode".into(), json!(enabled));
-            }
-            if !control_patch.is_empty() {
-                crate::runtime_state::patch_conversation_control_state(
-                    store,
-                    &rt,
-                    id,
-                    &Value::Object(control_patch),
-                )?;
-            }
+            patch["pinOnly"] = json!(pin_only);
+            let mut update = |fields: &mut serde_json::Map<String, Value>| {
+                let mut settings_map = fields.clone();
+                if let Some(sj) = effective.get("settings_json").filter(|v| !v.is_null()) {
+                    let parsed = if let Some(s) = sj.as_str() {
+                        serde_json::from_str::<Value>(s).ok()
+                    } else {
+                        Some(sj.clone())
+                    };
+                    if let Some(Value::Object(map)) = parsed {
+                        for (k, v) in map {
+                            settings_map.insert(k, v);
+                        }
+                    }
+                }
+                // Handle `select_conversation_execution` selection variants explicitly.
+                if let Some(selection_obj) = input
+                    .get("selection")
+                    .or_else(|| args.get("selection"))
+                    .and_then(|v| v.as_object())
+                {
+                    match selection_obj.str_any(&["kind"]) {
+                        Some("model") => {
+                            if let Some(mid) = selection_obj.str_any(&["model_id", "id"])
+                            {
+                                settings_map.remove("executionHostBinding");
+                                settings_map.insert("modelSelectionID".into(), json!(mid));
+                                if let Some(params) =
+                                    selection_obj.get("parameters").filter(|v| !v.is_null())
+                                {
+                                    let mut mo = settings_map
+                                        .get("modelOverrides")
+                                        .and_then(|v| v.as_object())
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    mo.insert(mid.to_string(), params.clone());
+                                    settings_map.insert("modelOverrides".into(), Value::Object(mo));
+                                }
+                                if let Some(pres) =
+                                    selection_obj.get("presentation").filter(|v| !v.is_null())
+                                {
+                                    let mut cmp = settings_map
+                                        .get("clientModelPresentation")
+                                        .and_then(|v| v.as_object())
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    cmp.insert(mid.to_string(), pres.clone());
+                                    settings_map
+                                        .insert("clientModelPresentation".into(), Value::Object(cmp));
+                                }
+                            }
+                        }
+                        Some("host") => {
+                            if let Some(binding) = selection_obj.get("binding").filter(|v| v.is_object()) {
+                                settings_map.insert("executionHostBinding".into(), binding.clone());
+                                settings_map.remove("modelSelectionID");
+                            }
+                            if let Some(presentation) = selection_obj.get("presentation").filter(|v| v.is_object()) {
+                                let mut clients = settings_map.get("clientModelPresentation")
+                                    .and_then(Value::as_object).cloned().unwrap_or_default();
+                                clients.insert("execution-host".into(), presentation.clone());
+                                settings_map.insert("clientModelPresentation".into(), Value::Object(clients));
+                            }
+                            if let Some(host) = selection_obj.str_any(&["execution_host", "host"])
+                            {
+                                settings_map.insert("executionHostRawValue".into(), json!(host));
+                            }
+                            if let Some(params) =
+                                selection_obj.get("parameters").filter(|v| !v.is_null())
+                            {
+                                settings_map.insert("clientHostParameters".into(), params.clone());
+                            }
+                        }
+                        Some("inherit") => {
+                            settings_map.remove("executionHostBinding");
+                            settings_map.remove("modelSelectionID");
+                        }
+                        Some("location") => {
+                            if let Some(host) =
+                                selection_obj.str_any(&["execution_host"])
+                            {
+                                settings_map.insert("executionHostRawValue".into(), json!(host));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(host) = pick_str(&[input, args], &["execution_host"])
+                {
+                    settings_map.insert("executionHostRawValue".into(), json!(host));
+                }
+                // Apply patch_json / patch object recursively (RFC 7396 merge patch:
+                // nested objects merge recursively and null values remove keys while preserving
+                // an empty parent map if nested keys are cleared).
+                if let Some(patch_src) = input
+                    .get("patch_json")
+                    .or_else(|| input.get("patch"))
+                    .or_else(|| args.get("patch_json"))
+                    .or_else(|| args.get("patch"))
+                {
+                    let parsed_patch = if let Some(s) = patch_src.as_str() {
+                        serde_json::from_str::<Value>(s).ok()
+                    } else {
+                        Some(patch_src.clone())
+                    };
+                    if let Some(Value::Object(map)) = parsed_patch {
+                        fn apply_sparse_patch(
+                            target: &mut serde_json::Map<String, Value>,
+                            patch: serde_json::Map<String, Value>,
+                        ) {
+                            for (k, v) in patch {
+                                if v.is_null() {
+                                    target.remove(&k);
+                                } else if let Value::Object(child_patch) = v {
+                                    let mut child_target = target
+                                        .get(&k)
+                                        .and_then(|x| x.as_object())
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    apply_sparse_patch(&mut child_target, child_patch);
+                                    target.insert(k, Value::Object(child_target));
+                                } else {
+                                    target.insert(k, v);
+                                }
+                            }
+                        }
+                        apply_sparse_patch(&mut settings_map, map);
+                    }
+                }
+                // Only the validated control path may change permission mirrors.
+                for key in permissions {
+                    settings_map.remove(key);
+                    if let Some(value) = fields.get(key) {
+                        settings_map.insert(key.into(), value.clone());
+                    }
+                }
+                *fields = settings_map;
+            };
+            let (sess, next_cfg) = match crate::runtime_state::configure_with_settings(
+                store, &crate::shared_conversation_runtime(), id, &patch, None, Some(&mut update), None,
+            ) {
+                Ok(result) => result,
+                Err(("revision_conflict", detail)) => return serde_json::from_str(&detail)
+                    .map_err(|_| ("revision_conflict", detail)),
+                Err(("conversation_not_found", _)) => return Err(("not_found", format!("conversation '{id}' not found"))),
+                Err(("invalid_permission_profile", message)) => return Err(("invalid_command", message)),
+                Err(error) => return Err(error),
+            };
+            let merged_settings_str = load_conversation_settings_str(store, id).unwrap_or_default();
+            let settings_map = serde_json::from_str::<serde_json::Map<String, Value>>(&merged_settings_str)
+                .map_err(|e| ("storage_error", e.to_string()))?;
             append_projection_event(
                 store,
                 id,
@@ -4355,54 +4069,20 @@ pub fn dispatch_command(
             let parsed =
                 PermissionProfile::parse_strict(raw_mode).map_err(|e| ("invalid_argument", e))?;
             let canonical_mode = parsed.as_canonical_str();
-            let Some(sess) = store
-                .get_session(id)
-                .storage_err()?
-            else {
-                return Ok(json!({
-                    "status": "not_found",
-                    "conversation_id": id
-                }));
-            };
-            let meta_key = crate::web_api::session_meta_key(id);
-            let mut meta = store.get_kv(&meta_key).ok().flatten().unwrap_or_else(
-                || json!({"isPinned": false, "revision": 1, "configurationRevision": 1}),
-            );
-            let cur_cfg = meta.i64_any(&["configurationRevision", "configuration_revision"])
-                .unwrap_or(1)
-                .max(1);
-            if let Some(exp) = pick_i64(&[input, args], &["expected_revision"])
-            {
-                if exp != cur_cfg {
-                    return Ok(json!({
-                        "status": "conflict",
-                        "expected_revision": exp,
-                        "actual_revision": cur_cfg,
-                        "conversation_id": id
-                    }));
-                }
+            let mut patch = json!({"permissionProfile": canonical_mode});
+            if let Some(expected) = pick_i64(&[input, args], &["expected_revision", "expectedRevision"]) {
+                patch["expectedRevision"] = json!(expected);
             }
-            let next_cfg = cur_cfg + 1;
-            meta["configurationRevision"] = json!(next_cfg);
-            store.set_kv(&meta_key, &meta).storage_err()?;
-
-            // Also update conv_settings:{id} so load_conversation / settings_json reflects the new mode.
-            let mut settings_map = load_conversation_settings_str(store, id)
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            settings_map.insert("permissionProfile".into(), json!(canonical_mode));
-            settings_map.insert("permissionModeRawValue".into(), json!(canonical_mode));
-            let merged_settings_str = serde_json::to_string(&Value::Object(settings_map.clone()))
-                .unwrap_or_else(|_| "{}".into());
-            let _ = store.set_kv(&format!("conv_settings:{id}"), &json!(merged_settings_str));
-            crate::runtime_state::patch_conversation_control_state(
-                store,
-                &crate::shared_conversation_runtime(),
-                id,
-                &json!({ "permission_profile": canonical_mode }),
-            )?;
-
+            let (sess, next_cfg) = match crate::runtime_state::configure_session(
+                store, &crate::shared_conversation_runtime(), id, &patch, None,
+            ) {
+                Ok(result) => result,
+                Err(("conversation_not_found", _)) => return Ok(json!({"status":"not_found","conversation_id":id})),
+                Err(("revision_conflict", detail)) => return serde_json::from_str(&detail)
+                    .map_err(|_| ("revision_conflict", detail)),
+                Err(error) => return Err(error),
+            };
+            let merged_settings_str = load_conversation_settings_str(store, id).unwrap_or_default();
             let mut conv_json = crate::web_api::session_to_conversation_json(store, &sess);
             if let Some(obj) = conv_json.as_object_mut() {
                 obj.insert("settings_json".into(), json!(merged_settings_str));
@@ -8628,9 +8308,6 @@ pub fn dispatch_command(
                 nola_store::StoreError::Other(code) if code == "conversation_busy" => ("conversation_busy", code.clone()),
                 _ => ("storage_error", e.to_string()),
             })?;
-            if let Ok(mut map) = active_runs_map().lock() {
-                map.insert(conv_id.to_string(), active);
-            }
             Ok(json!({
                 "conversation_id": conv_id,
                 "run_id": run_id,

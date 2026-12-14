@@ -383,6 +383,10 @@ pub unsafe extern "C" fn nola_core_application_open(
         set_last_open_error(Some(format!("failed to bind store vault path: {e}")));
         return std::ptr::null_mut();
     }
+    // Unreadable recovery data must not make other conversations inaccessible.
+    if let Err(e) = crate::daemon::recover_embedded_turns(&store) {
+        eprintln!("Embedded turn recovery deferred: {e}");
+    }
     let ws = db_path
         .parent()
         .map(PathBuf::from)
@@ -2982,6 +2986,7 @@ fn is_intermediate_child_pump_response(payload: &Value) -> bool {
         ty,
         "execution_started"
             | "model_attempt_started"
+            | "model_stream_reset"
             | "model_delta"
             | "model_tool_call_delta"
             | "lease_renewed"
@@ -3487,7 +3492,17 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("");
                                 if is_intermediate_child_pump_response(&reply) {
-                                    if resp_type == "model_delta" {
+                                    if resp_type == "model_stream_reset" {
+                                        streamed_text.clear();
+                                        streamed_reasoning.clear();
+                                        let _ = ev_tx_worker.send(ChildPumpEvent {
+                                            kind: "stream_reset".into(),
+                                            request: None,
+                                            event: Some(json!({"type":"stream_reset"})),
+                                            transport_finished: false,
+                                            error: None,
+                                        });
+                                    } else if resp_type == "model_delta" {
                                         let channel = reply
                                             .pointer("/response/channel")
                                             .or_else(|| reply.get("channel"))

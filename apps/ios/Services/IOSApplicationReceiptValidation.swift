@@ -91,9 +91,19 @@ extension IOSApplicationRuntime {
                 && shape.error == nil && shape.conflict == nil && shape.committed_revision != 0
                 && receipt["result"] != nil // JSON null is a valid command result.
         case "rejected":
-            allowed = common.union(["completed_at", "error"])
-            guard AppleApplicationErrorReceipt.validated(receipt["error"]) != nil else {
+            allowed = common.union(["completed_at", "error", "error_detail"])
+            guard let failure = receipt["error"] as? [String: Any],
+                  AppleApplicationErrorReceipt.validated(failure) != nil else {
                 throw IOSApplicationRuntimeError.outcomePending(requestID)
+            }
+            // Core mirrors its canonical fields in error_detail. A mismatched
+            // diagnostic must never turn an uncertain write into a rejection.
+            if let raw = receipt["error_detail"] {
+                let fields = ["schema_version", "code", "category", "retryable", "recovery_action", "user_message"]
+                guard let detail = raw as? [String: Any], fields.allSatisfy({ key in
+                    guard let value = failure[key] as? NSObject else { return false }
+                    return value.isEqual(detail[key])
+                }) else { throw IOSApplicationRuntimeError.outcomePending(requestID) }
             }
             valid = shape.completed_at?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 && shape.error?.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false

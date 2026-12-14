@@ -28,8 +28,8 @@ extension IOSApplicationRuntimeError: LocalizedError {
             return "The Nola Application service protocol is incompatible (expected \(expected), received \(actual))."
         case .openFailed(let detail):
             return "The Nola Application store could not be opened: \(detail)"
-        case .outcomePending(let requestID):
-            return String(format: String(localized: "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again."), requestID)
+        case .outcomePending:
+            return String(localized: "The result is still unconfirmed. Refresh before trying again.")
         case .invalidResponse:
             return "The Nola Application runtime returned an invalid response."
         case .rejected(let detail):
@@ -1230,10 +1230,21 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         if let existing = try pending.first(where: { try commandFingerprint($0.value) == fingerprint }) {
             envelopeInput = existing.value
             recoveringOriginal = true
-        } else if let unresolved = try IOSPendingCommandOwner.blockingRequest(
-            for: envelopeInput, pending: pending, resolve: resolvePendingOwner) {
-            // A dependent write must never overtake an uncertain predecessor.
-            throw IOSApplicationRuntimeError.outcomePending(unresolved)
+        } else {
+            while let unresolved = try IOSPendingCommandOwner.blockingRequest(
+                for: envelopeInput, pending: pending, resolve: resolvePendingOwner) {
+                // A lost acknowledgement for an autosave must not fence later edits
+                // after Core has confirmed it. A different intent may only look up
+                // the receipt, never replay the previous write or consume a decision.
+                guard let prior = pending[unresolved],
+                      let command = prior["command"] as? [String: Any],
+                      command["type"] as? String == "conversation_control_patch",
+                      let receipt = try? Self.lookupApplicationReceipt(prior, transmit: transmitEnvelope),
+                      receipt["status"] as? String == "committed" else {
+                    throw IOSApplicationRuntimeError.outcomePending(unresolved)
+                }
+                pending.removeValue(forKey: unresolved)
+            }
         }
         let requestID = envelopeInput["request_id"] as! String
         pending[requestID] = envelopeInput
@@ -1471,6 +1482,14 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
 
     static func recoverApplicationEnvelope(_ input: [String: Any],
         transmit: ([String: Any]) throws -> [String: Any]) throws -> [String: Any] {
+        if let receipt = try lookupApplicationReceipt(input, transmit: transmit) { return receipt }
+        let replay = try transmit(input)
+        try Self.validateApplicationReceipt(replay, input: input)
+        return replay
+    }
+
+    private static func lookupApplicationReceipt(_ input: [String: Any],
+        transmit: ([String: Any]) throws -> [String: Any]) throws -> [String: Any]? {
         guard let requestID = input["request_id"] as? String else { throw IOSApplicationRuntimeError.invalidResponse }
         let query: [String: Any] = ["protocol_version": Self.expectedServiceProtocol,
             "client_id": "ios-application", "request_id": UUID().uuidString.lowercased(),
@@ -1480,11 +1499,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         guard lookup["status"] as? String == "committed", let result = lookup["result"] else {
             throw IOSApplicationRuntimeError.outcomePending(requestID)
         }
-        if result is NSNull {
-            let replay = try transmit(input)
-            try Self.validateApplicationReceipt(replay, input: input)
-            return replay
-        }
+        if result is NSNull { return nil }
         guard let receipt = result as? [String: Any] else { throw IOSApplicationRuntimeError.outcomePending(requestID) }
         try Self.validateApplicationReceipt(receipt, input: input)
         return receipt
