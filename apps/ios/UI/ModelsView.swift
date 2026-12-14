@@ -1916,7 +1916,7 @@ struct WebHostConfigurationView: View {
                 if isConnecting {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                            .tint(prominent ? DesignTokens.onActionColor : nil)
+                            .tint(prominent ? DesignTokens.choiceSelectedForegroundColor : nil)
                             .accessibilityHidden(true)
                         Text("model.web_host.checking")
                     }
@@ -2485,7 +2485,7 @@ private struct IOSChatGPTAccountCard: View {
                     startSignIn()
                 } label: {
                     HStack(spacing: 8) {
-                        if isBusy { ProgressView().controlSize(.small).tint(DesignTokens.onActionColor) }
+                        if isBusy { ProgressView().controlSize(.small).tint(DesignTokens.choiceSelectedForegroundColor) }
                         Text(NSLocalizedString("model.chatgpt.sign_in_button", value: "Sign in with ChatGPT", comment: "Start ChatGPT sign in"))
                             .font(.subheadline.weight(.semibold))
                     }

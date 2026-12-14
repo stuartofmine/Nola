@@ -71,15 +71,6 @@
         isExternal ? externalBackends.find(b => b.id === executionBackend) ?? null : null,
     );
 
-    const activeTone = $derived.by(() => {
-        if (!isExternal) return '';
-        if (executionBackend === 'codex') return '#0d9488';
-        if (executionBackend === 'claude_code') return '#c96442';
-        if (executionBackend === 'antigravity') return '#4f46e5';
-        if (executionBackend === 'opencode') return '#6366f1';
-        return '#0d9488';
-    });
-
     const activeModelLabel = $derived.by(() => {
         if (isExternal) {
             if (externalModelId) {
@@ -191,7 +182,7 @@
 <div
     class="runtime-picker-wrap"
     bind:this={containerEl}
-    style:--runtime-tone={activeTone || undefined}
+    data-backend={isExternal ? executionBackend : undefined}
 >
     <button
         type="button"
@@ -225,6 +216,7 @@
             class="runtime-popover"
             bind:this={popoverEl}
             use:portalToBody
+            data-backend={isExternal ? executionBackend : undefined}
             style={popoverStyle}
             role="dialog"
             aria-label={t($locale, 'chatSession.model')}
@@ -355,6 +347,38 @@
 
 <style>
     .runtime-picker-wrap { position: relative; display: inline-flex; align-items: center; }
+    .runtime-picker-wrap[data-backend],
+    .runtime-popover[data-backend],
+    .runtime-picker-wrap[data-backend='codex'],
+    .runtime-popover[data-backend='codex'] { --runtime-tone: #0d9488; }
+    .runtime-picker-wrap[data-backend='claude_code'],
+    .runtime-popover[data-backend='claude_code'] { --runtime-tone: #c96442; }
+    .runtime-picker-wrap[data-backend='antigravity'],
+    .runtime-popover[data-backend='antigravity'] { --runtime-tone: #4f46e5; }
+    .runtime-picker-wrap[data-backend='opencode'],
+    .runtime-popover[data-backend='opencode'] { --runtime-tone: #6366f1; }
+    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend],
+    :global(:root[data-appearance='dark']) .runtime-popover[data-backend],
+    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='codex'],
+    :global(:root[data-appearance='dark']) .runtime-popover[data-backend='codex'] { --runtime-tone: #2dd4bf; }
+    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='claude_code'],
+    :global(:root[data-appearance='dark']) .runtime-popover[data-backend='claude_code'] { --runtime-tone: #e88b68; }
+    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='antigravity'],
+    :global(:root[data-appearance='dark']) .runtime-popover[data-backend='antigravity'] { --runtime-tone: #818cf8; }
+    :global(:root[data-appearance='dark']) .runtime-picker-wrap[data-backend='opencode'],
+    :global(:root[data-appearance='dark']) .runtime-popover[data-backend='opencode'] { --runtime-tone: #a5b4fc; }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend],
+        :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend],
+        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='codex'],
+        :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='codex'] { --runtime-tone: #2dd4bf; }
+        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='claude_code'],
+        :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='claude_code'] { --runtime-tone: #e88b68; }
+        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='antigravity'],
+        :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='antigravity'] { --runtime-tone: #818cf8; }
+        :global(:root:not([data-appearance='light'])) .runtime-picker-wrap[data-backend='opencode'],
+        :global(:root:not([data-appearance='light'])) .runtime-popover[data-backend='opencode'] { --runtime-tone: #a5b4fc; }
+    }
     @media (max-width: 600px) {
         /* Let the model name truncate before wrapping the permission picker. */
         .runtime-picker-wrap { flex: 1 1 84px; min-width: 0; }
@@ -447,7 +471,7 @@
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
         background: color-mix(in srgb, var(--border) 22%, transparent);
-        color: var(--text);
+        color: var(--content);
         font-size: .78rem;
         cursor: pointer;
         transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
@@ -459,7 +483,7 @@
         font-weight: 600;
     }
     .engine-chip:disabled { opacity: .45; cursor: not-allowed; }
-    .chip-dot { width: 5px; height: 5px; border-radius: 999px; background: #0d9488; }
+    .chip-dot { width: 5px; height: 5px; border-radius: 999px; background: var(--attr-external-accent, #0d9488); }
     .chip-quota { font-size: .7rem; color: var(--muted); }
     .runtime-model-list { display: grid; gap: 4px; max-height: 196px; overflow-y: auto; }
     .runtime-model-option {
@@ -472,7 +496,7 @@
         border-radius: 10px;
         border: 1px solid transparent;
         background: transparent;
-        color: var(--text);
+        color: var(--content);
         font-size: .8125rem;
         text-align: left;
         cursor: pointer;

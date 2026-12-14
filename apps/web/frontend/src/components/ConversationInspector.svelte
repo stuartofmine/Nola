@@ -1098,7 +1098,7 @@
     onkeydown={event => {
         trapTab(event);
         if (event.defaultPrevented) return;
-        if (event.key === 'Escape' && !document.querySelector('dialog:modal')) {
+        if (event.key === 'Escape' && !document.querySelector('dialog:modal, [data-testid="file-preview-modal"]')) {
             const focusInsideDrawer = Boolean(
                 drawerEl && document.activeElement instanceof Node && drawerEl.contains(document.activeElement),
             );

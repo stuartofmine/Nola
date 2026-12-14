@@ -1424,7 +1424,7 @@ impl Store {
             tx.execute(sql, params![id, proj_scope])?;
         }
         tx.execute(
-            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params_from_iter(kv_keys.iter()),
         )?;
         tx.execute(

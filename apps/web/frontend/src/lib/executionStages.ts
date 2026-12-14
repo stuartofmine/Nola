@@ -491,7 +491,8 @@ function basenameOf(raw: string): string {
     return last || clipText(raw, 40);
 }
 
-function summarizeShellCommand(raw: string): string {
+function summarizeShellCommand(raw: string, loc: Locale): string {
+    const v = (key: string) => t(loc, `customTools.${key}`);
     let best = raw.trim();
     for (const seg of raw.split(/[;\n]/)) {
         const s = seg.trim();
@@ -525,11 +526,11 @@ function summarizeShellCommand(raw: string): string {
         const bin = basenameOf(tokens[0]);
         if (bin === 'gradlew') {
             const task = tokens.slice(1).find(tok => !tok.startsWith('-'));
-            return task ? `Gradle ${clipText(task, 36)}` : 'Gradle build';
+            return task ? `Gradle ${clipText(task, 36)}` : v('actionGradleBuild');
         }
         if (bin === 'xcodebuild') {
             const action = tokens.slice(1).find(tok => !tok.startsWith('-'));
-            return action ? `Xcode ${clipText(action, 32)}` : 'Xcode build';
+            return action ? `Xcode ${clipText(action, 32)}` : v('actionXcodeBuild');
         }
         if (bin === 'cargo') {
             return `Cargo ${clipText(tokens[1] ?? 'build', 32)}`;
@@ -540,7 +541,7 @@ function summarizeShellCommand(raw: string): string {
                 .filter((tok, idx, arr) => tok !== '-s' && arr[idx - 1] !== '-s' && !tok.startsWith('emulator-'))
                 .slice(0, 3)
                 .join(' ');
-            return rest ? `ADB ${clipText(rest, 36)}` : 'ADB command';
+            return rest ? `ADB ${clipText(rest, 36)}` : v('actionAdbCommand');
         }
         if (bin === 'git') {
             return `Git ${clipText(tokens[1] ?? 'status', 32)}`;
@@ -587,7 +588,7 @@ export function formatConcreteToolTitle(tc: V2ToolCall | null | undefined, loc: 
         case 'run_command': {
             const cmd = str('command');
             if (!cmd) return '';
-            const summarized = summarizeShellCommand(cmd);
+            const summarized = summarizeShellCommand(cmd, loc);
             return summarized.startsWith('Run ') ? `${v('actionRun')} ${summarized.slice(4)}` : summarized;
         }
         case 'bash_control': {

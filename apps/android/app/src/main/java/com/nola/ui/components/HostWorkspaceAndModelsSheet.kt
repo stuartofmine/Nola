@@ -35,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -338,6 +339,7 @@ internal fun HostWorkspaceAndModelsSheet(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.End,
                                         ) {
+                                            val applyCustomPathEnabled = !switching && customPathDraft.trim().isNotEmpty()
                                             Button(
                                                 onClick = {
                                                     val trimmed = customPathDraft.trim()
@@ -345,14 +347,17 @@ internal fun HostWorkspaceAndModelsSheet(
                                                         onSelectWorkspace(trimmed)
                                                     }
                                                 },
-                                                enabled = !switching && customPathDraft.trim().isNotEmpty(),
+                                                enabled = applyCustomPathEnabled,
+                                                colors = nolaPrimaryButtonColors(),
+                                                border = nolaPrimaryButtonBorder(enabled = applyCustomPathEnabled),
+                                                elevation = nolaFlatButtonElevation(),
                                                 modifier = Modifier.testTag("host.sheet.custom_path_apply"),
                                             ) {
                                                 if (switching) {
                                                     CircularProgressIndicator(
                                                         modifier = Modifier.size(14.dp),
                                                         strokeWidth = 2.dp,
-                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        color = LocalContentColor.current,
                                                     )
                                                     Spacer(Modifier.width(6.dp))
                                                 }
@@ -514,9 +519,13 @@ internal fun HostWorkspaceAndModelsSheet(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (onSelectWorkspace != null) {
+                                    val useCurrentEnabled = !switching
                                     Button(
                                         onClick = { onSelectWorkspace(dir.path) },
-                                        enabled = !switching,
+                                        enabled = useCurrentEnabled,
+                                        colors = nolaPrimaryButtonColors(),
+                                        border = nolaPrimaryButtonBorder(enabled = useCurrentEnabled),
+                                        elevation = nolaFlatButtonElevation(),
                                         modifier = Modifier.heightIn(min = 36.dp),
                                     ) {
                                         Text(stringResource(R.string.host_workspace_use_current))

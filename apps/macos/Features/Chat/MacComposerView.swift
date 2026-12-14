@@ -1118,7 +1118,7 @@ struct MacComposerView: View {
         let showsStopAction = Self.shouldShowStopAction(isVisiblyRunning: state.isVisiblyRunning, draft: state.draft)
         let isActiveSend = isSlashCommand || (state.canSend && isModelConfigured)
         let buttonFill: Color = showsStopAction
-            ? MacDesignColor.danger
+            ? (colorScheme == .dark ? Color(red: 0.84, green: 0.27, blue: 0.29) : MacDesignColor.danger)
             : (isActiveSend ? MacDesignColor.primaryAction : Color.primary.opacity(0.08))
         let buttonForeground: Color = showsStopAction
             ? Color.white

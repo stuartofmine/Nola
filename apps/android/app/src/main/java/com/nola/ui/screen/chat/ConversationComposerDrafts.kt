@@ -76,6 +76,7 @@ internal class ConversationComposerDraft(
 internal class ConversationComposerDrafts(
     private val repository: ConversationDraftRepository? = null,
     private val saveDebounceMs: Long = 300L,
+    private val missingAttachmentsNotice: () -> String = { "Some attachments could not be restored. Please attach them again." },
 ) {
     data class ReadOwner(val key: String, val selectionGeneration: Long)
     data class SubmissionCapture internal constructor(val owner: String, internal val draft: ConversationComposerDraft?,
@@ -305,7 +306,7 @@ internal class ConversationComposerDrafts(
                 ConversationDraftRepository.Snapshot(text.value, attachments.value,
                     mentions = draft.mentions, configuration = configuration.value.takeIf { owner.startsWith("draft:") }))
             loadedRevisions[owner] = observedRevision
-            if ((saved?.missingAttachments ?: 0) > 0) draft.notice.value = "Some attachments could not be restored. Please attach them again."
+            if ((saved?.missingAttachments ?: 0) > 0) draft.notice.value = missingAttachmentsNotice()
             draft.persistenceError.value = saved?.mirrorError
             draft.persistenceStatus.value = if (saved?.mirrorError == null) ConversationComposerDraft.PersistenceStatus.Ready
                 else ConversationComposerDraft.PersistenceStatus.Error

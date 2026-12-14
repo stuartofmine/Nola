@@ -182,7 +182,7 @@ class SettingsViewModel @Inject constructor(
         try {
             val response = runtime.executeQuery(buildJsonObject { put("type", "security_policy_get") })
             val decoded = AndroidSecurityPolicyCodec.decode(response)
-                ?: error("Invalid security policy response")
+                ?: error(context.getString(com.nola.R.string.settings_invalid_security_policy_response))
             Result.success(decoded)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -195,7 +195,7 @@ class SettingsViewModel @Inject constructor(
         try {
             val response = runtime.execute(AndroidSecurityPolicyCodec.patchCommand(patch))
             val decoded = AndroidSecurityPolicyCodec.decode(response)
-                ?: error("Invalid security policy response")
+                ?: error(context.getString(com.nola.R.string.settings_invalid_security_policy_response))
             Result.success(decoded)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -208,7 +208,7 @@ class SettingsViewModel @Inject constructor(
         try {
             val response = runtime.execute(AndroidSecurityPolicyCodec.revokeRuleCommand(ruleId))
             val decoded = AndroidSecurityPolicyCodec.decode(response)
-                ?: error("Invalid security policy response")
+                ?: error(context.getString(com.nola.R.string.settings_invalid_security_policy_response))
             Result.success(decoded)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

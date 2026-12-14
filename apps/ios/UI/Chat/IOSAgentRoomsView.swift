@@ -1565,6 +1565,7 @@ struct IOSChatExpertPicker: View {
     var onMention: ((IOSPersistentAgent) -> Void)? = nil
     var embeddedInNavigationStack: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
     @State private var showingManagement = false
 
@@ -1630,13 +1631,16 @@ struct IOSChatExpertPicker: View {
                 .scrollContentBackground(.hidden)
             }
             if allowsManagement {
+                let manageForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
                 if embeddedInNavigationStack && remoteSource == nil {
                     NavigationLink {
                         IOSAgentRoomsView(embeddedInNavigationStack: true)
                             .onDisappear { onManagementClosed() }
                     } label: {
                         Label("experts.manage", systemImage: "person.crop.circle.badge.gearshape")
-                            .font(.callout).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .font(.callout)
+                            .foregroundStyle(manageForeground)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1644,7 +1648,9 @@ struct IOSChatExpertPicker: View {
                 } else {
                     Button { showingManagement = true } label: {
                         Label("experts.manage", systemImage: "person.crop.circle.badge.gearshape")
-                            .font(.callout).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .font(.callout)
+                            .foregroundStyle(manageForeground)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("experts.manage")
                 }

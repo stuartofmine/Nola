@@ -1125,7 +1125,20 @@ impl AgentEngine {
             .unwrap_or(now);
         let is_placeholder_title = |t: &str| -> bool {
             let trimmed = t.trim();
-            trimmed.is_empty() || matches!(trimmed, "New Conversation" | "新对话" | "新對話")
+            trimmed.is_empty()
+                || matches!(
+                    trimmed,
+                    "New Conversation"
+                        | "New conversation"
+                        | "新对话"
+                        | "新對話"
+                        | "新しい会話"
+                        | "새 대화"
+                        | "Neue Unterhaltung"
+                        | "Nueva conversación"
+                        | "Nouvelle conversation"
+                        | "Новый диалог"
+                )
         };
         let default_title = || -> String {
             user_prompt

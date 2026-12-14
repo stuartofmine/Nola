@@ -1868,6 +1868,7 @@ private struct GitHubSkillInstallSheet: View {
                                 if installingTarget == item.repo {
                                     ProgressView()
                                         .controlSize(.small)
+                                        .tint(DesignTokens.onActionColor)
                                 } else if installedRepos.contains(item.repo) {
                                     Label(
                                         piText("personal.capabilities.github.installed_badge", "Installed"),
@@ -1880,6 +1881,7 @@ private struct GitHubSkillInstallSheet: View {
                                 }
                             }
                             .buttonStyle(.borderedProminent)
+                            .foregroundStyle(DesignTokens.onActionColor)
                             .controlSize(.small)
                             .disabled(!hasPairedHost || isInstalling)
                             .accessibilityIdentifier("intelligence.capabilities.github.install.\(item.repo)")

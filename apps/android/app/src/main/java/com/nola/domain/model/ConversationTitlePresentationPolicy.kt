@@ -13,7 +13,7 @@ object ConversationTitlePresentationPolicy {
 
     fun isRuntimePlaceholder(title: String, conversationId: String?): Boolean {
         val normalized = title.trim()
-        if (normalized.isEmpty() || normalized in setOf("New conversation", "New Conversation", "新对话")) {
+        if (normalized.isEmpty() || normalized in DEFAULT_CONVERSATION_TITLES) {
             return true
         }
         if (canonicalUuid.matches(normalized) || isLegacySessionPlaceholder(normalized)) {
@@ -23,6 +23,19 @@ object ConversationTitlePresentationPolicy {
         if (canonicalId.isEmpty()) return false
         return normalized == canonicalId || normalized == "Conversation ${canonicalId.take(8)}"
     }
+
+    private val DEFAULT_CONVERSATION_TITLES = setOf(
+        "New conversation",
+        "New Conversation",
+        "新对话",
+        "新對話",
+        "新しい会話",
+        "새 대화",
+        "Neue Unterhaltung",
+        "Nueva conversación",
+        "Nouvelle conversation",
+        "Новый диалог",
+    )
 
     private fun isLegacySessionPlaceholder(value: String): Boolean {
         if (!value.startsWith("Session ")) return false

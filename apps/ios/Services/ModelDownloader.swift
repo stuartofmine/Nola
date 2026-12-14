@@ -615,7 +615,14 @@ public final class ModelDownloader: ObservableObject {
         
         // Check available disk space
         guard hasEnoughDiskSpace(for: model) else {
-            let error = "磁盘空间不足，需要至少 \(formatBytes(model.estimatedSize * 2))"
+            let error = String(
+                format: NSLocalizedString(
+                    "model.downloader.insufficient_disk_space",
+                    value: "Insufficient disk space. At least %@ is required.",
+                    comment: "Insufficient disk space for model download"
+                ),
+                formatBytes(model.estimatedSize * 2)
+            )
             logger.log(.error, "ModelDownloader", error)
             await MainActor.run {
                 currentDownloadingFile = nil

@@ -47,10 +47,10 @@
         <header class="svg-bar">
             <span class="svg-badge">SVG</span>
             <div class="svg-actions">
-                <button type="button" class="svg-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); }} aria-label="Zoom out">−</button>
+                <button type="button" class="svg-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.15).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
                 <button type="button" class="svg-btn svg-zoom" onclick={() => { zoom = 1; }}>{Math.round(zoom * 100)}%</button>
-                <button type="button" class="svg-btn" onclick={() => { zoom = Math.min(2, +(zoom + 0.15).toFixed(2)); }} aria-label="Zoom in">+</button>
-                <button type="button" class="svg-btn" onclick={toggleBackdrop} aria-label="Toggle canvas theme">{effectiveDark ? '☀︎' : '☾'}</button>
+                <button type="button" class="svg-btn" onclick={() => { zoom = Math.min(2, +(zoom + 0.15).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
+                <button type="button" class="svg-btn" onclick={toggleBackdrop} aria-label={t($locale, 'a2ui.diagramToggleTheme')}>{effectiveDark ? '☀︎' : '☾'}</button>
                 <button type="button" class="svg-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
                 <button type="button" class="svg-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
                 <button type="button" class="svg-btn" onclick={() => { showSource = !showSource; }}>{t($locale, 'a2ui.diagramSource')}</button>
@@ -77,7 +77,7 @@
         <div class="svg-modal-head">
             <span class="svg-badge">SVG</span>
             <div class="svg-actions">
-                <button type="button" class="svg-btn" onclick={toggleBackdrop} aria-label="Toggle canvas theme">{effectiveDark ? '☀︎' : '☾'}</button>
+                <button type="button" class="svg-btn" onclick={toggleBackdrop} aria-label={t($locale, 'a2ui.diagramToggleTheme')}>{effectiveDark ? '☀︎' : '☾'}</button>
                 <button type="button" class="svg-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
                 <button type="button" class="svg-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
             </div>

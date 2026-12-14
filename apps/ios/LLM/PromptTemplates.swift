@@ -654,14 +654,155 @@ Example of valid output:
         isBuiltIn: true
       )
 
+      // Traditional Chinese templates
+      let summaryTemplate_zhHant = PromptTemplate(
+        id: UUID(uuidString: "3c8e7a14-5b92-5d41-a6e3-8f1b2c9d4e50")!,
+        name: "摘要範本",
+        language: "zh-Hant",
+        content: """
+  你是一個文字摘要助手。請將下面的輸入（可能是事件描述、文章段落或多條文字）進行壓縮性總結，輸出一個簡潔的繁體中文摘要。
+
+  輸入內容：
+  {{events}}
+
+  返回僅為純文字摘要（無需 JSON），要求：
+  1. 概括要點並保留關鍵資訊；
+  2. 使用清晰的段落，不超過 5 行；
+  3. 若輸入包含待辦/事件要點，請在摘要中用「建議」一段給出 1-3 條可執行建議（每條不超過 100 字）。
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_zhHant = PromptTemplate(
+        id: UUID(uuidString: "7a4f2d81-9c35-5e68-b1d4-2e7a9f3c6b12")!,
+        name: "提醒範本",
+        language: "zh-Hant",
+        content: """
+  你是一個智慧日程助理。請分析以下事件列表並產生可用於通知/提醒的結構化輸出。
+
+  日期範圍：{{date_range}}
+  事件列表：
+  {{events}}
+
+  返回結果請嚴格使用下列 JSON 結構（僅返回 JSON）：
+  {
+    "items": [
+      {
+        "text": "短且可執行的提醒文案（<=300 字）",
+        "priority": 0.0-1.0,
+        "action": {"type": "notify|store|create_task|reschedule", "target": "calendar|reminder"},
+        "dedupeKey": "唯一字串識別碼"
+      }
+    ],
+    "explain": "{{面向使用者的簡短摘要}}"
+  }
+
+  要求：
+  1. 僅返回符合結構的 JSON，不要輸出其他說明性文字或註解；
+  2. items 按 priority 降序排列；
+  3. text 不超過 300 字，盡量包含時間點/上下文；
+  4. explain 欄位用雙花括號包裹（{{...}}）。
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let birthdayTemplate_zhHant = PromptTemplate(
+        id: UUID(uuidString: "c51b9e30-4a76-5f29-8c53-6d8e1a2b7f49")!,
+        name: "生日提醒",
+        language: "zh-Hant",
+        content: """
+  分析以下聯絡人生日事件，產生溫馨的生日提醒。
+
+  日期範圍：{{date_range}}
+  事件列表：{{events}}
+
+  產生規則：
+  - 今天生日：使用慶祝語氣 🎂
+  - 明天生日：提醒準備禮物 🎁
+  - 3-7天內：提前規劃提醒 📅
+
+  返回 JSON 格式，包含 text、priority、action、dedupeKey 欄位。
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.9c2f12d3", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let taskTemplate_zhHant = PromptTemplate(
+        id: UUID(uuidString: "e92d4c65-1f83-5a47-9b21-4c6f8e3a5d78")!,
+        name: "待辦優先順序",
+        language: "zh-Hant",
+        content: """
+  分析待辦事項，按緊急程度排序。
+
+  日期範圍：{{date_range}}
+  事件列表：{{events}}
+
+  分類：
+  - 今日到期：⚠️ 高優先順序
+  - 3天內到期：📝 中優先順序
+  - 7天內到期：📋 低優先順序
+
+  返回 JSON 格式的待辦清單。
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.a85c7a56", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      // Korean templates
+      let summaryTemplate_ko = PromptTemplate(
+        id: UUID(uuidString: "5d3a8f27-6e14-5c92-a7b8-9e2c4d6f1a35")!,
+        name: "요약 템플릿",
+        language: "ko",
+        content: """
+  당신은 텍스트 요약 어시스턴트입니다. 입력(일정 설명, 기사 단락 또는 여러 텍스트 항목)을 받아 간결한 한국어 요약을 작성하세요.
+
+  입력:
+  {{events}}
+
+  일반 텍스트 요약만 반환하세요(JSON 불가). 요구 사항:
+  1. 핵심 내용과 주요 사실을 정리할 것;
+  2. 명확한 문단으로 최대 5줄 이내로 작성할 것;
+  3. 입력에 할 일/일정이 포함된 경우 "추천" 섹션에 실행 가능한 제안 1~3개(각 100자 이하)를 추가할 것.
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.summary_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
+      let reminderTemplate_ko = PromptTemplate(
+        id: UUID(uuidString: "8b6e1c49-2d73-5a58-b4f1-3a9e5c7d2f86")!,
+        name: "알림 템플릿",
+        language: "ko",
+        content: """
+  당신은 일정 어시스턴트입니다. 아래 일정 목록을 분석하여 알림에 사용할 수 있는 구조화된 리마인더 항목을 생성하세요.
+
+  날짜 범위: {{date_range}}
+  일정:
+  {{events}}
+
+  반드시 다음 JSON 구조만 반환하세요:
+  {
+    "items": [ { "text": "짧고 실행 가능한 알림 문구", "priority": 0.0-1.0, "action": {"type":"notify|store|create_task|reschedule","target":"calendar|reminder"}, "dedupeKey":"고유-id" } ],
+    "explain": "{{사용자용 짧은 요약}}"
+  }
+
+  요구 사항: JSON만 반환, items는 priority 내림차순 정렬, text는 간결하며 가능하면 시간/맥락을 포함할 것.
+  """,
+        description: NSLocalizedString("autogen.PromptTemplateService.reminder_description", comment: "AUTOGEN"),
+        isBuiltIn: true
+      )
+
       return [
         summaryTemplate, reminderTemplate, birthdayTemplate, taskTemplate,
+        summaryTemplate_zhHant, reminderTemplate_zhHant, birthdayTemplate_zhHant, taskTemplate_zhHant,
         summaryTemplate_en, reminderTemplate_en, birthdayTemplate_en, taskTemplate_en,
         summaryTemplate_de, reminderTemplate_de,
         summaryTemplate_fr, reminderTemplate_fr,
         summaryTemplate_es, reminderTemplate_es,
         summaryTemplate_ru, reminderTemplate_ru,
-        summaryTemplate_ja, reminderTemplate_ja
+        summaryTemplate_ja, reminderTemplate_ja,
+        summaryTemplate_ko, reminderTemplate_ko
       ]
     }
 }

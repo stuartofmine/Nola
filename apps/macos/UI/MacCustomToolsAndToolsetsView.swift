@@ -198,7 +198,7 @@ struct MacCustomToolsAndToolsetsView: View {
                 } label: {
                     Label(macToolsText("tools.action.new_toolset", "New Toolset"), systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.nolaProminent)
                 .accessibilityIdentifier("mac.tools.new_toolset")
             } else {
                 Button {
@@ -206,7 +206,7 @@ struct MacCustomToolsAndToolsetsView: View {
                 } label: {
                     Label(macToolsText("tools.action.new_tool", "New Custom Tool"), systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.nolaProminent)
                 .accessibilityIdentifier("mac.tools.new_custom_tool")
             }
 
@@ -449,7 +449,7 @@ struct MacCustomToolsAndToolsetsView: View {
                         }
                     ))
                     .labelsHidden()
-                    .toggleStyle(.switch)
+                    .toggleStyle(.macSwitchControl)
                     .controlSize(.small)
 
                     Button {
@@ -718,6 +718,7 @@ private struct MacCreateToolsetSheet: View {
                         .tag(AppleToolsetActivationMode.alwaysActive)
                 }
                 Toggle(macToolsText("tools.field.read_only_only", "Read-Only Tools Only"), isOn: $readOnlyOnly)
+                    .toggleStyle(.macSwitch)
                 AppleToolsetMembers(directory: directory, builtins: $builtins, servers: $servers)
                 TextField(
                     macToolsText("tools.field.excluded_tools", "Excluded Tools (comma-separated)"),
@@ -734,6 +735,7 @@ private struct MacCreateToolsetSheet: View {
                                     else { selectedCustomToolIDs.remove(tool.id) }
                                 }
                             ))
+                            .toggleStyle(.macSwitch)
                         }
                     }
                 }
@@ -766,7 +768,7 @@ private struct MacCreateToolsetSheet: View {
                     onCreate(toolset)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.nolaProminent)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(16)
@@ -838,7 +840,7 @@ private struct MacImportToolsetSheet: View {
                         parseError = error.localizedDescription
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.nolaProminent)
                 .disabled(rawJSON.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
@@ -907,6 +909,7 @@ private struct MacCreateCustomToolSheet: View {
                         }
                     }
                     Toggle(macToolsText("tools.badge.read_only", "Read-Only"), isOn: $readOnly)
+                        .toggleStyle(.macSwitch)
                 }
 
                 Section(macToolsText("tools.section.driver", "Execution Driver")) {
@@ -976,7 +979,7 @@ private struct MacCreateCustomToolSheet: View {
                 Button(macToolsText("tools.action.create", "Create")) {
                     submit()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.nolaProminent)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(16)
@@ -1092,7 +1095,7 @@ private struct MacTestCustomToolSheet: View {
                         Label(macToolsText("tools.action.run_test", "Run Test"), systemImage: "play.fill")
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.nolaProminent)
                 .disabled(isRunning)
                 Spacer()
             }

@@ -75,7 +75,7 @@ nonisolated enum AppleSoftwareUpdateClient {
         let output = try await Task.detached(priority: .utility) {
             try input.withUnsafeBytes { bytes -> Data in
                 guard let result = nola_core_software_update_json(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count) else {
-                    throw UpdateFailure(detail: "Update service unavailable")
+                    throw UpdateFailure(detail: String(localized: "Update service unavailable"))
                 }
                 defer { nola_core_free_c_string(result) }
                 return Data(String(cString: result).utf8)
@@ -83,7 +83,7 @@ nonisolated enum AppleSoftwareUpdateClient {
         }.value
         try Task.checkCancellation()
         let reply = try JSONDecoder().decode(Reply<T>.self, from: output)
-        guard reply.ok, let value = reply.value else { throw UpdateFailure(detail: reply.error?.message ?? "Update service unavailable") }
+        guard reply.ok, let value = reply.value else { throw UpdateFailure(detail: reply.error?.message ?? String(localized: "Update service unavailable")) }
         return value
     }
 }

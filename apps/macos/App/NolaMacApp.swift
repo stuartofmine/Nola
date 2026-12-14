@@ -3130,8 +3130,8 @@ struct MacSettingsView: View {
                         }
                     )
                 ) {
-                    Text(verbatim: "Return").tag("enter")
-                    Text(verbatim: "⌘ + Return").tag("cmd_enter")
+                    Text(macSettingsText("mac.settings.send_shortcut.return", "Return")).tag("enter")
+                    Text(macSettingsText("mac.settings.send_shortcut.cmd_return", "⌘ + Return")).tag("cmd_enter")
                 }
                 Picker(
                     macSettingsText("mac.settings.initial_section", "Start in"),
@@ -3262,12 +3262,12 @@ struct MacSettingsView: View {
                     )
                 ) {
                     Text(String(localized: "Automatic")).tag("automatic")
-                    Text(verbatim: "None").tag("none")
-                    Text(verbatim: "Low").tag("low")
-                    Text(verbatim: "Medium").tag("medium")
-                    Text(verbatim: "High").tag("high")
-                    Text(verbatim: "XHigh").tag("xhigh")
-                    Text(verbatim: "Max").tag("max")
+                    Text(String(localized: "reasoning.effort.none", table: "Reasoning")).tag("none")
+                    Text(String(localized: "reasoning.effort.low", table: "Reasoning")).tag("low")
+                    Text(String(localized: "reasoning.effort.medium", table: "Reasoning")).tag("medium")
+                    Text(String(localized: "reasoning.effort.high", table: "Reasoning")).tag("high")
+                    Text(String(localized: "reasoning.effort.xhigh", table: "Reasoning")).tag("xhigh")
+                    Text(String(localized: "reasoning.effort.max", table: "Reasoning")).tag("max")
                 }
                 Picker(
                     macSettingsText("mac.settings.agent.response_style", "Response style"),
@@ -4256,7 +4256,7 @@ struct MacRemoteWorkspaceBrowserSheet: View {
                                 Button(String(localized: "Select")) {
                                     Task { await switchWorkspace(to: entry.path) }
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.nolaProminent)
                                 .controlSize(.small)
                                 .disabled(isLoading || isSwitching)
                             }

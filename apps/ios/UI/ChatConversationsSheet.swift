@@ -22,10 +22,31 @@ nonisolated enum IOSConversationTitlePresentationPolicy {
         return normalized
     }
 
+    static let defaultPlaceholderTitles: Set<String> = [
+        // en
+        "New conversation", "New Conversation", "Untitled", "Untitled conversation", "Untitled Conversation", "Conversation", "Conversation (restored)",
+        // zh-Hans
+        "未命名对话", "新对话", "会话", "未命名", "会话（已恢复）",
+        // zh-Hant
+        "未命名對話", "新對話", "會話", "會話（已恢復）",
+        // ja
+        "新しい会話", "無題の会話", "無題", "会話", "会話（復元）",
+        // ko
+        "새 대화", "제목 없는 대화", "제목 없음", "대화", "대화 (복원됨)",
+        // de
+        "Neue Unterhaltung", "Unbenannte Unterhaltung", "Unbenannt", "Unterhaltung", "Unterhaltung (wiederhergestellt)",
+        // es
+        "Nueva conversación", "Conversación sin título", "Sin título", "Conversación", "Conversación (restaurada)",
+        // fr
+        "Nouvelle conversation", "Conversation sans titre", "Sans titre", "Conversation (restaurée)",
+        // ru
+        "Новый диалог", "Безымянный диалог", "Без названия", "Диалог", "Диалог (восстановлен)",
+    ]
+
     static func isRuntimePlaceholder(_ title: String, conversationID: String?) -> Bool {
         let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return true }
-        if ["New conversation", "New Conversation", "Untitled", "Untitled conversation", "Untitled Conversation", "未命名对话", "新对话"].contains(normalized) {
+        if defaultPlaceholderTitles.contains(normalized) {
             return true
         }
         if UUID(uuidString: normalized) != nil || isLegacySessionPlaceholder(normalized) {

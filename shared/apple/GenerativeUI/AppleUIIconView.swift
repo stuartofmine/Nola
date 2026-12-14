@@ -25,7 +25,7 @@ struct AppleUIIconView: View {
         .clipped()
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isImage)
-        .accessibilityLabel(symbol != nil || custom != nil ? label : "\(label), icon could not be rendered")
+        .accessibilityLabel(symbol != nil || custom != nil ? label : String(format: String(localized: "%@, icon could not be rendered"), label))
     }
 }
 

@@ -1,5 +1,6 @@
 package com.nola.ui.screen.chat
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -24,6 +25,7 @@ internal fun prepareAndroidAttachmentImage(
     declaredMimeType: String,
     bytes: ByteArray,
     codec: AndroidAttachmentImageCodec = PlatformAndroidAttachmentImageCodec,
+    context: Context? = null,
 ): PreparedAndroidImage? {
     val extension = name.substringAfterLast('.', "").lowercase()
     val declaredImage = declaredMimeType.startsWith("image/", ignoreCase = true)
@@ -34,14 +36,21 @@ internal fun prepareAndroidAttachmentImage(
     if (!declaredImage && !imageExtension && !detectedImage) return null
 
     val prepared = requireNotNull(codec.decodeAndNormalize(bytes)) {
-        "Attachment is declared or named as an image, but its content cannot be decoded"
+        context?.getString(com.nola.R.string.chat_attachment_image_decode_failed)
+            ?: "Attachment is declared or named as an image, but its content cannot be decoded"
     }
     require(prepared.mimeType.startsWith("image/", ignoreCase = true)) {
-        "Image normalization returned a non-image media type"
+        context?.getString(com.nola.R.string.chat_attachment_image_invalid_media_type)
+            ?: "Image normalization returned a non-image media type"
     }
-    require(prepared.bytes.isNotEmpty()) { "Image normalization returned no data" }
+    require(prepared.bytes.isNotEmpty()) {
+        context?.getString(com.nola.R.string.chat_attachment_image_empty_data)
+            ?: "Image normalization returned no data"
+    }
+    val maxMb = MAX_MODEL_IMAGE_BYTES / 1024 / 1024
     require(prepared.bytes.size <= MAX_MODEL_IMAGE_BYTES) {
-        "Normalized image exceeds the ${MAX_MODEL_IMAGE_BYTES / 1024 / 1024} MB model payload limit"
+        context?.getString(com.nola.R.string.chat_attachment_image_exceeds_limit, maxMb)
+            ?: "Normalized image exceeds the $maxMb MB model payload limit"
     }
     return prepared
 }

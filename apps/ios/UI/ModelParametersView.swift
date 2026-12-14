@@ -250,7 +250,11 @@ struct ModelParametersView: View {
                     .monospacedDigit()
                     .accessibilityIdentifier("model-parameter-compact-threshold")
                 }
-                Text("\(compactRange.lowerBound) ... \(compactRange.upperBound) tokens")
+                Text(String(
+                    format: NSLocalizedString("model.parameters.token_range", value: "%d ... %d tokens", comment: "Token range hint"),
+                    compactRange.lowerBound,
+                    compactRange.upperBound
+                ))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(compactValid ? Color.secondary : DesignTokens.dangerColor)
             }

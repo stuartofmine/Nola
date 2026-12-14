@@ -1612,7 +1612,7 @@ export function dispatchV2StreamFrame(
         case 'error': {
             const canonical = parseCanonicalError(ev.error_detail) ?? parseCanonicalError(ev);
             callbacks.onError?.(
-                canonical?.user_message ?? extractErrorText(ev.message ?? ev.error, 'Unknown error'),
+                canonical?.user_message ?? extractErrorText(ev.message ?? ev.error),
             );
             break;
         }

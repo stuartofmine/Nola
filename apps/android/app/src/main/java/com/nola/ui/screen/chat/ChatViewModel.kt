@@ -214,7 +214,7 @@ class ChatViewModel @Inject constructor(
     internal suspend fun loadUiSurfaces(conversationId: String): List<com.nola.data.local.UiSnapshot> =
         withContext(Dispatchers.IO) {
             val conversation = checkNotNull(conversationRepo.getConversation(conversationId)) {
-                "Conversation is unavailable"
+                context.getString(R.string.chat_conversation_unavailable)
             }
             val binding = conversation.executionHostBinding
             if (binding != null) {
@@ -269,7 +269,7 @@ class ChatViewModel @Inject constructor(
             try {
                 val conversationId = input.interaction.identity.owner.conversation_id
                 val conversation = checkNotNull(conversationRepo.getConversation(conversationId)) {
-                    "Conversation is unavailable"
+                    context.getString(R.string.chat_conversation_unavailable)
                 }
                 val binding = conversation.executionHostBinding
                 if (binding != null) {
@@ -603,7 +603,7 @@ class ChatViewModel @Inject constructor(
             context.getString(R.string.chat_conversation_unavailable)
         }
         check(submittedState.conversationId == null || submittedState.configurationRevision == conversation.configurationRevision) {
-            "Conversation configuration changed. Reload before submitting; your draft is retained."
+            context.getString(R.string.chat_error_config_changed)
         }
         if (conversation.executionHostBinding != null) {
             val recovered = withContext(Dispatchers.IO) { readRemoteExpertRetry(resolveBoundHost(conversation.executionHostBinding), conversationId) }
@@ -1457,7 +1457,7 @@ class ChatViewModel @Inject constructor(
                     if (!agentRoomPresentation.acceptsLoad(generation)) return
                     agentRoomPresentation.publish(ChatUiState(conversationId = participant.contextConversationId,
                         pendingCommandId = (failure as? com.nola.data.local.AndroidApplicationRuntime.PendingMutation)?.requestId,
-                        error = failure.message ?: "Unable to load this member"))
+                        error = failure.message ?: context.getString(R.string.chat_error_unable_load_member)))
                 }
             }
             loadConversation(participant.contextConversationId, background = true)
@@ -1720,7 +1720,7 @@ class ChatViewModel @Inject constructor(
             } catch (failure: Exception) {
                 if (agentRoomPresentation.state.value.room?.room?.id != roomId) return
                 agentRoomPresentation.state.value.contexts[contextId]?.let { current ->
-                    val failed = current.copy(error = failure.message ?: "Unable to load earlier messages",
+                    val failed = current.copy(error = failure.message ?: context.getString(R.string.chat_error_unable_load_earlier_messages),
                         pendingCommandId = (failure as? com.nola.data.local.AndroidApplicationRuntime.PendingMutation)?.requestId)
                     runRegistry.find(composerDrafts.ownerKey(contextId))?.state?.value = failed
                     if (displayedState.value.conversationId == contextId) displayedState.value = failed
@@ -1787,11 +1787,14 @@ class ChatViewModel @Inject constructor(
     private var healthConnectionState: UnifiedDataSourceConnectionState =
         UnifiedDataSourceConnectionState.NeedsPermission
 
-    internal val composerDrafts = ConversationComposerDrafts(ConversationDraftRepository(
-        java.io.File(context.noBackupFilesDir, "conversation-drafts"),
-        "${context.packageName}.fileprovider",
-        runtimeBridge = applicationRuntime,
-    ))
+    internal val composerDrafts = ConversationComposerDrafts(
+        ConversationDraftRepository(
+            java.io.File(context.noBackupFilesDir, "conversation-drafts"),
+            "${context.packageName}.fileprovider",
+            runtimeBridge = applicationRuntime,
+        ),
+        missingAttachmentsNotice = { context.getString(R.string.chat_draft_missing_attachments) },
+    )
     private var restoredPendingConfiguration: ConversationDraftRepository.Configuration? = null
     private var modelCatalogGeneration = 0L
 
@@ -3066,7 +3069,7 @@ class ChatViewModel @Inject constructor(
         val key = composerDrafts.ownerKey(conversation.id)
         if (runRegistry.find(key)?.runtime?.hasOutstandingGeneration() == true || runId.isBlank()) return
         if (conversation.selectedModelInfo?.source == ModelInfo.ModelSource.Local && !runRegistry.localAvailable(key)) {
-            _uiState.update { it.copy(error = "Waiting for the device execution resource.") }
+            _uiState.update { it.copy(error = context.getString(R.string.chat_error_waiting_execution_resource)) }
             return
         }
         val session = runRegistry.beginExecution(key, _uiState.value)
@@ -3920,8 +3923,8 @@ class ChatViewModel @Inject constructor(
     suspend fun saveGenerationOverride(value: com.nola.domain.model.ConversationGenerationOverride) {
         value.validate()
         val state = _uiState.value
-        val conversationId = checkNotNull(state.conversationId) { "Select a conversation first" }
-        val model = checkNotNull(state.currentModel) { "Select a model first" }
+        val conversationId = checkNotNull(state.conversationId) { context.getString(R.string.chat_error_select_conversation_first) }
+        val model = checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_first) }
         require(model.source != ModelInfo.ModelSource.WebHost) { "Host model settings are managed by the host" }
         val committedRevision = conversationRepo.updateGenerationOverride(conversationId, model, value)
         _uiState.update { current ->
@@ -4330,7 +4333,7 @@ class ChatViewModel @Inject constructor(
                     val cfg = state.executionHostBinding?.let { resolveBoundHost(it) }
                         ?: remoteObservationConfiguration
                         ?: webAgentProvider.config
-                        ?: error("Web Agent Host is not configured")
+                        ?: error(context.getString(R.string.chat_error_web_host_not_configured))
                     webAgentProvider.v2CompactConversation(state.v2SessionId ?: convId, cfg)
                 } else {
                     applicationRuntime.v2CompactConversation(convId)
@@ -4370,7 +4373,7 @@ class ChatViewModel @Inject constructor(
                         state.executionHostBinding?.let { resolveBoundHost(it) }
                             ?: remoteObservationConfiguration
                             ?: webAgentProvider.config
-                            ?: error("Web Agent Host is not configured")
+                            ?: error(context.getString(R.string.chat_error_web_host_not_configured))
                     }
                     val result = withContext(Dispatchers.IO) {
                         webAgentProvider.v2BranchConversation(remoteConvId, cfg)
@@ -4382,7 +4385,7 @@ class ChatViewModel @Inject constructor(
                         ?: error("WebHost returned no branched conversation ID")
                     val sourceTitle = state.conversations.firstOrNull { it.id == convId }?.title?.takeIf { it.isNotBlank() } ?: "Chat"
                     val branchedTitle = branchedObj?.get("title")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        ?: "$sourceTitle (copy)"
+                        ?: context.getString(R.string.chat_conversation_copy_title, sourceTitle)
                     val localCopy = withContext(Dispatchers.IO) {
                         conversationRepo.createConversation(
                             title = branchedTitle,
@@ -5543,7 +5546,7 @@ class ChatViewModel @Inject constructor(
             return false
         }
         if (state.currentModel?.source == ModelInfo.ModelSource.Local && !runRegistry.localAvailable(executionOwner)) {
-            _uiState.update { it.copy(error = "Waiting for the device execution resource. Your draft is retained.") }
+            _uiState.update { it.copy(error = context.getString(R.string.chat_error_waiting_execution_resource_draft_retained)) }
             return false
         }
         if (runRegistry.find(executionOwner)?.directHistoryMissing == true && state.currentModel?.source == ModelInfo.ModelSource.WebHost) {
@@ -5837,7 +5840,7 @@ class ChatViewModel @Inject constructor(
         val turn = agentTurnService.start(
             AndroidAgentTurnRequest(
                 model = if (recoverExistingRun) null else modelSnapshot ?: agentTurnService.captureModel(
-                    checkNotNull(state.currentModel) { "Select a model before starting" }, state.effectiveGenerationParameters),
+                    checkNotNull(state.currentModel) { context.getString(R.string.chat_error_select_model_before_starting) }, state.effectiveGenerationParameters),
                 sessionId = convId,
                 input = input,
                 history = prepared?.modelInput?.canonicalMessages?.dropLastUserMessage()
@@ -6854,12 +6857,12 @@ class ChatViewModel @Inject constructor(
             if (session != null) {
                 runRegistry.enter(session) {
                     val cfg = remoteObservationConfiguration ?: webAgentProvider.config
-                        ?: error("Web Agent Host is not configured")
+                        ?: error(context.getString(R.string.chat_error_web_host_not_configured))
                     val targetId = _uiState.value.v2SessionId?.takeIf { it.isNotBlank() } ?: conversationId
                     cfg to targetId
                 }
             } else {
-                val cfg = webAgentProvider.config ?: error("Web Agent Host is not configured")
+                val cfg = webAgentProvider.config ?: error(context.getString(R.string.chat_error_web_host_not_configured))
                 val targetId = displayedState.value.takeIf { it.conversationId == conversationId }
                     ?.v2SessionId?.takeIf { it.isNotBlank() } ?: conversationId
                 cfg to targetId
@@ -7898,6 +7901,7 @@ class ChatViewModel @Inject constructor(
             val result = executeBridgeDeviceCall(
                 request = request,
                 decision = decision,
+                context = context,
                 executor = { hostCall ->
                     val localConvId = stateSnapshot.conversationId ?: request.sessionId
                     val bridgePlan = localToolPlan(localConvId, stateSnapshot)
@@ -8127,11 +8131,19 @@ internal suspend fun executeBridgeDeviceCall(
     request: SseEvent.DeviceToolRequest,
     decision: AndroidAgentPermissionDecision,
     executor: suspend (com.nola.core.AndroidAgentHostCallRequest) -> com.nola.core.AndroidAgentHostCallResult,
+    context: Context? = null,
 ): com.nola.core.AndroidAgentHostCallResult {
     if (!decision.isAllowed) {
         return com.nola.core.AndroidAgentHostCallResult(
             callId = request.id,
-            output = JsonObject(mapOf("error" to JsonPrimitive("Permission denied by user or system"))),
+            output = JsonObject(
+                mapOf(
+                    "error" to JsonPrimitive(
+                        context?.getString(R.string.chat_error_permission_denied)
+                            ?: "Permission denied by user or system"
+                    )
+                )
+            ),
             isError = true,
         )
     }
@@ -8151,7 +8163,11 @@ internal suspend fun executeBridgeDeviceCall(
             callId = request.id,
             output = JsonObject(
                 mapOf(
-                    "error" to JsonPrimitive(error.message ?: "Device tool execution failed"),
+                    "error" to JsonPrimitive(
+                        error.message
+                            ?: context?.getString(R.string.chat_error_device_tool_failed)
+                            ?: "Device tool execution failed"
+                    ),
                     "capability" to JsonPrimitive(request.capability),
                     "tool_name" to JsonPrimitive(request.toolName),
                 )

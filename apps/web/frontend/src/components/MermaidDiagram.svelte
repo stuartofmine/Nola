@@ -52,9 +52,9 @@
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
         <div class="diagram-actions">
             {#if status === 'ready'}
-                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.2).toFixed(2)); }} aria-label="Zoom out">−</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.max(0.6, +(zoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
                 <button type="button" class="diag-btn diag-zoom" onclick={() => { zoom = 1; }}>{Math.round(zoom * 100)}%</button>
-                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2.4, +(zoom + 0.2).toFixed(2)); }} aria-label="Zoom in">+</button>
+                <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2.4, +(zoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
                 <button type="button" class="diag-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
             {/if}
             <button type="button" class="diag-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
@@ -81,9 +81,9 @@
     <div class="diagram-modal-head">
         <span class="diagram-badge">{t($locale, 'a2ui.diagram')}</span>
         <div class="diagram-actions">
-            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label="Zoom out">−</button>
+            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
             <button type="button" class="diag-btn diag-zoom" onclick={() => { modalZoom = 1; }}>{Math.round(modalZoom * 100)}%</button>
-            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label="Zoom in">+</button>
+            <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
             <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
         </div>
     </div>

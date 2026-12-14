@@ -1241,6 +1241,7 @@ private fun CreateCustomToolDialog(
             }
         },
         confirmButton = {
+            val invalidJsonSchemaMessage = stringResource(R.string.custom_tools_invalid_json_schema)
             Button(
                 enabled = canSubmit,
                 shape = NolaDialogTokens.buttonShape,
@@ -1253,7 +1254,7 @@ private fun CreateCustomToolDialog(
                     } else {
                         runCatching { NolaJson.Lenient.parseToJsonElement(paramsSchemaText.trim()) }
                             .getOrElse { err ->
-                                localError = err.localizedMessage ?: "Invalid JSON schema"
+                                localError = err.localizedMessage ?: invalidJsonSchemaMessage
                                 return@Button
                             }
                     }

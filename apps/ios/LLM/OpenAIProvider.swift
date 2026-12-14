@@ -488,7 +488,14 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 "contentLen": "\(content.count)",
                 "contentSample": sample
             ])))
-            throw NolaError.llm(.invalidResponse(reason: "LLM 返回内容无法解码为预期 JSON（示例前缀：\(sample)）"))
+            throw NolaError.llm(.invalidResponse(reason: String(
+                format: NSLocalizedString(
+                    "llm.error.invalid_json_output",
+                    value: "LLM response content could not be decoded as expected JSON (sample prefix: %@)",
+                    comment: "LLM response JSON decode failure"
+                ),
+                sample
+            )))
         } catch {
             throw LLMSummaryPhysicalFailure(underlying: error, usage: usage)
         }
@@ -1249,7 +1256,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                 "model": effectiveModel,
                 "reason": "empty_choices"
             ])))
-            throw NolaError.llm(.invalidResponse(reason: "Chat completion 返回空 choices"))
+            throw NolaError.llm(.invalidResponse(reason: NSLocalizedString(
+                "llm.error.empty_choices",
+                value: "Chat completion returned empty choices",
+                comment: "LLM returned empty choices array"
+            )))
         }
 
         if let message = firstChoice["message"] as? [String: Any] {
@@ -1263,7 +1274,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
                     "model": effectiveModel,
                     "reason": "tool_calls"
                 ])))
-                throw NolaError.llm(.invalidResponse(reason: "Chat completion 返回 tool_calls，但当前流程不支持"))
+                throw NolaError.llm(.invalidResponse(reason: NSLocalizedString(
+                    "llm.error.unsupported_tool_calls",
+                    value: "Chat completion returned tool_calls, which is not supported in this flow",
+                    comment: "LLM returned unsupported tool_calls"
+                )))
             }
         }
 
@@ -1273,7 +1288,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
         ])))
 
         if requireContent {
-            throw NolaError.llm(.invalidResponse(reason: "Chat completion 的首个 choice 缺少 message.content"))
+            throw NolaError.llm(.invalidResponse(reason: NSLocalizedString(
+                "llm.error.missing_message_content",
+                value: "The first chat completion choice is missing message.content",
+                comment: "LLM first choice missing message.content"
+            )))
         }
         return ""
     }
@@ -1324,7 +1343,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
 
         switch statusCode {
         case 400:
-            return NolaError.llm(.invalidInput(reason: message.isEmpty ? "请求格式错误" : message))
+            return NolaError.llm(.invalidInput(reason: message.isEmpty ? NSLocalizedString(
+                "llm.error.bad_request",
+                value: "Malformed request",
+                comment: "HTTP 400 malformed request fallback"
+            ) : message))
         case 401:
             return NolaError.llm(.invalidInput(reason: message.isEmpty ? L10n.errorNetworkUnauthorized : message))
         case 403:
@@ -1339,7 +1362,11 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
     }
 
     private func makeEnvelopeError(from errorEnvelope: Any, statusCode: Int?, requestId: String) -> Error {
-        var message = "上游返回错误"
+        var message = NSLocalizedString(
+            "llm.error.upstream_error",
+            value: "Upstream returned an error",
+            comment: "Upstream error envelope fallback"
+        )
         if let dict = errorEnvelope as? [String: Any] {
             message = Self.extractErrorMessage(from: dict) ?? message
         } else if let array = errorEnvelope as? [Any], let first = array.first as? [String: Any] {

@@ -243,6 +243,12 @@
         color: var(--on-primary);
         font-weight: 600;
     }
+    .filter-chip.active:hover:not(:disabled),
+    .filter-chip.active:active:not(:disabled) {
+        background: var(--primary-hover-bg);
+        border-color: var(--primary-hover-border);
+        color: var(--on-primary);
+    }
     .inbox-list {
         list-style: none;
         margin: 0;

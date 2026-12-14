@@ -90,6 +90,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -271,6 +272,7 @@ fun ModelsScreen(
                     )
                 },
                 confirmButton = {
+                    val canSaveRename = renameHostDraft.trim().isNotEmpty()
                     Button(
                         onClick = {
                             val trimmed = renameHostDraft.trim()
@@ -279,7 +281,10 @@ fun ModelsScreen(
                             }
                             renameTargetHostId = null
                         },
-                        enabled = renameHostDraft.trim().isNotEmpty(),
+                        enabled = canSaveRename,
+                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                        border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSaveRename),
+                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     ) {
                         Text(stringResource(R.string.common_save))
                     }
@@ -2419,7 +2424,7 @@ private fun discoverRemoteModels(
     endpoint: String,
     apiKey: String,
     protocol: ModelWireProtocol = ModelWireProtocol.ChatCompletions,
-    invalidEndpointMessage: String = "Invalid endpoint URL",
+    invalidEndpointMessage: String,
 ): List<String> {
     val base = endpoint.trim().trimEnd('/')
     require(RemoteModelEndpointURL.isValid(base)) { invalidEndpointMessage }
@@ -2741,7 +2746,7 @@ private fun EndpointConfigFields(
             border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveEndpointEnabled),
             elevation = com.nola.ui.components.nolaFlatButtonElevation(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("model.setup.save")) {
-            if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
+            if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
             else Text(stringResource(R.string.models_save_and_use))
         }
     }
@@ -3023,7 +3028,7 @@ fun WebHostConfigSheet(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                         ) {
                             if (isConnecting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Text(stringResource(actionRes), textAlign = TextAlign.Center)
@@ -3053,7 +3058,7 @@ fun WebHostConfigSheet(
                             modifier = Modifier.weight(1f).heightIn(min = 46.dp)
                         ) {
                             if (isConnecting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                                 Spacer(Modifier.width(6.dp))
                             }
                             Text(stringResource(actionRes), textAlign = TextAlign.Center)
@@ -3085,8 +3090,8 @@ private fun ChatGptAccountCard(
     onSignOut: () -> Unit,
     onSelectModel: (String, String) -> Unit,
 ) {
-    val brandGreen = Color(0xFF10A37F)
     val isDark = NolaColors.isDark
+    val brandGreen = if (isDark) Color(0xFF10A37F) else Color(0xFF0A755A)
     val stateName = status?.state ?: "signed_out"
     NolaCard {
         Row(

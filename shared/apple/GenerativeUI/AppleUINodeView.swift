@@ -53,7 +53,7 @@ struct AppleUINodeView<JSON: JournalJSONValue>: View {
         case "Icon":
             AppleUIIconView(name: node.props["name"]?.journalString,
                 svgPath: node.props["name"]?.journalObject?["svgPath"]?.journalString,
-                label: node.props["ariaLabel"]?.journalString ?? node.props["name"]?.journalString ?? "Icon")
+                label: node.props["ariaLabel"]?.journalString ?? node.props["name"]?.journalString ?? String(localized: "Icon"))
         case "Row", "Column", "List":
             AppleUIAxisLayout(horizontal: node.component == "Row" || (node.component == "List" && node.props["direction"]?.journalString == "horizontal"),
                 justify: node.props["justify"]?.journalString ?? "start",
@@ -543,7 +543,7 @@ final class AppleUINumberFormatter: Formatter {
         scanner.locale = Locale.current
         let parsed = scanner.scanDecimal()
         guard trimmed.isEmpty || (parsed != nil && scanner.isAtEnd) else {
-            error?.pointee = "Enter a number"
+            error?.pointee = String(localized: "Enter a number") as NSString
             return false
         }
         obj?.pointee = string as NSString

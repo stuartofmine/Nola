@@ -56,6 +56,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -687,7 +688,7 @@ fun ChatContextScreen(
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             if (isSearching) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor)
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                             } else {
                                 Text(stringResource(R.string.common_search))
                             }
@@ -860,7 +861,7 @@ fun ChatContextScreen(
                                     CircularProgressIndicator(
                                         Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = com.nola.ui.components.NolaDialogTokens.primaryCtaContentColor
+                                        color = LocalContentColor.current
                                     )
                                 }
                             }

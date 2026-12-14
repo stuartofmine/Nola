@@ -49,7 +49,15 @@ nonisolated public struct IOSAgentPermissionRequest: Sendable, Equatable {
     public var toolName: String { toolId }
     public var presentationRationale: String {
         guard let owner = childOwner else { return rationale }
-        return "子任务 \(owner.taskID) 请求审批\n" + rationale
+        return String(
+            format: NSLocalizedString(
+                "agent.permission.child_task_rationale",
+                value: "Subtask %@ requests approval\n%@",
+                comment: "Child task permission approval rationale"
+            ),
+            owner.taskID,
+            rationale
+        )
     }
 
     public init?(

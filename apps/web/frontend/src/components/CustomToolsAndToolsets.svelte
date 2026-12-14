@@ -523,7 +523,7 @@
             <form class="ct-form" onsubmit={createCustomTool}>
                 <div class="ct-grid">
                     <label>{t($locale, 'customTools.nameLabel')}<input type="text" required pattern="[a-z][a-z0-9_]+" bind:value={toolName} placeholder="my_api_lookup" /></label>
-                    <label>{t($locale, 'customTools.displayNameLabel')}<input type="text" bind:value={toolDisplayName} placeholder="My API Lookup" /></label>
+                    <label>{t($locale, 'customTools.displayNameLabel')}<input type="text" bind:value={toolDisplayName} placeholder={t($locale, 'customTools.displayNamePlaceholder')} /></label>
                 </div>
                 <label>{t($locale, 'customTools.descriptionLabel')}<input type="text" required bind:value={toolDescription} /></label>
                 <div class="ct-grid">
@@ -663,6 +663,7 @@
     .ct-chip-group { display: flex; flex-wrap: wrap; gap: 6px; }
     .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 12px; cursor: pointer; }
     .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary); }
+    .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary); }
     .ct-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
     .ct-btn { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: 12.5px; cursor: pointer; }
     .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary); font-weight: 600; box-shadow: var(--primary-inset-shadow); }

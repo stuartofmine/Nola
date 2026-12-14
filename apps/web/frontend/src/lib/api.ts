@@ -1,5 +1,5 @@
 import { get } from 'svelte/store';
-import { locale } from './i18n.ts';
+import { locale, t } from './i18n.ts';
 import { normalizeEngineStatus, type EngineStatus, type LocalEngine } from './modelAcquisition.ts';
 
 export type ErrorCategory =
@@ -194,7 +194,7 @@ export async function apiResponse(path: string, options: RequestInit = {}): Prom
     return fetch(path, { ...options, headers, credentials: 'same-origin' });
 }
 
-export function extractErrorText(value: unknown, fallback = 'Unknown error'): string {
+export function extractErrorText(value: unknown, fallback = t(get(locale), 'shell.error.unknown')): string {
     if (typeof value === 'string') {
         const trimmed = value.trim();
         return trimmed || fallback;
@@ -285,7 +285,7 @@ function sanitizeUserErrorString(raw: string): string | undefined {
     return withoutStack;
 }
 
-export function formatUserError(cause: unknown, fallback = 'Request failed'): string {
+export function formatUserError(cause: unknown, fallback = t(get(locale), 'shell.error.requestFailed')): string {
     if (cause instanceof ApiError) {
         if (cause.canonical?.user_message?.trim()) {
             return cause.canonical.user_message.trim();

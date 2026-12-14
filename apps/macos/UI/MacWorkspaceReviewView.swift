@@ -900,7 +900,7 @@ struct MacWorkspaceReviewView: View {
                                 Button(macWorkspaceReviewText("mac.workspace.merge", "Merge")) {
                                     Task { await runOrchestrationCommand("orchestration_merge", key: "work_id", value: item.id) }
                                 }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.nolaProminent)
                                 .controlSize(.mini)
                                 .disabled(orchestrationBusyID != nil)
                                 Button(macWorkspaceReviewText("mac.workspace.discard", "Discard")) {

@@ -154,6 +154,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -887,6 +888,7 @@ internal fun ChatScreen(
                                 FilterChip(
                                     selected = expertSelected,
                                     onClick = { selectMention(agent.id, editorValue.selection); showExpertPicker = false },
+                                    shape = CircleShape,
                                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                                     border = com.nola.ui.components.nolaChoiceChipBorder(selected = expertSelected),
                                     label = { Column {
@@ -2035,11 +2037,12 @@ internal fun ChatScreen(
                         state.executionBackends.firstOrNull { it.id == state.currentExecutionBackend }
                     }
                     val isExternalRuntime = state.currentExecutionBackend != "nola"
+                    val isDarkTheme = NolaColors.isDark
                     val runtimeAccent = when (state.currentExecutionBackend) {
-                        "codex" -> Color(0xFF0D9488)
-                        "claude_code" -> Color(0xFFC96442)
-                        "antigravity" -> Color(0xFF4F46E5)
-                        "opencode" -> Color(0xFF6366F1)
+                        "codex" -> if (isDarkTheme) Color(0xFF2DD4BF) else Color(0xFF0D9488)
+                        "claude_code" -> if (isDarkTheme) Color(0xFFE88B68) else Color(0xFFC96442)
+                        "antigravity" -> if (isDarkTheme) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                        "opencode" -> if (isDarkTheme) Color(0xFFA5B4FC) else Color(0xFF6366F1)
                         else -> MaterialTheme.colorScheme.primary
                     }
                     if (showRuntimeSheet && state.executionBackends.isNotEmpty()) {
@@ -2068,10 +2071,10 @@ internal fun ChatScreen(
                                         val selected = backend.id == state.currentExecutionBackend
                                         val enabled = backend.availabilityState == com.nola.data.remote.dto.ExecutionBackendAvailability.Available
                                         val chipTone = when (backend.id) {
-                                            "codex" -> Color(0xFF0D9488)
-                                            "claude_code" -> Color(0xFFC96442)
-                                            "antigravity" -> Color(0xFF4F46E5)
-                                            "opencode" -> Color(0xFF6366F1)
+                                            "codex" -> if (isDarkTheme) Color(0xFF2DD4BF) else Color(0xFF0D9488)
+                                            "claude_code" -> if (isDarkTheme) Color(0xFFE88B68) else Color(0xFFC96442)
+                                            "antigravity" -> if (isDarkTheme) Color(0xFF818CF8) else Color(0xFF4F46E5)
+                                            "opencode" -> if (isDarkTheme) Color(0xFFA5B4FC) else Color(0xFF6366F1)
                                             else -> MaterialTheme.colorScheme.primary
                                         }
                                         Surface(
@@ -4283,7 +4286,7 @@ private fun V2UserQuestionCard(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = NolaDialogTokens.primaryCtaContentColor,
+                            color = LocalContentColor.current,
                         )
                         Spacer(Modifier.width(8.dp))
                     }
@@ -5383,6 +5386,7 @@ private fun ChatMessageActionSheet(
                                 FilterChip(
                                     selected = itemSelected,
                                     onClick = { focus = item },
+                                    shape = CircleShape,
                                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                                     border = com.nola.ui.components.nolaChoiceChipBorder(selected = itemSelected),
                                     label = { Text(stringResource(item.titleRes)) }
