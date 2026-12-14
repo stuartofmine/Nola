@@ -698,6 +698,7 @@ struct MacComposerQuotedMessage: Equatable {
 }
 
 struct MacComposerView: View {
+    let toolsetRuntime: MacApplicationPort
     let state: MacComposerDisplayState
     let actions: MacComposerActionSink
     var composerFocused: FocusState<Bool>.Binding
@@ -719,6 +720,11 @@ struct MacComposerView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var attachmentThumbnails: [MacAttachment.ID: NSImage] = [:]
     @Environment(\.macOpenFileReference) private var openFileReference
+
+    private func submitMessage() {
+        guard actions.perform(.submit(conversationID: state.conversationID)) else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -1036,7 +1042,7 @@ struct MacComposerView: View {
                         // A native edit can commit and Return can arrive before
                         // SwiftUI renders the next display snapshot. The action
                         // sink validates current draft and conversation authority.
-                        guard actions.perform(.submit(conversationID: state.conversationID)) else { return }
+                        submitMessage()
                     },
                     mentionCommand: mentionCommand, mentionEditor: mentionEditor,
                     isDarkOverride: colorScheme == .dark
@@ -1080,10 +1086,6 @@ struct MacComposerView: View {
                     .layoutPriority(1)
                 reasoningMenu
                 permissionModeMenu
-                if state.localToolsetsEnabled && !state.conversationID.isEmpty {
-                    AppleConversationToolsetPicker(owner: state.conversationID) { nil }
-                        .id(state.conversationID).disabled(state.isRunning)
-                }
                 sendOrStopButton
                     .layoutPriority(2)
             }
@@ -1126,7 +1128,7 @@ struct MacComposerView: View {
             if state.isVisiblyRunning {
                 actions.perform(.stop(conversationID: state.conversationID))
             } else if state.canSend && isModelConfigured {
-                actions.perform(.submit(conversationID: state.conversationID))
+                submitMessage()
             }
         } label: {
             Image(systemName: showsStopAction ? "stop.fill" : "arrow.up")
@@ -1156,7 +1158,13 @@ struct MacComposerView: View {
     }
 
     private var permissionModeMenu: some View {
-        Menu {
+        AppleConversationAccessMenu(
+            toolsetRuntime: toolsetRuntime,
+            owner: state.conversationID,
+            showsToolsets: state.localToolsetsEnabled && !state.conversationID.isEmpty,
+            toolsetsEnabled: !state.isRunning,
+            ensureOwner: { nil }
+        ) {
             ForEach(MacPermissionMode.allCases) { mode in
                 Button {
                     actions.perform(.selectPermissionMode(conversationID: state.conversationID, mode))
@@ -1165,21 +1173,19 @@ struct MacComposerView: View {
                 }
                 .help(mode.detail)
             }
-        } label: {
-            Label {
-                Text(state.permissionMode.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            } icon: {
-                Image(systemName: "shield.lefthalf.filled")
-            }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(state.permissionMode == .allowAll ? MacDesignColor.warning : Color.secondary)
+        } trigger: { name, extra in
+            let count = extra > 0 ? " +\(extra)" : ""
+            let suffix = name.map { " · " + $0 + count } ?? ""
+            Label(state.permissionMode.title + suffix, systemImage: "shield.lefthalf.filled")
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(state.permissionMode == .allowAll ? MacDesignColor.warning : Color.secondary)
         }
         .menuStyle(MacPillMenuStyle(height: 28))
         .help(state.activePermissionMode.map { "\(state.permissionMode.detail) (\(String(localized: "Permissions active", table: "Permissions")): \($0.title))" }
             ?? state.permissionMode.detail)
-        .accessibilityLabel(String(localized: "Permission Mode"))
+        .accessibilityLabel(String(localized: "Permission Mode") + " · " + state.permissionMode.title)
         .accessibilityIdentifier("mac-composer-permission-mode")
         .disabled(state.permissionConfigurationState == .saving)
     }

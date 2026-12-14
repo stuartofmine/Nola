@@ -2877,5 +2877,333 @@ fn real_embedded_approval_scope_and_cancellation() {
         assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), expected, "{decision}");
         assert!(nola_app::shared_conversation_runtime().interactions().pending_for_conversation(id).is_empty());
     }
+    // Stop after the callback actually published both channels. Reopen
+    // SQLite and check the same canonical projection used on a cold start.
+    let interrupted = nola_types::new_id();
+    let pump = launch(&interrupted, "cautious").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut visible = String::new();
+    loop {
+        assert!(Instant::now() < deadline, "cancel did not settle");
+        let event = pump.poll(100);
+        match event["kind"].as_str().unwrap() {
+            "local_model_request" => {
+                for (kind, delta) in [("reasoning_delta", "已分析"), ("text_delta", "保留这段未完成的回答。")] {
+                    assert_eq!(pump.respond(&json!({
+                        "request_id": event["request_id"], "kind": kind, "delta": delta,
+                    }))["ok"], true);
+                }
+            }
+            "text_delta" => {
+                visible.push_str(event["delta"].as_str().unwrap());
+                pump.cancel();
+            }
+            "turn_failed" | "turn_completed" => {
+                assert_eq!(event["cancelled"], true);
+                break;
+            }
+            "eof" => panic!("missing cancellation result"),
+            _ => {}
+        }
+    }
+    assert!(!visible.is_empty());
+    let reopened = nola_store::Store::open(&tmp.path().join("approval.db")).unwrap();
+    let (history, _) = nola_app::web_api::reconstruct_v2_messages(&reopened, &interrupted);
+    let answer = history.iter().find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(answer["content"], visible);
+    assert_eq!(answer["reasoning"], "已分析");
+    assert_eq!(answer["status"], "cancelled");
     nola_app::shared_conversation_runtime().interactions().cancel_conversation(&owner, true);
+}
+
+#[test]
+fn real_control_receipt_recovery_across_restart_e2e() {
+    use nola_app::daemon::handle_envelope;
+
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let db = nola_store::Store::open(&dir.path().join("control.db")).unwrap();
+        let suite = nola_modules::ModulesSuite::new(
+            db.clone(),
+            dir.path().join("workspace"),
+            Some(dir.path().join("home")),
+        );
+        (db, suite)
+    };
+    let envelope = |rid: &str, kind: &str, args: Value| {
+        json!({
+            "protocol_version": 1, "client_id": "ios-application", "request_id": rid,
+            "command": {"type": kind, "arguments": args}
+        })
+    };
+    let write = |rid: &str, id: &str, text: &str| {
+        envelope(
+            rid,
+            "conversation_control_patch",
+            json!({"conversation_id": id, "patch": {"draft_text": text}}),
+        )
+    };
+    let lookup = |id: &str| envelope("lookup", "command_receipt", json!({"request_id":id}));
+    let original = write("save-a", "chat-a", "未发送的草稿");
+    let first = {
+        let (db, suite) = open();
+        let receipt = handle_envelope(&db, &suite, &original);
+        assert_eq!(receipt["status"], "committed");
+        assert!(receipt["committed_revision"].as_u64().unwrap() > 0);
+        let stored = db.get_kv("cmd_receipt:save-a").unwrap().unwrap();
+        assert!(!stored.to_string().contains("未发送的草稿"));
+        receipt
+    };
+    let (db, suite) = open();
+    let submit = |request: &Value| handle_envelope(&db, &suite, request);
+    let recovered = submit(&lookup("save-a"));
+    assert_eq!(recovered["result"]["request_id"], "save-a");
+    assert_eq!(recovered["result"]["committed_revision"], first["committed_revision"]);
+    assert_eq!(recovered["result"]["result"]["control"]["draft_text"], "未发送的草稿");
+    assert_eq!(submit(&write("save-b", "chat-b", "另一会话"))["status"], "committed");
+    assert_eq!(submit(&write("save-a", "chat-b", "错位"))["status"], "rejected");
+    let mut foreign = lookup("save-a");
+    foreign["client_id"] = json!("different-client");
+    assert_eq!(submit(&foreign)["status"], "rejected");
+    let latest = submit(&write("save-new", "chat-a", "后续编辑"));
+    let replay = submit(&original);
+    assert_eq!(replay["committed_revision"], first["committed_revision"]);
+    assert_eq!(replay["result"]["control"], latest["result"]["control"]);
+    assert_eq!(submit(&lookup("save-b"))["result"]["result"]["control"]["draft_text"], "另一会话");
+
+    let mut invalid = write("bad", "chat-a", "不可写入");
+    invalid["command"]["arguments"]["patch"]["permission_profile"] = json!("invalid");
+    let rejected = submit(&invalid);
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(submit(&lookup("bad"))["result"], rejected);
+    assert_eq!(submit(&original)["result"]["control"]["draft_text"], "后续编辑");
+
+    // The same command can poll progress or commit a worker observation.
+    // Verify the durable effects, not just a classification helper.
+    let poll = submit(&envelope("poll", "observe_automation_worker", json!({})));
+    assert_eq!(poll["status"], "committed");
+    assert!(submit(&lookup("poll"))["result"].is_null());
+    let leased = submit(&envelope(
+        "leased",
+        "observe_automation_worker",
+        json!({"input": {"lease": {"occurrence_id":"missing"}, "observation":{"kind":"disconnected"}}}),
+    ));
+    assert_eq!(leased["result"], false);
+    assert_eq!(submit(&lookup("leased"))["result"], leased);
+    let capture = submit(&envelope(
+        "delegate",
+        "capture_mobile_delegation_configuration",
+        json!({"config":{"session_id":"chat-a"}, "settings":{"project_root":"device"}}),
+    ));
+    assert_eq!(capture["status"], "committed");
+    assert_eq!(submit(&lookup("delegate"))["result"], capture);
+    let plan = submit(&envelope(
+        "save-plan",
+        "conversation_plan",
+        json!({"command":{"type":"get","conversation_id":"chat-a","todos":[]}}),
+    ));
+    assert_eq!(plan["status"], "committed");
+    assert_eq!(submit(&lookup("save-plan"))["result"], plan);
+    let query = submit(&envelope(
+        "read-plan",
+        "conversation_plan",
+        json!({"command":{"type":"get","conversation_id":"chat-a"}}),
+    ));
+    assert_eq!(query["status"], "committed");
+    assert!(submit(&lookup("read-plan"))["result"].is_null());
+
+    assert_eq!(query["result"]["revision"], 1);
+    let update = |rid: &str, expected: i64, mode: bool| {
+        submit(&envelope(
+            rid,
+            "conversation_plan",
+            json!({"command":{"type":"save","conversation_id":"chat-a","todos":["new"],
+            "plan_mode":mode,"expected_revision":expected}}),
+        ))
+    };
+    assert_eq!(update("plan-next", 1, true)["result"]["revision"], 2);
+    assert_eq!(update("plan-stale", 1, false)["status"], "conflict");
+    assert_eq!(submit(&original)["result"]["control"]["plan_mode"], true);
+    assert_eq!(
+        submit(&lookup("save-b"))["result"]["result"]["control"]["plan_mode"],
+        false
+    );
+
+    let owner = "config-owner";
+    db.upsert_session(&nola_types::Session {
+        id: owner.into(),
+        title: "保留标题".into(),
+        workspace_root: dir.path().display().to_string(),
+        model_connection: None,
+        model_id: None,
+        created_at_ms: 1,
+        updated_at_ms: 1,
+    })
+    .unwrap();
+    db.set_kv(
+        "conv_settings:config-owner",
+        &json!(r#"{"permissionModeRawValue":"allow_all","custom":42}"#),
+    )
+    .unwrap();
+    db.set_kv("agent_settings", &json!({"permission_profile":"cautious"}))
+        .unwrap();
+    let state = || nola_app::runtime_state::load_conversation_control_state(&db, owner);
+    assert_eq!(state().permission_profile, "allow_all");
+    let rename = |rid: &str, expected: u64, source: &str| {
+        submit(&envelope(rid, "rename_conversation", json!({"input":{
+            "conversation_id":owner, "title":rid, "title_source":source, "expected_revision":expected
+        }})))
+    };
+    let title = rename("手动标题", 1, "manual");
+    assert_eq!(title["result"]["revision"], 2, "{title}");
+    assert_eq!(rename("旧标题", 1, "manual")["status"], "conflict");
+    assert_ne!(rename("自动标题", 2, "first_message")["status"], "committed");
+    assert_eq!(db.get_session(owner).unwrap().unwrap().title, "手动标题");
+    assert_eq!(state().permission_profile, "allow_all");
+    let config = |rid: &str, revision: i64, patch: Value| {
+        submit(&envelope(
+            rid,
+            "patch_conversation_configuration",
+            json!({"input":{"conversation_id":owner,"expected_revision":revision,"patch":patch}}),
+        ))
+    };
+    let success = config(
+        "inherit",
+        1,
+        json!({"permissionProfile":null,"selectedModelId":"first","planMode":true}),
+    );
+    assert_eq!(success["result"]["configuration_revision"], 2, "{success}");
+    assert_eq!(state().permission_profile, "cautious");
+    assert_eq!(state().model_override.as_deref(), Some("first"));
+    let stale = config(
+        "old-client",
+        1,
+        json!({"permissionProfile":"allow_all","selectedModelId":"wrong","planMode":false}),
+    );
+    assert_eq!(stale["result"]["status"], "conflict", "{stale}");
+    assert_eq!(state().permission_profile, "cautious");
+    assert!(state().plan_mode);
+    assert_eq!(
+        db.get_session(owner).unwrap().unwrap().model_id.as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        config(
+            "invalid-profile",
+            2,
+            json!({"permissionModeRawValue":"unknown"})
+        )["status"],
+        "rejected"
+    );
+    let stored = db.get_kv("conv_settings:config-owner").unwrap().unwrap();
+    let fields: Value = serde_json::from_str(stored.as_str().unwrap()).unwrap();
+    assert_eq!(fields["custom"], 42);
+    assert!(fields.get("permissionModeRawValue").is_none());
+    db.set_kv("conversation_tombstone:config-owner", &json!(true))
+        .unwrap();
+    assert_eq!(
+        config("too-late", 2, json!({"selectedModelId":"wrong"}))["status"],
+        "rejected"
+    );
+    let late = submit(&envelope(
+        "late-plan",
+        "conversation_plan",
+        json!({"command":{"type":"save","conversation_id":owner,"todos":[]}}),
+    ));
+    assert_eq!(late["status"], "rejected");
+    assert!(db.get_kv("plan:config-owner").unwrap().is_none());
+
+    // A failure while recording the receipt must also roll back the draft.
+    db.set_kv("app_committed_revision", &json!(u64::MAX)).unwrap();
+    assert_eq!(submit(&write("abort", "chat-a", "回滚"))["status"], "rejected");
+    assert!(db.get_kv("cmd_receipt:abort").unwrap().is_none());
+    assert_eq!(submit(&original)["result"]["control"]["draft_text"], "后续编辑");
+}
+
+#[test]
+fn real_device_turn_ownership_and_stream_retry_e2e() {
+    use nola_app::daemon::dispatch_command;
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        let db = nola_store::Store::open(&dir.path().join(name)).unwrap();
+        let suite = nola_modules::ModulesSuite::new(
+            db.clone(),
+            dir.path().join("workspace"),
+            Some(dir.path().join("home")),
+        );
+        (db, suite)
+    };
+    let (db, suite) = open("primary.db");
+    let (other, other_suite) = open("separate.db");
+    let begin = |owner: &str, run: &str| {
+        dispatch_command(
+            &db,
+            &suite,
+            "begin_assistant_turn",
+            &json!({
+                "conversation_id":owner,"core_config":{},"submission":{"submission_id":run,"type":"user_input"},"user_text":"请继续"
+            }),
+        )
+    };
+    let owner = "retry-owner";
+    let run_id = "device-retry";
+    begin(owner, run_id).unwrap();
+    assert_eq!(begin(owner, "busy").unwrap_err().0, "conversation_busy");
+    assert_eq!(begin("other", run_id).unwrap_err().0, "conflict");
+    assert!(db.get_session("other").unwrap().is_none());
+    assert_eq!(
+        dispatch_command(&other, &other_suite, "active_run", &json!({})).unwrap()["active"],
+        false
+    );
+    assert_eq!(
+        dispatch_command(&db, &suite, "active_run", &json!({})).unwrap()["active"],
+        true
+    );
+    let state = || db.get_kv("committed_run:device-retry").unwrap().unwrap();
+    let request = state()["requests"][0].clone();
+    let send = |id: &str, attempt: Value, payload: Value| {
+        dispatch_command(
+            &db,
+            &suite,
+            "reduce_and_accept_host_response",
+            &json!({
+                "conversation_id":id,"run_id":run_id,
+                "response":{"request_id":request["request_id"],"effect_id":request["effect_id"],"attempt_id":attempt,"payload":payload}
+            }),
+        )
+    };
+    let apply = |payload: Value| send(owner, request["attempt_id"].clone(), payload).unwrap();
+    apply(json!({"type":"model_attempt_started"}));
+    let delta = |channel: &str, text: &str| {
+        apply(json!({"type":"model_delta","channel":channel,"delta":text}))
+    };
+    delta("reasoning", "旧思考");
+    delta("text", "旧回答");
+    let reset = json!({"type":"model_stream_reset"});
+    assert!(send("other", request["attempt_id"].clone(), reset.clone()).is_err());
+    assert!(send(owner, json!("stale"), reset.clone()).is_err());
+    assert_eq!(state()["assistant_text"], "旧回答");
+    let updates = apply(reset);
+    assert_eq!(
+        updates["assistant_publications"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(state()["journal_reasoning_text"], "");
+    assert_eq!(state()["assistant_text"], "");
+    delta("text", "新回答");
+    let part: Value = db
+        .get_module_record(
+            "assistant_journal_part",
+            "retry-owner:device-retry:device-retry:assistant:text",
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(part["bodies"][0]["content_generation"], "2");
+    apply(json!({"type":"cancelled"}));
+    assert_eq!(state()["assistant_text"], "新回答");
+    assert_eq!(state()["status"], "cancelled");
+    assert_eq!(
+        dispatch_command(&db, &suite, "active_run", &json!({})).unwrap()["active"],
+        false
+    );
 }

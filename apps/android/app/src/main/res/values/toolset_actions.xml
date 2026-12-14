@@ -11,6 +11,7 @@
     <string name="toolset_ui_name">Name</string>
     <string name="toolset_ui_responsibility">Responsibilities</string>
     <string name="toolset_ui_sets">Toolsets</string>
+    <string name="toolset_ui_default_set">Default tools</string>
     <string name="toolset_ui_inherit">Use default tools</string>
     <string name="toolset_ui_unavailable">Unavailable toolset</string>
     <string name="toolset_ui_strict">Selected sets combine. Exclusions and read-only limits take priority.</string>

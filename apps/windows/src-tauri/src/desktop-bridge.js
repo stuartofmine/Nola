@@ -1,5 +1,6 @@
 if (window.top === window && location.protocol === "http:" && location.hostname === "127.0.0.1") {
-    const invoke = (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
+    // Keep the Promise contract even when the native bridge is still initializing.
+    const invoke = async (name, args) => window.__TAURI_INTERNALS__.invoke(name, args);
     const currentLocale = () => {
         const docLang = document.documentElement?.lang?.trim();
         if (docLang) return docLang;

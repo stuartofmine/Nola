@@ -440,19 +440,7 @@ class AndroidApplicationRuntime(
     }
 
     internal fun executeExpertHostQuery(operation: JsonObject): JsonElement = rwLock.read {
-        require(
-            operation.str("kind") in setOf(
-                "load_manifest", "load_prepared_resend", "load_child_instructions", "readable_templates",
-                "preview_capture", "derive_peer_authority", "peer_directory", "preview_peer", "load_peer",
-                "load_peer_for_effect", "load_peer_for_submission", "peer_task_action",
-            )
-        )
-        if (operation["kind"] == JsonPrimitive("peer_task_action")) {
-            require(
-                operation.getValue("request").jsonObject.getValue("payload").jsonObject
-                    .getValue("input").jsonObject.str("action") in setOf("directory", "read", "wait")
-            )
-        }
+        require(ApplicationCommandEffect.isExpertObservation(operation))
         check(handle != 0L) { "Application is closed" }
         val requestId = UUID.randomUUID().toString()
         val wire = buildJsonObject { put("request_id", requestId); put("operation", operation) }

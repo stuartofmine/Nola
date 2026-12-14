@@ -947,17 +947,22 @@ struct ChatBubble: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(DesignTokens.warningColor)
                 }
-                if isLatestAssistant, runtime.showsPhase {
-                    HStack(spacing: 9) {
-                        ChatThinkingStatusIcon(isFinished: false)
-                        Text(ChatTracePhasePresentation.displayName(for: message.tracePhase))
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .contentTransition(.identity)
+                if runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase) {
+                    let phase = ChatTracePhasePresentation(phase: message.tracePhase)
+                    if phase.showsDots {
+                        AppleReplyWaitingDots(label: Text(phase.label))
+                    } else {
+                        HStack(spacing: 9) {
+                            ChatThinkingStatusIcon(isFinished: false)
+                            Text(phase.label)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .contentTransition(.identity)
+                        }
+                        .padding(.vertical, 4)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("chat.assistant.phase")
                     }
-                    .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chat.assistant.phase")
                 }
                 let thinkingText = message.thinking.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !message.canonicalParts.isEmpty {
@@ -1053,22 +1058,6 @@ struct ChatBubble: View {
                 }
 
                 if message.canonicalParts.isEmpty { taskPresentation(nil) }
-
-                if runtime.showsWaiting {
-                    HStack(spacing: 9) {
-                        ChatThinkingStatusIcon(isFinished: false)
-                        Text(NSLocalizedString(
-                            "history.processing_info.title",
-                            value: "Processing",
-                            comment: "Immediate assistant placeholder shown before response events arrive"
-                        ))
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("chat.assistant.processing")
-                }
 
                 if let terminalState = ChatResponseStatusPolicy.terminalState(message.metadata) {
                     Label(

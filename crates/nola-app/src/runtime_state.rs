@@ -7,14 +7,14 @@
 
 use crate::json_args::JsonValueExt;
 use nola_engine::{
-    is_plan_mode, BackgroundTaskSummary, ConversationControlState,
-    ConversationRuntime, ConversationSnapshot,
+    is_plan_mode, BackgroundTaskSummary, ConversationControlState, ConversationRuntime,
+    ConversationSnapshot,
 };
 use nola_store::Store;
 use nola_types::{now_ms, PermissionProfile};
 use serde_json::{json, Value};
 
-use crate::web_api::{normalize_permission_profile, session_meta_key};
+use crate::web_api::session_meta_key;
 
 pub fn session_draft_key(conversation_id: &str) -> String {
     format!("session_draft:{conversation_id}")
@@ -49,32 +49,20 @@ pub(crate) fn permission_profile_for_turn(
     initial: PermissionProfile,
 ) -> Result<PermissionProfile, nola_store::StoreError> {
     let key = session_meta_key(conversation_id);
-    let read = |meta: &Value| -> Result<Option<PermissionProfile>, nola_store::StoreError> {
-        meta.get("permissionProfile").or_else(|| meta.get("permission_profile"))
-            .map(|value| PermissionProfile::parse_strict(value.as_str().unwrap_or(""))
-                .map_err(nola_store::StoreError::Other)).transpose()
-    };
-    let read_conv_perm = |val: Option<Value>| -> Option<PermissionProfile> {
-        val.as_ref()
-            .and_then(Value::as_str)
-            .and_then(|s| PermissionProfile::parse_strict(s).ok())
-    };
-    if let Some(profile) = store.get_kv(&key)?.as_ref().map(read).transpose()?.flatten() {
-        return Ok(profile);
-    }
-    if let Some(profile) = read_conv_perm(store.get_kv(&format!("conv_perm:{conversation_id}"))?) {
-        return Ok(profile);
-    }
     store.with_write_tx(|tx| {
-        if tx.get_kv(&format!("conversation_tombstone:{conversation_id}"))?.is_some() {
+        if tx
+            .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
+            .is_some()
+        {
             return Err(nola_store::StoreError::Other("conversation_deleted".into()));
         }
-        let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
-        if let Some(profile) = read(&meta)? { return Ok(profile); }
-        if let Some(profile) = read_conv_perm(tx.get_kv(&format!("conv_perm:{conversation_id}"))?) {
+        if let Some(profile) = stored_permission(&|key| tx.get_kv(key), conversation_id)? {
             return Ok(profile);
         }
-        let fields = meta.as_object_mut().ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
+        let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
+        let fields = meta
+            .as_object_mut()
+            .ok_or_else(|| nola_store::StoreError::Other("invalid conversation metadata".into()))?;
         fields.insert("permissionProfile".into(), json!(initial.as_str()));
         tx.set_kv(&key, &meta)?;
         Ok(initial)
@@ -104,10 +92,7 @@ pub(crate) fn override_permission_profile_for_turn(
         fields.insert("permissionProfile".into(), json!(profile.as_str()));
         fields.remove("permission_profile");
         tx.set_kv(&key, &meta)?;
-        let perm_key = format!("conv_perm:{conversation_id}");
-        if tx.get_kv(&perm_key)?.is_some() {
-            tx.set_kv(&perm_key, &json!(profile.as_str()))?;
-        }
+        mirror_permission(tx, conversation_id, Some(profile))?;
         Ok(profile)
     })
 }
@@ -128,15 +113,14 @@ pub fn load_conversation_control_state(
         .flatten()
         .unwrap_or(Value::Null);
 
-    let draft_text = draft_kv.str_or(&["draft_text"], "")
-        .to_string();
-    let draft_attachments = draft_kv.arr_any(&["draft_attachments"])
+    let draft_text = draft_kv.str_or(&["draft_text"], "").to_string();
+    let draft_attachments = draft_kv
+        .arr_any(&["draft_attachments"])
         .cloned()
         .unwrap_or_default();
-    let model_override = draft_kv.str_non_empty(&["model_override"])
-        .or_else(|| {
-            meta_kv.str_non_empty(&["selectedModelId", "selected_model_id"])
-        })
+    let model_override = draft_kv
+        .str_non_empty(&["model_override"])
+        .or_else(|| meta_kv.str_non_empty(&["selectedModelId", "selected_model_id"]))
         .map(ToString::to_string)
         .or_else(|| {
             store
@@ -148,58 +132,20 @@ pub fn load_conversation_control_state(
                 .filter(|s| !s.is_empty())
         });
     let reasoning_effort = normalize_reasoning_effort(
-        draft_kv.str_non_empty(&["reasoning_effort"])
-            .or_else(|| {
-                meta_kv.str_non_empty(&["reasoningEffort", "reasoning_effort"])
-            }),
+        draft_kv
+            .str_non_empty(&["reasoning_effort"])
+            .or_else(|| meta_kv.str_non_empty(&["reasoningEffort", "reasoning_effort"])),
     );
-    let persisted_cursor = draft_kv.u64_any(&["projection_cursor"])
-        .unwrap_or(0);
+    let persisted_cursor = draft_kv.u64_any(&["projection_cursor"]).unwrap_or(0);
     let live_seq = conversation_projection_sequence(store, conversation_id);
-    let updated_at_ms = draft_kv.i64_any(&["updated_at_ms"])
-        .unwrap_or(0);
+    let updated_at_ms = draft_kv.i64_any(&["updated_at_ms"]).unwrap_or(0);
 
-    let explicit_perm = meta_kv
-        .get("permissionProfile")
-        .or_else(|| meta_kv.get("permission_profile"));
-    let permission_profile = match explicit_perm {
-        Some(v) if !v.is_null() && v.as_str().map(str::trim) != Some("") => {
-            normalize_permission_profile(v.as_str())
-        }
-        _ => {
-            // Read-through fallback for existing 2.0.0 DBs that only wrote `conv_perm:<id>` or `conv_settings:<id>`.
-            let legacy_perm = store
-                .get_kv(&format!("conv_perm:{conversation_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().and_then(|s| PermissionProfile::parse_strict(s).ok()))
-                .or_else(|| {
-                    store
-                        .get_kv(&format!("conv_settings:{conversation_id}"))
-                        .ok()
-                        .flatten()
-                        .and_then(|v| match v {
-                            Value::String(raw) => serde_json::from_str::<Value>(&raw).ok(),
-                            other => Some(other),
-                        })
-                        .and_then(|settings| {
-                            settings
-                                .str_any(&[
-                                    "permissionModeRawValue",
-                                    "permissionProfile",
-                                    "permission_profile",
-                                ])
-                                .and_then(|s| PermissionProfile::parse_strict(s).ok())
-                        })
-                });
-            legacy_perm
-                .map(|p| p.as_canonical_str())
-                .unwrap_or_else(|| {
-                    crate::web_api::global_default_permission_profile(store).as_canonical_str()
-                })
-        }
-    }
-    .to_string();
+    let permission_profile = store
+        .with_kv_snapshot(|get| stored_permission(get, conversation_id))
+        .unwrap_or(Some(PermissionProfile::Cautious))
+        .unwrap_or_else(|| crate::web_api::global_default_permission_profile(store))
+        .as_canonical_str()
+        .to_owned();
     let plan_mode = is_plan_mode(store, conversation_id);
 
     let active_toolset_ids = nola_engine::toolsets::conversation_toolset_ids(&draft_kv, &meta_kv);
@@ -207,7 +153,10 @@ pub fn load_conversation_control_state(
     ConversationControlState {
         draft_text,
         draft_attachments,
-        draft_experts: draft_kv["draft_experts"].as_array().cloned().unwrap_or_default(),
+        draft_experts: draft_kv["draft_experts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
         permission_profile,
         plan_mode,
         projection_cursor: persisted_cursor.max(live_seq),
@@ -229,7 +178,9 @@ pub fn load_conversation_background_tasks(
         return Vec::new();
     }
     let Ok(records) = store.list_module_records_matching::<Value>(
-        "durable_task", "$.parent_session_id", &[conversation_id],
+        "durable_task",
+        "$.parent_session_id",
+        &[conversation_id],
     ) else {
         return Vec::new();
     };
@@ -239,34 +190,48 @@ pub fn load_conversation_background_tasks(
         if parent != conversation_id {
             continue;
         }
-        let Some(id) = rec.str_non_empty(&["task_id", "id"])
+        let Some(id) = rec
+            .str_non_empty(&["task_id", "id"])
             .map(ToString::to_string)
         else {
             continue;
         };
-        let role = rec.str_non_empty(&["role"])
+        let role = rec
+            .str_non_empty(&["role"])
             .unwrap_or("subagent")
             .to_string();
-        let title = rec.str_non_empty(&["role", "title"])
+        let title = rec
+            .str_non_empty(&["role", "title"])
             .map(ToString::to_string)
             .unwrap_or_else(|| id.clone());
-        let status = rec.str_or(&["status"], "running")
+        let status = rec
+            .str_or(&["status"], "running")
             .trim()
             .to_ascii_lowercase();
-        let summary = rec.str_non_empty(&["last_event_summary", "output_summary", "error", "output", "prompt_summary", "prompt"])
+        let summary = rec
+            .str_non_empty(&[
+                "last_event_summary",
+                "output_summary",
+                "error",
+                "output",
+                "prompt_summary",
+                "prompt",
+            ])
             .map(|s| s.chars().take(240).collect::<String>());
-        let active_tool = rec.str_non_empty(&["active_tool"])
-            .map(ToString::to_string);
+        let active_tool = rec.str_non_empty(&["active_tool"]).map(ToString::to_string);
         let steps = rec.u64_any(&["steps"]).unwrap_or(0) as u32;
-        let parent_task_id = rec.str_non_empty(&["parent_task_id"])
+        let parent_task_id = rec
+            .str_non_empty(&["parent_task_id"])
             .map(ToString::to_string);
-        let child_session_id = rec.str_non_empty(&["session_id", "child_session_id"])
+        let child_session_id = rec
+            .str_non_empty(&["session_id", "child_session_id"])
             .map(ToString::to_string);
-        let worktree_path = rec.str_non_empty(&["worktree_path"])
+        let worktree_path = rec
+            .str_non_empty(&["worktree_path"])
             .map(ToString::to_string);
-        let branch = rec.str_non_empty(&["branch"])
-            .map(ToString::to_string);
-        let updated_at_ms = rec.i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
+        let branch = rec.str_non_empty(&["branch"]).map(ToString::to_string);
+        let updated_at_ms = rec
+            .i64_any(&["updated_at_ms", "ended_at_ms", "started_at_ms"])
             .unwrap_or(0);
         tasks.push(BackgroundTaskSummary {
             id,
@@ -322,6 +287,18 @@ pub fn patch_conversation_control_state(
     conversation_id: &str,
     patch: &Value,
 ) -> Result<ConversationSnapshot, (&'static str, String)> {
+    patch_control_with_commit(store, runtime, conversation_id, patch, |_| Ok(()))
+}
+
+/// Native transports persist the request receipt in the same SQLite transaction.
+/// HTTP control updates use the same validation and write path without an envelope.
+pub(crate) fn patch_control_with_commit(
+    store: &Store,
+    runtime: &ConversationRuntime,
+    conversation_id: &str,
+    patch: &Value,
+    commit: impl FnOnce(&nola_store::StoreTx<'_>) -> Result<(), nola_store::StoreError>,
+) -> Result<ConversationSnapshot, (&'static str, String)> {
     let field = |snake: &str, camel: &str| patch.get(snake).or_else(|| patch.get(camel));
     let permission = field("permission_profile", "permissionProfile")
         .map(|value| {
@@ -333,23 +310,33 @@ pub fn patch_conversation_control_state(
                 .map_err(|error| ("invalid_permission_profile", error))
         })
         .transpose()?;
-    let selection = field("active_toolset_ids", "activeToolsetIds").map(|value| {
-        let invalid = || ("invalid_toolset", "invalid_toolset_selection".to_owned());
-        let mut ids = Vec::new();
-        for item in value.as_array().ok_or_else(invalid)? {
-            let id = item.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(invalid)?;
-            if !ids.iter().any(|existing| existing == id) {
-                ids.push(id.to_owned());
+    let selection = field("active_toolset_ids", "activeToolsetIds")
+        .map(|value| {
+            let invalid = || ("invalid_toolset", "invalid_toolset_selection".to_owned());
+            let mut ids = Vec::new();
+            for item in value.as_array().ok_or_else(invalid)? {
+                let id = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)?;
+                if !ids.iter().any(|existing| existing == id) {
+                    ids.push(id.to_owned());
+                }
             }
-        }
-        if !ids.is_empty() {
-            let sets = nola_modules::custom_tools::list_toolsets(store).map_err(|_| invalid())?;
-            if ids.iter().any(|id| !sets.iter().any(|s| s.enabled && s.id == *id)) {
-                return Err(invalid());
+            if !ids.is_empty() {
+                let sets =
+                    nola_modules::custom_tools::list_toolsets(store).map_err(|_| invalid())?;
+                if ids
+                    .iter()
+                    .any(|id| !sets.iter().any(|s| s.enabled && s.id == *id))
+                {
+                    return Err(invalid());
+                }
             }
-        }
-        Ok(ids)
-    }).transpose()?;
+            Ok(ids)
+        })
+        .transpose()?;
     let model = field("model_override", "modelOverride");
     let reasoning = field("reasoning_effort", "reasoningEffort");
     let patched_model_override: Option<Option<String>> = model.map(|raw| {
@@ -407,10 +394,7 @@ pub fn patch_conversation_control_state(
                 if let Some(profile) = permission {
                     fields.insert("permissionProfile".into(), json!(profile.as_str()));
                     fields.remove("permission_profile");
-                    let perm_key = format!("conv_perm:{conversation_id}");
-                    if tx.get_kv(&perm_key)?.is_some() {
-                        tx.set_kv(&perm_key, &json!(profile.as_str()))?;
-                    }
+                    mirror_permission(tx, conversation_id, Some(profile))?;
                 }
                 for (incoming, draft_key, meta_key, alias) in [
                     (
@@ -446,11 +430,17 @@ pub fn patch_conversation_control_state(
                 }
                 tx.set_kv(&meta_key, &meta)?;
             }
-            draft["updated_at_ms"] = json!(now_ms());
-            tx.set_kv(&draft_key, &draft)?;
+            if patch != &json!({}) {
+                draft["updated_at_ms"] = json!(now_ms());
+                tx.set_kv(&draft_key, &draft)?;
+            }
             if let Some(enabled) = field("plan_mode", "planMode").and_then(Value::as_bool) {
                 tx.set_kv(&format!("plan_mode:{conversation_id}"), &json!(enabled))?;
             }
+            if let Some(next_model_id) = patched_model_override {
+                tx.update_session_model(conversation_id, next_model_id.as_deref())?;
+            }
+            commit(tx)?;
             Ok(true)
         })
         .map_err(|error| ("storage_error", error.to_string()))?;
@@ -459,15 +449,6 @@ pub fn patch_conversation_control_state(
             "conversation_not_found",
             "Conversation no longer exists".into(),
         ));
-    }
-    if let Some(next_model_id) = patched_model_override {
-        if let Ok(Some(mut sess)) = store.get_session(conversation_id) {
-            if sess.model_id != next_model_id {
-                sess.model_id = next_model_id;
-                sess.updated_at_ms = now_ms();
-                let _ = store.upsert_session(&sess);
-            }
-        }
     }
     let state = load_conversation_control_state(store, conversation_id);
     runtime.set_control_state(conversation_id, state.clone());
@@ -480,165 +461,318 @@ pub fn patch_conversation_control_state(
     Ok(snapshot)
 }
 
-/// Clear any explicit per-conversation permission profile override so the conversation
-/// inherits the global default profile without leaving stale `conv_perm:<id>` values behind.
-pub(crate) fn clear_conversation_permission_override(
+type ControlError = (&'static str, String);
+
+/// Adapter for the configuration and session HTTP routes and native setters.
+/// The revision check runs on the same SQLite transaction as the control patch.
+/// A failed precondition rolls back the entire patch before runtime publication.
+pub(crate) fn configure_session(
     store: &Store,
     runtime: &ConversationRuntime,
-    conversation_id: &str,
-) -> Result<(), (&'static str, String)> {
-    let _guard = conversation_commit_guard();
-    let exists = store
-        .with_write_tx(|tx| {
-            if tx
-                .get_kv(&format!("conversation_tombstone:{conversation_id}"))?
-                .is_some()
-            {
-                return Ok(false);
-            }
-            let meta_key = session_meta_key(conversation_id);
-            if let Some(mut meta) = tx.get_kv(&meta_key)? {
-                if let Some(fields) = meta.as_object_mut() {
-                    let removed_camel = fields.remove("permissionProfile").is_some();
-                    let removed_snake = fields.remove("permission_profile").is_some();
-                    if removed_camel || removed_snake {
-                        tx.set_kv(&meta_key, &meta)?;
-                    }
-                }
-            }
-            let perm_key = format!("conv_perm:{conversation_id}");
-            if tx.get_kv(&perm_key)?.is_some() {
-                tx.set_kv(&perm_key, &Value::Null)?;
-            }
-            Ok(true)
-        })
-        .map_err(|error| ("storage_error", error.to_string()))?;
-    if !exists {
-        return Err((
-            "conversation_not_found",
-            "Conversation no longer exists".into(),
-        ));
-    }
-    let state = load_conversation_control_state(store, conversation_id);
-    runtime.set_control_state(conversation_id, state);
-    Ok(())
+    id: &str,
+    body: &Value,
+    create: Option<nola_types::Session>,
+) -> Result<(nola_types::Session, i64), ControlError> {
+    configure_with_settings(store, runtime, id, body, create, None, None)
 }
 
-/// Synchronize `session_draft:<id>`, `session_meta:<id>`, `plan_mode:<id>`, and the in-memory
-/// `ConversationRuntime` after a legacy configuration/permission/plan writer mutates state,
-/// ensuring stale draft fields never shadow newer writes.
-pub(crate) fn sync_control_state_after_legacy_write(
+pub(crate) struct TitleEdit<'a> {
+    pub source: &'a str,
+    pub owner: Option<&'a str>,
+    pub expected: Option<u64>,
+    pub updated_at_ms: Option<i64>,
+    pub receipt: Option<(String, u64)>,
+}
+
+pub(crate) fn configure_with_settings(
     store: &Store,
     runtime: &ConversationRuntime,
-    conv_id: &str,
-    model_override: Option<Option<&str>>,
-    reasoning_effort: Option<Option<&str>>,
-    permission_profile: Option<&str>,
-    plan_mode: Option<bool>,
-) {
-    let _guard = conversation_commit_guard();
-    let committed = store
-        .with_write_tx(|tx| {
-            if tx
-                .get_kv(&format!("conversation_tombstone:{conv_id}"))?
-                .is_some()
-            {
-                return Ok(false);
+    id: &str,
+    body: &Value,
+    create: Option<nola_types::Session>,
+    native: Option<&mut dyn FnMut(&mut serde_json::Map<String, Value>)>,
+    mut rename: Option<&mut TitleEdit<'_>>,
+) -> Result<(nola_types::Session, i64), ControlError> {
+    let is_native = native.is_some();
+    let clear = is_native && body.get("permissionProfile").is_some_and(Value::is_null);
+    let mut patch = json!({});
+    for (source, target) in [
+        ("selectedModelId", "model_override"),
+        ("reasoningEffort", "reasoning_effort"),
+        ("permissionProfile", "permission_profile"),
+        ("permission_profile", "permission_profile"),
+    ] {
+        if let Some(value) = body.get(source) {
+            if target != "permission_profile" && !value.is_string() && !value.is_null() {
+                return Err(("invalid_argument", format!("invalid {source}")));
             }
-            let draft_key = session_draft_key(conv_id);
-            let mut draft = tx
-                .get_kv(&draft_key)?
-                .filter(|v| v.is_object())
-                .unwrap_or_else(|| json!({}));
-            let mut draft_dirty = false;
-            let mut meta_dirty = false;
-            let meta_key = session_meta_key(conv_id);
-            let mut meta = if model_override.is_some()
-                || reasoning_effort.is_some()
-                || permission_profile.is_some()
-            {
-                tx.get_kv(&meta_key)?
-                    .filter(|v| v.is_object())
-                    .unwrap_or_else(|| json!({}))
-            } else {
-                Value::Null
-            };
-
-            if let Some(model_opt) = model_override {
-                let normalized = model_opt
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                draft["model_override"] = json!(normalized);
-                draft_dirty = true;
-                if let Some(fields) = meta.as_object_mut() {
-                    fields.remove("selected_model_id");
-                    if let Some(val) = normalized {
-                        fields.insert("selectedModelId".into(), Value::String(val));
-                    } else {
-                        fields.remove("selectedModelId");
-                    }
-                    meta_dirty = true;
-                }
+            if target != "permission_profile" || !clear {
+                patch[target] = value.clone();
             }
-
-            if let Some(effort_opt) = reasoning_effort {
-                let normalized = normalize_reasoning_effort(effort_opt);
-                draft["reasoning_effort"] = json!(normalized);
-                draft_dirty = true;
-                if let Some(fields) = meta.as_object_mut() {
-                    fields.remove("reasoning_effort");
-                    if let Some(val) = normalized {
-                        fields.insert("reasoningEffort".into(), Value::String(val));
-                    } else {
-                        fields.remove("reasoningEffort");
-                    }
-                    meta_dirty = true;
-                }
-            }
-
-            if let Some(raw_perm) = permission_profile {
-                if let Ok(parsed) = PermissionProfile::parse_strict(raw_perm) {
-                    if let Some(fields) = meta.as_object_mut() {
-                        fields.insert("permissionProfile".into(), json!(parsed.as_str()));
-                        fields.remove("permission_profile");
-                        meta_dirty = true;
-                    }
-                }
-            }
-
-            if meta_dirty {
-                tx.set_kv(&meta_key, &meta)?;
-            }
-            if draft_dirty {
-                draft["updated_at_ms"] = json!(now_ms());
-                tx.set_kv(&draft_key, &draft)?;
-            }
-            if let Some(enabled) = plan_mode {
-                tx.set_kv(&format!("plan_mode:{conv_id}"), &json!(enabled))?;
-            }
-            Ok(true)
-        })
-        .unwrap_or(false);
-    if committed {
-        let state = load_conversation_control_state(store, conv_id);
-        runtime.set_control_state(conv_id, state);
-        if permission_profile
-            .and_then(|p| PermissionProfile::parse_strict(p).ok())
-            == Some(PermissionProfile::AllowAll)
-        {
-            runtime.interactions().approve_all_pending(conv_id);
         }
     }
+    if native.is_some() {
+        if let Some(mode) = body["planMode"].as_bool() {
+            patch["plan_mode"] = json!(mode);
+        }
+    }
+    let mut result = None;
+    let mut failure = None;
+    let outcome = patch_control_with_commit(store, runtime, id, &patch, |tx| {
+        let mut abort = |code: &'static str, message: String| {
+            failure = Some((code, message));
+            nola_store::StoreError::Other(code.into())
+        };
+        let creating = create.is_some();
+        let mut session = match (tx.get_session(id)?, create) {
+            (Some(session), None) => session,
+            (None, Some(session)) if session.id == id => session,
+            (None, _) => return Err(abort("conversation_not_found", id.to_owned())),
+            (Some(_), Some(_)) => return Err(abort("conversation_exists", id.to_owned())),
+        };
+        let key = session_meta_key(id);
+        let mut meta = tx.get_kv(&key)?.unwrap_or_else(|| json!({}));
+        if !meta.is_object() {
+            return Err(nola_store::StoreError::Other(
+                "invalid conversation metadata".into(),
+            ));
+        }
+        let expected = body.i64_any(&["expectedRevision", "expected_revision"]);
+        let current = if creating {
+            0
+        } else {
+            meta.i64_any(&["configurationRevision", "configuration_revision"])
+                .unwrap_or(1)
+                .max(1)
+        };
+        if let Some(expected) = expected.filter(|v| *v != current) {
+            return Err(abort("revision_conflict",json!({"status":"conflict","conversation_id":id,"expected_revision":expected,"actual_revision":current}).to_string()));
+        }
+        if let Some(update) = native {
+            if clear {
+                if let Some(fields) = meta.as_object_mut() {
+                    fields.remove("permissionProfile");
+                    fields.remove("permission_profile");
+                }
+                mirror_permission(tx, id, None)?;
+            }
+            if let Some(root) = body.str_non_empty(&["workspace_root"]) {
+                session.workspace_root = root.to_owned();
+            }
+            let key = format!("conv_settings:{id}");
+            let mut settings = read_settings(tx, &key)?;
+            update(settings.as_object_mut().ok_or_else(|| {
+                nola_store::StoreError::Other("invalid conversation settings".into())
+            })?);
+            tx.set_kv(&key, &json!(settings.to_string()))?;
+        }
+        if let Some(title) = body.str_any(&["title"]) {
+            let revision = meta["revision"].as_u64().unwrap_or(1).max(1);
+            if let Some(expected) = rename.as_ref().and_then(|edit| edit.expected) {
+                if expected != revision {
+                    return Err(abort(
+                        "revision_conflict",
+                        json!({
+                            "scope_id": format!("conversation:{id}"),
+                            "expected_revision": expected, "actual_revision": revision
+                        })
+                        .to_string(),
+                    ));
+                }
+            }
+            let next = revision
+                .checked_add(1)
+                .ok_or_else(|| nola_store::StoreError::Other("title revision overflow".into()))?;
+            if !creating {
+                let key = format!("conv_settings:{id}");
+                let mut settings = read_settings(tx, &key)?;
+                let fields = settings.as_object_mut().ok_or_else(|| {
+                    nola_store::StoreError::Other("invalid conversation settings".into())
+                })?;
+                let source = rename.as_ref().map_or("manual", |edit| edit.source);
+                if source == "first_message"
+                    && matches!(fields.str_or(&["titleSource"], ""), "user" | "manual")
+                {
+                    return Err(abort(
+                        "conflict",
+                        "cannot overwrite manual conversation title with first_message".into(),
+                    ));
+                }
+                fields.insert("titleSource".into(), json!(source));
+                if let Some(owner) = rename.as_ref().and_then(|edit| edit.owner) {
+                    fields.insert("titleOwnerMessageId".into(), json!(owner));
+                } else if matches!(source, "user" | "manual") {
+                    fields.remove("titleOwnerMessageId");
+                }
+                let raw = settings.to_string();
+                tx.set_kv(&key, &json!(raw))?;
+                if let Some(edit) = rename.as_mut() {
+                    edit.receipt = Some((raw, next));
+                }
+            }
+            session.title = title.to_owned();
+            meta["revision"] = json!(next);
+        }
+        let pinned = body.bool_any(&["isPinned"]);
+        if let Some(pin) = pinned {
+            meta["isPinned"] = json!(pin);
+        }
+        if let Some(source) = body.str_any(&["selectedModelSource"]) {
+            session.model_connection = (!source.is_empty()).then(|| source.to_owned());
+        }
+        if let Some(model) = patch.get("model_override") {
+            session.model_id = model
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+        if let Some(selection) = body.get("modelSelectionId") {
+            meta["modelSelectionId"] = selection.clone();
+        }
+        if let Some(knowledge) = body
+            .get("knowledge")
+            .filter(|x| x.is_string() || x.is_object())
+        {
+            let k = crate::web_api::conversation_knowledge_key(id);
+            let mut record = tx.get_kv(&k)?.unwrap_or_else(|| json!({}));
+            if !record.is_object() {
+                return Err(nola_store::StoreError::Other(
+                    "invalid conversation knowledge".into(),
+                ));
+            }
+            if let Some(text) = knowledge
+                .as_str()
+                .or_else(|| knowledge["keyPointsMarkdown"].as_str())
+            {
+                record["keyPointsMarkdown"] = json!(text);
+                record["summary"] = json!(text);
+            }
+            for field in ["wikiMarkdown", "summary"] {
+                if knowledge[field].is_string() {
+                    record[field] = knowledge[field].clone();
+                }
+            }
+            if knowledge["entries"].is_array() {
+                record["entries"] = knowledge["entries"].clone();
+            }
+            record["updatedAt"] = json!(now_ms());
+            tx.set_kv(&k, &record)?;
+        }
+        let settings_changed = is_native && body["pinOnly"] != true
+            || patch != json!({})
+            || body.get("selectedModelSource").is_some()
+            || body.get("knowledge").is_some();
+        let revision =
+            if creating || settings_changed || pinned.is_some() || body.get("title").is_none() {
+                current.checked_add(1).ok_or_else(|| {
+                    nola_store::StoreError::Other("configuration revision overflow".into())
+                })?
+            } else {
+                current
+            };
+        meta["configurationRevision"] = json!(revision);
+        tx.set_kv(&key, &meta)?;
+        if creating || settings_changed || body.get("title").is_some() {
+            session.updated_at_ms = rename
+                .as_ref()
+                .and_then(|edit| edit.updated_at_ms)
+                .unwrap_or_else(now_ms);
+            tx.upsert_session(&session)?;
+        }
+        result = Some((session, revision));
+        Ok(())
+    });
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    outcome?;
+    result.ok_or(("storage_error", "missing session".into()))
 }
 
-/// Delete all `durable_task` records whose `parent_session_id == conversation_id`
-/// along with any child subagent sessions they reference.
+fn read_settings(tx: &nola_store::StoreTx<'_>, key: &str) -> Result<Value, nola_store::StoreError> {
+    match tx.get_kv(key)? {
+        Some(Value::String(raw)) if !raw.trim().is_empty() => Ok(serde_json::from_str(&raw)?),
+        Some(Value::Object(fields)) => Ok(Value::Object(fields)),
+        None | Some(Value::Null | Value::String(_)) => Ok(json!({})),
+        _ => Err(nola_store::StoreError::Other(
+            "invalid conversation settings".into(),
+        )),
+    }
+}
+
+fn mirror_permission(
+    tx: &nola_store::StoreTx<'_>,
+    id: &str,
+    profile: Option<PermissionProfile>,
+) -> Result<(), nola_store::StoreError> {
+    let key = format!("conv_perm:{id}");
+    if tx.get_kv(&key)?.is_some() {
+        tx.set_kv(&key, &json!(profile.map(|p| p.as_str())))?;
+    }
+    let key = format!("conv_settings:{id}");
+    let mut settings = read_settings(tx, &key)?;
+    let fields = settings
+        .as_object_mut()
+        .ok_or_else(|| nola_store::StoreError::Other("invalid conversation settings".into()))?;
+    fields.remove("permission_profile");
+    for name in ["permissionProfile", "permissionModeRawValue"] {
+        if let Some(p) = profile {
+            fields.insert(name.into(), json!(p.as_str()));
+        } else {
+            fields.remove(name);
+        }
+    }
+    tx.set_kv(&key, &json!(settings.to_string()))
+}
+
+pub(crate) fn stored_permission(
+    get: &dyn Fn(&str) -> Result<Option<Value>, nola_store::StoreError>,
+    id: &str,
+) -> Result<Option<PermissionProfile>, nola_store::StoreError> {
+    let parse = |value: &Value| {
+        PermissionProfile::parse_strict(value.as_str().unwrap_or(""))
+            .map(Some)
+            .map_err(nola_store::StoreError::Other)
+    };
+    let meta = get(&session_meta_key(id))?.unwrap_or(Value::Null);
+    if let Some(value) = meta
+        .get("permissionProfile")
+        .or_else(|| meta.get("permission_profile"))
+        .filter(|v| !v.is_null())
+    {
+        return parse(value);
+    }
+    if let Some(value) = get(&format!("conv_perm:{id}"))?.filter(|v| !v.is_null()) {
+        return parse(&value);
+    }
+    let settings = match get(&format!("conv_settings:{id}"))? {
+        Some(Value::String(raw)) if !raw.trim().is_empty() => serde_json::from_str(&raw)?,
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    for field in [
+        "permissionModeRawValue",
+        "permissionProfile",
+        "permission_profile",
+    ] {
+        if let Some(value) = settings
+            .get(field)
+            .filter(|v| !v.is_null() && v.as_str() != Some(""))
+        {
+            return parse(value);
+        }
+    }
+    Ok(None)
+}
+
 // Serialize publishing committed control changes into a shared in-process runtime with deletion.
 static CONTROL_COMMITS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn conversation_commit_guard() -> std::sync::MutexGuard<'static, ()> {
-    CONTROL_COMMITS.lock().unwrap_or_else(|err| err.into_inner())
+    CONTROL_COMMITS
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
 }
 
 pub fn delete_conversation_control_state(
@@ -651,4 +785,16 @@ pub fn delete_conversation_control_state(
         runtime.delete_conversation(&owner);
     }
     Ok(())
+}
+
+pub(crate) fn change_plan(
+    store: &Store,
+    id: &str,
+    change: nola_engine::planning::PlanChange<'_>,
+) -> Result<Value, (&'static str, String)> {
+    let _guard = conversation_commit_guard();
+    let plan = nola_engine::planning::commit_session_plan(store, id, change)?;
+    crate::shared_conversation_runtime()
+        .set_control_state(id, load_conversation_control_state(store, id));
+    Ok(plan)
 }

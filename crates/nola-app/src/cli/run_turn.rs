@@ -1578,9 +1578,11 @@ pub(super) fn execute_agent_turn(
             emit_line(&frame);
             seq
         };
-        let mut acc_text = String::new();
-        let mut acc_reasoning = String::new();
-        let mut recorded_tools: Vec<Value> = Vec::new();
+        // The runtime owns partial output, retries and tool completion. Keep only
+        // the extra CLI presentation rows and arguments needed for surface lookup.
+        let mut compactions = Vec::new();
+        let mut tool_count = 0;
+        let mut surface_arguments = std::collections::HashMap::new();
         let mut recorded_surfaces: Vec<Value> = Vec::new();
         let run_state = json!({
             "conversation_id": conv_id,
@@ -1642,15 +1644,12 @@ pub(super) fn execute_agent_turn(
                     emit_trace("run.started", "running", None, json!({}));
                 }
                 AgentEvent::StreamReset => {
-                    acc_text.clear();
-                    acc_reasoning.clear();
                     emit_line(&json!({
                         "type": "stream_reset",
                         "session_id": conv_id
                     }));
                 }
                 AgentEvent::TextDelta { ref delta } => {
-                    acc_text.push_str(delta);
                     if !delta.is_empty() {
                         emit_line(&json!({
                             "type": "text_delta",
@@ -1660,7 +1659,6 @@ pub(super) fn execute_agent_turn(
                     }
                 }
                 AgentEvent::ReasoningDelta { ref delta } => {
-                    acc_reasoning.push_str(delta);
                     if !delta.is_empty() {
                         emit_line(&json!({
                             "type": "reasoning_delta",
@@ -1675,15 +1673,10 @@ pub(super) fn execute_agent_turn(
                     ref arguments,
                     ..
                 } => {
-                    recorded_tools.push(json!({
-                        "id": call_id,
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments": arguments,
-                        "is_error": false,
-                        "summary": "",
-                        "started_at_ms": now_ms()
-                    }));
+                    tool_count += 1;
+                    if matches!(name.as_str(), "render_ui_surface" | "delete_ui_surface") {
+                        surface_arguments.insert(call_id.clone(), arguments.clone());
+                    }
                     emit_trace(
                         "tool.started",
                         "running",
@@ -1701,28 +1694,8 @@ pub(super) fn execute_agent_turn(
                     ref summary,
                     ..
                 } => {
-                    let mut tool_args = json!({});
-                    if let Some(entry) = recorded_tools
-                        .iter_mut()
-                        .rev()
-                        .find(|t| t.str_any(&["call_id"]) == Some(call_id.as_str()))
-                    {
-                        tool_args = entry.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                        entry["is_error"] = json!(is_error);
-                        entry["summary"] = json!(summary);
-                        entry["finished_at_ms"] = json!(now_ms());
-                    } else {
-                        recorded_tools.push(json!({
-                            "id": call_id,
-                            "call_id": call_id,
-                            "name": name,
-                            "arguments": {},
-                            "is_error": is_error,
-                            "summary": summary,
-                            "finished_at_ms": now_ms()
-                        }));
-                    }
                     if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
+                        let tool_args = surface_arguments.remove(call_id).unwrap_or_else(|| json!({}));
                         let target_sid =
                             nola_modules::a2ui::extract_surface_id_from_args(&tool_args);
                         let surfaces =
@@ -1773,9 +1746,10 @@ pub(super) fn execute_agent_turn(
                     ..
                 } => {
                     let summary = format!("{tokens_before} -> {tokens_after} tokens");
-                    let call_id = format!("compaction:{}", recorded_tools.len() + 1);
+                    let position = tool_count + compactions.len();
+                    let call_id = format!("compaction:{}", position + 1);
                     let now = now_ms();
-                    recorded_tools.push(json!({
+                    compactions.push((position, json!({
                         "id": call_id,
                         "call_id": call_id,
                         "name": "context.compacted",
@@ -1787,7 +1761,7 @@ pub(super) fn execute_agent_turn(
                         "summary": summary,
                         "started_at_ms": now,
                         "finished_at_ms": now
-                    }));
+                    })));
                     emit_trace(
                         "context.compacted",
                         "completed",
@@ -1908,6 +1882,19 @@ pub(super) fn execute_agent_turn(
             effective_attribution_model,
         );
         ctx.pty.close_all();
+        let transcript = |turn: nola_engine::CompletedTurnArtifact| {
+            let mut tools: Vec<Value> = turn.tool_calls.iter().map(|tool| {
+                let mut value = tool.to_legacy_web_json();
+                value["id"] = json!(tool.call_id);
+                value["call_id"] = json!(tool.call_id);
+                value["is_error"] = json!(tool.is_error);
+                value
+            }).collect();
+            for (index, notice) in compactions {
+                tools.insert(index.min(tools.len()), notice);
+            }
+            (turn.text, turn.reasoning, tools)
+        };
         match run_res {
             Ok(res) => {
                 let was_cancelled = res.cancelled || cancel.load(Ordering::Relaxed);
@@ -1919,17 +1906,10 @@ pub(super) fn execute_agent_turn(
                 } else {
                     "completed"
                 };
-                let final_text = if !res.final_text.is_empty() {
-                    res.final_text.clone()
-                } else {
-                    acc_text
-                };
-                let _ = host_runtime.finish_turn_ok(
-                    &conv_id,
-                    &final_text,
-                    res.usage.clone(),
-                    was_cancelled,
-                );
+                let Some(artifact) = host_runtime.finish_turn_ok(
+                    &conv_id, &res.final_text, res.usage.clone(), was_cancelled,
+                ) else { return Ok(1) };
+                let (final_text, acc_reasoning, recorded_tools) = transcript(artifact);
                 let finished_journal = journal_pub.finish_parts(
                     store,
                     terminal_status,
@@ -1942,6 +1922,7 @@ pub(super) fn execute_agent_turn(
                 if !was_cancelled
                     || !final_text.is_empty()
                     || !acc_reasoning.is_empty()
+                    || !recorded_tools.is_empty()
                     || !recorded_surfaces.is_empty()
                 {
                     let mut payload = json!({
@@ -2056,8 +2037,15 @@ pub(super) fn execute_agent_turn(
             Err(e) => {
                 let raw_err = e.user_friendly_message();
                 let err_msg = format_user_facing_run_error(&raw_err, &route_endpoint);
-                let _ = host_runtime.finish_turn_error(&conv_id, err_msg.clone());
-                let was_cancelled = cancel.load(Ordering::Relaxed);
+                let was_cancelled = cancel.load(Ordering::Relaxed)
+                    || matches!(e, nola_engine::AgentError::Cancelled);
+                let artifact = if was_cancelled {
+                    host_runtime.finish_turn_ok(&conv_id, "", Default::default(), true)
+                } else {
+                    host_runtime.finish_turn_error(&conv_id, err_msg.clone())
+                };
+                let Some(artifact) = artifact else { return Ok(1) };
+                let (acc_text, acc_reasoning, recorded_tools) = transcript(artifact);
                 let status = if was_cancelled { "cancelled" } else { "failed" };
                 let finished_err_journal = journal_pub.finish_parts(
                     store,

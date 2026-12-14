@@ -191,6 +191,7 @@ struct ChatAssistantRuntimeState: Equatable {
     let hasThinking: Bool
     let hasTools: Bool
     let hasPhase: Bool
+    private let hasProjectedProgress: Bool
 
     init(message: ChatMessage, isActive: Bool, isRetrieving: Bool) {
         self.isActive = isActive
@@ -198,13 +199,22 @@ struct ChatAssistantRuntimeState: Equatable {
         self.hasContent = !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.hasThinking = !message.thinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.hasTools = isActive && !message.liveHostToolEvents.isEmpty
+        // The canonical timeline can render before the legacy text/event fields update.
+        self.hasProjectedProgress = isActive && message.canonicalParts.contains { part in
+            switch part {
+            case .source, .citation: return false
+            case .text(let text):
+                return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: return true
+            }
+        }
         self.hasPhase = !(message.tracePhase ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .isEmpty
     }
 
     var showsWaiting: Bool {
-        isActive && !isRetrieving && !hasContent && !hasThinking && !hasTools && !hasPhase
+        isActive && !hasProjectedProgress && !isRetrieving && !hasContent && !hasThinking && !hasTools && !hasPhase
     }
 
     var showsThinking: Bool {
@@ -212,12 +222,15 @@ struct ChatAssistantRuntimeState: Equatable {
     }
 
     var showsPhase: Bool {
-        isActive && hasPhase && !hasThinking && !hasTools && !hasContent
+        isActive && !hasProjectedProgress && hasPhase && !hasThinking && !hasTools && !hasContent
     }
 }
 
-enum ChatTracePhasePresentation {
-    static func displayName(for phase: String?) -> String {
+struct ChatTracePhasePresentation {
+    let label: String
+    let showsDots: Bool
+
+    init(phase: String?) {
         let normalized = (phase ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -249,7 +262,13 @@ enum ChatTracePhasePresentation {
             key = "chat.assistant.processing"
             fallback = "Nola is processing"
         }
-        return NSLocalizedString(key, value: fallback, comment: "User-facing assistant run phase")
+        label = NSLocalizedString(key, value: fallback, comment: "User-facing assistant run phase")
+        switch key {
+        case "chat.assistant.processing", "chat.assistant.phase.planning", "chat.assistant.phase.composing":
+            showsDots = true
+        default:
+            showsDots = false
+        }
     }
 }
 

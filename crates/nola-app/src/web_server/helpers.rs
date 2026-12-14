@@ -11,9 +11,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+
 use nola_engine::{
-    approve_agent_plan, is_plan_mode, load_session_plan, load_session_todos, set_plan_mode,
+    is_plan_mode, load_session_plan, load_session_todos,
     EffectivePolicy, ModelCaller,
 };
 use nola_modules::a2ui::list_conversation_surfaces;
@@ -1415,112 +1415,29 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
     let approve_req = action.as_deref() == Some("approve")
         || body.bool_any(&["approve"])
             .unwrap_or(false);
-    if approve_req {
-        return match approve_agent_plan(store, conv_id) {
-            Ok(plan) => {
-                let plan_mode_now = is_plan_mode(store, conv_id);
-                crate::runtime_state::sync_control_state_after_legacy_write(
-                    store,
-                    &crate::shared_conversation_runtime(),
-                    conv_id,
-                    None,
-                    None,
-                    None,
-                    Some(plan_mode_now),
-                );
-                let _ = store.append_event(conv_id, "plan_approved", json!({"plan": plan}), 50_000);
-                (
-                    200,
-                    json!({
-                        "ok": true,
-                        "approved": true,
-                        "conversationId": conv_id,
-                        "planMode": plan_mode_now,
-                        "plan": plan
-                    }),
-                )
-            }
-            Err(e) => (
-                404,
-                json!({
-                    "ok": false,
-                    "error": "plan_approval_failed",
-                    "message": e,
-                    "conversationId": conv_id
-                }),
-            ),
-        };
-    }
-
-    if action.as_deref() == Some("reject") {
-        let feedback = body.str_non_empty(&["feedback"]);
-        let mut plan_val = store
-            .get_kv(&format!("plan:{conv_id}"))
-            .ok()
-            .flatten()
-            .filter(|v| v.is_object())
-            .unwrap_or_else(|| json!({}));
-        if let Some(obj) = plan_val.as_object_mut() {
-            obj.insert("status".into(), json!("rejected"));
-            obj.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
-            if let Some(fb) = feedback {
-                obj.insert("feedback".into(), json!(fb));
-            }
+    use nola_engine::planning::PlanChange;
+    let apply = |change| crate::runtime_state::change_plan(store, conv_id, change)
+        .map_err(|(code, message)| (
+            if code == "storage_error" { 500 } else { 404 },
+            json!({"ok": false, "error": code, "message": message, "conversationId": conv_id}),
+        ));
+    let decision = if approve_req {
+        Some(("approved", PlanChange::Approve))
+    } else {
+        match action.as_deref() {
+            Some("reject") => Some(("rejected", PlanChange::Reject(body.str_non_empty(&["feedback"])))),
+            Some("clear") => Some(("cleared", PlanChange::Clear)),
+            _ => None,
         }
-        let _ = store.set_kv(&format!("plan:{conv_id}"), &plan_val);
-        let _ = set_plan_mode(store, conv_id, false);
-        crate::runtime_state::sync_control_state_after_legacy_write(
-            store,
-            &crate::shared_conversation_runtime(),
-            conv_id,
-            None,
-            None,
-            None,
-            Some(false),
-        );
-        let _ = store.append_event(
-            conv_id,
-            "plan_rejected",
-            json!({"plan": plan_val, "feedback": feedback}),
-            50_000,
-        );
-        return (
-            200,
-            json!({
-                "ok": true,
-                "rejected": true,
-                "conversationId": conv_id,
-                "planMode": false,
-                "plan": plan_val,
-                "todos": load_session_todos(store, conv_id)
-            }),
-        );
-    }
-
-    if action.as_deref() == Some("clear") {
-        let _ = store.set_kv(&format!("plan:{conv_id}"), &Value::Null);
-        let _ = set_plan_mode(store, conv_id, false);
-        crate::runtime_state::sync_control_state_after_legacy_write(
-            store,
-            &crate::shared_conversation_runtime(),
-            conv_id,
-            None,
-            None,
-            None,
-            Some(false),
-        );
-        let _ = store.append_event(conv_id, "plan_cleared", json!({}), 50_000);
-        return (
-            200,
-            json!({
-                "ok": true,
-                "cleared": true,
-                "conversationId": conv_id,
-                "planMode": false,
-                "plan": Value::Null,
-                "todos": load_session_todos(store, conv_id)
-            }),
-        );
+    };
+    if let Some((result, change)) = decision {
+        return match apply(change) {
+            Ok(plan) => (200, json!({
+                "ok": true, (result): true, "conversationId": conv_id,
+                "planMode": false, "plan": plan, "todos": load_session_todos(store, conv_id)
+            })),
+            Err(response) => response,
+        };
     }
 
     let enabled_opt = body.bool_any(&["enabled", "planMode", "plan_mode"])
@@ -1531,24 +1448,9 @@ pub(super) fn handle_conversation_plan(store: &Store, conv_id: &str, body: &Valu
         });
 
     if let Some(enabled) = enabled_opt {
-        if let Err(e) = set_plan_mode(store, conv_id, enabled) {
-            return (500, json!({"ok": false, "error": e.to_string()}));
+        if let Err(response) = apply(PlanChange::Mode(enabled)) {
+            return response;
         }
-        crate::runtime_state::sync_control_state_after_legacy_write(
-            store,
-            &crate::shared_conversation_runtime(),
-            conv_id,
-            None,
-            None,
-            None,
-            Some(enabled),
-        );
-        let _ = store.append_event(
-            conv_id,
-            "plan_mode_updated",
-            json!({"enabled": enabled}),
-            50_000,
-        );
     }
 
     (

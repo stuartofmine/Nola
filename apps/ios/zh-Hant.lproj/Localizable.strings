@@ -1195,7 +1195,7 @@
 "chat.assistant.phase.searching" = "正在檢索來源";
 "chat.assistant.phase.tools" = "正在使用工具";
 "chat.assistant.phase.verifying" = "正在核驗結果";
-"chat.assistant.phase.composing" = "正在組織回復";
+"chat.assistant.phase.composing" = "正在撰寫回覆";
 "chat.assistant.phase.waiting" = "等待確認";
 "chat.host_tool.resource.operation.read" = "讀取";
 "chat.host_tool.resource.operation.unknown" = "操作未聲明";
@@ -1661,6 +1661,7 @@
 "Retry" = "重試";
 "64–1,000,000" = "64–1,000,000";
 "Conversation %@" = "對話 %@";
+"The result is still unconfirmed. Refresh before trying again." = "結果尚未確認。請先重新整理，再試一次。";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "請求 %@ 已受理，但結果尚未確認。再次提交前請先重新整理。";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "操作與 %@ 的較新版本衝突（預期為 %llu，目前為 %llu）。";
 "chat.execution_process" = "執行過程";
@@ -2558,7 +2559,6 @@
 "chat.execution.stage.web.active" = "正在檢索網頁資訊…";
 "chat.execution.stage.memory.active" = "正在查閱相關記憶…";
 "chat.execution.stage.delegating.active" = "正在協同子任務處理…";
-"chat.execution.stage.analyzing.active" = "正在分析結果並規劃下一步…";
 "chat.execution.stage.working.active" = "正在處理目前步驟…";
 "chat.execution.stage.exploring.group" = "探索與讀取";
 "chat.execution.stage.editing.group" = "檔案修改";
@@ -2717,6 +2717,7 @@
 "tools.ui.name" = "名稱";
 "tools.ui.responsibility" = "職責";
 "tools.ui.sets" = "工具集";
+"tools.ui.default_set" = "預設工具";
 "tools.ui.inherit" = "使用預設工具";
 "tools.ui.unavailable" = "工具集無法使用";
 "tools.ui.strict" = "所選工具集合併使用。排除項和唯讀限制優先。";

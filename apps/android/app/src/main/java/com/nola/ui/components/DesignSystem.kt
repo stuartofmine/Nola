@@ -121,6 +121,7 @@ object NolaColors {
     val borderStrong: Color @Composable get() = MaterialTheme.colorScheme.outline
 
     val isDark: Boolean @Composable get() = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val glassBrush: Brush @Composable get() = Brush.verticalGradient(listOf(glassStrongFill, glassFill))
     val glassFill: Color @Composable get() = if (isDark) Color(0xA81C1C20) else Color(0xB8FFFFFF)
     val glassStrongFill: Color @Composable get() = if (isDark) Color(0xC418181C) else Color(0xD4FFFFFF)
     val glassBorder: Color @Composable get() = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.085f)
@@ -138,6 +139,10 @@ object NolaColors {
 value class NolaHaptics(private val view: View) {
     fun selection() {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    fun send() {
+        if (!view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)) primaryAction()
     }
 
     fun primaryAction() {

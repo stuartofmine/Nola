@@ -1,6 +1,6 @@
 /** Presentation-only ink reveal. Accepted text and line layout are never paced. */
-export const TEXT_REVEAL_MS = 220;
-export const TEXT_COMPLETION_MS = 90;
+export const TEXT_REVEAL_MS = 320;
+export const TEXT_COMPLETION_MS = 140;
 export const MAX_REVEAL_PIECES = 32;
 export type RevealPiece = {
     id: number; text: string; started: number; position: number; precedingStarted?: number;
@@ -16,8 +16,8 @@ export function waterRemaining(elapsed: number, position: number, completionElap
             * Math.min(1, Math.max(0, completionElapsed) / TEXT_COMPLETION_MS);
     }
     const progress = Math.min(1, Math.max(0, elapsed / TEXT_REVEAL_MS));
-    const local = Math.min(1, Math.max(0, (progress * 1.34 - position) / .34));
-    const value = (1 - local) ** 3;
+    const local = Math.min(1, Math.max(0, (progress - .45 * position) / .55));
+    const value = (1 - local) ** 2;
     return precedingElapsed === undefined ? value : Math.max(value,
         waterRemaining(precedingElapsed, 1, completionElapsed));
 }
@@ -32,7 +32,7 @@ function groups(text: string): string[] {
     let group = '', count = 0;
     for (const { segment } of graphemes.segment(text)) {
         group += segment;
-        if (++count === 3) { result.push(group); group = ''; count = 0; }
+        if (++count === 4) { result.push(group); group = ''; count = 0; }
     }
     if (group) result.push(group);
     return result;
@@ -46,7 +46,14 @@ export class TextReveal {
     private streaming = false;
     private completedAt: number | undefined;
 
-    update(text: string, visiblePrefix: number, streaming: boolean, now: number): RevealView {
+    update(text: string, visiblePrefix: number, streaming: boolean, now: number, reduceMotion = false): RevealView {
+        if (reduceMotion) {
+            this.text = this.settled = text;
+            this.streaming = streaming;
+            this.completedAt = undefined;
+            this.pieces = [];
+            return { settled: text, pieces: this.pieces };
+        }
         const finishing = this.streaming && !streaming;
         if (streaming) this.completedAt = undefined;
         else if (finishing) this.completedAt = now;

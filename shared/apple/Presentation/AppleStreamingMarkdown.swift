@@ -20,6 +20,35 @@ enum AppleInlineReferenceStyle {
     }
 }
 
+/// Only for the gap before the first visible part. Keep motion local to the
+/// glyphs so timing changes never invalidate the message or its scroll anchor.
+struct AppleReplyWaitingDots: View {
+    let label: Text
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let animates = !reduceMotion && scenePhase == .active
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
+            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.26) / 1.26
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { index in
+                    let wave = animates ? cos((phase - Double(index) * 0.16) * 2 * .pi) : 0
+                    Circle()
+                        .frame(width: 4, height: 4)
+                        .opacity(0.62 + 0.30 * wave)
+                        .offset(y: -wave)
+                }
+            }
+            .foregroundStyle(.secondary)
+        }
+        .frame(width: 20, height: 28)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("chat.assistant.processing")
+    }
+}
+
 struct AppleStreamingMarkdownBuffer: Equatable {
     private(set) var source = ""
     private(set) var visible = ""
@@ -302,13 +331,12 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 // The original Mac ink reveal: a soft head travels through newly appended
 // glyphs. It affects drawing only; accepted text and layout are never delayed.
 nonisolated enum AppleStreamingRevealTiming {
-    static let duration = 0.22
+    static let duration = 0.32
     static let completionDuration = 0.09
     static let maximumAnimatedCharacters = 384
-    static let glyphsPerDraw = 3
+    static let glyphsPerDraw = 4
     static let initialOpacity = 0.22
-    static let rise: CGFloat = 0
-    static let blurRadius: CGFloat = 0
+    static let rise: CGFloat = 2.5
     static func remaining(elapsed: TimeInterval, position: Double, completionElapsed: TimeInterval? = nil,
                           precedingElapsed: TimeInterval? = nil) -> Double {
         let elapsed = if let completionElapsed {
@@ -316,8 +344,8 @@ nonisolated enum AppleStreamingRevealTiming {
                 max(0, duration - max(0, elapsed - completionElapsed)) * min(1, max(0, completionElapsed) / completionDuration)
         } else { elapsed }
         let progress = min(1, max(0, elapsed / duration))
-        let localProgress = min(1, max(0, (progress * 1.34 - position) / 0.34))
-        let value = pow(1 - localProgress, 3)
+        let localProgress = min(1, max(0, (progress - position * 0.45) / 0.55))
+        let value = (1 - localProgress) * (1 - localProgress)
         guard let precedingElapsed else { return value }
         // Later network batches must not light up ahead of the previous tail.
         // They still settle within the same bounded reveal window.
@@ -441,6 +469,7 @@ struct AppleStreamingInlineText: View {
     let streaming: Bool
     let visiblePrefixCount: Int
     let render: ([AppleInlineAppendRevealState.Segment]) -> Text
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reveal: AppleInlineAppendRevealState?
 
     init(renderedText: String, streaming: Bool, visiblePrefixCount: Int = 0,
@@ -452,7 +481,7 @@ struct AppleStreamingInlineText: View {
     }
 
     var body: some View {
-        let active = streaming || !(reveal?.segments.isEmpty ?? true)
+        let active = !reduceMotion && (streaming || !(reveal?.segments.isEmpty ?? true))
         let projection: AppleInlineAppendRevealState? = active ? {
             if let current = reveal {
                 if current.text == renderedText,
@@ -469,7 +498,7 @@ struct AppleStreamingInlineText: View {
                 at: Date()
             )
         }() : nil
-        let segments = projection?.segments ?? []
+        let segments = reduceMotion ? [] : projection?.segments ?? []
         let starts = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0.startedAt) })
         let segmentOrder = segments.map(\.id)
         let text = render(segments)

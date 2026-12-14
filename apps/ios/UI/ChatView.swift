@@ -34,6 +34,8 @@ struct ChatErrorPresentation {
     private(set) var message: String?
 
     mutating func observe(_ state: ChatProcessingState, conversationID: UUID?) {
+        // A duplicate publication must not invalidate the visible close button.
+        if case .error(let text) = state, self.conversationID == conversationID, message == text { return }
         self.conversationID = conversationID
         if case .error(let message) = state {
             occurrenceID = UUID()
@@ -303,6 +305,39 @@ private struct ChatRemoteRunRecoveryBannerView: View {
     }
 }
 
+struct ChatSubmissionErrorBanner: View {
+    let message: String
+    let onDismissPermissionError: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(DesignTokens.dangerColor)
+                .accessibilityHidden(true)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary.opacity(0.78))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let onDismissPermissionError {
+                Button(action: onDismissPermissionError) {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                        .foregroundStyle(.primary.opacity(0.78))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+            }
+        }
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.vertical, 6)
+        .accessibilityIdentifier("chat.permission.submission_error")
+    }
+}
+
 private struct ChatStatusBannersView: View {
     let chatManager: ChatManager
     let currentConversationID: UUID?
@@ -499,32 +534,7 @@ private struct ChatStatusBannersView: View {
 
             if let message = hostPermissionSubmissionError,
                !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(DesignTokens.dangerColor)
-                        .accessibilityHidden(true)
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    if let onDismissPermissionError {
-                        Button(action: onDismissPermissionError) {
-                            Image(systemName: "xmark")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(minWidth: 36, minHeight: 36)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
-                    }
-                }
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 6)
-                .accessibilityIdentifier("chat.permission.submission_error")
+                ChatSubmissionErrorBanner(message: message, onDismissPermissionError: onDismissPermissionError)
             }
 
             if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil {
@@ -643,7 +653,9 @@ struct ChatView: View {
 
     init(readingPositions: ChatReadingPositions? = nil,
          expertHistoryContinuation: IOSExpertHistoryContinuation? = nil,
-         history: IOSOpeningHistory? = nil) {
+         history: IOSOpeningHistory? = nil,
+         onBack: @escaping () -> Void) {
+        self.onBack = onBack
         self.readingPositions = readingPositions
         self.expertHistoryContinuation = expertHistoryContinuation
         _initialJournalHeads = State(initialValue: history?.window.assistantJournalHeads ?? [])
@@ -664,7 +676,9 @@ struct ChatView: View {
 
     var readingPositions: ChatReadingPositions? = nil
     var expertHistoryContinuation: IOSExpertHistoryContinuation? = nil
-    @Environment(\.dismiss) private var dismiss
+    // Reading dismiss here repeatedly invalidates the entire destination during
+    // a compact navigation transition on iOS 26. Let the path owner pop it.
+    private let onBack: () -> Void
     @EnvironmentObject var container: ServiceContainer
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -1426,8 +1440,13 @@ struct ChatView: View {
             .store(in: &stateObservers)
 
         container.chatManager.$hostPermissionSubmissionError
+            .map { (container.chatManager.currentConversationId, $0) }
             .receive(on: DispatchQueue.main)
-            .sink { hostPermissionSubmissionError = $0 }
+            .sink { update in
+                guard update.0 == container.chatManager.currentConversationId,
+                      update.1 == container.chatManager.hostPermissionSubmissionError else { return }
+                hostPermissionSubmissionError = update.1
+            }
             .store(in: &stateObservers)
 
         container.chatManager.$remoteRunNeedsResume
@@ -1495,6 +1514,7 @@ struct ChatView: View {
             .receive(on: DispatchQueue.main)
             .sink { convId in
                 guard convId == container.chatManager.currentConversationId else { return }
+                hostPermissionSubmissionError = container.chatManager.hostPermissionSubmissionError
                 composerDrafts.select(convId)
                 activeResponseConversationID = convId.flatMap { responseAssistantIDs[$0] == nil ? nil : $0 }
                 activeAssistantMessageID = convId.flatMap { responseAssistantIDs[$0] }
@@ -1688,44 +1708,23 @@ struct ChatView: View {
         }
     }
 
-    private func recordDraftPersistenceFailure(_ notification: Notification) {
-                if let repository = notification.userInfo?["repository"] as? UUID,
-                   repository == composerDrafts.repositoryIdentity,
-                   let owner = notification.userInfo?["owner"] as? ConversationComposerDraftStore.Owner,
-                   let detail = notification.userInfo?["detail"] as? String {
-                    composerDrafts.recordPersistenceFailure(owner: owner, detail: detail)
-                }
-    }
-
-    private var compactHeaderStatusDotColor: Color {
-        guard let selectedModel else { return DesignTokens.warningColor }
-        if selectedModel.isWebBackend {
-            switch hostConnectionPhase {
-            case .connected: return DesignTokens.successColor
-            case .checking, .unconfigured: return DesignTokens.warningColor
-            case .unavailable: return DesignTokens.dangerColor
-            case .notApplicable: return currentModelTint
-            }
-        }
-        return DesignTokens.successColor
-    }
-
-    private var compactHeaderPillLabel: String {
-        if messages.isEmpty {
-            return currentModelConnectionLabel
-        }
-        return currentConversationSubtitle
+    private func recordDraftWriteStatus(_ notification: Notification) {
+        guard let repository = notification.userInfo?["repository"] as? UUID,
+              repository == composerDrafts.repositoryIdentity,
+              let owner = notification.userInfo?["owner"] as? ConversationComposerDraftStore.Owner else { return }
+        composerDrafts.recordWriteStatus(owner: owner, detail: notification.userInfo?["detail"] as? String)
     }
 
     private var compactConversationHeader: some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: {
+            Button(action: onBack) {
                 ZStack {
                     Image(systemName: "chevron.backward")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(DesignTokens.contentColor)
                 }
-                .frame(width: 42, height: 42)
+                .frame(width: 40, height: 40)
+                .glassSurface(in: Circle(), showShadow: false, borderWidth: 0.5)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
             }
@@ -1734,31 +1733,17 @@ struct ChatView: View {
             .accessibilityIdentifier("chat.navigation.back")
 
 
-            Button(action: openWorkTools) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(compactHeaderStatusDotColor)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(verbatim: compactHeaderPillLabel)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .frame(minHeight: 44)
-                .contentShape(Capsule(style: .continuous))
+            ChatRenderSection {
+                chatTopBar(showsHistoryToggle: false, presentation: .model)
             }
-            .buttonStyle(.nolaTactileControl)
-            .accessibilityHint(Text("work.tools.title"))
-            .accessibilityIdentifier("chat.conversation.details")
-
+            .frame(maxWidth: .infinity)
 
             Menu {
+                Button(action: openWorkTools) {
+                    Label("work.tools.title", systemImage: "square.grid.2x2")
+                }
+                .accessibilityIdentifier("chat.conversation.details")
+
                 Button {
                     activeSheet = .imSearch
                 } label: {
@@ -1809,7 +1794,8 @@ struct ChatView: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(DesignTokens.contentColor)
                 }
-                .frame(width: 42, height: 42)
+                .frame(width: 40, height: 40)
+                .glassSurface(in: Circle(), showShadow: false, borderWidth: 0.5)
                 .frame(width: 44, height: 44)
                 .contentShape(Circle())
             }
@@ -1940,8 +1926,8 @@ struct ChatView: View {
                 IOSTaskChildResultView(destination: destination)
             }
             .onReceive(NotificationCenter.default.publisher(for: .chatTaskResultRequested), perform: receiveTaskResultDestination)
-            .onReceive(NotificationCenter.default.publisher(for: FileConversationDraftRepository.writeFailed),
-                       perform: recordDraftPersistenceFailure)
+            .onReceive(NotificationCenter.default.publisher(for: FileConversationDraftRepository.writeStatusChanged),
+                       perform: recordDraftWriteStatus)
             .onDisappear {
                 composerFocused = false
                 composerDrafts.cancelImports()
@@ -2303,9 +2289,11 @@ struct ChatView: View {
                         searchScrollTargetMessageID = targetID
                     }
                 },
-                onDismissPermissionError: {
+                onDismissPermissionError: { [owner = container.chatManager.currentConversationId, message = hostPermissionSubmissionError] in
+                    guard owner == container.chatManager.currentConversationId,
+                          message == container.chatManager.hostPermissionSubmissionError else { return }
                     hostPermissionSubmissionError = nil
-                    container.chatManager.hostPermissionSubmissionError = nil
+                    container.chatManager.clearHostPermissionSubmissionError()
                 },
                 hostPermissionSubmissionError: hostPermissionSubmissionError,
                 remoteSubmissionPending: remoteSubmissionPending,
@@ -2323,7 +2311,7 @@ struct ChatView: View {
             ChatRenderSection { chatInputDock }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(chatBackground)
+        .background(chatBackground.ignoresSafeArea(edges: .bottom))
     }
 
     private var chatBackground: some View {
@@ -2434,15 +2422,13 @@ struct ChatView: View {
 
     @ViewBuilder
     private func hostComposerToolbarItems(workspace: String, path: String, model: String) -> some View {
-        if horizontalSizeClass == .compact {
-            chatTopBar(showsHistoryToggle: false, presentation: .model)
-                .accessibilityIdentifier("chat.host.source_switcher")
-        }
         hostComposerButton(workspace, symbol: "folder", tab: .workspace,
                            identifier: "chat.host_workspace.pill")
             .accessibilityValue(path)
-        hostComposerButton(model, symbol: "desktopcomputer", tab: .models,
-                           identifier: "chat.host_model.pill")
+        if horizontalSizeClass != .compact {
+            hostComposerButton(model, symbol: "desktopcomputer", tab: .models,
+                               identifier: "chat.host_model.pill")
+        }
         if !currentHostExecutionBackends.isEmpty {
             runtimeCapsuleButton
         }
@@ -2643,7 +2629,8 @@ struct ChatView: View {
             roomTitle: nil,
             onShowRooms: openExpertPicker,
             conversationSubtitle: currentConversationSubtitle,
-            modelConnectionLabel: currentModelConnectionLabel,
+            modelConnectionLabel: presentation == .model && selectedModel?.isWebBackend == true && hostConnectionPhase == .connected
+                ? (activeHostModelDisplayName ?? currentModelConnectionLabel) : currentModelConnectionLabel,
             modelSourceLabel: currentModelSourceLabel,
             modelTint: currentModelTint,
             hostConnectionPhase: hostConnectionPhase,
@@ -2682,12 +2669,16 @@ struct ChatView: View {
             onShowProgress: { activeSheet = .inspector(.progress) },
             onShowResources: { activeSheet = .inspector(.resources) },
             onShowWorkTools: openWorkTools,
-            onBack: { dismiss() },
+            onBack: onBack,
             onSearch: { activeSheet = .imSearch },
             reasoningEfforts: composerReasoningEfforts,
             reasoningPreference: composerReasoningPreference,
             reasoningSelectionEnabled: !processingState.blocksInput,
-            onSelectReasoning: selectComposerReasoning
+            onSelectReasoning: selectComposerReasoning,
+            onShowHostModels: {
+                composerFocused = false
+                activeSheet = .hostWorkspacePicker(.models)
+            }
         )
     }
 
@@ -2929,101 +2920,105 @@ struct ChatView: View {
         }
     }
 
-    private var chatInputControlBar: some View {
-        HStack(spacing: 10) {
-            Menu {
-                ForEach(IOSPermissionMode.allCases, id: \.self) { mode in
-                    Button {
-                        applyPermissionMode(mode)
-                    } label: {
-                        if mode == permissionMode {
-                            Label(mode.title, systemImage: "checkmark")
-                        } else {
-                            Text(mode.title)
-                        }
-                    }
-                }
-                Divider()
-                Button {
-                    openConversationSettings()
-                } label: {
-                    Label(tr("chat.more_settings.title", "More Settings", comment: "More settings sheet title"), systemImage: "slider.horizontal.3")
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.footnote.weight(.medium))
-                    Text(permissionMode.title)
-                        .font(.footnote.weight(.medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor : Color.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title"))
-            .accessibilityValue(permissionMode.title)
-            .accessibilityIdentifier("chat.controls.permission")
-            if container.chatManager.getCurrentModel()?.isWebBackend != true {
-                AppleConversationToolsetPicker(owner: container.chatManager.currentConversationId?.uuidString ?? "") {
-                    container.chatManager.ensureCurrentConversation()?.uuidString
-                }.disabled(processingState.blocksInput)
-            }
+    private var permissionSymbol: String {
+        if permissionApplicationStatus == "failed" { return "exclamationmark.shield.fill" }
+        switch permissionMode {
+        case .workspaceAuto: return "checkmark.shield"
+        case .cautious: return "lock.shield"
+        case .allowAll: return "exclamationmark.shield.fill"
+        }
+    }
 
+    private var composerPermissionMenu: some View {
+        AppleConversationAccessMenu(
+            owner: container.chatManager.currentConversationId?.uuidString ?? "",
+            showsToolsets: container.chatManager.getCurrentModel()?.isWebBackend != true,
+            toolsetsEnabled: !processingState.blocksInput,
+            ensureOwner: { container.chatManager.ensureCurrentConversation()?.uuidString }
+        ) {
             if permissionApplicationStatus != "saved" {
                 Text(permissionApplicationStatusText)
-                    .font(.caption)
-                    .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor : .secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("chat.controls.permission.status")
+                Divider()
             }
-
-            Spacer(minLength: 4)
-
-            if permissionApplicationStatus == "failed" {
+            ForEach(IOSPermissionMode.allCases, id: \.self) { mode in
                 Button {
-                    applyPermissionMode(failedPermissionMode ?? permissionMode)
+                    applyPermissionMode(mode)
                 } label: {
-                    Text(NSLocalizedString("common.retry", value: "Retry", comment: "Retry saving permission mode"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DesignTokens.primaryColor)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    if mode == permissionMode {
+                        Label(mode.title, systemImage: "checkmark")
+                    } else {
+                        Text(mode.title)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("chat.controls.permission.retry")
             }
+            Divider()
+            Button {
+                openConversationSettings()
+            } label: {
+                Label(tr("chat.more_settings.title", "More Settings", comment: "More settings sheet title"), systemImage: "slider.horizontal.3")
+            }
+        } trigger: { name, extra in
+            HStack(spacing: 4) {
+                Image(systemName: permissionSymbol)
+                    .font(.system(size: 17, weight: .medium))
+                    .overlay(alignment: .bottomTrailing) {
+                        if ["checking", "saving", "pending"].contains(permissionApplicationStatus) {
+                            Image(systemName: "clock.fill")
+                                .font(.system(size: 10))
+                                .background(.background, in: Circle())
+                                .offset(x: 4, y: 2)
+                        }
+                    }
+                if horizontalSizeClass == .regular {
+                    Text(permissionMode.title).font(.footnote.weight(.medium)).lineLimit(1)
+                }
+                if let name {
+                    Text(name)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: horizontalSizeClass == .regular ? 140 : 78, alignment: .leading)
+                    if extra > 0 {
+                        Text("+\(extra)").font(.caption.weight(.semibold)).fixedSize()
+                    }
+                }
+            }
+            .foregroundStyle(permissionApplicationStatus == "failed" ? DesignTokens.dangerColor :
+                (permissionMode == .allowAll ? Color.orange : DesignTokens.secondaryContentColor))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, DesignTokens.spacing_lg)
+        .buttonStyle(.plain)
+        .accessibilityLabel(tr("chat.more_settings.permission_mode", "Permission mode", comment: "Permission mode picker title") + " · " + permissionMode.title)
+        .accessibilityHint(permissionApplicationStatusText)
+        .accessibilityIdentifier("chat.controls.permission")
     }
 
     private var chatInputDock: some View {
         VStack(spacing: 0) {
-            chatComposer
-                .frame(maxWidth: 780)
-            chatInputControlBar.frame(maxWidth: 760)
+            if permissionApplicationStatus == "failed" {
+                HStack {
+                    Text(permissionApplicationStatusText)
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.dangerColor)
+                    Button {
+                        applyPermissionMode(failedPermissionMode ?? permissionMode)
+                    } label: {
+                        Text(NSLocalizedString("common.retry", value: "Retry", comment: "Retry saving permission mode"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DesignTokens.primaryColor)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat.controls.permission.retry")
+                }
+                .padding(.horizontal, 20)
+            }
+            chatComposer.frame(maxWidth: 780)
         }
         .frame(maxWidth: .infinity)
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            LinearGradient(
-                stops: [
-                    .init(color: DesignTokens.backgroundColor.opacity(0), location: 0),
-                    .init(color: DesignTokens.backgroundColor.opacity(0.92), location: 0.28),
-                    .init(color: DesignTokens.backgroundColor, location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .bottom)
-        )
     }
 
     private var permissionApplicationStatusText: String {
@@ -3195,17 +3190,10 @@ struct ChatView: View {
                 String(format: NSLocalizedString("chat.composer.placeholder_host", value: "Message %@…",
                     comment: "Composer placeholder when connected to a remote host"), $0)
             },
-            showsModelControl: horizontalSizeClass == .compact && hostName == nil,
-            modelControl: ChatRenderSection { composerModelControl }
+            accessControl: ChatRenderSection { composerPermissionMenu }
         )
         .id(composerDrafts.selected)
         .onChange(of: inputText) { _, _ in highlightedCommandID = nil; dismissedCommand = nil; commandError = nil; highlightedExpertID = nil; if dismissedExpertMention != inputText { dismissedExpertMention = nil } }
-    }
-
-    @ViewBuilder private var composerModelControl: some View {
-        if horizontalSizeClass == .compact {
-            chatTopBar(showsHistoryToggle: false, presentation: .composer)
-        }
     }
 
     private func refreshComposerReasoning() {
@@ -3731,8 +3719,6 @@ struct ChatView: View {
             return
         }
 
-        NolaHaptics.primaryAction()
-
         let attachmentPrompt = ChatAttachmentDraft.promptBlock(for: attachmentsToSend)
         let userMessage = mentionSegments == nil ? composedDisplayMessage(text: typedMessage, attachmentCount: attachmentsToSend.count) : typedMessage
         let promptMessage = composedPromptMessage(text: typedMessage, attachmentPrompt: attachmentPrompt)
@@ -3744,6 +3730,9 @@ struct ChatView: View {
                 initialParameters: container.chatManager.currentConversationId == nil ? composerDrafts.current.configuration?.parameters : nil,
                 drafts: &composerDrafts)
         } catch { attachmentImportMessage = error.localizedDescription; return }
+        // Keep the keyboard dismissed when the editor becomes editable again.
+        composerFocused = false
+        NolaHaptics.send()
         let conversationId = prepared.conversationID
         let execution = prepared.execution
         activeResponseConversationID = conversationId

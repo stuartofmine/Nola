@@ -725,7 +725,7 @@ struct ChatAttachmentMessagePayload: Codable, Equatable, Sendable {
     }
 }
 
-struct ChatComposer<ModelControl: View>: View {
+struct ChatComposer<AccessControl: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.iosOpenAttachmentPreview) private var openAttachmentInInspector
@@ -748,8 +748,7 @@ struct ChatComposer<ModelControl: View>: View {
     var mentionEditor = AppleMentionEditor()
     var draftOwner: ConversationComposerDraftStore.Owner? = nil
     var placeholderText: String? = nil
-    let showsModelControl: Bool
-    let modelControl: ModelControl
+    let accessControl: AccessControl
 
     @State private var showAttachmentImporter = false
     @State private var showPhotosPicker = false
@@ -792,42 +791,20 @@ struct ChatComposer<ModelControl: View>: View {
                     .transition(.opacity)
             }
 
-            Group {
-                if showsModelControl {
-                    VStack(spacing: 2) {
-                        messageEditor
-                            .padding(.horizontal, 14)
-                            .padding(.top, 6)
-                        HStack(spacing: 4) {
-                            attachmentButton
-                            modelControl
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            sendButton
-                        }
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 5)
-                } else {
-                    HStack(alignment: .bottom, spacing: 6) {
-                        attachmentButton
-                        messageEditor
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                        sendButton
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 5)
-                }
+            HStack(alignment: .bottom, spacing: 4) {
+                attachmentButton
+                messageEditor
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                accessControl
+                sendButton
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
         }
-        .background(DesignTokens.surfaceColor)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(composerBorderColor, lineWidth: 1)
-                .allowsHitTesting(false)
-        }
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: focus.wrappedValue)
+        .glassSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous),
+                      strong: true, borderColor: focus.wrappedValue ? DesignTokens.focusBorderColor(for: colorScheme) : nil,
+                      borderWidth: 0.75, interactive: false)
         .padding(.horizontal, 12)
         .tint(DesignTokens.actionColor)
         .padding(.top, 4)
@@ -926,7 +903,6 @@ struct ChatComposer<ModelControl: View>: View {
                 },
                 onCommandSend: {
                     if canSend && !isGenerating {
-                        NolaHaptics.selection()
                         onSend()
                     }
                 }
@@ -940,8 +916,8 @@ struct ChatComposer<ModelControl: View>: View {
 
     private var sendButton: some View {
         Button {
-            NolaHaptics.selection()
             if isGenerating {
+                NolaHaptics.selection()
                 onStop()
             } else {
                 onSend()
@@ -983,13 +959,6 @@ struct ChatComposer<ModelControl: View>: View {
         let completion = attachmentCompletion
         attachmentCompletion = nil
         completion?(.failure(CocoaError(.userCancelled)))
-    }
-
-    private var composerBorderColor: Color {
-        if focus.wrappedValue {
-            return DesignTokens.focusBorderColor(for: colorScheme)
-        }
-        return DesignTokens.borderColor
     }
 
     private var disabledSendFill: Color {

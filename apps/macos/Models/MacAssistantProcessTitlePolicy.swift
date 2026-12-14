@@ -340,7 +340,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
 
     static func betweenToolsNarrative(completedSteps: Int) -> String {
         if completedSteps > 0 {
-            return draftingReplyNarrative
+            return stepCountLabel(completedSteps)
         }
         return MacExecutionStage.analyzing.runningNarrative
     }
@@ -481,8 +481,8 @@ nonisolated enum MacAssistantProcessTitlePolicy {
             if let runningTool = toolTraces.last(where: { $0.state == .running || $0.state == .waiting }) {
                 return MacExecutionStage.from(capabilityID: runningTool.capabilityID, title: runningTool.title).runningNarrative
             }
-            if let lastTool = toolTraces.last {
-                return MacExecutionStage.from(capabilityID: lastTool.capabilityID, title: lastTool.title).runningNarrative
+            if !toolTraces.isEmpty {
+                return MacExecutionStage.betweenToolsNarrative(completedSteps: toolTraces.count)
             }
             if traces.contains(where: { $0.kind == .thinking }) {
                 return String(localized: "Thinking")

@@ -119,7 +119,8 @@ internal object CoreRemoteLlmClient {
                 val raw = AgentCoreNative.nativeLlmStreamPoll(handle, 100) ?: break
                 val event = NolaJson.Lenient.decodeFromString<JsonObject>(raw.toString(Charsets.UTF_8))
                 when (event.str("kind")) {
-                    "idle", "stream_reset" -> continue
+                    "idle" -> continue
+                    "stream_reset" -> emit(LlmStreamEvent.StreamReset)
                     "eof" -> break
                     "text_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.TextDelta(it)) }
                     "reasoning_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.ReasoningDelta(it)) }

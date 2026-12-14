@@ -1189,6 +1189,14 @@ public actor DeviceAgentCoordinator {
                 for try await event in modelEvents {
                     try Task.checkCancellation()
                     switch event {
+                    case .streamReset:
+                        streamedText = ""
+                        streamedReasoning = ""
+                        emittedToolCall = false
+                        let reset = try await submitHostResponse(
+                            request, payload: .object(["type": .string("model_stream_reset")])
+                        )
+                        try await acceptTransition(reset, continuation: continuation)
                     case .textDelta(let delta):
                         streamedText += delta
                         let transition = try await submitHostResponse(

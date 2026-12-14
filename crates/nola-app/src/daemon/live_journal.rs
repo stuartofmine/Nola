@@ -34,6 +34,7 @@ pub(crate) struct LiveJournalPublisher {
     text_seq: u64,
     reasoning_seq: u64,
     compaction_seq: u64,
+    attempt_parts: Vec<(String, u64, bool)>,
     active_text_part: Option<(String, u64, String)>,
     active_reasoning_part: Option<(String, u64, String)>,
     last_published_text_part_id: Option<String>,
@@ -65,6 +66,7 @@ impl LiveJournalPublisher {
             text_seq: 0,
             reasoning_seq: 0,
             compaction_seq: 0,
+            attempt_parts: Vec::new(),
             active_text_part: None,
             active_reasoning_part: None,
             last_published_text_part_id: None,
@@ -136,12 +138,17 @@ impl LiveJournalPublisher {
         let assistant_id = self.assistant_id();
         match ev {
             AgentEvent::StreamReset => {
-                if let Some((_, _, ref mut t_text)) = self.active_text_part {
-                    t_text.clear();
+                match super::run_journal::reset_stream_parts(
+                    store, &mut self.run_state, &self.attempt_parts, None,
+                ) {
+                    Ok(cursors) => {
+                        frames.extend(cursors.into_iter().map(|cursor| self.committed_frame(cursor)));
+                    }
+                    Err(error) => eprintln!("Failed to reset assistant journal: {error}"),
                 }
-                if let Some((_, _, ref mut r_text)) = self.active_reasoning_part {
-                    r_text.clear();
-                }
+                self.attempt_parts.clear();
+                self.active_text_part = None;
+                self.active_reasoning_part = None;
             }
             AgentEvent::ReasoningDelta { delta } => {
                 if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
@@ -167,6 +174,7 @@ impl LiveJournalPublisher {
                         };
                         self.reasoning_seq += 1;
                         let ord = self.alloc_ordinal();
+                        self.attempt_parts.push((pid.clone(), ord, true));
                         self.active_reasoning_part = Some((pid, ord, String::new()));
                     }
                     {
@@ -227,6 +235,7 @@ impl LiveJournalPublisher {
                         };
                         self.text_seq += 1;
                         let ord = self.alloc_ordinal();
+                        self.attempt_parts.push((pid.clone(), ord, false));
                         self.active_text_part = Some((pid, ord, String::new()));
                     }
                     {
@@ -260,6 +269,7 @@ impl LiveJournalPublisher {
                 arguments,
                 ..
             } => {
+                self.attempt_parts.clear();
                 if let Some((t_pid, t_ord, t_text)) = self.active_text_part.take() {
                     let cursor = publish_journal_part(
                         store,

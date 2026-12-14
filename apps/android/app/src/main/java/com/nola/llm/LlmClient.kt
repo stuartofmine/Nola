@@ -46,6 +46,7 @@ data class LlmStreamUsage(
 )
 
 sealed interface LlmStreamEvent {
+    data object StreamReset : LlmStreamEvent
     data class TextDelta(val text: String) : LlmStreamEvent
     data class ReasoningDelta(val text: String) : LlmStreamEvent
     data class ToolCallDelta(

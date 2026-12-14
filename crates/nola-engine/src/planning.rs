@@ -133,10 +133,144 @@ pub fn load_session_plan(store: &Store, session_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Commands that change the persisted plan, its mode, or both. A save with
+/// expected revision zero is create-only. Upserts can omit the precondition.
+pub enum PlanChange<'a> {
+    Mode(bool),
+    Todos(Value),
+    Propose {
+        title: &'a str,
+        content: &'a str,
+    },
+    Save {
+        todos: Value,
+        sop: Value,
+        updated_at_ms: i64,
+        expected: Option<u64>,
+        mode: Option<bool>,
+    },
+    Approve,
+    Reject(Option<&'a str>),
+    Clear,
+}
+
+pub fn commit_session_plan(
+    store: &Store,
+    id: &str,
+    change: PlanChange<'_>,
+) -> Result<Value, (&'static str, String)> {
+    store
+        .with_write_tx(|tx| {
+            if tx
+                .get_kv(&format!("conversation_tombstone:{id}"))?
+                .is_some()
+            {
+                return Ok(Err((
+                    "conversation_not_found",
+                    "Conversation no longer exists".into(),
+                )));
+            }
+            let key = format!("plan:{id}");
+            let mut plan = tx.get_kv(&key)?.unwrap_or(Value::Null);
+            let previous = plan["revision"].as_u64();
+            let current = previous.unwrap_or(0);
+            let next = || {
+                current
+                    .checked_add(1)
+                    .ok_or_else(|| nola_store::StoreError::Other("plan revision overflow".into()))
+            };
+            let mode = match change {
+                PlanChange::Todos(value) => {
+                    tx.set_kv(&format!("todos:{id}"), &value)?;
+                    return Ok(Ok(value));
+                }
+                PlanChange::Mode(enabled) => {
+                    tx.append_event(id, "plan_mode_updated", json!({"enabled":enabled}), 50_000)?;
+                    tx.set_kv(&format!("plan_mode:{id}"), &json!(enabled))?;
+                    return Ok(Ok(Value::Null));
+                }
+                PlanChange::Propose { title, content } => {
+                    plan = json!({
+                        "session_id": id, "revision": next()?, "previous_revision": previous,
+                        "title": title, "content": content, "markdown": content,
+                        "status": "proposed", "updated_at_ms": now_ms()
+                    });
+                    None
+                }
+                PlanChange::Save {
+                    todos,
+                    sop,
+                    updated_at_ms,
+                    expected,
+                    mode,
+                } => {
+                    if let Some(expected) = expected.filter(|value| *value != current) {
+                        return Ok(Err((
+                            "revision_conflict",
+                            json!({
+                                "scope_id": format!("conversation_plan:{id}"),
+                                "expected_revision": expected, "actual_revision": current
+                            })
+                            .to_string(),
+                        )));
+                    }
+                    plan = json!({
+                        "conversation_id": id, "session_id": id, "todos": todos, "plan": todos,
+                        "sop": sop, "revision": next()?, "updated_at_ms": updated_at_ms
+                    });
+                    mode
+                }
+                PlanChange::Approve => {
+                    if !plan.is_object() {
+                        return Ok(Err((
+                            "plan_approval_failed",
+                            format!("no proposed plan found for session '{id}'"),
+                        )));
+                    }
+                    let ts = now_ms();
+                    plan["status"] = json!("approved");
+                    plan["approved_at_ms"] = json!(ts);
+                    plan["updated_at_ms"] = json!(ts);
+                    tx.append_event(id, "plan_approved", json!({"plan":plan}), 50_000)?;
+                    Some(false)
+                }
+                PlanChange::Reject(feedback) => {
+                    if !plan.is_object() {
+                        plan = json!({});
+                    }
+                    plan["status"] = json!("rejected");
+                    plan["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+                    if let Some(text) = feedback {
+                        plan["feedback"] = json!(text);
+                    }
+                    tx.append_event(
+                        id,
+                        "plan_rejected",
+                        json!({"plan":plan,"feedback":feedback}),
+                        50_000,
+                    )?;
+                    Some(false)
+                }
+                PlanChange::Clear => {
+                    plan = Value::Null;
+                    tx.append_event(id, "plan_cleared", json!({}), 50_000)?;
+                    Some(false)
+                }
+            };
+            tx.set_kv(&key, &plan)?;
+            if let Some(enabled) = mode {
+                tx.set_kv(&format!("plan_mode:{id}"), &json!(enabled))?;
+            }
+            Ok(Ok(plan))
+        })
+        .map_err(|error| ("storage_error", error.to_string()))?
+}
+
 /// Enable or disable Plan Mode for a specific session (`kv["plan_mode:{session_id}"]`).
 pub fn set_plan_mode(store: &Store, session_id: &str, enabled: bool) -> Result<(), nola_store::StoreError> {
-    let key = format!("plan_mode:{session_id}");
-    store.set_kv(&key, &Value::Bool(enabled))
+    commit_session_plan(store, session_id, PlanChange::Mode(enabled))
+        .map(|_| ())
+        .map_err(|(_, message)| nola_store::StoreError::Other(message))
 }
 
 /// Returns true when Plan Mode is currently active for `session_id`.
@@ -155,21 +289,7 @@ pub fn is_plan_mode(store: &Store, session_id: &str) -> bool {
 
 /// Approve the latest proposed plan for `session_id` and automatically exit Plan Mode.
 pub fn approve_agent_plan(store: &Store, session_id: &str) -> Result<Value, String> {
-    let key = format!("plan:{session_id}");
-    let mut plan = store
-        .get_kv(&key)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("no proposed plan found for session '{session_id}'"))?;
-    let obj = plan
-        .as_object_mut()
-        .ok_or_else(|| format!("invalid plan payload for session '{session_id}'"))?;
-    let ts = now_ms();
-    obj.insert("status".into(), Value::String("approved".into()));
-    obj.insert("approved_at_ms".into(), json!(ts));
-    obj.insert("updated_at_ms".into(), json!(ts));
-    store.set_kv(&key, &plan).map_err(|e| e.to_string())?;
-    set_plan_mode(store, session_id, false).map_err(|e| e.to_string())?;
-    Ok(plan)
+    commit_session_plan(store, session_id, PlanChange::Approve).map_err(|(_, message)| message)
 }
 
 fn normalize_todo_status(raw: &str) -> String {
@@ -292,6 +412,14 @@ impl ToolHandler for UpdateTodosTool {
                 TodoItem { id, title, status }
             })
             .collect();
+        let val = match commit_session_plan(
+            &self.store,
+            &ctx.session_id,
+            PlanChange::Todos(json!({ "session_id": ctx.session_id, "updated_at_ms": now_ms(), "todos": items })),
+        ) {
+            Ok(value) => value,
+            Err((code, message)) => return ToolExecutionResult::err_structured(code, message, None),
+        };
         self.state
             .todos
             .lock()
@@ -300,13 +428,7 @@ impl ToolHandler for UpdateTodosTool {
                 planning_session_key(&ctx.session_id).to_string(),
                 items.clone(),
             );
-        let val = json!({
-            "session_id": ctx.session_id,
-            "updated_at_ms": now_ms(),
-            "todos": items,
-        });
-        let key = format!("todos:{}", ctx.session_id);
-        let _ = self.store.set_kv(&key, &val);
+
         ToolExecutionResult::ok_structured(val, format!("Updated {} todo item(s)", items.len()))
     }
 }
@@ -369,6 +491,15 @@ impl ToolHandler for ProposePlanTool {
             (None, Some(steps)) => steps,
             (None, None) => String::new(),
         };
+        let val = match commit_session_plan(
+            &self.store,
+            &ctx.session_id,
+            PlanChange::Propose { title, content: &content },
+        ) {
+            Ok(value) => value,
+            Err((code, message)) => return ToolExecutionResult::err_structured(code, message, None),
+        };
+        let revision = val["revision"].as_u64().unwrap_or_default();
         self.state
             .latest_plan
             .lock()
@@ -377,25 +508,7 @@ impl ToolHandler for ProposePlanTool {
                 planning_session_key(&ctx.session_id).to_string(),
                 content.clone(),
             );
-        let key = format!("plan:{}", ctx.session_id);
-        let prev_rev = self
-            .store
-            .get_kv(&key)
-            .ok()
-            .flatten()
-            .and_then(|v| v.get("revision").and_then(|r| r.as_u64()));
-        let revision = prev_rev.unwrap_or(0) + 1;
-        let val = json!({
-            "session_id": ctx.session_id,
-            "revision": revision,
-            "previous_revision": prev_rev,
-            "title": title,
-            "content": content,
-            "markdown": content,
-            "status": "proposed",
-            "updated_at_ms": now_ms(),
-        });
-        let _ = self.store.set_kv(&key, &val);
+
         ToolExecutionResult::ok_structured(
             val,
             format!("Proposed plan rev {revision}: {title}"),

@@ -716,11 +716,8 @@ nonisolated struct MacJournalProcessProjection {
         if hasStreamingText {
             return MacExecutionStage.draftingReplyNarrative
         }
-        if let lastTool = activities.last(where: { part in
-            if case .tool = part.metadata { return true }
-            return false
-        }), case .tool(let tool) = lastTool.metadata {
-            return Self.stage(for: tool).runningNarrative
+        if toolCount > 0 {
+            return MacExecutionStage.betweenToolsNarrative(completedSteps: toolCount)
         }
         if hasReasoning {
             return String(localized: "Thinking")
@@ -748,15 +745,6 @@ nonisolated struct MacJournalProcessProjection {
                 return deduplicatedChip(MacExecutionStage.conciseTarget(from: firstURI))
             }
             return nil
-        }
-        guard !hasStreamingText else { return nil }
-        if let lastTool = activities.last(where: { part in
-            if case .tool = part.metadata { return true }
-            return false
-        }), case .tool(let tool) = lastTool.metadata,
-           case .inline(let resources) = tool.affected_resources,
-           let firstURI = resources.first?.uri {
-            return deduplicatedChip(MacExecutionStage.conciseTarget(from: firstURI))
         }
         return nil
     }
@@ -1290,10 +1278,7 @@ struct MacJournalMessageTextView: View {
             } else if effectiveDelivery == .running && owner.error == nil {
                 // Opening the first journal snapshot is asynchronous. Keep the
                 // pending row's footprint until there is a projection to draw.
-                MacFlowingStatusText(text: Text("Nola is processing"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(height: 28)
+                AppleReplyWaitingDots(label: Text("Nola is processing"))
             }
             if let state = MacJournalRunStatus.attentionState(outcome) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2266,6 +2251,7 @@ struct MacJournalProcessView<Content: View>: View {
     }
 
     private var heading: String {
+        if reasoningOnly && hasReasoning { return String(localized: "Thinking Process") }
         if delivery == .running {
             let narrative = activeStageNarrative?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !narrative.isEmpty {
@@ -2306,10 +2292,8 @@ struct MacJournalProcessView<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 let next = !expanded
-                withAnimation(reduceMotion ? nil : ReasoningMotion.reveal) {
-                    if let owner { for id in partIDs { owner.processChoices[id] = next } }
-                    else { for id in partIDs { localChoices[id] = next } }
-                }
+                if let owner { for id in partIDs { owner.processChoices[id] = next } }
+                else { for id in partIDs { localChoices[id] = next } }
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
@@ -2326,17 +2310,9 @@ struct MacJournalProcessView<Content: View>: View {
                                 .foregroundStyle(.secondary)
                                 .accessibilityHidden(true)
                         }
-                        Group {
-                            if delivery == .running {
-                                MacFlowingStatusText(text: Text(verbatim: heading))
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
-                            } else {
-                                Text(verbatim: heading)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                        }
+                        Text(verbatim: heading)
+                            .font(.system(size: 13, weight: .medium))
+                            .lineLimit(1)
                         if delivery == .running, let targetChip = activeTargetChip {
                             Text(verbatim: targetChip)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -2374,6 +2350,7 @@ struct MacJournalProcessView<Content: View>: View {
                         }
                         Image(systemName: "chevron.down")
                             .rotationEffect(.degrees(expanded ? 180 : 0))
+                            .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: expanded)
                             .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
@@ -2535,6 +2512,7 @@ private struct MacJournalActivityView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "chevron.right")
                             .rotationEffect(.degrees(expanded ? 90 : 0))
+                            .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: expanded)
                             .font(.caption.weight(.semibold))
                         activityLabel
                         Spacer(minLength: 0)
@@ -2552,7 +2530,6 @@ private struct MacJournalActivityView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: expanded)
         .accessibilityIdentifier(isReasoning ? "chat.journal.reasoning" : "chat.journal.step")
         .onChange(of: activity.isRunning, initial: true) { _, running in
             expansion.observe(isRunning: running)
@@ -2603,9 +2580,8 @@ private struct MacJournalActivityView: View {
             } else {
                 Image(systemName: MacJournalActivityTitle.symbol(state: activity.state))
             }
-            MacFlowingStatusText(text: Text(MacJournalActivityTitle.label(isReasoning: isReasoning, isRunning: activity.isRunning,
-                inlineTitle: { if case .inline(let title) = activity.title { return title }; return nil }())),
-                isRunning: activity.isRunning)
+            Text(MacJournalActivityTitle.label(isReasoning: isReasoning, isRunning: activity.isRunning,
+                inlineTitle: { if case .inline(let title) = activity.title { return title }; return nil }()))
                 .lineLimit(2)
             if !isReasoning && ["pending", "waiting_for_permission", "waiting_for_input", "failed", "cancelled"].contains(activity.state) {
                 MacJournalStatusText(state: activity.state)

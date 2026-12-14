@@ -58,8 +58,10 @@
             const popWidth = Math.min(340, window.innerWidth - 24);
             const preferredLeft = rect.right - popWidth;
             const left = Math.max(12, Math.min(preferredLeft, window.innerWidth - popWidth - 12));
-            const bottom = Math.max(12, window.innerHeight - rect.top + 8);
-            popoverStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;width:${Math.round(popWidth)}px;`;
+            const below = rect.top < window.innerHeight - rect.bottom;
+            const edge = below ? rect.bottom : window.innerHeight - rect.top;
+            const gap = Math.round(edge + 8);
+            popoverStyle = `left:${Math.round(left)}px;${below ? 'top' : 'bottom'}:${gap}px;width:${Math.round(popWidth)}px;max-height:calc(100dvh - ${gap + 12}px);transform-origin:${below ? 'top' : 'bottom'} center;`;
         }
         open = !open;
     }
@@ -355,7 +357,7 @@
     .runtime-picker-wrap { position: relative; display: inline-flex; align-items: center; }
     @media (max-width: 600px) {
         /* Let the model name truncate before wrapping the permission picker. */
-        .runtime-picker-wrap { flex: 1 1 104px; min-width: 0; }
+        .runtime-picker-wrap { flex: 1 1 84px; min-width: 0; }
     }
     .runtime-pill-trigger {
         display: inline-flex;
@@ -419,6 +421,8 @@
     }
     .runtime-caret[data-open] { transform: rotate(180deg); }
     .runtime-popover {
+        overflow-y: auto;
+        overscroll-behavior: contain;
         position: fixed;
         z-index: 1000;
         display: grid;

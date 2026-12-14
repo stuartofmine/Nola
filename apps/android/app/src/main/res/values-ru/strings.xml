@@ -69,6 +69,7 @@
     <string name="chat_placeholder_ready">Nola готов. Настройте LLM-эндпоинт в разделе «Модели», чтобы начать чат.</string>
     <string name="chat_placeholder_configure_model">Настройте LLM-эндпоинт в разделе «Модели», чтобы включить чат.</string>
     <string name="chat_thinking">Думаю...</string>
+    <string name="chat_formula_preview">[Формула]</string>
     <string name="chat_processing">Nola обрабатывает запрос</string>
     <string name="chat_attachment_default_name">Вложение</string>
     <string name="chat_attachment_importing">Импорт вложений…</string>
@@ -1447,7 +1448,6 @@
     <string name="execution_stage_web_live">Поиск в сети…</string>
     <string name="execution_stage_memory_live">Поиск в памяти…</string>
     <string name="execution_stage_delegating_live">Координация подзадач…</string>
-    <string name="execution_stage_analyzing_live">Анализ результатов и планирование следующего шага…</string>
     <string name="execution_stage_working_live">Выполнение задачи…</string>
     <string name="execution_stage_exploring_done">Изучено %1$d</string>
     <string name="execution_stage_editing_done">Изменено %1$d</string>

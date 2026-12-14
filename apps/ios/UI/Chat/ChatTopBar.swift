@@ -17,7 +17,7 @@ struct ChatSidebarGlyph: View {
 }
 
 struct ChatTopBar: View {
-    enum Presentation: Equatable { case full, model, composer, actions }
+    enum Presentation: Equatable { case full, model, actions }
     var presentation: Presentation = .full
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -53,16 +53,11 @@ struct ChatTopBar: View {
     var reasoningPreference: String = "automatic"
     var reasoningSelectionEnabled = true
     var onSelectReasoning: (String) -> Void = { _ in }
+    var onShowHostModels: (() -> Void)? = nil
 
     @ViewBuilder var body: some View {
         switch presentation {
         case .model: modelPicker
-        case .composer:
-            HStack(spacing: 2) {
-                modelPicker
-                ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
-                    disabled: !reasoningSelectionEnabled, select: onSelectReasoning).layoutPriority(1)
-            }
         case .actions:
             HStack(spacing: 0) {
                 Button(action: onShowResources) {
@@ -214,6 +209,19 @@ struct ChatTopBar: View {
     // The same model picker is used in the phone navigation bar and wider layouts.
     var modelPicker: some View {
             Menu {
+                if presentation == .model {
+                    if selectedModel?.isWebBackend == true, let onShowHostModels {
+                        Button(action: onShowHostModels) {
+                            Label(String(localized: "chat.host_workspace.models_section"), systemImage: "desktopcomputer")
+                        }
+                        .accessibilityIdentifier("chat.host_model.pill")
+                    }
+                    if !reasoningEfforts.isEmpty {
+                        ReasoningEffortMenu(efforts: reasoningEfforts, preference: reasoningPreference,
+                            disabled: !reasoningSelectionEnabled, compact: true, select: onSelectReasoning)
+                        Divider()
+                    }
+                }
                 if availableModels.isEmpty {
                     Button {
                         onShowModelPicker()
@@ -242,7 +250,7 @@ struct ChatTopBar: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    if presentation == .full, selectedModel != nil {
+                    if presentation == .model || selectedModel != nil {
                         Circle()
                             .fill(statusDotColor)
                             .frame(width: 7, height: 7)
@@ -264,11 +272,11 @@ struct ChatTopBar: View {
                         }
                         HStack(spacing: 5) {
                             Text(currentModelShortLabel)
-                                .font(presentation == .composer ? .footnote.weight(.medium) : .subheadline.weight(.semibold))
-                                .foregroundStyle(presentation == .composer ? DesignTokens.contentColor : (selectedModel == nil ? modelTint : DesignTokens.contentColor))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(selectedModel == nil ? modelTint : DesignTokens.contentColor)
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                 .truncationMode(.tail)
-                                .frame(maxWidth: presentation == .composer ? 132 : 220, alignment: .leading)
+                                .frame(maxWidth: presentation == .model ? nil : 220, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .accessibilityElement(children: .combine)
@@ -277,18 +285,11 @@ struct ChatTopBar: View {
                         .frame(width: 9, height: 9).rotationEffect(.degrees(90))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, presentation == .composer ? 12 : 14)
-                .padding(.vertical, presentation == .composer ? 6 : 0)
-                .frame(minHeight: presentation == .composer ? 34 : 38, alignment: .leading)
+                .padding(.horizontal, presentation == .model ? 6 : 14)
+                .padding(.vertical, 0)
+                .frame(minHeight: 38, alignment: .leading)
                 .background {
-                    if presentation == .composer {
-                        Capsule(style: .continuous)
-                            .fill(colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.045))
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.5)
-                            }
-                    } else if presentation == .full {
+                    if presentation == .full {
                         Color.clear
                             .glassSurface(in: Capsule(style: .continuous))
                     }

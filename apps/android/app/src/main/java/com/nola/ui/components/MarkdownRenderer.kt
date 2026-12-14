@@ -20,7 +20,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +102,7 @@ import io.noties.markwon.Markwon
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.SoftBreakAddsNewLinePlugin
 import io.noties.markwon.core.MarkwonTheme
+import io.noties.markwon.ext.latex.JLatexAsyncDrawableSpan
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
@@ -852,7 +857,51 @@ private fun jsString(value: String): String =
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029") + "\""
 
+// Align the formula with the text run, excluding paragraph line spacing.
+private class FormulaSpan(
+    theme: MarkwonTheme,
+    private val source: JLatexAsyncDrawableSpan,
+    private val streaming: Boolean,
+) :
+    io.noties.markwon.image.AsyncDrawableSpan(theme, source.drawable, ALIGN_CENTER, false) {
+    val block = source.javaClass == JLatexAsyncDrawableSpan::class.java
+
+    override fun getSize(paint: android.graphics.Paint, text: CharSequence, start: Int, end: Int,
+                         fm: android.graphics.Paint.FontMetricsInt?): Int {
+        if (streaming && !drawable.hasResult()) {
+            if (fm != null) paint.getFontMetricsInt(fm)
+            return paint.measureText("…").roundToInt()
+        }
+        if (block) return source.getSize(paint, text, start, end, fm)
+        val width = source.getSize(paint, text, start, end, null)
+        if (fm != null) {
+            paint.getFontMetricsInt(fm)
+            val center = (fm.ascent + fm.descent) / 2
+            val height = drawable.bounds.height()
+            fm.ascent = minOf(fm.ascent, center - height / 2)
+            fm.descent = maxOf(fm.descent, center + (height + 1) / 2)
+            fm.top = minOf(fm.top, fm.ascent)
+            fm.bottom = maxOf(fm.bottom, fm.descent)
+        }
+        return width
+    }
+
+    override fun draw(canvas: android.graphics.Canvas, text: CharSequence, start: Int, end: Int,
+                      x: Float, top: Int, y: Int, bottom: Int, paint: android.graphics.Paint) {
+        if (streaming && !drawable.hasResult()) {
+            drawable.initWithKnownDimensions(io.noties.markwon.utils.SpanUtils.width(canvas, text), paint.textSize)
+            if (!drawable.hasResult()) {
+                canvas.drawText("…", x, y.toFloat(), paint)
+                return
+            }
+        }
+        val offset = if (block) 0 else y + ((paint.ascent() + paint.descent()) / 2).toInt() - (top + bottom) / 2
+        source.draw(canvas, text, start, end, x, top + offset, y, bottom + offset, paint)
+    }
+}
+
 private data class MarkwonThemeKey(
+    val bodyTextSizePx: Float,
     val density: Float,
     val textColor: Int,
     val linkColor: Int,
@@ -972,10 +1021,70 @@ private object MarkwonCache {
             .usePlugin(TablePlugin.create(tableTheme))
             .usePlugin(StrikethroughPlugin.create())
             .usePlugin(MarkwonInlineParserPlugin.create())
-            .usePlugin(JLatexMathPlugin.create(16f) { builder ->
+            .usePlugin(JLatexMathPlugin.create(key.bodyTextSizePx) { builder ->
+                builder.theme().textColor(key.textColor)
                 builder.inlinesEnabled(true)
             })
             .build()
+    }
+}
+
+private data class FormulaPreview(val drawable: android.graphics.drawable.Drawable, val latex: String)
+
+// Enlarge the resolved vector directly. Keep the message's fitted bounds and
+// callbacks intact, and avoid allocating a bitmap proportional to TeX length.
+@Composable
+private fun FormulaViewer(preview: FormulaPreview, dismiss: () -> Unit) {
+    val formula = preview.drawable
+    val density = LocalDensity.current
+    val horizontal = rememberScrollState()
+    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.padding(16.dp).fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(24.dp))
+                .padding(12.dp),
+        ) {
+            IconButton(onClick = dismiss, modifier = Modifier.align(Alignment.End)) {
+                Icon(Icons.Default.Close, stringResource(R.string.common_close))
+            }
+            Box(
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).horizontalScroll(horizontal)
+                    .padding(horizontal = 8.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Bound both axes for Compose's packed constraints without distorting tall matrices.
+                val bounds = formula.bounds
+                val scale = minOf(
+                    formula.intrinsicWidth * 1.25f / bounds.width(),
+                    16000f / maxOf(bounds.width(), bounds.height()),
+                )
+                Canvas(
+                    modifier = with(density) { Modifier.size((bounds.width() * scale).toDp(), (bounds.height() * scale).toDp()) },
+                    contentDescription = preview.latex,
+                ) {
+                    val canvas = drawContext.canvas.nativeCanvas
+                    val saved = canvas.save()
+                    try {
+                        canvas.scale(size.width / formula.bounds.width(), size.height / formula.bounds.height())
+                        canvas.translate(-formula.bounds.left.toFloat(), -formula.bounds.top.toFloat())
+                        formula.draw(canvas)
+                    } finally {
+                        canvas.restoreToCount(saved)
+                    }
+                }
+            }
+            if (horizontal.maxValue in 1 until Int.MAX_VALUE) {
+                val color = MaterialTheme.colorScheme.onSurfaceVariant
+                Canvas(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).height(2.dp)) {
+                    val thumb = maxOf(16.dp.toPx(), size.width * size.width / (size.width + horizontal.maxValue))
+                    val x = (size.width - thumb) * horizontal.value / horizontal.maxValue
+                    drawRect(color.copy(alpha = .12f))
+                    drawRect(color.copy(alpha = .55f), androidx.compose.ui.geometry.Offset(x, 0f),
+                        androidx.compose.ui.geometry.Size(thumb, size.height))
+                }
+            }
+        }
     }
 }
 
@@ -999,10 +1108,18 @@ private fun RichMarkdownRenderer(
     val tableHeaderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f).toArgb()
     val density = LocalDensity.current
     var measuredContentHeightPx by remember { mutableIntStateOf(0) }
-    val normalizedText = remember(text) { normalizeLatexForMarkwon(text) }
-    val displayDensity = context.resources.displayMetrics.density
+    var enlarged by remember(textColor, density, text) { mutableStateOf<FormulaPreview?>(null) }
+    enlarged?.let { FormulaViewer(it) { enlarged = null } }
+    val normalizedText = remember(text, streamInProgress) {
+        normalizeLatexForMarkwon(text, streaming = streamInProgress)
+    }
+    // JLaTeXMath takes physical pixels. Match the exact font conversion used
+    // by the TextView, including user font scaling and table-cell typography.
+    val bodyTextSizePx = with(density) { textStyle.fontSize.toPx() }
+    val displayDensity = density.density
     val markwonThemeKey = remember(
         displayDensity,
+        bodyTextSizePx,
         textColor,
         linkColor,
         secondaryTextColor,
@@ -1015,6 +1132,7 @@ private fun RichMarkdownRenderer(
     ) {
         MarkwonThemeKey(
             density = displayDensity,
+            bodyTextSizePx = bodyTextSizePx,
             textColor = textColor,
             linkColor = linkColor,
             secondaryTextColor = secondaryTextColor,
@@ -1029,37 +1147,14 @@ private fun RichMarkdownRenderer(
     val markwon = remember(context.applicationContext ?: context, markwonThemeKey) {
         MarkwonCache.getOrCreate(context, markwonThemeKey)
     }
-    val renderKey = remember(
-        normalizedText,
-        textColor,
-        linkColor,
-        secondaryTextColor,
-        referenceTextSizePx,
-        outlineColor,
-        codeBackgroundColor,
-        tableOddRowColor,
-        tableEvenRowColor,
-        tableHeaderColor
-    ) {
-        listOf(
-            normalizedText,
-            textColor,
-            linkColor,
-            secondaryTextColor,
-            outlineColor,
-            codeBackgroundColor,
-            tableOddRowColor,
-            tableEvenRowColor,
-            tableHeaderColor
-        )
+    val renderKey = remember(normalizedText, markwonThemeKey, streamInProgress) {
+        Triple(normalizedText, markwonThemeKey, streamInProgress)
     }
-
-    // Use the same font scaling as the surrounding Compose content, including
-    // scoped density overrides and Android's accessibility font conversion.
-    val bodyTextSizePx = with(density) { textStyle.fontSize.toPx() }
     val bodyLineHeightPx = with(density) { textStyle.lineHeight.toPx() }
     val measuredHeightModifier = if (measuredContentHeightPx > 0) {
-        Modifier.height(with(density) { measuredContentHeightPx.toDp() })
+        // A newly wrapped line or a resolved formula can grow before the
+        // posted height callback. Never cap this frame at the previous height.
+        Modifier.heightIn(min = with(density) { measuredContentHeightPx.toDp() })
     } else {
         Modifier
     }
@@ -1089,6 +1184,7 @@ private fun RichMarkdownRenderer(
             }
         },
         update = { textView ->
+            textView.onFormulaClick = { enlarged = it }
             textView.applyTypographyIfNeeded(
                 textSizePx = bodyTextSizePx,
                 lineHeightPx = bodyLineHeightPx,
@@ -1138,6 +1234,7 @@ private class MeasuredMarkdownTextView(
     }
 
     private var currentRenderKey: Any? = null
+    private var currentRenderer: Markwon? = null
     private var reportedContentHeight = 0
     private var pendingContentHeight = 0
     private val notifyContentHeightRunnable = Runnable {
@@ -1170,8 +1267,8 @@ private class MeasuredMarkdownTextView(
     private inner class WaterInk(val ink: Ink) : android.text.style.CharacterStyle() {
         override fun updateDrawState(paint: android.text.TextPaint) {
             val remaining = remaining(ink, android.os.SystemClock.uptimeMillis())
-            // Opacity-only reveal: glyphs start at their exact final (x, y) position
-            // with zero baselineShift so streaming text never jumps or relayouts.
+            // Draw only, leaving line measurement and scroll anchors unchanged.
+            paint.baselineShift += (remaining * 2.5f * resources.displayMetrics.density).toInt()
             val alphaScale = WaterSurfaceReveal.initialAlpha +
                 (1f - WaterSurfaceReveal.initialAlpha) * (1f - remaining)
             paint.alpha = (paint.alpha * alphaScale).toInt().coerceIn(0, 255)
@@ -1183,6 +1280,7 @@ private class MeasuredMarkdownTextView(
         super.onDetachedFromWindow()
     }
 
+    var onFormulaClick: ((FormulaPreview) -> Unit)? = null
     private var pressedLinkSpan: android.text.style.ClickableSpan? = null
 
     private fun findClickableSpanAt(event: android.view.MotionEvent): android.text.style.ClickableSpan? {
@@ -1252,7 +1350,42 @@ private class MeasuredMarkdownTextView(
             return
         }
         currentRenderKey = renderKey
-        markwon.setMarkdown(this, markdown)
+        val parsed = markwon.toMarkdown(markdown)
+        val formulas = parsed.getSpans(0, parsed.length, JLatexAsyncDrawableSpan::class.java)
+        // Reuse only resolved spans in the same view, at the same offset and
+        // with the same renderer. Never share a drawable between attached views.
+        val previous = (text as? android.text.Spanned)?.takeIf {
+            currentRenderer === markwon && formulas.isNotEmpty()
+        }
+        val ready = previous?.getSpans(0, previous.length, FormulaSpan::class.java)
+            ?.filter { it.drawable.hasResult() }
+            ?.associateBy { previous.getSpanStart(it) }
+        currentRenderer = markwon
+        val rendered = if (formulas.isEmpty()) parsed else android.text.SpannableStringBuilder(parsed).apply {
+            for (formula in formulas) {
+                val start = getSpanStart(formula)
+                val cached = ready?.get(start)?.takeIf {
+                    it.block == (formula.javaClass == JLatexAsyncDrawableSpan::class.java) &&
+                        it.drawable.destination == formula.drawable.destination
+                }
+                val span = cached ?: FormulaSpan(markwon.configuration().theme(), formula, streamInProgress)
+                val end = getSpanEnd(formula)
+                setSpan(span, start, end, getSpanFlags(formula))
+                if (!streamInProgress && getSpans(start, end, android.text.style.ClickableSpan::class.java).isEmpty()) {
+                    setSpan(object : android.text.style.ClickableSpan() {
+                        override fun updateDrawState(ds: android.text.TextPaint) = Unit
+                        override fun onClick(widget: android.view.View) {
+                            val result = span.drawable.result ?: return
+                            if (result.intrinsicWidth > 0 && !result.bounds.isEmpty) {
+                                onFormulaClick?.invoke(FormulaPreview(result, span.drawable.destination))
+                            }
+                        }
+                    }, start, end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+                removeSpan(formula)
+            }
+        }
+        markwon.setParsedMarkdown(this, rendered)
         // Markwon installs LinkMovementMethod which consumes all touch events,
         // blocking Compose long-press on non-link prose. Clear movementMethod
         // and handle link taps selectively in onTouchEvent.
@@ -1261,7 +1394,7 @@ private class MeasuredMarkdownTextView(
         isLongClickable = false
         pressedLinkSpan = null
         val next = text.toString()
-        if (revealAppendedText && next.startsWith(acceptedText)) {
+        if (revealAppendedText && android.animation.ValueAnimator.areAnimatorsEnabled() && next.startsWith(acceptedText)) {
             ink.removeAll { remaining(it, now) <= 0f }
             val start = acceptedText.length
             val precedingTime = ink.lastOrNull()?.time
@@ -1276,7 +1409,7 @@ private class MeasuredMarkdownTextView(
             val ranges = mutableListOf<Pair<Int, Int>>()
             while (index in 0 until next.length) {
                 var end = index
-                repeat(3) {
+                repeat(4) {
                     val following = boundaries.following(end)
                     if (following != android.icu.text.BreakIterator.DONE) end = following
                 }
@@ -1459,9 +1592,31 @@ internal fun normalizeHtmlLineBreaks(text: String): String {
     return builder.toString()
 }
 
-internal fun normalizeLatexForMarkwon(markdown: String): String {
+internal fun normalizeLatexForMarkwon(
+    markdown: String,
+    streaming: Boolean = false,
+    previewLabel: String? = null,
+): String {
     val source = normalizeHtmlLineBreaks(markdown)
     val builder = StringBuilder(source.length)
+    fun appendFormula(body: String) {
+        when {
+            previewLabel != null -> {
+                // Keep simple expressions searchable by sight. A single-line preview
+                // cannot lay out TeX commands, fractions or alignment environments.
+                if (body.length <= 48 && body.none { it in "\\{}\n" }) builder.append(body)
+                else builder.append(previewLabel)
+            }
+            containsCjkInLatex(body) -> builder.append(renderCjkLatexReadableFallback(body))
+            else -> builder.append("$$").append(body).append("$$")
+        }
+    }
+    // Only the transient rendering is abbreviated. A final, failed or cancelled
+    // response is always parsed again from the full original Markdown.
+    fun pending(start: Int): Boolean = (streaming || previewLabel != null) &&
+        source.length - start <= 512 && source.indexOf("\n\n", start) < 0
+    fun finishPending(): String = builder.append(previewLabel ?: "…").toString()
+
     var i = 0
     var inFence = false
     while (i < source.length) {
@@ -1486,46 +1641,22 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
             i = tickEnd
             continue
         }
-        if (!inFence && source.startsWith("\\[", i)) {
-            val close = source.indexOf("\\]", i + 2)
-            if (close > i + 2) {
-                val body = source.substring(i + 2, close)
-                if (containsCjkInLatex(body)) {
-                    builder.append(renderCjkLatexReadableFallback(body))
-                } else {
-                    builder.append("$$").append(body).append("$$")
-                }
-                i = close + 2
-                continue
-            }
+        val closing = when {
+            inFence -> null
+            source.startsWith("\\[", i) -> "\\]"
+            source.startsWith("\\(", i) -> "\\)"
+            source.startsWith("$$", i) -> "$$"
+            else -> null
         }
-        if (!inFence && source.startsWith("\\(", i)) {
-            val close = source.indexOf("\\)", i + 2)
-            val nextNewline = source.indexOf('\n', i + 2)
-            if (close > i + 2 && (nextNewline < 0 || close < nextNewline)) {
-                val body = source.substring(i + 2, close)
-                if (containsCjkInLatex(body)) {
-                    builder.append(renderCjkLatexReadableFallback(body))
-                } else {
-                    builder.append("$$").append(body).append("$$")
-                }
+        if (closing != null) {
+            val close = source.indexOf(closing, i + 2)
+            val newline = if (closing == "\\)") source.indexOf('\n', i + 2) else -1
+            if (close > i + 2 && (newline < 0 || close < newline)) {
+                appendFormula(source.substring(i + 2, close))
                 i = close + 2
                 continue
             }
-        }
-        if (!inFence && source.startsWith("$$", i)) {
-            val close = source.indexOf("$$", i + 2)
-            if (close > i + 2) {
-                val body = source.substring(i + 2, close)
-                if (containsCjkInLatex(body)) {
-                    // JLaTeXMath's TeX font lacks CJK glyphs; render cleanly with native Unicode + CJK.
-                    builder.append(renderCjkLatexReadableFallback(body))
-                } else {
-                    builder.append("$$").append(body).append("$$")
-                }
-                i = close + 2
-                continue
-            }
+            if (close < 0 && newline < 0 && pending(i)) return finishPending()
         }
         if (!inFence &&
             source[i] == '$' &&
@@ -1538,14 +1669,13 @@ internal fun normalizeLatexForMarkwon(markdown: String): String {
             if (close > i + 1) {
                 val body = source.substring(i + 1, close)
                 if (!isLikelyNonMathDollarSpan(source, i, close, body)) {
-                    if (containsCjkInLatex(body)) {
-                        builder.append(renderCjkLatexReadableFallback(body))
-                    } else {
-                        builder.append("$$").append(body).append("$$")
-                    }
+                    appendFormula(body)
                     i = close + 1
                     continue
                 }
+            } else if (close < 0 && pending(i) && source[i + 1] == '\\' && source.indexOf('\n', i) < 0) {
+                // A bare dollar or currency amount is not a formula.
+                return finishPending()
             }
         }
         builder.append(source[i])

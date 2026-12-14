@@ -101,15 +101,6 @@ struct MacMessageView: View {
     @Environment(\.uiSurfaceContext) private var messageSourceContext
     @Environment(\.colorScheme) private var colorScheme
 
-    private var showsInlinePendingIndicator: Bool {
-        // Keep text-only streaming status in the fixed avatar footprint.
-        // Moving it above the first phrase inserts a row which disappears at
-        // completion and pulls the entire answer upward.
-        message.role == .assistant
-            && isStreaming
-            && (message.presentation?.traceItems.isEmpty ?? true)
-    }
-
     private var canRegenerateAssistantMessage: Bool {
         message.role == .assistant
             && !transcriptReadOnly
@@ -316,19 +307,15 @@ struct MacMessageView: View {
         HStack(alignment: .top, spacing: 10) {
             if message.role == .user {
                 Spacer(minLength: min(96, max(48, transcriptWidth * 0.14)))
-            } else if showsRoleAvatar && (message.role != .assistant || showsInlinePendingIndicator) {
-                Group {
-                    if showsInlinePendingIndicator {
-                        MacBreathingStatusLight(diameter: 18)
-                    } else {
-                        Image(systemName: message.role == .assistant ? "sparkles" : "info.circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(MacDesignColor.brand.opacity(0.82))
-                    }
-                }
-                .frame(width: 24, height: 28)
+            } else if showsRoleAvatar && message.role != .assistant {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MacDesignColor.brand.opacity(0.82))
+                    .frame(width: 24, height: 28)
             }
 
+            // Keep the assistant signature and prose on the same leading edge
+            // throughout the turn. A transient avatar column reflows every line.
             VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 7) {
                 if message.role == .assistant {
                     AppleReplyAttributionAccentContainer(attribution: message.replyAttribution) {
@@ -342,12 +329,8 @@ struct MacMessageView: View {
                         // committed reader, not all traces of a broad kind.
                         let traces = uncoveredTraceItems
                         let tasks = uncoveredTaskHandles
-                        if isStreaming, !hasAssistantResponse, traces.isEmpty {
-                            MacFlowingStatusText(text: Text("Nola is processing"))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .frame(height: 28, alignment: .center)
-                                .accessibilityIdentifier("chat.assistant.processing")
+                        if isStreaming, !hasAssistantResponse, traces.isEmpty, tasks.isEmpty {
+                            AppleReplyWaitingDots(label: Text("Nola is processing"))
                         }
                         if message.journalReference == nil && message.canonicalPresentation == nil && !tasks.isEmpty {
                             MacAssistantTaskList(
@@ -365,8 +348,8 @@ struct MacMessageView: View {
                                 isStreaming: isStreaming
                             )
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        } else if message.journalReference == nil && message.canonicalPresentation == nil && (isStreaming || !liveActivities.isEmpty)
-                                    && !showsInlinePendingIndicator {
+                        } else if message.journalReference == nil, message.canonicalPresentation == nil,
+                                  !isStreaming, !liveActivities.isEmpty {
                             MacAssistantPendingProcessView(
                                 activities: liveActivities,
                                 showsAnimatedStatusLight: showsAnimatedStatusLight
@@ -1530,10 +1513,7 @@ private struct MacAssistantTraceView: View {
             if hasVisibleContent {
                 Group {
                     if isStreaming, visibleTraces.isEmpty {
-                        MacBreathingStatusLight(diameter: 16)
-                            .frame(width: 22, height: 22, alignment: .leading)
-                            .padding(.vertical, 3)
-                            .accessibilityLabel(String(localized: "Nola is processing"))
+                        AppleReplyWaitingDots(label: Text("Nola is processing"))
                     } else {
                         MacThinkingProcessRow(
                             traces: visibleTraces,

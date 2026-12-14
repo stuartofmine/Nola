@@ -656,24 +656,21 @@ class RealModelE2EAndroidTest {
         composeRule.onNodeWithTag("chat.conversations.new").performProductClick()
         composeRule.waitUntil(12_000) { composeRule.onAllNodesWithTag("chat.topbar.more").fetchSemanticsNodes().isNotEmpty() }
         val picker = "chat.composer.toolsets"
-        fun openToolsets() {
-            composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-            composeRule.onNodeWithTag(picker).performProductClick()
-            composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasText(context.getString(R.string.toolset_ui_inherit))).fetchSemanticsNodes().isNotEmpty() }
-        }
-        openToolsets()
+        composeRule.onNodeWithTag("chat.composer.permissionMode").performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag(picker).performProductClick()
+        composeRule.onNodeWithTag("chat.toolsets.inherit").assertExists()
         captureScreenshot("android-toolsets.png")
         val preset = context.getString(R.string.custom_tools_preset_preset_research_web_name)
         composeRule.onNodeWithText(preset).performProductClick()
-        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and hasText(preset)).fetchSemanticsNodes().isNotEmpty() }
-        openToolsets()
-        composeRule.onNodeWithText(context.getString(R.string.toolset_ui_inherit)).performProductClick()
-        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and hasText(context.getString(R.string.toolset_ui_sets))).fetchSemanticsNodes().isNotEmpty() }
-        composeRule.onNodeWithTag("chat.composer.permissionMode").performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and hasText(preset) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag("chat.toolsets.inherit").performProductClick()
+        composeRule.waitUntil(12_000) { composeRule.onAllNodes(hasTestTag(picker) and hasText(context.getString(R.string.toolset_ui_default_set)) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithTag(picker).performProductClick()
         composeRule.onNodeWithTag("chat.permissionMode.cautious").performProductClick()
         composeRule.waitUntil(10_000) {
             composeRule.onAllNodes(hasTestTag("chat.composer.permissionMode") and isEnabled() and
-                hasText(context.getString(R.string.chat_permission_mode_cautious))).fetchSemanticsNodes().isNotEmpty()
+                hasContentDescription(context.getString(R.string.chat_permission_mode_cautious), substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
         val file = File(runtime.databaseFile.parentFile, "review.txt")
         check(file.createNewFile())

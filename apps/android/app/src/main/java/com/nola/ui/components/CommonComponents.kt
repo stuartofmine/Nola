@@ -313,6 +313,37 @@ internal fun thinkingExpandedAfterStatusChange(current: Boolean, finished: Boole
 internal val ThinkingBodyVisibleCharactersKey = SemanticsPropertyKey<Int>("ThinkingBodyVisibleCharacters")
 
 @Composable
+private fun WaitingForReply(modifier: Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    val phase = if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+        rememberInfiniteTransition(label = "waiting").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1260, easing = androidx.compose.animation.core.LinearEasing)),
+            label = "waiting-wave",
+        )
+    } else null
+    androidx.compose.foundation.Canvas(
+        modifier = modifier.padding(vertical = 6.dp).size(20.dp, 12.dp),
+        contentDescription = stringResource(R.string.chat_processing),
+    ) {
+        // Read animation state while drawing, without recomposing the transcript.
+        repeat(3) { index ->
+            val wave = phase?.let {
+                (0.5 + 0.5 * kotlin.math.cos((it.value - index * 0.16) * 2 * Math.PI)).toFloat()
+            } ?: 0.5f
+            drawCircle(
+                color = ink.copy(alpha = 0.32f + 0.60f * wave),
+                radius = 1.75.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(
+                    (3 + index * 7).dp.toPx(), center.y + (0.5f - wave) * 2.dp.toPx()
+                ),
+            )
+        }
+    }
+}
+
+@Composable
 fun ThinkingBlock(
     thinking: String,
     finished: Boolean,
@@ -320,7 +351,12 @@ fun ThinkingBlock(
     initiallyExpanded: Boolean = !finished,
 ) {
     val haptics = rememberNolaHaptics()
-    val isWaiting = thinking.isBlank() && !finished
+    if (thinking.isBlank()) {
+        if (!finished) WaitingForReply(modifier.testTag("assistant.reasoning.block").semantics {
+            this[ThinkingBodyVisibleCharactersKey] = 0
+        })
+        return
+    }
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     var userChangedExpansion by remember { mutableStateOf(false) }
     LaunchedEffect(finished) {
@@ -363,7 +399,7 @@ fun ThinkingBlock(
         label = "thinking-card-border"
     )
     AnimatedVisibility(
-        visible = thinking.isNotEmpty() || isWaiting,
+        visible = thinking.isNotEmpty(),
         modifier = modifier.testTag("assistant.reasoning.block").semantics {
             this[ThinkingBodyVisibleCharactersKey] = if (expanded) thinking.length else 0
         },
@@ -416,7 +452,6 @@ fun ThinkingBlock(
                 Text(
                     text = when {
                         finished -> stringResource(R.string.thinking_process)
-                        isWaiting -> stringResource(R.string.chat_processing)
                         else -> stringResource(R.string.chat_thinking)
                     },
                     style = MaterialTheme.typography.labelMedium,

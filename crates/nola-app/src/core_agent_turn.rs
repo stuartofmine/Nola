@@ -1058,33 +1058,31 @@ fn run_agent_turn_worker(
     ctx.interactive_user_input = req.enable_user_input_callback;
 
     let runtime = crate::shared_conversation_runtime();
+    let fail_storage = |error: nola_store::StoreError| {
+        let canon = CanonicalError::from(&error);
+        let _ = ev_tx.send(json!({
+            "kind":"turn_failed", "session_id":req.conversation_id, "run_id":req.run_id,
+            "error":canon.user_message, "canonical_error":canon, "cancelled":false,
+        }));
+    };
+    let admission = crate::runtime_state::conversation_commit_guard();
+    if runtime.active_run_id(&req.conversation_id).is_some() {
+        let canon = CanonicalError::from_code("conversation_busy", "Conversation already has an active turn");
+        let _ = ev_tx.send(json!({
+            "kind":"turn_failed", "session_id":req.conversation_id, "run_id":req.run_id,
+            "error":canon.user_message, "canonical_error":canon, "cancelled":false,
+        }));
+        return;
+    }
     let control_state =
         crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
-    runtime.set_control_state(&req.conversation_id, control_state);
-    runtime.begin_turn(
-        &req.conversation_id,
-        req.run_id.clone(),
-        req.route.model.clone(),
-        Arc::clone(&cancel),
-    );
-
+    // A durable owner requires a platform where we can establish process death.
+    let checkpoint = cfg!(unix) && req.publish_live_journal && req.persist_user_message;
+    let checkpoint_key = format!("embedded_turn:{}", req.conversation_id);
     // Durably persist the user message in SQLite so load_conversation / projection_v1
     // immediately reflects the submitted turn across reloads and switches.
     if req.persist_user_message {
         let created_at_ms = now_ms();
-        if store.get_session(&req.conversation_id).ok().flatten().is_none() {
-            let title = req.attachment_caption.as_ref().map(|(text, _)| text).unwrap_or(&req.prompt);
-            let title: String = title.chars().take(48).collect();
-            let _ = store.upsert_session(&nola_types::Session {
-                id: req.conversation_id.clone(),
-                title,
-                workspace_root: workspace_root.display().to_string(),
-                model_connection: Some(req.route.connection_id.clone()),
-                model_id: Some(req.route.model.clone()),
-                created_at_ms,
-                updated_at_ms: created_at_ms,
-            });
-        }
         // Keep the original model context for subsequent turns. Only the
         // presentation projection uses the caption and native file references.
         let mut event = json!({
@@ -1097,7 +1095,43 @@ fn run_agent_turn_worker(
             event["display_text"] = json!(caption);
             event["attachment_payload"] = json!(payload);
         }
-        let _ = store.append_event(&req.conversation_id, "user_message", event, 50_000);
+        let admitted = store.with_write_tx(|tx| {
+            if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
+                return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+            }
+            if tx.get_session(&req.conversation_id)?.is_none() {
+                let title = req.attachment_caption.as_ref().map(|(text, _)| text).unwrap_or(&req.prompt);
+                let title: String = title.chars().take(48).collect();
+                tx.upsert_session(&nola_types::Session {
+                    id: req.conversation_id.clone(),
+                    title,
+                    workspace_root: workspace_root.display().to_string(),
+                    model_connection: Some(req.route.connection_id.clone()),
+                    model_id: Some(req.route.model.clone()),
+                    created_at_ms,
+                    updated_at_ms: created_at_ms,
+                })?;
+            }
+            let user = tx.append_event(&req.conversation_id, "user_message", event, 50_000)?;
+            if checkpoint {
+                if tx.get_kv(&checkpoint_key)?.is_some() {
+                    return Err(nola_store::StoreError::Other("conversation_busy".into()));
+                }
+                tx.set_kv(&checkpoint_key, &json!({
+                    "conversation_id": req.conversation_id, "run_id": req.run_id,
+                    "assistant_message_id": req.assistant_message_id,
+                    "user_message_id": req.user_message_id, "user_seq": user.seq,
+                    "host_worker_pid": std::process::id(),
+                    "host_worker_birth": crate::daemon::host_worker_birth(std::process::id()),
+                    "started_at_ms": created_at_ms,
+                }))?;
+            }
+            Ok(())
+        });
+        if let Err(error) = admitted {
+            fail_storage(error);
+            return;
+        }
         let _ = ev_tx.send(json!({
             "kind": "user_message_committed",
             "conversation_id": req.conversation_id,
@@ -1105,6 +1139,15 @@ fn run_agent_turn_worker(
         }));
     }
 
+    runtime.set_control_state(&req.conversation_id, control_state);
+    runtime.begin_turn(
+        &req.conversation_id,
+        req.run_id.clone(),
+        req.route.model.clone(),
+        Arc::clone(&cancel),
+    );
+
+    drop(admission);
     let mut journal = if req.publish_live_journal {
         let run_state = json!({
             "conversation_id": req.conversation_id,
@@ -1125,7 +1168,6 @@ fn run_agent_turn_worker(
     };
 
     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
-    let mut accumulated_reasoning = String::new();
     let run_id_ref = req.run_id.clone();
 
     let result = engine.run_identified(
@@ -1135,10 +1177,11 @@ fn run_agent_turn_worker(
         run_cfg,
         Some(&run_id_ref),
         |agent_ev| {
-            runtime.apply_event(&req.conversation_id, &agent_ev);
-            if let AgentEvent::ReasoningDelta { delta } = &agent_ev {
-                accumulated_reasoning.push_str(delta);
+            if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&run_id_ref) {
+                cancel.store(true, Ordering::Release);
+                return;
             }
+            runtime.apply_event(&req.conversation_id, &agent_ev);
             if let Some(j) = journal.as_mut() {
                 for frame in j.on_agent_event(&store, &agent_ev) {
                     let _ = ev_tx.send(json!({
@@ -1154,110 +1197,98 @@ fn run_agent_turn_worker(
 
     planning_state.clear_session(&req.conversation_id);
 
-    match result {
-        Ok(res) => {
-            let status = if res.cancelled || cancel.load(Ordering::Acquire) {
-                "cancelled"
-            } else {
-                "completed"
-            };
-            if let Some(j) = journal.as_mut() {
-                for frame in j.finish_and_seal(
-                    &store,
-                    status,
-                    &res.final_text,
-                    &accumulated_reasoning,
-                    false,
-                ) {
-                    let _ = ev_tx.send(json!({
-                        "kind": "journal_committed",
-                        "frame": frame,
-                    }));
-                }
-            }
-            if req.persist_user_message {
-                let _ = store.append_event(
-                    &req.conversation_id,
-                    "chat_assistant",
-                    json!({
-                        "id": req.assistant_message_id,
-                        "run_id": req.run_id,
-                        "role": "assistant",
-                        "content": res.final_text,
-                        "reasoning": accumulated_reasoning,
-                        "status": status,
-                        "usage": res.usage,
-                        "created_at_ms": now_ms(),
-                    }),
-                    50_000,
-                );
-            }
-            runtime.finish_turn_ok(
-                &req.conversation_id,
-                &res.final_text,
-                res.usage.clone(),
-                status == "cancelled",
-            );
-            let _ = ev_tx.send(json!({
-                "kind": "turn_completed",
-                "session_id": res.session_id,
-                "run_id": req.run_id,
-                "steps": res.steps,
-                "final_text": res.final_text,
-                "usage": res.usage,
-                "stop_reason": res.stop_reason,
-                "cancelled": status == "cancelled",
-            }));
+    // Consume the runtime's finalized output exactly once. Its reset boundary
+    // preserves completed steps and discards partial provider attempts.
+    let _commit = crate::runtime_state::conversation_commit_guard();
+    if runtime.active_run_id(&req.conversation_id).as_deref() != Some(&req.run_id) {
+        let _ = ev_tx.send(json!({"kind":"turn_failed","session_id":req.conversation_id,
+            "run_id":req.run_id,"error":"cancelled","cancelled":true}));
+        return;
+    }
+    let cancelled = cancel.load(Ordering::Acquire)
+        || matches!(&result, Ok(res) if res.cancelled)
+        || matches!(&result, Err(nola_engine::AgentError::Cancelled));
+    let artifact = match &result {
+        Ok(res) => runtime.finish_turn_ok(
+            &req.conversation_id, &res.final_text, res.usage.clone(), cancelled,
+        ),
+        Err(_) if cancelled => runtime.finish_turn_ok(
+            &req.conversation_id, "", Default::default(), true,
+        ),
+        Err(err) => runtime.finish_turn_error_canonical(
+            &req.conversation_id, CanonicalError::from(err),
+        ),
+    };
+    let Some(artifact) = artifact else {
+        let _ = ev_tx.send(json!({"kind":"turn_failed","session_id":req.conversation_id,
+            "run_id":req.run_id,"error":"cancelled","cancelled":true}));
+        return;
+    };
+    let status = if cancelled {
+        "cancelled"
+    } else if result.is_err() {
+        "failed"
+    } else if result.as_ref().is_ok_and(|res| res.stop_reason.is_some()) {
+        "incomplete"
+    } else {
+        "completed"
+    };
+    if req.persist_user_message {
+        let tools: Vec<_> = artifact.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect();
+        let mut event = json!({
+            "id": req.assistant_message_id,
+            "run_id": req.run_id,
+            "role": "assistant",
+            "content": artifact.text,
+            "reasoning": artifact.reasoning,
+            "toolCalls": tools,
+            "uiSurfaces": artifact.ui_surfaces,
+            "status": status,
+            "cancelled": cancelled,
+            "usage": artifact.usage,
+            "created_at_ms": now_ms(),
+        });
+        if let Err(error) = &result {
+            event["error"] = json!(error.user_friendly_message());
         }
-        Err(err) => {
-            let cancelled = matches!(err, nola_engine::AgentError::Cancelled)
-                || cancel.load(Ordering::Acquire);
-            let msg = err.user_friendly_message();
-            let canon = CanonicalError::from(&err);
-            let status = if cancelled { "cancelled" } else { "failed" };
-            if let Some(j) = journal.as_mut() {
-                for frame in j.finish_and_seal(
-                    &store,
-                    status,
-                    &msg,
-                    &accumulated_reasoning,
-                    !cancelled,
-                ) {
-                    let _ = ev_tx.send(json!({
-                        "kind": "journal_committed",
-                        "frame": frame,
-                    }));
+        if let Err(error) = store.with_write_tx(|tx| {
+            if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
+                return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+            }
+            if checkpoint {
+                let owner = tx.get_kv(&checkpoint_key)?.unwrap_or_default();
+                if owner["run_id"] != req.run_id || owner["assistant_message_id"] != req.assistant_message_id {
+                    return Err(nola_store::StoreError::Other("embedded turn changed".into()));
                 }
+                tx.delete_kv(&checkpoint_key)?;
             }
-            if req.persist_user_message {
-                let _ = store.append_event(
-                    &req.conversation_id,
-                    "chat_assistant",
-                    json!({
-                        "id": req.assistant_message_id,
-                        "run_id": req.run_id,
-                        "role": "assistant",
-                        "content": if cancelled { "" } else { msg.as_str() },
-                        "reasoning": accumulated_reasoning,
-                        "status": status,
-                        "error": msg,
-                        "cancelled": cancelled,
-                        "created_at_ms": now_ms(),
-                    }),
-                    50_000,
-                );
-            }
-            runtime.finish_turn_error(&req.conversation_id, msg.clone());
-            let _ = ev_tx.send(json!({
-                "kind": "turn_failed",
-                "session_id": req.conversation_id,
-                "run_id": req.run_id,
-                "error": msg,
-                "canonical_error": canon,
-                "cancelled": cancelled,
-            }));
+            tx.append_event(&req.conversation_id, "chat_assistant", event, 50_000)?;
+            Ok(())
+        }) {
+            fail_storage(error);
+            return;
         }
     }
+    if let Some(j) = journal.as_mut() {
+        for frame in j.finish_and_seal(
+            &store, status, &artifact.text, &artifact.reasoning, status == "failed",
+        ) {
+            let _ = ev_tx.send(json!({"kind": "journal_committed", "frame": frame}));
+        }
+    }
+    let terminal = match result {
+        Ok(res) => json!({
+            "kind": "turn_completed", "session_id": res.session_id, "run_id": req.run_id,
+            "steps": res.steps, "final_text": artifact.text, "usage": res.usage,
+            "stop_reason": res.stop_reason, "cancelled": cancelled,
+        }),
+        Err(err) => json!({
+            "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
+            "error": err.user_friendly_message(), "canonical_error": CanonicalError::from(&err),
+            "cancelled": cancelled,
+        }),
+    };
+    let _ = ev_tx.send(terminal);
 }
 
 fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {

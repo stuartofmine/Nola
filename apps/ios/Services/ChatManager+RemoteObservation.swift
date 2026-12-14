@@ -921,7 +921,7 @@ extension ChatManager {
         if !isConversationExecution { selectedExecution?.dismissErrorRecovery(); return }
         remoteObservationUnresolved = false
         remoteRunObservationError = nil
-        hostPermissionSubmissionError = nil
+        clearHostPermissionSubmissionError()
         if case .error = processingState {
             processingState = .idle
         }
@@ -929,6 +929,7 @@ extension ChatManager {
 
     public func clearHostPermissionSubmissionError() {
         if !isConversationExecution { selectedExecution?.clearHostPermissionSubmissionError(); return }
+        hostPermissionSession.dismissSubmissionError()
         hostPermissionSubmissionError = nil
     }
 

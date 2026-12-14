@@ -42,7 +42,7 @@ internal enum class AndroidExecutionStage {
         MEMORY -> R.string.execution_stage_memory_live
         DELEGATING -> R.string.execution_stage_delegating_live
         COMPACTING -> R.string.execution_stage_compacting_live
-        ANALYZING -> R.string.execution_stage_analyzing_live
+        ANALYZING -> R.string.chat_thinking
         WORKING -> R.string.execution_stage_working_live
     }
 
@@ -247,7 +247,7 @@ internal fun groupActivityPartsByStage(
     return groups
 }
 
-private val ACTIVE_TOOL_STATES = setOf(
+internal val ACTIVE_TOOL_STATES = setOf(
     ConversationProjectionV1.ActivityState.Running,
     ConversationProjectionV1.ActivityState.Pending,
     ConversationProjectionV1.ActivityState.WaitingForPermission,

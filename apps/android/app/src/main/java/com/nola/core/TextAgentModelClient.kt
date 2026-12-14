@@ -111,11 +111,22 @@ class TextAgentModelClient(
             var sawExplicitCompletion = false
             var usage = AgentCoreTokenUsage()
             var providerContinuation: JsonObject? = null
-            val nativeToolCalls = AgentNativeToolCallAccumulator(
+            var nativeToolCalls = AgentNativeToolCallAccumulator(
                 fallbackCallIdPrefix = "${request.turnId}-${request.iteration}-tool-call",
             )
             suspend fun applyEvent(event: com.nola.llm.LlmStreamEvent, includeTextChannels: Boolean) {
                 when (event) {
+                    com.nola.llm.LlmStreamEvent.StreamReset -> {
+                        content.clear()
+                        reasoning.clear()
+                        finishReason = "stop"
+                        usage = AgentCoreTokenUsage()
+                        providerContinuation = null
+                        nativeToolCalls = AgentNativeToolCallAccumulator(
+                            fallbackCallIdPrefix = "${request.turnId}-${request.iteration}-tool-call",
+                        )
+                        emit(AgentModelEvent.StreamReset)
+                    }
                     is com.nola.llm.LlmStreamEvent.TextDelta -> {
                         if (!includeTextChannels) return
                         content.append(event.text)

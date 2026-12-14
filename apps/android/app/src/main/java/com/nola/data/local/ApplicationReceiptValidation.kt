@@ -65,7 +65,12 @@ internal object ApplicationReceiptValidation {
                         !text(error["category"]) || !text(error["recovery_action"]) || !displayText(error["user_message"]) ||
                         retryable == null || retryable.isString || retryable.booleanOrNull == null) pending()
                 }
-                common + setOf("completed_at", "error")
+                receipt["error_detail"]?.let { raw ->
+                    val detail = raw as? JsonObject ?: pending()
+                    val fields = listOf("schema_version", "code", "category", "retryable", "recovery_action", "user_message")
+                    if (fields.any { error[it] == null || detail[it] != error[it] }) pending()
+                }
+                common + setOf("completed_at", "error", "error_detail")
             }
             "conflict" -> {
                 val conflict = receipt["conflict"] as? JsonObject ?: pending()

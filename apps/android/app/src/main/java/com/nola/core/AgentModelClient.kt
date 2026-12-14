@@ -49,6 +49,7 @@ data class AgentModelCompletion(
 )
 
 sealed interface AgentModelEvent {
+    data object StreamReset : AgentModelEvent
     data class TextDelta(val text: String) : AgentModelEvent
     data class ReasoningDelta(val text: String) : AgentModelEvent
     data class ToolCallDelta(

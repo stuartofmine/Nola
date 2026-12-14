@@ -1870,6 +1870,7 @@
 
 /* Shared execution and history UI. */
 "Conversation %@" = "Conversation %@";
+"The result is still unconfirmed. Refresh before trying again." = "The result is still unconfirmed. Refresh before trying again.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "The operation conflicted with a newer revision of %@ (%llu expected, %llu current).";
 "chat.execution_process" = "Execution process";
@@ -2920,7 +2921,6 @@
 "chat.execution.stage.web.active" = "Searching the web…";
 "chat.execution.stage.memory.active" = "Checking memory…";
 "chat.execution.stage.delegating.active" = "Coordinating sub-tasks…";
-"chat.execution.stage.analyzing.active" = "Analyzing results and planning next step…";
 "chat.execution.stage.working.active" = "Working on step…";
 "chat.execution.stage.exploring.group" = "Exploring";
 "chat.execution.stage.editing.group" = "Editing";
@@ -3079,6 +3079,7 @@
 "tools.ui.name" = "Name";
 "tools.ui.responsibility" = "Responsibilities";
 "tools.ui.sets" = "Toolsets";
+"tools.ui.default_set" = "Default tools";
 "tools.ui.inherit" = "Use default tools";
 "tools.ui.unavailable" = "Unavailable toolset";
 "tools.ui.strict" = "Selected sets combine. Exclusions and read-only limits take priority.";

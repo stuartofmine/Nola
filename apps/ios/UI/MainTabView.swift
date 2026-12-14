@@ -322,7 +322,10 @@ struct ChatNavigationView<RootFooter: View>: View {
             }
             .navigationDestination(for: UUID.self) { id in
                 ChatView(readingPositions: readingPositions, expertHistoryContinuation: expertContinuation,
-                         history: initialHistory?.owner == id ? initialHistory : nil)
+                         history: initialHistory?.owner == id ? initialHistory : nil) {
+                    guard path.last == id else { return }
+                    path.removeLast()
+                }
                     .id(id)
                     .onAppear {
                         guard let history = initialHistory, history.owner == id else { return }

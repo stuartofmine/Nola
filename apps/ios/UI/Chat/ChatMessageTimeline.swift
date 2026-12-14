@@ -210,7 +210,6 @@ struct ChatMessageTimeline: View {
     private let bottomAnchorID = "chat.timeline.end"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followsLatest = true
-    @State private var visibleRow: ChatTimelineMessageIdentity?
     @State private var visibleMessageID: UUID?
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
@@ -263,10 +262,16 @@ struct ChatMessageTimeline: View {
                         }
                     }
             }
-            .scrollPosition(id: $visibleRow, anchor: .top)
-            .onChange(of: visibleRow) { _, id in
-                if let id, id.conversationID == conversationID { visibleMessageID = id.messageID }
-            }
+            // Observe the reading position without pinning the old top row when
+            // a new turn or a keyboard resize moves the end of the transcript.
+            .scrollPosition(id: Binding<ChatTimelineMessageIdentity?>(
+                get: { nil },
+                set: { row in
+                    guard let row, row.conversationID == conversationID,
+                          visibleMessageID != row.messageID else { return }
+                    visibleMessageID = row.messageID
+                }
+            ), anchor: .top)
             .onChange(of: prependAnchor) { _, anchor in
                 guard let anchor else { return }
                 prependAnchor = nil
@@ -294,7 +299,13 @@ struct ChatMessageTimeline: View {
                     userScrolling = false
                     followsLatest = true
                     cancelFollow()
-                    followMeasuredContent(with: proxy)
+                    // The previous layout can still report distance zero here.
+                    // Scroll after the new targets have entered the lazy stack.
+                    let generation = followGeneration
+                    DispatchQueue.main.async {
+                        guard generation == followGeneration, followsLatest, !userScrolling else { return }
+                        scrollToLatest(with: proxy)
+                    }
                 }
                 guard !ids.isEmpty, !restoredReadingPosition else { return }
                 restoredReadingPosition = true
@@ -609,9 +620,7 @@ struct ChatMessageTimeline: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 36, height: 36)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-                    .shadow(color: Color.black.opacity(0.12), radius: 10, y: 4)
+                    .glassSurface(in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }

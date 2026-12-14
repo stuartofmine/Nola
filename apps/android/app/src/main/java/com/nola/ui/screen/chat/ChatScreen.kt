@@ -46,6 +46,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
@@ -220,6 +221,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.nola.R
 import com.nola.core.AndroidAgentPermissionAction
+import com.nola.ui.components.rememberFrostedBackdrop
 import com.nola.ui.components.rememberNolaHaptics
 import com.nola.core.IntelligenceEvent
 import com.nola.core.IntelligenceIngestRequest
@@ -1260,6 +1262,12 @@ internal fun ChatScreen(
             state.conversationId,
             stringResource(R.string.chat_new_chat)
         )
+        val activeHostModelLabel = state.activeHostModelOverride?.takeIf { it.isNotBlank() }
+            ?: state.hostDefaultModelName?.takeIf { it.isNotBlank() }
+            ?: state.currentModel?.name
+            ?: stringResource(R.string.models_web_host)
+        val efforts = state.availableReasoningEfforts
+        val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
         val topBarCanvas = MaterialTheme.colorScheme.background
         val statusDotColor = when {
             state.processingState == ProcessingState.AwaitingRecovery -> NolaColors.danger
@@ -1308,19 +1316,19 @@ internal fun ChatScreen(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                val titleInteraction = remember { MutableInteractionSource() }
+                val modelInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 48.dp)
                         .nolaTactilePress(
-                            interactionSource = titleInteraction,
+                            interactionSource = modelInteraction,
                             pressedScale = NolaMotion.tactileRowScale,
                         )
-                        .testTag("chat.topbar.title")
+                        .testTag("chat.modelPicker")
                         .clickable(
-                            interactionSource = titleInteraction,
+                            interactionSource = modelInteraction,
                             indication = null,
-                        ) { showActions = true }
+                        ) { showModelMenu = true }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1332,18 +1340,132 @@ internal fun ChatScreen(
                             .background(statusDotColor),
                     )
                     Text(
-                        text = when {
-                            !presentationReady && state.processingState == ProcessingState.BuildingContext -> stringResource(R.string.chat_loading_conversation)
-                            state.permissionRequest != null -> stringResource(R.string.conversations_waiting)
-                            state.processingState == ProcessingState.AwaitingRecovery -> stringResource(R.string.chat_awaiting_recovery)
-                            else -> conversationTitle
-                        },
+                        text = if (isWebHostModel) activeHostModelLabel
+                            else state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured),
+                        modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Icon(Icons.Filled.ExpandMore, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+                DropdownMenu(
+                    expanded = showModelMenu,
+                    onDismissRequest = { showModelMenu = false },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.widthIn(max = 296.dp).heightIn(max = 420.dp)
+                ) {
+                    if (isWebHostModel) {
+                        DropdownMenuItem(
+                            text = { Text(activeHostModelLabel) },
+                            leadingIcon = { Icon(painterResource(R.drawable.nola_host), null) },
+                            modifier = Modifier.testTag("chat.host.model.pill"),
+                            onClick = {
+                                showModelMenu = false
+                                hostSheetInitialTab = 1
+                                showHostWorkspaceSheet = true
+                            },
+                        )
+                    }
+                    ReasoningEffortMenu(
+                        efforts,
+                        state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
+                        enabled = !savingReasoning && !state.processingState.blocksInput,
+                        onSelect = viewModel::selectReasoningPreference,
+                    )
+                    val sourceOrder = listOf(
+                        ModelInfo.ModelSource.Local,
+                        ModelInfo.ModelSource.WebHost,
+                        ModelInfo.ModelSource.Cloud
+                    )
+                    val modelsBySource = state.availableModels
+                        .groupBy { it.source }
+                        .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE })
+                    modelsBySource.forEach { (source, models) ->
+                        val (icon, label) = when (source) {
+                            ModelInfo.ModelSource.Cloud -> Icons.Filled.Cloud to stringResource(R.string.models_official_models)
+                            ModelInfo.ModelSource.Local -> Icons.Filled.PhoneAndroid to stringResource(R.string.models_local_models)
+                            ModelInfo.ModelSource.WebHost -> Icons.Filled.Computer to stringResource(R.string.models_web_host)
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(label, style = MaterialTheme.typography.labelSmall)
+                                }
+                            },
+                            onClick = { /* section header, no-op */ },
+                            enabled = false
+                        )
+                        models.forEach { model ->
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(model.name, style = MaterialTheme.typography.bodyMedium)
+                                            Text(
+                                                when (model.source) {
+                                                    ModelInfo.ModelSource.Local -> stringResource(R.string.chat_execution_device)
+                                                    ModelInfo.ModelSource.Cloud -> stringResource(R.string.chat_execution_cloud)
+                                                    ModelInfo.ModelSource.WebHost -> if (
+                                                        state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty()
+                                                    ) stringResource(R.string.chat_execution_hybrid)
+                                                    else stringResource(R.string.chat_execution_host)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (
+                                            model.selectionId == state.currentModel?.selectionId &&
+                                            model.source == state.currentModel?.source
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Check, null, Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.setModel(model)
+                                    showModelMenu = false
+                                }
+                            )
+                        }
+                        if (source != modelsBySource.keys.last()) {
+                            HorizontalDivider()
+                        }
+                    }
+                    if (state.availableModels.isNotEmpty()) {
+                        HorizontalDivider()
+                    }
+                    DropdownMenuItem(
+                        modifier = Modifier.testTag("chat.modelPicker.manageHost"),
+                        text = { Text(stringResource(R.string.models_web_host)) },
+                        onClick = { showModelMenu = false; onOpenHost() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.bodyMedium) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        onClick = {
+                            showModelMenu = false
+                            onOpenModels()
+                        }
+                    )
+                    HorizontalDivider()
+                    Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.execution_scope_child), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -1894,10 +2016,6 @@ internal fun ChatScreen(
                     Text(stringResource(R.string.chat_task_return_parent))
                 }
             } else key(composerDraft) {
-                val activeHostModelLabel = state.activeHostModelOverride?.takeIf { it.isNotBlank() }
-                    ?: state.hostDefaultModelName?.takeIf { it.isNotBlank() }
-                    ?: state.currentModel?.name
-                    ?: stringResource(R.string.models_web_host)
                 val hostPlaceholder = if (isWebHostModel) {
                     state.hostDisplayName?.takeIf { it.isNotBlank() }?.let { hostName ->
                         stringResource(R.string.chat_ask_host_placeholder, hostName)
@@ -1911,8 +2029,6 @@ internal fun ChatScreen(
                     .align(Alignment.CenterHorizontally),
                 placeholderText = hostPlaceholder,
                 topToolbar = {
-                    val efforts = state.availableReasoningEfforts
-                    val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
                     var showRuntimeSheet by remember { mutableStateOf(false) }
                     var selectedExternalModelId by remember(state.currentExecutionBackend) { mutableStateOf("") }
                     val activeBackend = remember(state.executionBackends, state.currentExecutionBackend) {
@@ -2166,273 +2282,6 @@ internal fun ChatScreen(
                                     )
                                 }
                             }
-
-                            // Host model pill with subtle host monitor badge
-                            Surface(
-                                onClick = {
-                                    hostSheetInitialTab = 1
-                                    showHostWorkspaceSheet = true
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Transparent,
-                                modifier = Modifier.testTag("chat.host.model.pill"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.nola_models),
-                                        contentDescription = null,
-                                        tint = com.nola.ui.components.HostAccentBlue,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = activeHostModelLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 132.dp),
-                                    )
-                                    Icon(
-                                        painter = painterResource(R.drawable.nola_host),
-                                        contentDescription = null,
-                                        tint = com.nola.ui.components.HostAccentBlue.copy(alpha = 0.85f),
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        Box {
-                            Surface(
-                                onClick = { showModelMenu = true },
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Transparent,
-                                modifier = Modifier
-                                    .heightIn(min = 38.dp)
-                                    .testTag("chat.modelPicker"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.nola_models),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 132.dp),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                        DropdownMenu(
-                            expanded = showModelMenu,
-                            onDismissRequest = { showModelMenu = false },
-                            modifier = Modifier.heightIn(max = 320.dp)
-                        ) {
-                            Text(stringResource(if (isWebHostModel) R.string.execution_scope_host else R.string.execution_scope_local), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-                            Text(stringResource(R.string.execution_scope_child), modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
-                            val sourceOrder = listOf(
-                                ModelInfo.ModelSource.Local,
-                                ModelInfo.ModelSource.WebHost,
-                                ModelInfo.ModelSource.Cloud
-                            )
-                            val modelsBySource = state.availableModels
-                                .groupBy { it.source }
-                                .toSortedMap(compareBy { sourceOrder.indexOf(it).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE })
-                            modelsBySource.forEach { (source, models) ->
-                                val (icon, label) = when (source) {
-                                    ModelInfo.ModelSource.Cloud -> Icons.Filled.Cloud to stringResource(R.string.models_official_models)
-                                    ModelInfo.ModelSource.Local -> Icons.Filled.PhoneAndroid to stringResource(R.string.models_local_models)
-                                    ModelInfo.ModelSource.WebHost -> Icons.Filled.Computer to stringResource(R.string.models_web_host)
-                                }
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(icon, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(label, style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    },
-                                    onClick = { /* section header, no-op */ },
-                                    enabled = false
-                                )
-                                models.forEach { model ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(model.name, style = MaterialTheme.typography.bodyMedium)
-                                                    Text(
-                                                        when (model.source) {
-                                                            ModelInfo.ModelSource.Local -> stringResource(R.string.chat_execution_device)
-                                                            ModelInfo.ModelSource.Cloud -> stringResource(R.string.chat_execution_cloud)
-                                                            ModelInfo.ModelSource.WebHost -> if (
-                                                                state.hybridDeviceToolsEnabled && state.hybridDeviceCapabilities.isNotEmpty()
-                                                            ) stringResource(R.string.chat_execution_hybrid)
-                                                            else stringResource(R.string.chat_execution_host)
-                                                        },
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                if (
-                                                    model.selectionId == state.currentModel?.selectionId &&
-                                                    model.source == state.currentModel?.source
-                                                ) {
-                                                    Icon(
-                                                        Icons.Filled.Check, null, Modifier.size(16.dp),
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            viewModel.setModel(model)
-                                            showModelMenu = false
-                                        }
-                                    )
-                                }
-                                if (source != modelsBySource.keys.last()) {
-                                    HorizontalDivider()
-                                }
-                            }
-                            if (state.availableModels.isNotEmpty()) {
-                                HorizontalDivider()
-                            }
-                            DropdownMenuItem(
-                                modifier = Modifier.testTag("chat.modelPicker.manageHost"),
-                                text = { Text(stringResource(R.string.models_web_host)) },
-                                onClick = { showModelMenu = false; onOpenHost() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_add_model_cta), style = MaterialTheme.typography.bodyMedium) },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Filled.Add,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                },
-                                onClick = {
-                                    showModelMenu = false
-                                    onOpenModels()
-                                }
-                            )
-                        }
-                        }
-                        ReasoningEffortMenu(
-                            efforts,
-                            state.currentParameters.reasoningPreference ?: state.currentParameters.reasoningTier ?: "automatic",
-                            enabled = !savingReasoning && !state.processingState.blocksInput,
-                            onSelect = viewModel::selectReasoningPreference,
-                        )
-                        if (state.executionHostBinding == null) {
-                            val owner = viewModel.toolsetOwner(state.conversationId)
-                            androidx.compose.runtime.key(owner) {
-                                ConversationToolsets(viewModel, owner, !state.processingState.blocksInput)
-                            }
-                        }
-                        var showPermissionModeMenu by remember { mutableStateOf(false) }
-                        Box {
-                            val permLabel = stringResource(
-                                when (state.permissionMode) {
-                                    com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
-                                    com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
-                                    com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
-                                }
-                            )
-                            Surface(
-                                onClick = { showPermissionModeMenu = true },
-                                enabled = !state.permissionSaving,
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Transparent,
-                                border = if (state.permissionSaveFailed) BorderStroke(1.dp, MaterialTheme.colorScheme.error) else null,
-                                modifier = Modifier
-                                    .heightIn(min = 38.dp)
-                                    .testTag("chat.composer.permissionMode"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Security,
-                                        contentDescription = null,
-                                        tint = if (state.permissionSaveFailed) MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = permLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
-                            DropdownMenu(
-                                expanded = showPermissionModeMenu,
-                                onDismissRequest = { showPermissionModeMenu = false },
-                            ) {
-                                Text(
-                                    stringResource(R.string.chat_permission_mode),
-                                    modifier = Modifier.padding(12.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                                com.nola.core.AndroidAgentPermissionMode.entries.forEach { mode ->
-                                    val labelRes = when (mode) {
-                                        com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
-                                        com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
-                                        com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
-                                    }
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(labelRes)) },
-                                        trailingIcon = {
-                                            if (state.permissionMode == mode) {
-                                                Icon(Icons.Filled.Check, contentDescription = null)
-                                            }
-                                        },
-                                        enabled = !state.permissionSaving,
-                                        onClick = {
-                                            showPermissionModeMenu = false
-                                            viewModel.selectPermissionMode(mode)
-                                        },
-                                        modifier = Modifier.testTag("chat.permissionMode.${mode.wireValue}"),
-                                    )
-                                }
-                            }
                         }
                         if (state.hostGoalInProgress) {
                             Surface(
@@ -2462,6 +2311,71 @@ internal fun ChatScreen(
                                         maxLines = 1,
                                     )
                                 }
+                            }
+                        }
+                    }
+                },
+                permissionControl = {
+                    var showPermissionModeMenu by remember { mutableStateOf(false) }
+                    Box {
+                        val permLabel = stringResource(
+                            when (state.permissionMode) {
+                                com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
+                                com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
+                                com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
+                            }
+                        )
+                        ConversationAccessMenu(
+                            model = viewModel,
+                            owner = if (state.executionHostBinding == null) viewModel.toolsetOwner(state.conversationId) else null,
+                            enabled = !state.processingState.blocksInput,
+                            expanded = showPermissionModeMenu,
+                            permissionSaving = state.permissionSaving,
+                            onOpen = { showPermissionModeMenu = true },
+                            permissionIcon = {
+                                Icon(
+                                    imageVector = when (state.permissionMode) {
+                                        com.nola.core.AndroidAgentPermissionMode.Cautious -> Icons.Filled.Lock
+                                        com.nola.core.AndroidAgentPermissionMode.AllowAll -> Icons.Filled.Warning
+                                        com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> Icons.Filled.Security
+                                    },
+                                    contentDescription = stringResource(R.string.chat_permission_mode) + ", " + permLabel,
+                                    tint = when {
+                                        state.permissionSaveFailed -> MaterialTheme.colorScheme.error
+                                        state.permissionSaving -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        state.permissionMode == com.nola.core.AndroidAgentPermissionMode.AllowAll -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            },
+                            onDismissRequest = { showPermissionModeMenu = false },
+                        ) {
+                            Text(
+                                stringResource(R.string.chat_permission_mode),
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            com.nola.core.AndroidAgentPermissionMode.entries.forEach { mode ->
+                                val labelRes = when (mode) {
+                                    com.nola.core.AndroidAgentPermissionMode.WorkspaceAuto -> R.string.permission_mode_workspace_auto
+                                    com.nola.core.AndroidAgentPermissionMode.Cautious -> R.string.chat_permission_mode_cautious
+                                    com.nola.core.AndroidAgentPermissionMode.AllowAll -> R.string.chat_permission_mode_allow_all
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(labelRes)) },
+                                    trailingIcon = {
+                                        if (state.permissionMode == mode) {
+                                            Icon(Icons.Filled.Check, contentDescription = null)
+                                        }
+                                    },
+                                    enabled = !state.permissionSaving,
+                                    onClick = {
+                                        showPermissionModeMenu = false
+                                        viewModel.selectPermissionMode(mode)
+                                    },
+                                    modifier = Modifier.testTag("chat.permissionMode.${mode.wireValue}"),
+                                )
                             }
                         }
                     }
@@ -2935,8 +2849,13 @@ internal fun ChatTranscript(
 
     Column(modifier = modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
+        val canScrollToBottom by remember(listState) {
+            derivedStateOf { listState.canScrollForward }
+        }
+        val showLatest = !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty()
+        val frost = rememberFrostedBackdrop(showLatest)
         LazyColumn(
-            modifier = Modifier.fillMaxSize().nestedScroll(readerScroll).testTag("chat-transcript-list").semantics {
+            modifier = Modifier.fillMaxSize().then(frost?.content ?: Modifier).nestedScroll(readerScroll).testTag("chat-transcript-list").semantics {
                 this[ChatTranscriptMessageIds] = currentTimelineIds
             },
             state = listState,
@@ -3204,11 +3123,8 @@ internal fun ChatTranscript(
                 )
             }
         }
-        val canScrollToBottom by remember(listState) {
-            derivedStateOf { listState.canScrollForward }
-        }
         androidx.compose.animation.AnimatedVisibility(
-            visible = !followsLatest && canScrollToBottom && timelineMessages.isNotEmpty(),
+            visible = showLatest,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 10.dp),
             enter = fadeIn(com.nola.ui.components.nolaTween(NolaMotion.base)) +
                 androidx.compose.animation.slideInVertically(
@@ -3222,28 +3138,25 @@ internal fun ChatTranscript(
                 ),
         ) {
             val fabHaptics = rememberNolaHaptics()
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 6.dp,
-                tonalElevation = 2.dp,
-                border = androidx.compose.foundation.BorderStroke(
-                    0.5.dp,
-                    MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                ),
-                modifier = Modifier.size(38.dp),
+            IconButton(
+                onClick = {
+                    fabHaptics.selection()
+                    reviewingPermission = false
+                    followsLatest = true
+                    userScrollSession = false
+                    permissionScope.launch {
+                        scrollToLatestContent(animated = true)
+                    }
+                },
+                modifier = Modifier.size(48.dp).testTag("chat.transcript.followLatest"),
             ) {
-                IconButton(
-                    onClick = {
-                        fabHaptics.selection()
-                        reviewingPermission = false
-                        followsLatest = true
-                        userScrollSession = false
-                        permissionScope.launch {
-                            scrollToLatestContent(animated = true)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize().testTag("chat.transcript.followLatest"),
+                Box(
+                    modifier = Modifier.size(38.dp)
+                        .clip(CircleShape)
+                        .then(frost?.glass ?: Modifier)
+                        .background(if (frost == null) MaterialTheme.colorScheme.surface else NolaColors.glassStrongFill)
+                        .border(0.5.dp, NolaColors.glassBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Filled.ArrowDownward,
@@ -3560,6 +3473,7 @@ internal fun ChatComposerBar(
     onEditorChange: ((TextFieldValue) -> Unit)? = null,
     undoMention: () -> Boolean = { false },
     topToolbar: (@Composable () -> Unit)? = null,
+    permissionControl: (@Composable () -> Unit)? = null,
     placeholderText: String? = null,
 ) {
     val haptics = rememberNolaHaptics()
@@ -3605,8 +3519,8 @@ internal fun ChatComposerBar(
             Modifier
                 .fillMaxWidth()
                 .clip(composerShape)
-                .background(MaterialTheme.colorScheme.surface, composerShape)
-                .border(1.dp, composerBorder, composerShape)
+                .background(NolaColors.glassBrush, composerShape)
+                .border(0.75.dp, composerBorder, composerShape)
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             if (attachments.isNotEmpty() || !attachmentMessage.isNullOrBlank()) {
@@ -3696,7 +3610,7 @@ internal fun ChatComposerBar(
                                 event.nativeKeyEvent.repeatCount == 0
                             ) {
                                 if (canKeyboardSend) {
-                                    haptics.primaryAction()
+                                    haptics.send()
                                     onSendOrStop()
                                     true
                                 } else {
@@ -3735,6 +3649,7 @@ internal fun ChatComposerBar(
                     }
                 )
 
+                permissionControl?.invoke()
                 val sendEnabled = isGenerating || (draftWritable && (hasValidSlashCommand || (enabled && !isImportingAttachments && canSend)))
                 val sendBackground = when {
                     isGenerating -> MaterialTheme.colorScheme.error
@@ -3751,7 +3666,7 @@ internal fun ChatComposerBar(
                     background = sendBackground,
                     contentColor = sendContent,
                     onClick = {
-                        if (isGenerating) haptics.warning() else haptics.primaryAction()
+                        if (isGenerating) haptics.warning() else haptics.send()
                         onSendOrStop()
                     }
                 ) {

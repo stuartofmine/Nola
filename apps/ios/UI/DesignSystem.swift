@@ -215,6 +215,11 @@ enum NolaHaptics {
         selectionGenerator.prepare()
     }
 
+    static func send() {
+        actionGenerator.impactOccurred(intensity: 0.48)
+        actionGenerator.prepare()
+    }
+
     static func primaryAction() {
         actionGenerator.impactOccurred(intensity: 0.72)
         actionGenerator.prepare()
@@ -791,8 +796,12 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: isReasoning ? 0 : 4) {
             let toggleButton = Button {
-                withAnimation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation)) {
+                if isReasoning {
                     configuration.isExpanded.toggle()
+                } else {
+                    withAnimation(reduceMotion ? nil : DesignTokens.disclosureAnimation) {
+                        configuration.isExpanded.toggle()
+                    }
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -801,6 +810,8 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
                     Image(systemName: "chevron.down")
                         .font(.caption.weight(.semibold))
                         .rotationEffect(.degrees(configuration.isExpanded ? 180 : 0))
+                        .animation(reduceMotion ? nil : (isReasoning ? ReasoningMotion.reveal : DesignTokens.disclosureAnimation),
+                                   value: configuration.isExpanded)
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, DesignTokens.spacing_sm)
@@ -808,7 +819,7 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
                 .contentShape(Rectangle())
             }
             .accessibilityValue(configuration.isExpanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
-            if isPlain {
+            if isPlain || isReasoning {
                 toggleButton.buttonStyle(.plain)
             } else {
                 toggleButton.buttonStyle(NolaActionButtonStyle())
@@ -824,91 +835,6 @@ struct NolaRowDisclosureStyle: DisclosureGroupStyle {
     }
 }
 
-private struct NolaGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let shape: S
-    let strong: Bool
-    let showShadow: Bool
-    let borderColor: Color?
-    let borderWidth: CGFloat
-    let interactive: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background(shape.fill(DesignTokens.surfaceColor))
-                .overlay {
-                    shape.strokeBorder(
-                        borderColor ?? DesignTokens.glassRimColor(for: colorScheme),
-                        lineWidth: borderWidth
-                    )
-                    .allowsHitTesting(false)
-                }
-        } else {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *) {
-                content
-                    .glassEffect(
-                        interactive ? .regular.interactive() : .regular,
-                        in: shape
-                    )
-                    .overlay {
-                        if let borderColor {
-                            shape.strokeBorder(borderColor, lineWidth: borderWidth)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            } else {
-                legacyGlassBody(content)
-            }
-            #else
-            legacyGlassBody(content)
-            #endif
-        }
-    }
-
-    private func legacyGlassBody(_ content: Content) -> some View {
-        let rimGradient = LinearGradient(
-            colors: colorScheme == .dark
-                ? [Color.white.opacity(0.24), Color.white.opacity(0.06)]
-                : [Color.white.opacity(0.92), Color.black.opacity(0.08)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        let sheenGradient = LinearGradient(
-            colors: colorScheme == .dark
-                ? [Color.white.opacity(strong ? 0.12 : 0.08), Color.white.opacity(0.01)]
-                : [Color.white.opacity(strong ? 0.50 : 0.34), Color.white.opacity(strong ? 0.22 : 0.12)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        return content
-            .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(sheenGradient)
-                }
-            }
-            .overlay {
-                ZStack {
-                    shape.strokeBorder(rimGradient, lineWidth: borderWidth)
-                    if let borderColor {
-                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
-            .shadow(
-                color: showShadow ? Color.black.opacity(colorScheme == .dark ? 0.44 : 0.11) : .clear,
-                radius: showShadow ? (colorScheme == .dark ? 22 : 16) : 0,
-                x: 0,
-                y: showShadow ? (colorScheme == .dark ? 10 : 7) : 0
-            )
-    }
-}
-
 extension View {
     func glassSurface<S: InsettableShape>(
         in shape: S,
@@ -919,13 +845,14 @@ extension View {
         interactive: Bool = true
     ) -> some View {
         modifier(
-            NolaGlassSurfaceModifier(
+            AppleGlassSurface(
                 shape: shape,
                 strong: strong,
                 showShadow: showShadow,
                 borderColor: borderColor,
                 borderWidth: borderWidth,
-                interactive: interactive
+                interactive: interactive,
+                opaqueFill: DesignTokens.surfaceColor
             )
         )
     }

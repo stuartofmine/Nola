@@ -112,6 +112,7 @@ nonisolated func isModelOutputLimitFinishReason(_ finishReason: String) -> Bool 
 }
 
 nonisolated public enum AgentModelEvent: Sendable {
+    case streamReset
     case textDelta(String)
     case reasoningDelta(String)
     case toolCallDelta(partId: String, callId: String, capabilityId: String, argumentsDelta: String)
@@ -160,6 +161,9 @@ nonisolated public func coalesceStreamingAgentModelEvents(
             case .reasoningDelta(let delta):
                 guard !delta.isEmpty else { return }
                 enqueueDelta(delta, channel: .reasoning)
+            case .streamReset:
+                cancel()
+                continuation.yield(event)
             case .toolCallDelta, .completed:
                 flushNow()
                 continuation.yield(event)

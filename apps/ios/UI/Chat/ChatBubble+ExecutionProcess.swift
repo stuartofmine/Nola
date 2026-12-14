@@ -348,7 +348,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     }
 
     var activeNarrativeKey: String {
-        "chat.execution.stage.\(rawValue).active"
+        self == .analyzing ? "chat.thinking.process" : "chat.execution.stage.\(rawValue).active"
     }
 
     var groupHeaderKey: String {
@@ -370,7 +370,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .memory: return "Checking memory…"
         case .delegating: return "Coordinating sub-tasks…"
         case .compacting: return "Compacting context…"
-        case .analyzing: return "Analyzing results and planning next step…"
+        case .analyzing: return "Thinking process"
         case .working: return "Working on step…"
         }
     }
@@ -449,10 +449,9 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
             if hasStartedText {
                 return draftingNarrative(bundle: bundle)
             }
-            // Inter-tool gap: stay anchored on the most recent concrete tool stage
-            // instead of bouncing back to generic "Analyzing results…".
-            if let lastToolStage = stages.last {
-                return lastToolStage.activeNarrative(bundle: bundle)
+            // The separate count stays visible while the next step is unknown.
+            if !stages.isEmpty {
+                return NSLocalizedString("chat.execution_process", bundle: bundle, value: "Execution process", comment: "Ordered reasoning and tools")
             }
             let fallbackStage: IOSExecutionStage = hasReasoning ? .analyzing : .working
             return fallbackStage.activeNarrative(bundle: bundle)
@@ -634,30 +633,13 @@ struct ChatCanonicalExecutionProcess: View {
         }), case .tool(let tool) = activeTool {
             return IOSExecutionStage.classify(toolName: tool.capabilityID)
         }
-        // Inter-tool gap: when completed tools exist, return nil so collapsedNarrative
-        // stays anchored on the most recent concrete tool stage (or "Drafting reply…").
-        if !toolStages.isEmpty {
-            return nil
-        }
-        if parts.contains(where: { part in
-            if case .reasoning(let reasoning) = part {
-                return reasoning.state == .running
-            }
-            return false
-        }) {
-            return .analyzing
-        }
         return nil
     }
 
-    private var totalStepCount: Int {
-        let tools = toolStages.count
-        if tools > 0 { return tools }
-        return hasReasoning ? 1 : max(parts.count, 1)
-    }
-
     private var collapsedNarrative: String {
-        IOSExecutionStage.collapsedNarrative(
+        // Reasoning is a disclosure, not an executed tool or a plan.
+        if hasReasoning && toolStages.isEmpty { return L10n.chatThinkingProcess }
+        return IOSExecutionStage.collapsedNarrative(
             stages: toolStages,
             activeStage: activeStage,
             isLive: isLive,
@@ -731,7 +713,7 @@ struct ChatCanonicalExecutionProcess: View {
     var body: some View {
         let currentReasoningID = activeReasoningID
         let entries = expandedEntries
-        let stepCount = totalStepCount
+        let stepCount = toolStages.count
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(entries) { entry in
@@ -848,15 +830,17 @@ struct ChatCanonicalExecutionProcess: View {
 
                 Spacer(minLength: 4)
 
-                Text(IOSExecutionStage.stepCountLabel(stepCount))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.secondary.opacity(0.11), in: Capsule())
-                    .accessibilityIdentifier("chat.execution.step_count")
+                if stepCount > 0 {
+                    Text(IOSExecutionStage.stepCountLabel(stepCount))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.11), in: Capsule())
+                        .accessibilityIdentifier("chat.execution.step_count")
+                }
             }
             .frame(minHeight: 28, maxHeight: 28, alignment: .leading)
             .accessibilityIdentifier("chat.execution.process.toggle")
@@ -1097,7 +1081,6 @@ enum ChatThinkingDisclosurePolicy {
 }
 
 struct ChatThinkingProcessView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     let isFinished: Bool
     let isRetrieving: Bool
@@ -1190,7 +1173,6 @@ struct ChatThinkingProcessView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.assistant.thinking")
-        .animation(reduceMotion ? nil : ReasoningMotion.reveal, value: isExpanded)
         .onChange(of: isFinished) { _, finished in
             // Completion updates the status, not the user's reading position.
             // Previously finished messages still initialize collapsed.

@@ -6,6 +6,8 @@
 
 [Mac、移动端与 Web 设计对照与实施记录](shared/CONVERSATION_STUDY.md) · [交互原型](prototype/conversation-study.html) · [客户端明暗实拍](shared/CONVERSATION_STUDY.md#首轮实机与模拟器对照) · [原生对话列表](shared/CONVERSATION_STUDY.md#原生对话列表) · [活动、资料与设置](shared/CONVERSATION_STUDY.md#活动资料与设置实拍)
 
+[会话状态与 Core 收敛审计](shared/CORE_CONVERGENCE_AUDIT.md)
+
 ## 按平台核对界面
 
 [HTML 交互原型](prototype/README.md)：[iOS](prototype/mobile.html?platform=ios) · [Android](prototype/mobile.html?platform=android) · [桌面](prototype/index.html) · [跨端业务场景](prototype/scenarios.html)。启动本地预览的方式见下文。

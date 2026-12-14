@@ -1189,14 +1189,14 @@
 "onboarding.guide.action.next" = "계속";
 "onboarding.guide.back" = "뒤로";
 "onboarding.guide.source.calendar_detail" = "일정 계획 및 일정 질문에 답변할 때 다가오는 이벤트 사용";
-"chat.assistant.processing" = "Nola is processing";
-"chat.assistant.phase.planning" = "Planning the next step";
-"chat.assistant.phase.compacting" = "Organizing context";
-"chat.assistant.phase.searching" = "Searching sources";
-"chat.assistant.phase.tools" = "Using tools";
-"chat.assistant.phase.verifying" = "Verifying the result";
-"chat.assistant.phase.composing" = "Composing the response";
-"chat.assistant.phase.waiting" = "Waiting for confirmation";
+"chat.assistant.processing" = "Nola가 처리 중입니다";
+"chat.assistant.phase.planning" = "다음 단계를 계획 중입니다";
+"chat.assistant.phase.compacting" = "대화 맥락을 정리 중입니다";
+"chat.assistant.phase.searching" = "자료를 검색 중입니다";
+"chat.assistant.phase.tools" = "도구를 사용 중입니다";
+"chat.assistant.phase.verifying" = "결과를 확인 중입니다";
+"chat.assistant.phase.composing" = "답변을 작성 중입니다";
+"chat.assistant.phase.waiting" = "확인을 기다리는 중입니다";
 "chat.host_tool.resource.operation.read" = "Read";
 "chat.host_tool.resource.operation.unknown" = "Operation not declared";
 "chat.host_tool.resource.operation.create" = "Created";
@@ -1661,6 +1661,7 @@
 "Retry" = "다시 시도";
 "64–1,000,000" = "64–1,000,000";
 "Conversation %@" = "대화 %@";
+"The result is still unconfirmed. Refresh before trying again." = "아직 결과를 확인하지 못했습니다. 다시 시도하기 전에 새로고침하세요.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "요청 %@이 접수되었지만 결과가 아직 확인되지 않았습니다. 다시 제출하기 전에 새로고침하세요.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "작업이 %@의 최신 리비전과 충돌했습니다(예상 %llu, 현재 %llu).";
 "chat.execution_process" = "Execution process";
@@ -2558,7 +2559,6 @@
 "chat.execution.stage.web.active" = "웹 검색 중…";
 "chat.execution.stage.memory.active" = "메모리 확인 중…";
 "chat.execution.stage.delegating.active" = "하위 작업 조율 중…";
-"chat.execution.stage.analyzing.active" = "결과 분석 및 다음 단계 계획 중…";
 "chat.execution.stage.working.active" = "단계 처리 중…";
 "chat.execution.stage.exploring.group" = "탐색";
 "chat.execution.stage.editing.group" = "편집";
@@ -2717,6 +2717,7 @@
 "tools.ui.name" = "이름";
 "tools.ui.responsibility" = "역할";
 "tools.ui.sets" = "도구 세트";
+"tools.ui.default_set" = "기본 도구";
 "tools.ui.inherit" = "기본 도구 사용";
 "tools.ui.unavailable" = "사용할 수 없는 도구 세트";
 "tools.ui.strict" = "선택한 세트를 결합하며 제외 및 읽기 전용 제한이 우선합니다.";

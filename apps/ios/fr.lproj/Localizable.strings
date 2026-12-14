@@ -1806,6 +1806,7 @@
 
 /* Shared execution and history UI. */
 "Conversation %@" = "Conversation %@";
+"The result is still unconfirmed. Refresh before trying again." = "Le résultat reste à confirmer. Actualisez avant de réessayer.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "La demande %@ a été acceptée, mais son résultat n’est pas encore confirmé. Actualisez avant de la renvoyer.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "L’opération est en conflit avec une révision plus récente de %@ (%llu attendue, %llu actuelle).";
 "chat.execution_process" = "Déroulement de l’exécution";
@@ -2803,7 +2804,6 @@
 "chat.execution.stage.web.active" = "Recherche sur le web…";
 "chat.execution.stage.memory.active" = "Consultation de la mémoire…";
 "chat.execution.stage.delegating.active" = "Coordination des sous-tâches…";
-"chat.execution.stage.analyzing.active" = "Analyse des résultats et planification…";
 "chat.execution.stage.working.active" = "Traitement de l'étape…";
 "chat.execution.stage.exploring.group" = "Exploration";
 "chat.execution.stage.editing.group" = "Modification";
@@ -2962,6 +2962,7 @@
 "tools.ui.name" = "Nom";
 "tools.ui.responsibility" = "Responsabilités";
 "tools.ui.sets" = "Ensembles d’outils";
+"tools.ui.default_set" = "Par défaut";
 "tools.ui.inherit" = "Utiliser les outils par défaut";
 "tools.ui.unavailable" = "Ensemble indisponible";
 "tools.ui.strict" = "Les ensembles se combinent. Les exclusions et la lecture seule sont prioritaires.";

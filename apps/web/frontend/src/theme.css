@@ -28,6 +28,7 @@
     color: var(--content); background: var(--canvas); font-size: 100%; line-height: 1.5;
     --canvas: #F6F6F8; --surface: #FFFFFF; --surface-subtle: #EFEFF2; --surface-elevated: #FFFFFF; --rail: #EFEFF2; --panel: #EFEFF2; --border: #E5E5EA; --muted: #45454E; --ink-muted: #565660;
     --hairline: rgba(0, 0, 0, 0.08); --dashed-border: rgba(0, 0, 0, 0.16);
+    --glass-filter: blur(22px) saturate(145%);
     --glass-bg: rgba(255, 255, 255, 0.80); --glass-rim: rgba(0, 0, 0, 0.10);
     --glass-specular-top: rgba(255, 255, 255, 0.90);
     --glass-specular-bottom: rgba(0, 0, 0, 0.08);
@@ -178,7 +179,7 @@ h1 { font-size: var(--text-title); line-height: 1.28; margin: 0; font-weight: 65
 h1, h2, h3, legend { overflow-wrap: anywhere; }
 p { margin: 6px 0; } .muted, small { color: var(--muted); }
 .content { width: 100%; max-width: 1320px; min-width: 0; margin-inline: auto; padding: 24px 32px; display: grid; gap: 24px; }
-.tabs { display: flex; flex-wrap: wrap; max-width: 100%; gap: 4px; justify-self: start; background: var(--surface-subtle); padding: 4px; border-radius: 24px; }
+.tabs { display: flex; flex-wrap: wrap; max-width: 100%; gap: 4px; justify-self: start; background: var(--glass-bg); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); box-shadow: inset 0 0 0 1px var(--glass-rim); padding: 4px; border-radius: 24px; }
 .tabs button { box-shadow: none; flex: 0 1 auto; border-color: transparent; background: transparent; color: var(--muted); min-width: var(--control-hit-size); border-radius: 999px; padding-inline: 16px; transition: background-color var(--motion-selection) var(--motion-spring), border-color var(--motion-selection) var(--motion-spring), color var(--motion-fast) ease, box-shadow var(--motion-selection) var(--motion-spring), transform 140ms var(--motion-spring); }
 .tabs button:hover:not(:disabled) { background: var(--composer-pill-hover-bg); border-color: transparent; color: var(--content); }
 .tabs button[aria-selected='true'] { background: var(--surface-elevated); border-color: transparent; box-shadow: none; color: var(--content); font-weight: 600; }
@@ -457,5 +458,21 @@ dialog.a2ui-modal .dismiss button:hover:not(:disabled) {
     :root[data-appearance="dark"],
     :root:not([data-appearance="light"]) {
         --border: var(--outline);
+    }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    :root, :root[data-appearance], :root:not([data-appearance="light"]) {
+        --glass-filter: none;
+        --glass-bg: var(--surface);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        transition-duration: 0s !important;
+        animation-duration: 0s !important;
+        animation-iteration-count: 1 !important;
+        scroll-behavior: auto !important;
     }
 }

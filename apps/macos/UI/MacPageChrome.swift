@@ -623,97 +623,6 @@ private struct MacToolbarIconModifier: ViewModifier {
     }
 }
 
-private struct MacGlassSurfaceModifier<S: InsettableShape>: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let shape: S
-    let strong: Bool
-    let showShadow: Bool
-    let borderColor: Color?
-    let borderWidth: CGFloat
-    let interactive: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if reduceTransparency {
-            content
-                .background(shape.fill(strong ? MacDesignColor.surfaceRaised : MacDesignColor.panel))
-                .overlay {
-                    shape.strokeBorder(borderColor ?? MacDesignColor.borderSubtle, lineWidth: borderWidth)
-                        .allowsHitTesting(false)
-                }
-        } else {
-            #if compiler(>=6.2)
-            if #available(macOS 26.0, *) {
-                content
-                    .background {
-                        Color.clear
-                            .glassEffect(
-                                interactive ? .regular.interactive() : .regular,
-                                in: shape
-                            )
-                    }
-                    .overlay {
-                        if let borderColor {
-                            shape.strokeBorder(borderColor, lineWidth: borderWidth)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            } else {
-                legacyGlassBody(content)
-            }
-            #else
-            legacyGlassBody(content)
-            #endif
-        }
-    }
-
-    private func legacyGlassBody(_ content: Content) -> some View {
-        let rimGradient = LinearGradient(
-            colors: colorScheme == .dark
-                ? [Color.white.opacity(0.11), Color.white.opacity(0.11)]
-                : [Color.white.opacity(0.92), Color.black.opacity(0.05), Color.black.opacity(0.11)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        let innerSpecular = LinearGradient(
-            colors: [
-                colorScheme == .dark ? Color.clear : Color.white.opacity(strong ? 0.72 : 0.50),
-                Color.clear
-            ],
-            startPoint: .top,
-            endPoint: .center
-        )
-        return content
-            .background {
-                ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(
-                        colorScheme == .dark
-                            ? Color(white: 0.14).opacity(strong ? 0.46 : 0.30)
-                            : Color.white.opacity(strong ? 0.62 : 0.42)
-                    )
-                    shape.fill(innerSpecular)
-                }
-            }
-            .overlay {
-                ZStack {
-                    shape.strokeBorder(rimGradient, lineWidth: borderWidth)
-                    if let borderColor {
-                        shape.strokeBorder(borderColor, lineWidth: borderWidth)
-                    }
-                }
-                .allowsHitTesting(false)
-            }
-            .shadow(
-                color: showShadow ? Color.black.opacity(colorScheme == .dark ? 0.42 : 0.08) : .clear,
-                radius: showShadow ? (colorScheme == .dark ? 20 : 14) : 0,
-                x: 0,
-                y: showShadow ? (colorScheme == .dark ? 9 : 5) : 0
-            )
-    }
-}
-
 extension View {
     func macGlassSurface<S: InsettableShape>(
         in shape: S,
@@ -724,13 +633,14 @@ extension View {
         interactive: Bool = false
     ) -> some View {
         modifier(
-            MacGlassSurfaceModifier(
+            AppleGlassSurface(
                 shape: shape,
                 strong: strong,
                 showShadow: showShadow,
                 borderColor: borderColor,
                 borderWidth: borderWidth,
-                interactive: interactive
+                interactive: interactive,
+                opaqueFill: strong ? MacDesignColor.surfaceRaised : MacDesignColor.panel
             )
         )
     }

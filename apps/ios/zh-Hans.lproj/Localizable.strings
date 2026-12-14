@@ -1864,6 +1864,7 @@
 
 /* Shared execution and history UI. */
 "Conversation %@" = "对话 %@";
+"The result is still unconfirmed. Refresh before trying again." = "结果尚未确认。请先刷新，再重试。";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "请求 %@ 已受理，但结果尚未确认。再次提交前请先刷新。";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "操作与 %@ 的较新版本冲突（预期为 %llu，当前为 %llu）。";
 "chat.execution_process" = "执行过程";
@@ -2916,7 +2917,6 @@
 "chat.execution.stage.web.active" = "正在检索网页信息…";
 "chat.execution.stage.memory.active" = "正在查阅相关记忆…";
 "chat.execution.stage.delegating.active" = "正在协同子任务处理…";
-"chat.execution.stage.analyzing.active" = "正在分析结果并规划下一步…";
 "chat.execution.stage.working.active" = "正在处理当前步骤…";
 "chat.execution.stage.exploring.group" = "探索与读取";
 "chat.execution.stage.editing.group" = "文件修改";
@@ -3075,6 +3075,7 @@
 "tools.ui.name" = "名称";
 "tools.ui.responsibility" = "职责";
 "tools.ui.sets" = "工具集";
+"tools.ui.default_set" = "默认工具";
 "tools.ui.inherit" = "使用默认工具";
 "tools.ui.unavailable" = "工具集不可用";
 "tools.ui.strict" = "已选工具集合并使用。排除项和只读限制优先。";

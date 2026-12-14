@@ -1788,6 +1788,7 @@
 
 /* Shared execution and history UI. */
 "Conversation %@" = "Conversación %@";
+"The result is still unconfirmed. Refresh before trying again." = "El resultado sigue sin confirmarse. Actualiza antes de volver a intentarlo.";
 "Request %@ was accepted, but its result is not confirmed. Refresh before submitting it again." = "La solicitud %@ fue aceptada, pero su resultado aún no está confirmado. Actualiza antes de volver a enviarla.";
 "The operation conflicted with a newer revision of %@ (%llu expected, %llu current)." = "La operación entró en conflicto con una revisión más reciente de %@ (se esperaba %llu, actual %llu).";
 "chat.execution_process" = "Proceso de ejecución";
@@ -2784,7 +2785,6 @@
 "chat.execution.stage.web.active" = "Buscando en la web…";
 "chat.execution.stage.memory.active" = "Consultando memoria…";
 "chat.execution.stage.delegating.active" = "Coordinando subtareas…";
-"chat.execution.stage.analyzing.active" = "Analizando resultados y planificando el siguiente paso…";
 "chat.execution.stage.working.active" = "Ejecutando paso…";
 "chat.execution.stage.exploring.group" = "Exploración";
 "chat.execution.stage.editing.group" = "Edición";
@@ -2943,6 +2943,7 @@
 "tools.ui.name" = "Nombre";
 "tools.ui.responsibility" = "Responsabilidades";
 "tools.ui.sets" = "Conjuntos de herramientas";
+"tools.ui.default_set" = "Predeterminadas";
 "tools.ui.inherit" = "Usar herramientas predeterminadas";
 "tools.ui.unavailable" = "Conjunto no disponible";
 "tools.ui.strict" = "Los conjuntos se combinan. Las exclusiones y el modo de solo lectura tienen prioridad.";

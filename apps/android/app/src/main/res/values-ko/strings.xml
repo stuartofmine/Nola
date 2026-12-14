@@ -97,6 +97,7 @@
     <string name="chat_placeholder_ready">Nola가 준비되었습니다. 대화를 시작하려면 모델에서 LLM 엔드포인트를 설정하세요.</string>
     <string name="chat_placeholder_configure_model">대화를 사용하려면 모델에서 LLM 엔드포인트를 설정하세요.</string>
     <string name="chat_thinking">사고 중...</string>
+    <string name="chat_formula_preview">[수식]</string>
     <string name="chat_processing">Nola가 처리 중입니다</string>
     <string name="chat_attachment_default_name">첨부 파일</string>
     <string name="chat_attachment_importing">첨부 파일 가져오는 중…</string>
@@ -1438,7 +1439,6 @@
     <string name="execution_stage_web_live">웹 검색 중…</string>
     <string name="execution_stage_memory_live">메모리 검색 중…</string>
     <string name="execution_stage_delegating_live">하위 작업 조율 중…</string>
-    <string name="execution_stage_analyzing_live">결과를 분석하고 다음 단계를 계획하는 중…</string>
     <string name="execution_stage_working_live">작업 처리 중…</string>
     <string name="execution_stage_exploring_done">%1$d곳 탐색</string>
     <string name="execution_stage_editing_done">%1$d곳 수정</string>

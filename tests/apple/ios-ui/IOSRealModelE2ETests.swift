@@ -481,6 +481,7 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(sendButton.isEnabled, "Send button must activate after typing into composer")
         assertComposerAdjoinsTimeline()
         saveEvidenceScreenshot("ios-xcuitest-chat.png")
+        app.buttons["chat.topbar.more"].tap()
         app.buttons["chat.conversation.details"].tap()
         for destination in ["progress", "goals", "resources", "context", "experts", "execution"] {
             XCTAssertTrue(app.buttons["chat.work_tools." + destination].waitForExistence(timeout: 4))
@@ -764,6 +765,9 @@ final class IOSRealModelE2ETests: XCTestCase {
         }
         for identifier in ["chat.host_workspace.pill", "chat.host_model.pill"] {
             let button = app.buttons[identifier]
+            if identifier == "chat.host_model.pill", !button.exists {
+                app.buttons["chat.topbar.modelPicker"].tap()
+            }
             XCTAssertTrue(button.isHittable)
             XCTAssertTrue(app.frame.contains(button.frame))
             XCTAssertGreaterThanOrEqual(button.frame.height, 44)
@@ -1024,7 +1028,7 @@ final class IOSRealModelE2ETests: XCTestCase {
             return
         }
 
-        let conversationTitle = app.buttons["chat.conversation.details"]
+        let conversationTitle = app.buttons["chat.topbar.modelPicker"]
 
         let input = app.textViews["chat.composer.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))

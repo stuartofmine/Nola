@@ -629,10 +629,13 @@ fn run_stream_worker(
     let mut retried_image_fallback = false;
     loop {
         let reset_tx = tx.clone();
+        let reset_pending = Arc::new(AtomicBool::new(false));
+        let reset_signal = Arc::clone(&reset_pending);
         let call_params = CallParams {
             generation: parsed.generation.clone(),
             cancel: Some(Arc::clone(&cancel)),
             on_stream_reset: Some(Arc::new(move || {
+                reset_signal.store(true, Ordering::Release);
                 let _ = reset_tx.send(json!({"kind": "stream_reset"}));
             })),
             ..Default::default()
@@ -647,46 +650,59 @@ fn run_stream_worker(
             &parsed.request,
             &call_params,
             parsed.stream,
-            &mut |delta| match delta {
-                ModelStreamDelta::Text(text) if !text.is_empty() => {
-                    let _ = tx.send(json!({"kind": "text_delta", "text": text}));
+            &mut |delta| {
+                if reset_pending.swap(false, Ordering::Acquire) {
+                    call_index_by_id.clear();
+                    call_name_by_id.clear();
+                    next_call_idx = 0;
                 }
-                ModelStreamDelta::Reasoning(text) if !text.is_empty() => {
-                    let _ = tx.send(json!({"kind": "reasoning_delta", "text": text}));
+                match delta {
+                    ModelStreamDelta::Text(text) if !text.is_empty() => {
+                        let _ = tx.send(json!({"kind": "text_delta", "text": text}));
+                    }
+                    ModelStreamDelta::Reasoning(text) if !text.is_empty() => {
+                        let _ = tx.send(json!({"kind": "reasoning_delta", "text": text}));
+                    }
+                    ModelStreamDelta::ToolCallStart { call_id, name } => {
+                        let idx = *call_index_by_id.entry(call_id.clone()).or_insert_with(|| {
+                            let i = next_call_idx;
+                            next_call_idx += 1;
+                            i
+                        });
+                        call_name_by_id.insert(call_id.clone(), name.clone());
+                        let _ = tx.send(json!({
+                            "kind": "tool_call_delta",
+                            "index": idx,
+                            "call_id": call_id,
+                            "name": name,
+                            "arguments_delta": "",
+                        }));
+                    }
+                    ModelStreamDelta::ToolCallArgsDelta { call_id, delta } => {
+                        let idx = *call_index_by_id.entry(call_id.clone()).or_insert_with(|| {
+                            let i = next_call_idx;
+                            next_call_idx += 1;
+                            i
+                        });
+                        let name = call_name_by_id.get(&call_id).cloned().unwrap_or_default();
+                        let _ = tx.send(json!({
+                            "kind": "tool_call_delta",
+                            "index": idx,
+                            "call_id": call_id,
+                            "name": name,
+                            "arguments_delta": delta,
+                        }));
+                    }
+                    _ => {}
                 }
-                ModelStreamDelta::ToolCallStart { call_id, name } => {
-                    let idx = *call_index_by_id.entry(call_id.clone()).or_insert_with(|| {
-                        let i = next_call_idx;
-                        next_call_idx += 1;
-                        i
-                    });
-                    call_name_by_id.insert(call_id.clone(), name.clone());
-                    let _ = tx.send(json!({
-                        "kind": "tool_call_delta",
-                        "index": idx,
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments_delta": "",
-                    }));
-                }
-                ModelStreamDelta::ToolCallArgsDelta { call_id, delta } => {
-                    let idx = *call_index_by_id.entry(call_id.clone()).or_insert_with(|| {
-                        let i = next_call_idx;
-                        next_call_idx += 1;
-                        i
-                    });
-                    let name = call_name_by_id.get(&call_id).cloned().unwrap_or_default();
-                    let _ = tx.send(json!({
-                        "kind": "tool_call_delta",
-                        "index": idx,
-                        "call_id": call_id,
-                        "name": name,
-                        "arguments_delta": delta,
-                    }));
-                }
-                _ => {}
             },
         );
+        // A retried provider may return tool calls only in its final response.
+        if reset_pending.load(Ordering::Acquire) {
+            call_index_by_id.clear();
+            call_name_by_id.clear();
+            next_call_idx = 0;
+        }
 
         match res {
             Ok(resp) => {

@@ -415,6 +415,7 @@ final class MacWorkspaceModel {
     }
 
     @ObservationIgnored private let modelApplication: MacApplicationPort
+    var composerToolsetRuntime: MacApplicationPort { modelApplication }
     @ObservationIgnored private var localModelCatalogCache: (revision: Int, catalog: MacChatModelCatalog?, defaultJSON: String?, failed: Bool)?
     @ObservationIgnored private var localModelResolutionCache: (revision: Int, intent: MacChatModelIntent, resolution: MacChatModelResolution)?
     @ObservationIgnored private var remoteDisplayConfigurationCache: (revision: Int, profileID: String, configuration: MacAppleChatConfiguration?)?

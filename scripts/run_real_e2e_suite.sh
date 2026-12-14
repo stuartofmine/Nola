@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+python3 scripts/generate_command_contract.py --check
 
 echo "==> [Phase 1/5] Rust Real-Environment Runtime E2E (isolated macOS GUI env + real g++ Seatbelt + SQLite v2 + live nola web)"
 cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null

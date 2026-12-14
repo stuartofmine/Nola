@@ -10,6 +10,7 @@
     import type { V2Attachment, V2LiveTurnSnapshot, V2Message } from '../../lib/v2Chat';
     import Markdown from '../Markdown.svelte';
     import Surface from '../../vendor/a2ui-svelte/render/Surface.svelte';
+    import { normalizeBackendStage } from '../../lib/executionStages';
     import ChatMessageToolCalls from './ChatMessageToolCalls.svelte';
     import ChatExpertReplies from './ChatExpertReplies.svelte';
 
@@ -312,14 +313,12 @@
             </div>
         </div>
     {/if}
-    {#if msg.toolCalls?.length || (isStreamingMessage && liveTurn?.stage)}
+    {#if msg.toolCalls?.length}
         <ChatMessageToolCalls
             toolCalls={msg.toolCalls ?? []}
             isLive={isStreamingMessage}
             hasContent={Boolean(msg.content?.trim())}
             stage={isStreamingMessage ? (liveTurn?.stage ?? msg.stage ?? null) : (msg.stage ?? null)}
-            stageDetail={isStreamingMessage ? (liveTurn?.stage_detail ?? null) : null}
-            stepCount={isStreamingMessage ? (liveTurn?.step_count ?? msg.stepCount ?? null) : (msg.stepCount ?? null)}
             startedAtMs={isStreamingMessage ? (liveTurn?.started_at_ms ?? msg.startedAtMs ?? msg.createdAtMs ?? null) : (msg.startedAtMs ?? msg.createdAtMs ?? null)}
             updatedAtMs={isStreamingMessage ? (liveTurn?.updated_at_ms ?? null) : (msg.finishedAtMs ?? null)}
         />
@@ -346,8 +345,16 @@
             {#if msg.role === 'assistant'}
                 {#if msg.content}
                     <Markdown source={msg.content} streaming={streaming && isLast} />
-                {:else if streaming && isLast}
-                    <p class="muted">{t($locale, 'chatPage.working')}</p>
+                {:else if isStreamingMessage && !msg.reasoning && !msg.toolCalls?.length && !msg.uiSurfaces?.length && !msg.expertReplies?.length}
+                    {@const phase = normalizeBackendStage(liveTurn?.stage)}
+                    <div class="reply-waiting" role="status">
+                        {#if phase && phase !== 'analyzing' && phase !== 'working'}
+                            {t($locale, `chatPage.execStageLive_${phase}`)}
+                        {:else}
+                            <span class="sr-only">{t($locale, 'chatPage.working')}</span>
+                            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                        {/if}
+                    </div>
                 {/if}
             {:else}
                 <p class="user-text">{msg.content}</p>
@@ -402,8 +409,23 @@
         clip-path: inset(50%);
         white-space: nowrap;
     }
-    .muted {
+    .reply-waiting {
+        display: flex;
+        align-items: center;
+        min-height: 24px;
+        font-size: 13px;
         color: var(--muted);
+    }
+    .dots { display: flex; gap: 4px; }
+    .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+    @media (prefers-reduced-motion: no-preference) {
+        .dots i { animation: waiting 1.26s ease-in-out infinite; }
+        .dots i:nth-child(2) { animation-delay: .16s; }
+        .dots i:nth-child(3) { animation-delay: .32s; }
+    }
+    @keyframes waiting {
+        0%, 60%, 100% { opacity: .5; }
+        30% { opacity: 1; transform: translateY(-2px); }
     }
     .message {
         position: relative;
