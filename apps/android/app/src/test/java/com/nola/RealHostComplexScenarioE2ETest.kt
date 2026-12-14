@@ -10,8 +10,6 @@ import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
 import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseClient
 import com.nola.data.remote.sse.SseEvent
-import com.nola.ui.screen.chat.extractPptxText
-import com.nola.ui.screen.chat.extractXlsxText
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -80,33 +78,28 @@ class RealHostComplexScenarioE2ETest {
         assertTrue("Expected real 6-slide pptx fixture", pptxFile.isFile)
         assertTrue("Expected real oversized xlsx fixture", oversizedXlsx.isFile)
 
-        // 1. Real complex binary file parsing (12-sheet XLSX + 6-slide PPTX + OOM zip-bomb cap)
-        val xlsxExtracted = extractXlsxText(xlsxFile.readBytes())
-        assertTrue("XLSX must decode sharedStrings Chinese text", xlsxExtracted.contains("季度财务汇总"))
-        assertTrue("XLSX must decode sentinel marker", xlsxExtracted.contains("Nola-XLSX-Sentinel-2026"))
-        assertTrue("XLSX must decode later sheets (Sheet-12)", xlsxExtracted.contains("Sheet-12-Marker"))
-
-        val pptxExtracted = extractPptxText(pptxFile.readBytes())
-        assertTrue("PPTX must decode Chinese slide 1", pptxExtracted.contains("第1页：Nola-PPTX-Sentinel-1"))
-        assertTrue("PPTX must decode Chinese slide 6", pptxExtracted.contains("第6页：Nola-PPTX-Sentinel-6"))
-
-        // Oversized 20 MiB decompressed XLSX must be cleanly rejected before OOM (never "0 MB limit")
-        val bombError = runCatching { extractXlsxText(oversizedXlsx.readBytes()) }.exceptionOrNull()
-        assertTrue(
-            "Oversized 20 MiB XLSX must throw IllegalArgumentException under cumulative budget, got: $bombError",
-            bombError is IllegalArgumentException
-        )
-        assertTrue(
-            "Limit message must never say '0 MB', got: ${bombError?.message}",
-            bombError?.message?.contains("0 MB") == false
-        )
-
         // 2. Real HTTP + SSE against live `nola web` Host (zero mocks!)
         val client = liveHttpClient()
         try {
             val sseClient = SseClient(client)
             val factory = WebHostHttpClientFactory(client)
             val api = WebHostApiServiceImpl(client, sseClient, factory)
+
+            suspend fun parse(file: java.io.File) = api.parseDocumentAttachment(
+                hostUrl, mobileToken, file.name, "application/octet-stream",
+                java.util.Base64.getEncoder().encodeToString(file.readBytes()), "",
+            )
+            // 1. Real complex binary file parsing (12-sheet XLSX + 6-slide PPTX + OOM zip-bomb cap)
+            val xlsxExtracted = requireNotNull(parse(xlsxFile))
+            assertTrue("XLSX must decode sharedStrings Chinese text", xlsxExtracted.contains("季度财务汇总"))
+            assertTrue("XLSX must decode sentinel marker", xlsxExtracted.contains("Nola-XLSX-Sentinel-2026"))
+            assertTrue("XLSX must decode later sheets (Sheet-12)", xlsxExtracted.contains("Sheet-12-Marker"))
+
+            val pptxExtracted = requireNotNull(parse(pptxFile))
+            assertTrue("PPTX must decode Chinese slide 1", pptxExtracted.contains("第1页：Nola-PPTX-Sentinel-1"))
+            assertTrue("PPTX must decode Chinese slide 6", pptxExtracted.contains("第6页：Nola-PPTX-Sentinel-6"))
+
+            assertTrue("Oversized XLSX must be rejected", parse(oversizedXlsx) == null)
 
             // Create a real remote conversation on the live Host (with real mobile Bearer + AES-GCM!)
             val remoteConvId = api.v2CreateConversation(hostUrl, token = mobileToken, title = "Android Real E2E")

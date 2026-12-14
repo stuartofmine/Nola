@@ -2966,3 +2966,12 @@
 "tools.ui.inherit" = "Utiliser les outils par défaut";
 "tools.ui.unavailable" = "Ensemble indisponible";
 "tools.ui.strict" = "Les ensembles se combinent. Les exclusions et la lecture seule sont prioritaires.";
+
+"personal.intelligence.memory.procedure" = "Procédure";
+
+"personal.intelligence.memory.decision" = "Décision";
+
+"personal.intelligence.memory.other" = "Autre";
+"chat.execution.stage.savingMemory.active" = "Enregistrement des souvenirs…";
+"chat.execution.stage.savingMemory.group" = "Enregistrer les souvenirs";
+"chat.execution.stage.savingMemory.completed_count" = "Souvenirs enregistrés : %d";

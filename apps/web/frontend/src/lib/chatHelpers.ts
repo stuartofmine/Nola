@@ -10,13 +10,6 @@ import {
 export const MAX_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export const MAX_NON_IMAGE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
-export const TEXT_FILE_EXTENSIONS = new Set([
-    'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv',
-    'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'svelte', 'vue',
-    'py', 'rs', 'go', 'java', 'kt', 'c', 'h', 'cpp', 'hpp', 'cs', 'rb', 'php',
-    'sh', 'bash', 'zsh', 'sql', 'env', 'ini', 'conf', 'cfg', 'log', 'svg', 'gitignore',
-]);
-
 export function stickReasoningToBottom(node: HTMLElement, value: string) {
     let rafId = 0;
     let pinned = true;
@@ -355,30 +348,6 @@ export function isEmptyAssistantMessage(msg: V2Message): boolean {
     );
 }
 
-export function isLikelyTextAttachment(file: File): boolean {
-    const mime = (file.type || '').toLowerCase();
-    if (mime.startsWith('text/')) return true;
-    if (
-        mime === 'application/json' ||
-        mime === 'application/xml' ||
-        mime === 'application/javascript' ||
-        mime === 'application/typescript' ||
-        mime === 'application/x-yaml' ||
-        mime === 'application/yaml' ||
-        mime === 'application/toml' ||
-        mime === 'application/sql' ||
-        mime === 'application/x-sh' ||
-        mime === 'application/xhtml+xml' ||
-        mime.endsWith('+json') ||
-        mime.endsWith('+xml')
-    ) {
-        return true;
-    }
-    if (mime && mime !== 'application/octet-stream') return false;
-    const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    return TEXT_FILE_EXTENSIONS.has(ext);
-}
-
 export function bytesToBase64(bytes: Uint8Array): string {
     let binary = '';
     const chunk = 0x8000;
@@ -390,10 +359,11 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 export async function processAttachmentFiles(
     files: FileList | File[],
-): Promise<{ added: V2Attachment[]; rejected: string[] }> {
+): Promise<{ added: V2Attachment[]; rejected: string[]; partial: string[] }> {
     const list = Array.from(files);
     const added: V2Attachment[] = [];
     const rejected: string[] = [];
+    const partial: string[] = [];
     for (const file of list) {
         const label = file.name || (file.type.startsWith('image/') ? 'image' : 'file');
         try {
@@ -431,55 +401,33 @@ export async function processAttachmentFiles(
                 rtf: 'application/rtf',
                 doc: 'application/msword',
             };
-            const isStructuredDoc =
-                ext in inferredMimeByExt ||
-                file.type === 'application/pdf' ||
-                file.type.includes('wordprocessingml') ||
-                file.type.includes('presentationml') ||
-                file.type.includes('spreadsheetml') ||
-                file.type === 'application/vnd.ms-excel' ||
-                file.type === 'application/msword' ||
-                file.type === 'application/rtf' ||
-                file.type === 'text/rtf';
             const mimeType = file.type || inferredMimeByExt[ext] || 'application/octet-stream';
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            if (!isStructuredDoc && isLikelyTextAttachment(file) && !bytes.includes(0)) {
-                try {
-                    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-                    added.push({
-                        name: file.name,
-                        mimeType: file.type || 'text/plain',
-                        text: text.slice(0, 64_000),
-                    });
-                    continue;
-                } catch {
-                    // Fall through to binary parser if bytes are not valid UTF-8.
-                }
+            const parsed = await parseV2Attachment({
+                filename: file.name,
+                mimeType,
+                dataBase64: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
+            });
+            let content = parsed.extracted ? parsed.text : '';
+            let incomplete = parsed.truncated;
+            if (parsed.ocrPages.length) {
+                const scans = await import('./pdfScan')
+                    .then(({ scanPDF }) => scanPDF(file, parsed.ocrPages))
+                    .catch(() => []);
+                incomplete = scans.length < parsed.ocrPages.length;
+                content = [content, ...scans].filter(Boolean).join('\n\n');
             }
-            const fallbackLabel = `[Binary attachment '${file.name}' (${mimeType}, ${file.size} bytes)]`;
-            let parsedText = fallbackLabel;
-            let extracted = false;
-            try {
-                const parsed = await parseV2Attachment({
-                    filename: file.name,
-                    mimeType,
-                    dataBase64: bytesToBase64(bytes),
-                });
-                if (parsed.text) {
-                    parsedText = parsed.text.slice(0, 64_000);
-                    extracted = parsed.extracted;
-                }
-            } catch {
-                // Handled below
-            }
-            if (isStructuredDoc && !extracted) {
+            if (!content.trim()) {
                 rejected.push(label);
                 continue;
             }
+            // Preserve Unicode scalar boundaries at the conversation budget.
+            const scalars = Array.from(content);
+            if (incomplete || scalars.length > 64_000) partial.push(label);
+            const parsedText = scalars.slice(0, 64_000).join('');
             added.push({ name: file.name, mimeType, text: parsedText });
         } catch {
             rejected.push(label);
         }
     }
-    return { added, rejected };
+    return { added, rejected, partial };
 }

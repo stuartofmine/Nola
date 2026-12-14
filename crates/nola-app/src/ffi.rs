@@ -956,21 +956,21 @@ pub unsafe extern "C" fn nola_core_application_intelligence_recall(
         .unwrap_or_default();
     let mut items = Vec::new();
     for (item, _) in scored {
+        if !item.eligible_for_context_recall() {
+            continue;
+        }
         if items.len() >= limit {
             break;
         }
-        let superseded = app_ref
-            .inner
-            .store
-            .get_module_record::<Value>("memory_meta", &item.id)
-            .ok()
-            .flatten()
-            .and_then(|m| {
-                m.str_any(&["superseded_by"])
-                    .map(|s| !s.trim().is_empty())
-            })
-            .unwrap_or(false);
-        if superseded {
+        // This legacy API has no session or provider identity. Only public,
+        // active global memories may enter its prompt.
+        let meta = nola_modules::load_memory_metadata(&app_ref.inner.store, &item.id);
+        if meta.scope != nola_modules::MemoryScope::Global
+            || meta.sensitivity == nola_modules::MemorySensitivity::Sensitive
+            || meta.superseded_by.is_some()
+            || meta.valid_until_ms.is_some_and(|end| end <= nola_types::now_ms())
+            || meta.valid_from_ms.is_some_and(|start| start > nola_types::now_ms())
+        {
             continue;
         }
         items.push(item);
@@ -1019,6 +1019,41 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
     };
     let events = parse_items("intelligence:event");
     let memories = parse_items("intelligence:memory");
+    // Additive projection for the two mobile dashboards. Keep the raw
+    // intelligence arrays intact for existing callers and activity history.
+    let store = &app_ref.inner.store;
+    let now = nola_types::now_ms();
+    let active: Vec<Value> = store.search_memory("", None, 2000).unwrap_or_default()
+        .into_iter()
+        .filter(|item| item.eligible_for_context_recall())
+        .filter_map(|item| {
+            let meta = nola_modules::load_memory_metadata(store, &item.id);
+            if meta.superseded_by.is_some()
+                || meta.valid_until_ms.is_some_and(|end| end <= now)
+                || meta.valid_from_ms.is_some_and(|start| start > now)
+            {
+                return None;
+            }
+            let mut kind = meta.kind;
+            let mut confidence = meta.confidence;
+            let mut evidence = Vec::<String>::new();
+            if item.namespace == "intelligence:memory" {
+                if let Some(candidate) = item.tags.first().and_then(|tag| serde_json::from_str::<Value>(tag).ok()) {
+                    if candidate.str_or(&["status"], "active") != "active" { return None; }
+                    kind = if candidate.arr_any(&["tags"]).is_some_and(|tags| tags.iter().any(|t| t == "response_preference")) {
+                        nola_modules::MemoryKind::Preference
+                    } else {
+                        candidate.str_any(&["kind"]).and_then(nola_modules::MemoryKind::parse).unwrap_or(kind)
+                    };
+                    confidence = candidate.get("confidence").and_then(Value::as_f64).map_or(confidence, |v| v as f32);
+                    evidence.extend(candidate.arr_any(&["source_event_ids"]).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+                }
+            } else if let Some(session) = meta.provenance.session_id {
+                evidence.push(session);
+            }
+            Some(json!({"id":item.id, "statement":item.content, "kind":kind.as_str(),
+                "confidence":confidence, "status":"active", "source_event_ids":evidence}))
+        }).take(1000).collect();
     let outcomes = parse_items("intelligence:outcome");
     let strategies: Vec<Value> = app_ref
         .inner
@@ -1030,6 +1065,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
             "schema_version": 1,
             "events": events,
             "memories": memories,
+            "active_memories": active,
             "strategies": strategies,
             "outcomes": outcomes
         })
@@ -4932,6 +4968,36 @@ ffi_stream_handle!(
     nola_core_llm_stream_cancel,
     nola_core_llm_stream_free
 );
+
+/// Parse an in-memory document without opening a database or starting a runtime.
+///
+/// # Safety
+/// The caller keeps both buffers valid for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn nola_core_extract_document_json(
+    metadata: *const u8,
+    metadata_len: usize,
+    bytes: *const u8,
+    bytes_len: usize,
+) -> *mut c_char {
+    ffi_catch_cstr(|| {
+        if metadata.is_null() || metadata_len > 65536 || bytes.is_null() {
+            return std::ptr::null_mut();
+        }
+        let metadata = unsafe { std::slice::from_raw_parts(metadata, metadata_len) };
+        let Ok(meta) = serde_json::from_slice::<serde_json::Value>(metadata) else {
+            return std::ptr::null_mut();
+        };
+        let name = meta["name"].as_str().unwrap_or_default();
+        let mime = meta["mime"].as_str().unwrap_or_default();
+        let data = unsafe { std::slice::from_raw_parts(bytes, bytes_len) };
+        to_owned_c_string(
+            nola_tools::parse_document(name, mime, data)
+                .into_json()
+                .to_string(),
+        )
+    })
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn nola_core_tool_metadata_json(

@@ -2949,3 +2949,12 @@
 "tools.ui.inherit" = "По умолчанию";
 "tools.ui.unavailable" = "Набор недоступен";
 "tools.ui.strict" = "Наборы объединяются. Исключения и режим чтения имеют приоритет.";
+
+"personal.intelligence.memory.procedure" = "Процедура";
+
+"personal.intelligence.memory.decision" = "Решение";
+
+"personal.intelligence.memory.other" = "Другое";
+"chat.execution.stage.savingMemory.active" = "Сохранение воспоминаний…";
+"chat.execution.stage.savingMemory.group" = "Сохранить воспоминания";
+"chat.execution.stage.savingMemory.completed_count" = "Сохранено записей: %d";

@@ -15,7 +15,7 @@ use std::process::Command;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use calamine::{open_workbook_auto, open_workbook_auto_from_rs, Reader};
+use calamine::{open_workbook_auto_from_rs, Reader};
 use nola_types::{sha256_hex, MediaAttachment, ToolExecutionResult};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
@@ -33,7 +33,7 @@ const MAX_BINARY_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_OFFICE_XML_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_OFFICE_ZIP_ENTRIES: usize = 4_096;
-const MAX_DOCX_TEXT_CHARS: usize = 200_000;
+const MAX_DOCUMENT_CHARS: usize = 200_000;
 
 fn is_zip_magic(bytes: &[u8]) -> bool {
     bytes.len() >= 4
@@ -205,7 +205,7 @@ pub(crate) enum BinaryFormat {
 fn sniff_zip_kind(bytes: &[u8]) -> Option<BinaryFormat> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let mut od_kind = None;
-    for i in 0..archive.len().min(256) {
+    for i in 0..archive.len().min(MAX_OFFICE_ZIP_ENTRIES) {
         let Ok(entry) = archive.by_index(i) else { continue };
         match entry.name() {
             "word/document.xml" => return Some(BinaryFormat::Docx),
@@ -270,12 +270,13 @@ pub(crate) fn sniff_binary_format(
     if bytes.starts_with(b"OggS") {
         return Some(BinaryFormat::Audio("ogg"));
     }
-    if bytes.starts_with(b"ID3")
-        || (bytes.len() >= 4
-            && bytes[0] == 0xFF
-            && (bytes[1] & 0xE0) == 0xE0
-            && (bytes[1] & 0x06) != 0x00
-            && (bytes[2] & 0xF0) != 0xF0)
+    if !has_utf16_bom(bytes)
+        && (bytes.starts_with(b"ID3")
+            || (bytes.len() >= 4
+                && bytes[0] == 0xFF
+                && (bytes[1] & 0xE0) == 0xE0
+                && (bytes[1] & 0x06) != 0x00
+                && (bytes[2] & 0xF0) != 0xF0))
     {
         return Some(BinaryFormat::Audio("mp3"));
     }
@@ -287,8 +288,8 @@ pub(crate) fn sniff_binary_format(
     if let Some(ext) = ext_hint.map(str::to_ascii_lowercase) {
         let matched = match ext.as_str() {
             "pdf" => Some(BinaryFormat::Pdf),
-            "docx" => Some(BinaryFormat::Docx),
-            "pptx" => Some(BinaryFormat::Pptx),
+            "docx" | "docm" | "dotx" => Some(BinaryFormat::Docx),
+            "pptx" | "pptm" | "ppsx" => Some(BinaryFormat::Pptx),
             "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => Some(BinaryFormat::Spreadsheet),
             "rtf" | "doc" | "odt" => Some(BinaryFormat::RichDocument),
             "wav" => Some(BinaryFormat::Audio("wav")),
@@ -309,7 +310,7 @@ pub(crate) fn sniff_binary_format(
     }
 
     // 3. Fallback to MIME hint
-    let mime = mime_hint?.to_ascii_lowercase();
+    let mime = mime_hint?.split(';').next()?.trim().to_ascii_lowercase();
     match mime.as_str() {
         "application/pdf" => Some(BinaryFormat::Pdf),
         "application/docx" => Some(BinaryFormat::Docx),
@@ -371,40 +372,298 @@ pub fn try_read_binary_document(
     })
 }
 
-/// Extract plain text from in-memory bytes for attachment parsing (`web_server.rs /api/attachments/parse`).
-/// Supports UTF-8 text, PDF, DOCX, PPTX, XLSX/XLS/ODS, and RTF/ODT/DOC.
-pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() {
-        return Some(String::new());
-    }
-    if bytes.len() as u64 > MAX_BINARY_DOCUMENT_BYTES {
+fn has_utf16_bom(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff])
+}
+
+/// Decode only unambiguous text. Never guess a legacy encoding for binary input.
+pub(crate) fn decode_document_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    use std::borrow::Cow;
+    let text = if has_utf16_bom(bytes) {
+        let pairs = bytes[2..].chunks_exact(2);
+        if !pairs.remainder().is_empty() {
+            return None;
+        }
+        let little = bytes[0] == 0xff;
+        let units = pairs.map(|p| {
+            if little {
+                u16::from_le_bytes([p[0], p[1]])
+            } else {
+                u16::from_be_bytes([p[0], p[1]])
+            }
+        });
+        Cow::Owned(
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok()?,
+        )
+    } else {
+        let raw = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        Cow::Borrowed(std::str::from_utf8(raw).ok()?)
+    };
+    if text.bytes().any(|b| matches!(b, 0..=8 | 14..=26 | 28..=31)) {
         return None;
+    }
+    Some(text)
+}
+
+// Recover individual Office parts when the main package index is damaged.
+// Iterate actual cells, never allocate a matrix from untrusted coordinates.
+fn recover_office_parts(bytes: &[u8], format: &str, max_rows: usize) -> Option<String> {
+    if !is_zip_magic(bytes) {
+        // Some exporters emit HTML tables with an .xls or .doc extension.
+        let text = decode_document_text(bytes)?;
+        let head = text
+            .trim_start()
+            .chars()
+            .take(256)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        return (["<html", "<!doctype html", "<table"]
+            .iter()
+            .any(|p| head.starts_with(p)))
+        .then(|| crate::web::extract_html_text(&text))
+        .filter(|s| !s.trim().is_empty());
+    }
+    validate_zip_office_entries(Cursor::new(bytes), format).ok()?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut parts: Vec<_> = zip
+        .file_names()
+        .filter(|name| {
+            let prefix = match format {
+                "spreadsheet" => "xl/worksheets/sheet",
+                "pptx" => "ppt/slides/slide",
+                "docx" => return *name == "word/document.xml",
+                _ => return false,
+            };
+            name.strip_prefix(prefix)
+                .and_then(|s| s.strip_suffix(".xml"))
+                .is_some_and(|s| s.parse::<u32>().is_ok())
+        })
+        .map(str::to_owned)
+        .collect();
+    parts.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+    let mut shared = Vec::new();
+    if format == "spreadsheet" {
+        if let Ok(entry) = zip.by_name("xl/sharedStrings.xml") {
+            let data =
+                read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, "shared strings").ok()?;
+            let mut reader = XmlReader::from_str(std::str::from_utf8(&data).ok()?);
+            let mut value = String::new();
+            let mut in_text = false;
+            while shared.len() < MAX_DOCUMENT_CHARS {
+                match reader.read_event().ok()? {
+                    Event::Start(e) if e.local_name().as_ref() == b"t" => in_text = true,
+                    Event::Text(e) if in_text => value.push_str(&e.decode().ok()?),
+                    Event::GeneralRef(e) if in_text => push_xml_general_ref(&mut value, &e),
+                    Event::End(e) if e.local_name().as_ref() == b"t" => in_text = false,
+                    Event::End(e) if e.local_name().as_ref() == b"si" => {
+                        shared.push(std::mem::take(&mut value))
+                    }
+                    Event::Empty(e) if e.local_name().as_ref() == b"si" => {
+                        shared.push(String::new())
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    for name in parts {
+        let data =
+            read_zip_entry_bounded(zip.by_name(&name).ok()?, MAX_OFFICE_XML_ENTRY_BYTES, &name)
+                .ok()?;
+        let Ok(xml) = std::str::from_utf8(&data) else {
+            continue;
+        };
+        let mut reader = XmlReader::from_str(xml);
+        let mut field = false;
+        let mut address = String::new();
+        let mut indexed = false;
+        let mut first = true;
+        let mut rows = 0;
+        while out.len() < MAX_DOCUMENT_CHARS {
+            match reader.read_event() {
+                Ok(Event::Start(e)) => match e.local_name().as_ref() {
+                    b"row" => {
+                        rows += 1;
+                        if rows > max_rows {
+                            break;
+                        }
+                    }
+                    b"c" => {
+                        indexed = false;
+                        address.clear();
+                        for a in e.attributes().flatten() {
+                            match a.key.as_ref() {
+                                b"r" if a.value.len() <= 16 => {
+                                    address = String::from_utf8_lossy(&a.value).into_owned()
+                                }
+                                b"t" => indexed = a.value.as_ref() == b"s",
+                                _ => {}
+                            }
+                        }
+                    }
+                    b"v" | b"t" => field = true,
+                    _ => {}
+                },
+                Ok(Event::Text(e)) if field => {
+                    let Ok(raw) = e.decode() else { continue };
+                    let value = if indexed {
+                        let Some(s) = raw.trim().parse::<usize>().ok().and_then(|i| shared.get(i))
+                        else {
+                            continue;
+                        };
+                        s.as_str()
+                    } else {
+                        raw.as_ref()
+                    };
+                    if value.trim().is_empty() {
+                        continue;
+                    }
+                    if first {
+                        out.push_str(&format!("\n[{name}]\n"));
+                        first = false;
+                    }
+                    if !address.is_empty() {
+                        out.push_str(&address);
+                        out.push_str(": ");
+                    }
+                    out.push_str(value);
+                }
+                Ok(Event::GeneralRef(e)) if field => push_xml_general_ref(&mut out, &e),
+                Ok(Event::End(e)) => match e.local_name().as_ref() {
+                    b"v" | b"t" => field = false,
+                    b"c" | b"p" if !first => out.push('\n'),
+                    _ => {}
+                },
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+        if out.len() >= MAX_DOCUMENT_CHARS {
+            break;
+        }
+    }
+    truncate_text(&mut out, MAX_DOCUMENT_CHARS);
+    (!out.trim().is_empty()).then_some(out)
+}
+
+/// Shared local entry point for native clients, Web, CLI and data sources.
+/// The status distinguishes unsupported media from a recognized but unreadable file.
+pub fn parse_document(name: &str, mime: &str, bytes: &[u8]) -> DocumentExtraction {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_BINARY_DOCUMENT_BYTES {
+        return DocumentExtraction::empty(if bytes.is_empty() {
+            "empty"
+        } else {
+            "too_large"
+        });
     }
     let ext = Path::new(name)
         .extension()
         .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    let mime_opt = (!mime.trim().is_empty()).then_some(mime);
-
-    match sniff_binary_format(bytes, ext.as_deref(), mime_opt) {
-        Some(BinaryFormat::Pdf) => extract_pdf_text_from_bytes(bytes).ok(),
-        Some(BinaryFormat::Docx) => extract_docx_text_from_bytes(bytes).ok(),
-        Some(BinaryFormat::Pptx) => extract_pptx_text_from_bytes(bytes).ok(),
-        Some(BinaryFormat::Spreadsheet) => extract_spreadsheet_text_from_bytes(bytes, 500).ok(),
-        Some(BinaryFormat::RichDocument) => {
-            extract_rich_document_text_from_bytes(name, bytes).ok()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mime = mime.split(';').next().unwrap_or_default().trim();
+    let mut partial = false;
+    let mut ocr_pages = Vec::new();
+    let (format, content) = match sniff_binary_format(bytes, Some(&ext), Some(mime)) {
+        Some(BinaryFormat::Pdf) => (
+            "pdf",
+            extract_pdf_text_from_bytes(bytes, &mut partial, &mut ocr_pages).ok(),
+        ),
+        Some(BinaryFormat::Docx) => ("docx", extract_docx_text_from_bytes(bytes).ok()),
+        Some(BinaryFormat::Pptx) => ("pptx", extract_pptx_text_from_bytes(bytes).ok()),
+        Some(BinaryFormat::Spreadsheet) => (
+            "spreadsheet",
+            extract_spreadsheet_text_from_bytes(bytes, 500, &mut partial).ok(),
+        ),
+        Some(BinaryFormat::RichDocument) => (
+            "rich_text",
+            extract_rich_document_text_from_bytes(name, bytes).ok(),
+        ),
+        Some(BinaryFormat::Image(_) | BinaryFormat::Audio(_)) => {
+            return DocumentExtraction::empty("media")
         }
-        Some(BinaryFormat::Image(_)) | Some(BinaryFormat::Audio(_)) => None,
         None => {
-            if bytes.iter().take(8192).any(|&b| b == 0) {
-                return None;
+            let Some(decoded) = decode_document_text(bytes) else {
+                return DocumentExtraction::empty("unsupported");
+            };
+            if matches!(ext.as_str(), "html" | "htm" | "xhtml")
+                || mime.eq_ignore_ascii_case("text/html")
+            {
+                ("html", Some(crate::web::extract_html_text(&decoded)))
+            } else {
+                ("text", Some(decoded.into_owned()))
             }
-            std::str::from_utf8(bytes).ok().map(ToString::to_string)
         }
+    };
+    let content = content.filter(|s| !s.trim().is_empty()).or_else(|| {
+        if !matches!(format, "docx" | "pptx" | "spreadsheet" | "rich_text") { return None; }
+        partial = true;
+        recover_office_parts(bytes, format, 500)
+    });
+    let Some(mut text) = content else {
+        return DocumentExtraction {
+            format,
+            ocr_pages,
+            ..DocumentExtraction::empty("unreadable")
+        };
+    };
+    let truncated = truncate_text(&mut text, MAX_DOCUMENT_CHARS) || partial;
+    DocumentExtraction {
+        format,
+        text,
+        truncated,
+        ocr_pages,
+        status: "ok",
     }
 }
 
-/// Extract paragraphs and tables from a `.docx` archive (`word/document.xml`).
+pub struct DocumentExtraction {
+    pub format: &'static str,
+    pub text: String,
+    pub truncated: bool,
+    pub status: &'static str,
+    /// One-based page numbers with no selectable text, in document order.
+    pub ocr_pages: Vec<u32>,
+}
+
+fn truncate_text(text: &mut String, max_chars: usize) -> bool {
+    if let Some((end, _)) = text.char_indices().nth(max_chars) {
+        text.truncate(end);
+        true
+    } else {
+        false
+    }
+}
+
+impl DocumentExtraction {
+    fn empty(status: &'static str) -> Self {
+        Self {
+            format: "unknown",
+            ocr_pages: Vec::new(),
+            text: String::new(),
+            truncated: false,
+            status,
+        }
+    }
+
+    pub fn into_json(self) -> Value {
+        json!({
+            "format": self.format, "status": self.status, "text": self.text,
+            "extracted": self.status == "ok", "truncated": self.truncated,
+            "ocr_pages": self.ocr_pages,
+        })
+    }
+}
+
+pub fn extract_document_text_from_bytes(name: &str, mime: &str, bytes: &[u8]) -> Option<String> {
+    let parsed = parse_document(name, mime, bytes);
+    (parsed.status == "ok").then_some(parsed.text)
+}
+
 pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let xml = read_zip_xml_entry(bytes, "docx", "word/document.xml", "word/document.xml")?;
     let mut reader = XmlReader::from_str(&xml);
@@ -417,17 +676,13 @@ pub fn extract_docx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let mut current_para_buf = String::new();
     let mut in_text = false;
 
-    let push_capped = |dst: &mut String, s: &str| {
-        if dst.len() < MAX_DOCX_TEXT_CHARS {
-            let rem = MAX_DOCX_TEXT_CHARS - dst.len();
-            if s.len() <= rem {
-                dst.push_str(s);
-            } else {
-                let mut end = rem;
-                while end > 0 && !s.is_char_boundary(end) {
-                    end -= 1;
-                }
-                dst.push_str(&s[..end]);
+    let mut remaining = MAX_DOCUMENT_CHARS + 1;
+    let mut push_capped = |dst: &mut String, s: &str| {
+        if remaining > 0 {
+            let fragment = s.chars().take(remaining);
+            for ch in fragment {
+                dst.push(ch);
+                remaining -= 1;
             }
         }
     };
@@ -593,10 +848,10 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 
     for (entries, suffix) in [(&slide_entries, ""), (&note_entries, " Notes")] {
         for (idx, name) in entries {
-            if total_chars >= MAX_DOCX_TEXT_CHARS {
+            if total_chars >= MAX_DOCUMENT_CHARS {
                 break;
             }
-            let Ok(entry) = archive.by_name(name) else { continue };
+            let entry = archive.by_name(name).map_err(|e| format!("{name}: {e}"))?;
             let xml_bytes = read_zip_entry_bounded(entry, MAX_OFFICE_XML_ENTRY_BYTES, name)?;
             total_decompressed = total_decompressed.saturating_add(xml_bytes.len() as u64);
             if total_decompressed > MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES {
@@ -605,11 +860,12 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
                     MAX_OFFICE_TOTAL_DECOMPRESSED_BYTES / (1024 * 1024)
                 ));
             }
-            let Ok(xml) = String::from_utf8(xml_bytes) else { continue };
-            if let Ok(text) = extract_xml_paragraphs(&xml, true, "presentation XML") {
+            let xml = String::from_utf8(xml_bytes).map_err(|e| format!("{name}: {e}"))?;
+            {
+                let text = extract_xml_paragraphs(&xml, true, "presentation XML")?;
                 if !text.trim().is_empty() {
                     let block = format!("[Slide {idx}{suffix}]\n{}", text.trim());
-                    total_chars += block.len();
+                    total_chars += block.chars().count();
                     sections.push(block);
                 }
             }
@@ -619,7 +875,7 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let joined: String = sections
         .join("\n\n")
         .chars()
-        .take(MAX_DOCX_TEXT_CHARS)
+        .take(MAX_DOCUMENT_CHARS)
         .collect();
     if joined.trim().is_empty() {
         return Err("pptx does not contain extractable slide text".into());
@@ -630,7 +886,7 @@ pub fn extract_pptx_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
 fn extract_odt_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
     let xml = read_zip_xml_entry(bytes, "odt", "content.xml", "odt content.xml")?;
     let out = extract_xml_paragraphs(&xml, false, "odt content.xml")?;
-    let trimmed: String = out.trim().chars().take(MAX_DOCX_TEXT_CHARS).collect();
+    let trimmed: String = out.trim().chars().take(MAX_DOCUMENT_CHARS).collect();
     if trimmed.is_empty() {
         return Err("odt does not contain extractable text".into());
     }
@@ -742,7 +998,7 @@ fn strip_rtf_plain_text(raw: &str) -> String {
             }
         }
     }
-    out.trim().chars().take(MAX_DOCX_TEXT_CHARS).collect()
+    out.trim().chars().take(MAX_DOCUMENT_CHARS).collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -774,7 +1030,7 @@ fn extract_via_macos_textutil(ext: &str, bytes: &[u8]) -> Option<String> {
     if text.is_empty() {
         None
     } else {
-        Some(text.chars().take(MAX_DOCX_TEXT_CHARS).collect())
+        Some(text.chars().take(MAX_DOCUMENT_CHARS).collect())
     }
 }
 
@@ -835,8 +1091,13 @@ fn read_office_doc(path: &Path, kind: OfficeDocKind) -> ToolExecutionResult {
         }
     };
     let text = match extracted {
-        Ok(t) => t,
-        Err(e) => return ToolExecutionResult::err_structured(parse_err, e, None),
+        Ok(t) if !t.trim().is_empty() => t,
+        result => {
+            if let Some(text) = recover_office_parts(&bytes, fmt, 500) {
+                return recovered_document(path, fmt, text);
+            }
+            return ToolExecutionResult::err_structured(parse_err, result.err().unwrap_or_default(), None);
+        }
     };
     match kind {
         OfficeDocKind::Docx => {
@@ -866,53 +1127,124 @@ fn read_office_doc(path: &Path, kind: OfficeDocKind) -> ToolExecutionResult {
     }
 }
 
-fn extract_pdf_text_from_bytes(bytes: &[u8]) -> Result<String, String> {
-    let lopdf_text = lopdf::Document::load_mem(bytes)
-        .ok()
-        .map(|doc| {
-            let total_pages = doc.get_pages().len();
-            let max_pages = total_pages.min(50) as u32;
-            let mut parts = Vec::new();
-            for pn in 1..=max_pages {
-                if let Ok(text) = doc.extract_text(&[pn]) {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        parts.push(trimmed.to_string());
-                    }
-                }
-            }
-            parts.join("\n\n")
-        })
-        .unwrap_or_default();
-
-    if !lopdf_text.trim().is_empty() && !is_fragmented_pdf_text(&lopdf_text) {
-        return Ok(lopdf_text);
+// Chromium can emit Type 3 fonts whose Encoding names glyphs, not characters.
+// lopdf tries Encoding first. Prefer a valid ToUnicode map for text extraction
+// only, leaving the source PDF and fonts without a usable map unchanged.
+fn prepare_pdf_for_text(mut doc: lopdf::Document) -> lopdf::Document {
+    let mut mapped = Vec::new();
+    for (&id, object) in &doc.objects {
+        let Ok(font) = object.as_dict() else {
+            continue;
+        };
+        if !font.has_type(b"Font")
+            || font.get(b"Subtype").and_then(lopdf::Object::as_name).ok() != Some(b"Type3")
+            || !font.has(b"Encoding")
+            || !font.has(b"ToUnicode")
+        {
+            continue;
+        }
+        let mut candidate = lopdf::Dictionary::new();
+        candidate.set("Type", lopdf::Object::Name(b"Font".to_vec()));
+        if let Ok(mapping) = font.get(b"ToUnicode") {
+            candidate.set("ToUnicode", mapping.clone());
+        }
+        if matches!(
+            candidate.get_font_encoding(&doc),
+            Ok(lopdf::Encoding::UnicodeMapEncoding(_))
+        ) {
+            mapped.push(id);
+        }
     }
+    for id in mapped {
+        if let Ok(font) = doc.get_object_mut(id).and_then(lopdf::Object::as_dict_mut) {
+            font.remove(b"Encoding");
+        }
+    }
+    doc
+}
 
-    // Fallback for CJK/CIDFont/object-stream PDFs that lopdf cannot decode cleanly:
-    // write to a temporary file and run native PDFKit (macOS) or pdftotext/mutool.
-    let tmp = std::env::temp_dir().join(format!("nola-pdf-extract-{}.pdf", nola_types::new_id()));
-    if fs::write(&tmp, bytes).is_ok() {
-        let fallback = extract_pdf_pages_fallback(&tmp, 50);
-        let _ = fs::remove_file(&tmp);
-        if let Some((_, pages)) = fallback {
-            let joined = pages
-                .into_iter()
-                .map(|(_, t)| t)
-                .filter(|t| !t.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            if !joined.trim().is_empty() {
-                return Ok(joined);
+fn extract_pdf_text_from_bytes(
+    bytes: &[u8],
+    partial: &mut bool,
+    ocr_pages: &mut Vec<u32>,
+) -> Result<String, String> {
+    let mut pages = std::collections::BTreeMap::new();
+    let mut count = 0;
+    if let Ok(doc) = lopdf::Document::load_mem(bytes).map(prepare_pdf_for_text) {
+        count = doc.get_pages().len();
+        let mut remaining = MAX_DOCUMENT_CHARS + 1;
+        for pn in 1..=count.min(50) as u32 {
+            let mut text = doc.extract_text(&[pn]).unwrap_or_default();
+            *partial |= truncate_text(&mut text, remaining);
+            remaining = remaining.saturating_sub(text.chars().count());
+            pages.insert(pn, text);
+            if remaining == 0 {
+                *partial = true;
+                break;
             }
         }
     }
-
-    if !lopdf_text.trim().is_empty() {
-        return Ok(lopdf_text);
+    if pages.is_empty() || pages.values().any(|s| pdf_needs_repair(s)) {
+        let tmp =
+            std::env::temp_dir().join(format!("nola-pdf-extract-{}.pdf", nola_types::new_id()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(&tmp) {
+            let written = std::io::Write::write_all(&mut file, bytes).is_ok();
+            drop(file);
+            let fallback = written
+                .then(|| extract_pdf_pages_fallback(&tmp, 50))
+                .flatten();
+            let _ = fs::remove_file(&tmp);
+            if let Some((total, recovered)) = fallback {
+                count = count.max(total);
+                for (pn, text) in recovered {
+                    let old = pages.entry(pn).or_default();
+                    if prefer_pdf_replacement(old, &text) {
+                        *old = text;
+                    }
+                }
+            }
+        }
     }
+    *partial |= count > 50;
+    let mut out = String::new();
+    for pn in 1..=count.min(50) as u32 {
+        let text = pages.get(&pn).map_or("", |s| s.trim());
+        if text.is_empty() {
+            *partial = true;
+            ocr_pages.push(pn);
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[Page {pn}]\n"));
+        out.push_str(text);
+        if out.len() > MAX_DOCUMENT_CHARS && truncate_text(&mut out, MAX_DOCUMENT_CHARS) {
+            *partial = true;
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err("PDF contains no selectable text or could not be decoded".into());
+    }
+    Ok(out)
+}
 
-    Err("PDF contains no selectable text or could not be decoded".into())
+fn pdf_needs_repair(text: &str) -> bool {
+    text.trim().is_empty() || is_fragmented_pdf_text(text)
+}
+
+fn prefer_pdf_replacement(original: &str, candidate: &str) -> bool {
+    !candidate.trim().is_empty()
+        && (original.trim().is_empty()
+            || (is_fragmented_pdf_text(original) && !is_fragmented_pdf_text(candidate)))
 }
 
 /// Detect broken CJK/CIDFont glyph-run output from `lopdf` (e.g. Kangxi radicals or
@@ -1014,7 +1346,7 @@ if (!doc || doc.isNil()) {
                 .filter(|(_, t)| !t.is_empty())
                 .collect();
             if !pages.is_empty() {
-                let total = pages.len();
+                let total = full.trim_end_matches('\u{000c}').split('\u{000c}').count();
                 return Some((total, pages));
             }
         }
@@ -1023,88 +1355,201 @@ if (!doc || doc.isNil()) {
     None
 }
 
-fn extract_spreadsheet_text_from_bytes(bytes: &[u8], max_rows: usize) -> Result<String, String> {
+fn cell_address(row: u32, col: u32) -> String {
+    let mut column = u64::from(col) + 1;
+    let mut letters = String::new();
+    while column > 0 {
+        column -= 1;
+        letters.insert(0, (b'A' + (column % 26) as u8) as char);
+        column /= 26;
+    }
+    format!("{letters}{}", u64::from(row) + 1)
+}
+
+struct SheetPreview {
+    origin: Option<(u32, u32)>,
+    truncated: bool,
+    name: String,
+    total_rows: usize,
+    total_cols: usize,
+    rows: Vec<Vec<String>>,
+}
+
+// Preserve empty cells and sheet order. Use cached values where available,
+// and show the original formula when the workbook has no calculated value.
+fn spreadsheet_preview(bytes: &[u8], max_rows: usize) -> Result<Vec<SheetPreview>, String> {
     if bytes.len() as u64 > MAX_BINARY_DOCUMENT_BYTES {
-        return Err(format!(
-            "spreadsheet exceeds {} MiB size limit ({} bytes)",
-            MAX_BINARY_DOCUMENT_BYTES / (1024 * 1024),
-            bytes.len()
-        ));
+        return Err("spreadsheet exceeds the document size limit".into());
     }
     if is_zip_magic(bytes) {
         validate_zip_office_entries(Cursor::new(bytes), "spreadsheet")?;
     }
     let mut wb = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| format!("failed to open spreadsheet: {e}"))?;
-    let names = wb.sheet_names().to_vec();
+    let mut sheets: Vec<SheetPreview> = Vec::new();
+    let mut remaining = MAX_DOCUMENT_CHARS;
+    let mut cells_left = MAX_DOCUMENT_CHARS;
+    for name in wb.sheet_names() {
+        if remaining == 0 || cells_left == 0 {
+            if let Some(last) = sheets.last_mut() {
+                last.truncated = true;
+            }
+            break;
+        }
+        let mut truncated = false;
+        let range = wb
+            .worksheet_range(&name)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let formulas = wb.worksheet_formula(&name).ok();
+        let mut bounds = range.start().zip(range.end());
+        if let Some((start, end)) = formulas.as_ref().and_then(|r| r.start().zip(r.end())) {
+            bounds = Some(match bounds {
+                Some((a, b)) => (
+                    (a.0.min(start.0), a.1.min(start.1)),
+                    (b.0.max(end.0), b.1.max(end.1)),
+                ),
+                None => (start, end),
+            });
+        }
+        let mut rows = Vec::new();
+        let mut total_rows = 0;
+        let mut total_cols = 0;
+        if let Some(((r0, c0), (r1, c1))) = bounds {
+            total_rows = (r1 - r0) as usize + 1;
+            total_cols = (c1 - c0) as usize + 1;
+            for row in (r0..=r1).take(max_rows.clamp(1, 500)) {
+                if remaining == 0 || cells_left == 0 {
+                    break;
+                }
+                let mut cells = Vec::new();
+                for col in c0..=c1 {
+                    if remaining == 0 || cells_left == 0 {
+                        break;
+                    }
+                    let pos = (row, col);
+                    let mut cell = range
+                        .get_value(pos)
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    if cell.is_empty() {
+                        if let Some(formula) = formulas
+                            .as_ref()
+                            .and_then(|f| f.get_value(pos))
+                            .filter(|v| !v.is_empty())
+                        {
+                            cell = format!("={}", formula.trim_start_matches('='));
+                        }
+                    }
+                    truncated |= truncate_text(&mut cell, remaining);
+                    remaining -= cell.chars().count();
+                    cells_left -= 1;
+                    cells.push(cell);
+                }
+                rows.push(cells);
+            }
+        }
+        truncated |= rows.len() < total_rows || rows.iter().any(|row| row.len() < total_cols);
+        sheets.push(SheetPreview {
+            origin: bounds.map(|(start, _)| start),
+            truncated,
+            name,
+            total_rows,
+            total_cols,
+            rows,
+        });
+    }
+    Ok(sheets)
+}
+
+fn extract_spreadsheet_text_from_bytes(
+    bytes: &[u8],
+    max_rows: usize,
+    partial: &mut bool,
+) -> Result<String, String> {
+    let sheets = spreadsheet_preview(bytes, max_rows)?;
     let mut out = String::new();
-    let row_cap = max_rows.clamp(1, 500);
-    for name in &names {
-        if let Ok(range) = wb.worksheet_range(name) {
-            if !out.is_empty() {
+    for sheet in sheets {
+        *partial |= sheet.truncated;
+        if !sheet.rows.iter().flatten().any(|c| !c.trim().is_empty()) {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("# Sheet: {}\n", sheet.name));
+        // Explicit addresses keep sparse rows and formulas unambiguous even
+        // when the sheet starts at a nonzero offset or whitespace is collapsed.
+        let Some((r0, c0)) = sheet.origin else {
+            continue;
+        };
+        for (r, row) in sheet.rows.into_iter().enumerate() {
+            let mut first = true;
+            for (c, value) in row.into_iter().enumerate() {
+                if value.is_empty() {
+                    continue;
+                }
+                if !first {
+                    out.push('\t');
+                }
+                first = false;
+                out.push_str(&cell_address(r0 + r as u32, c0 + c as u32));
+                out.push_str(": ");
+                out.push_str(&value);
+            }
+            if !first {
                 out.push('\n');
             }
-            out.push_str(&format!("# Sheet: {name}\n"));
-            for row in range.rows().take(row_cap) {
-                let cells: Vec<String> = row.iter().map(|c| c.to_string()).collect();
-                out.push_str(&cells.join("\t"));
-                out.push('\n');
+            if out.len() > MAX_DOCUMENT_CHARS && truncate_text(&mut out, MAX_DOCUMENT_CHARS) {
+                *partial = true;
+                return Ok(out);
             }
         }
     }
-    Ok(out.trim_end().to_string())
+    Ok(out)
+}
+
+fn recovered_document(path: &Path, format: &str, text: String) -> ToolExecutionResult {
+    ToolExecutionResult::ok_structured(
+        json!({"path": path.display().to_string(), "format": format, "text": text, "truncated": true, "partial": true}),
+        format!("{} (partial)", path.display()),
+    )
 }
 
 fn read_spreadsheet(path: &Path, max_rows: usize) -> ToolExecutionResult {
-    let err = |msg: String| ToolExecutionResult::err_structured("spreadsheet_read_error", msg, None);
-    if let Err(e) = check_binary_document_size(path, "spreadsheet_read_error", "spreadsheet") {
-        return e;
-    }
-    let mut header = [0u8; 4];
-    let header_len = fs::File::open(path)
-        .ok()
-        .and_then(|mut f| f.read(&mut header).ok())
-        .unwrap_or(0);
-    if is_zip_magic(&header[..header_len]) {
-        let file = match fs::File::open(path) {
-            Ok(f) => f,
-            Err(e) => return err(format!("failed to open spreadsheet: {e}")),
-        };
-        if let Err(e) = validate_zip_office_entries(file, "spreadsheet") {
-            return err(e);
-        }
-    }
-    let mut wb = match open_workbook_auto(path) {
-        Ok(w) => w,
-        Err(e) => return err(format!("failed to open spreadsheet: {e}")),
+    let bytes = match read_binary_document_bytes(path, "spreadsheet_read_error", "spreadsheet") {
+        Ok(bytes) => bytes,
+        Err(result) => return result,
     };
-    let names = wb.sheet_names().to_vec();
-    let row_cap = max_rows.clamp(1, 500);
-    let sheets_out: Vec<Value> = names
+    let sheets = match spreadsheet_preview(&bytes, max_rows) {
+        Ok(sheets) if sheets.iter().any(|s| s.rows.iter().flatten().any(|v| !v.trim().is_empty())) => sheets,
+        result => {
+            if let Some(text) = recover_office_parts(&bytes, "spreadsheet", max_rows) {
+                return recovered_document(path, "spreadsheet", text);
+            }
+            let message = result.err().unwrap_or_default();
+            return ToolExecutionResult::err_structured("spreadsheet_read_error", message, None)
+        }
+    };
+    let sheets_out: Vec<_> = sheets
         .iter()
-        .filter_map(|name| {
-            let range = wb.worksheet_range(name).ok()?;
-            let (total_rows, total_cols) = range.get_size();
-            let rows: Vec<Vec<String>> = range
-                .rows()
-                .take(row_cap)
-                .map(|r| r.iter().map(ToString::to_string).collect())
-                .collect();
-            Some(json!({
-                "name": name,
-                "total_rows": total_rows,
-                "total_cols": total_cols,
-                "preview_rows": rows
-            }))
+        .map(|sheet| {
+            json!({
+                "name": sheet.name,
+                "total_rows": sheet.total_rows,
+                "total_cols": sheet.total_cols,
+                "origin": sheet.origin.map(|(row, col)| cell_address(row, col)),
+                "truncated": sheet.truncated,
+                "preview_rows": sheet.rows
+            })
         })
         .collect();
     ToolExecutionResult::ok_structured(
-        json!({
-            "path": path.display().to_string(),
-            "format": "spreadsheet",
-            "sheets": sheets_out
-        }),
-        format!("Read spreadsheet {} ({} sheets)", path.display(), names.len()),
+        json!({"path": path.display().to_string(), "format": "spreadsheet", "sheets": sheets_out}),
+        format!(
+            "Read spreadsheet {} ({} sheets)",
+            path.display(),
+            sheets.len()
+        ),
     )
 }
 
@@ -1129,7 +1574,8 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
         return err;
     }
     let max_p = page.unwrap_or(10).max(10);
-    let (mut total_pages, mut page_numbers, mut pages_text) = match lopdf::Document::load(path) {
+    let document = lopdf::Document::load(path).map(prepare_pdf_for_text);
+    let (mut total_pages, page_numbers, mut pages_text) = match document {
         Ok(doc) => {
             let total = doc.get_pages().len();
             let nums: Vec<u32> = match page {
@@ -1159,17 +1605,19 @@ fn read_pdf(path: &Path, page: Option<usize>) -> ToolExecutionResult {
         }
     };
 
-    let needs_fallback = pages_text.iter().all(|item| {
+    let needs_fallback = pages_text.iter().any(|item| {
         let t = item.get("text").and_then(Value::as_str).unwrap_or("");
         t.is_empty() || is_fragmented_pdf_text(t)
     });
     if needs_fallback {
         if let Some((total, fallback_pages)) = extract_pdf_pages_fallback(path, max_p) {
             total_pages = total.max(total_pages);
-            let (nums, extracted) = filter_pdf_fallback_pages(fallback_pages, page);
-            if !nums.is_empty() {
-                page_numbers = nums;
-                pages_text = extracted;
+            for (pn, item) in page_numbers.iter().zip(&mut pages_text) {
+                if let Some((_, candidate)) = fallback_pages.iter().find(|(n, _)| n == pn) {
+                    if prefer_pdf_replacement(item["text"].as_str().unwrap_or(""), candidate) {
+                        item["text"] = json!(candidate);
+                    }
+                }
             }
         }
     }

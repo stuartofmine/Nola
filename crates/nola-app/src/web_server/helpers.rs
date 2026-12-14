@@ -157,6 +157,7 @@ pub(super) fn filter_superseded_memories(
 ) -> (Vec<Value>, Vec<MemoryItem>) {
     let projected: Vec<(Value, MemoryItem)> = items
         .into_iter()
+        .filter(MemoryItem::eligible_for_context_recall)
         .map(|item| {
             let rec = memory_item_to_record_with_store(store, &item);
             (rec, item)

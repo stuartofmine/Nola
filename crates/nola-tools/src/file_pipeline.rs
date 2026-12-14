@@ -639,7 +639,8 @@ impl ReadFileTool {
         }
         let (_, bytes) = bounded_read_to_result(&path, "io_error")?;
         let digest = sha256_hex(&bytes);
-        if looks_binary(&bytes) {
+        let decoded = crate::binary_docs::decode_document_text(&bytes);
+        if decoded.is_none() && looks_binary(&bytes) {
             return Err(ToolExecutionResult::err_structured(
                 "binary_file",
                 format!(
@@ -652,7 +653,7 @@ impl ReadFileTool {
             ));
         }
 
-        let text = String::from_utf8_lossy(&bytes);
+        let text = decoded.unwrap_or_else(|| String::from_utf8_lossy(&bytes));
 
         // Strict tool schemas (e.g. OpenAI Responses) require models to emit `0` for omitted
         // optional integer fields. Treat `start_byte: 0, max_bytes: 0` (and `max_bytes: 0` when

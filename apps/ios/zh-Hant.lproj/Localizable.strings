@@ -2721,3 +2721,12 @@
 "tools.ui.inherit" = "使用預設工具";
 "tools.ui.unavailable" = "工具集無法使用";
 "tools.ui.strict" = "所選工具集合併使用。排除項和唯讀限制優先。";
+
+"personal.intelligence.memory.procedure" = "流程";
+
+"personal.intelligence.memory.decision" = "決策";
+
+"personal.intelligence.memory.other" = "其他";
+"chat.execution.stage.savingMemory.active" = "正在儲存記憶…";
+"chat.execution.stage.savingMemory.group" = "儲存記憶";
+"chat.execution.stage.savingMemory.completed_count" = "儲存 %d 筆記憶";

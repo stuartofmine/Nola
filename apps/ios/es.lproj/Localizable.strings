@@ -2947,3 +2947,12 @@
 "tools.ui.inherit" = "Usar herramientas predeterminadas";
 "tools.ui.unavailable" = "Conjunto no disponible";
 "tools.ui.strict" = "Los conjuntos se combinan. Las exclusiones y el modo de solo lectura tienen prioridad.";
+
+"personal.intelligence.memory.procedure" = "Procedimiento";
+
+"personal.intelligence.memory.decision" = "Decisión";
+
+"personal.intelligence.memory.other" = "Otro";
+"chat.execution.stage.savingMemory.active" = "Guardando recuerdos…";
+"chat.execution.stage.savingMemory.group" = "Guardar recuerdos";
+"chat.execution.stage.savingMemory.completed_count" = "Recuerdos guardados: %d";

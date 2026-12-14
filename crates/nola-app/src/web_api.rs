@@ -1143,8 +1143,8 @@ fn memory_item_to_record_with_meta_v2(
     let updated = ms_to_rfc3339(item.updated_at_ms);
     let (ns_scope, ns_kind) = item.namespace.split_once(':').unwrap_or((
         "global",
-        if item.namespace.is_empty() {
-            "preference"
+        if item.namespace.is_empty() || item.namespace == "default" {
+            "fact"
         } else {
             &item.namespace
         },
@@ -1152,8 +1152,11 @@ fn memory_item_to_record_with_meta_v2(
     let scope = v2_meta
         .map(|v2| v2.scope.as_string())
         .unwrap_or_else(|| ns_scope.to_string());
-    let kind = v2_meta
-        .map(|v2| v2.kind.as_str().to_string())
+    // Preserve custom editor categories even when an older v2 sidecar
+    // defaulted an unrecognized kind to Fact.
+    let kind = matches!(ns_kind, "identity" | "project" | "feedback" | "reference" | "other")
+        .then(|| ns_kind.to_string())
+        .or_else(|| v2_meta.map(|v2| v2.kind.as_str().to_string()))
         .unwrap_or_else(|| ns_kind.to_string());
     let source = v2_meta
         .map(|v2| v2.provenance.source.as_str())

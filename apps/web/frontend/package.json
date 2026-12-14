@@ -12,8 +12,13 @@
     "test:geometry": "node ../tests/ui_geometry_and_workflows_e2e.mjs"
   },
   "dependencies": {
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "entities": "8.1.0",
-    "marked": "18.0.13"
+    "marked": "18.0.13",
+    "pdfjs-dist": "5.7.284",
+    "tesseract.js": "7.0.0",
+    "tesseract.js-core": "7.0.0"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.0",

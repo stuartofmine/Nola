@@ -4344,6 +4344,7 @@ pub fn dispatch_command(
             store
                 .upsert_memory(&item)
                 .storage_err()?;
+            domain::save_memory_extra_meta(store, &item.id, args);
             Ok(serde_json::to_value(&item).unwrap_or(json!({})))
         }
         "memory_delete" => {

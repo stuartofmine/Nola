@@ -3083,3 +3083,12 @@
 "tools.ui.inherit" = "Use default tools";
 "tools.ui.unavailable" = "Unavailable toolset";
 "tools.ui.strict" = "Selected sets combine. Exclusions and read-only limits take priority.";
+
+"personal.intelligence.memory.procedure" = "Procedure";
+
+"personal.intelligence.memory.decision" = "Decision";
+
+"personal.intelligence.memory.other" = "Other";
+"chat.execution.stage.savingMemory.active" = "Saving memories…";
+"chat.execution.stage.savingMemory.group" = "Save memories";
+"chat.execution.stage.savingMemory.completed_count" = "Saved %d to memory";

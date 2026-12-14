@@ -224,7 +224,7 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
     rec
 }
 
-fn save_memory_extra_meta(store: &Store, id: &str, payload: &Value) {
+pub(super) fn save_memory_extra_meta(store: &Store, id: &str, payload: &Value) {
     let input = payload.get("input").unwrap_or(payload);
     let rec = input.get("record").unwrap_or(input);
     let mut meta = serde_json::Map::new();
@@ -310,7 +310,7 @@ fn canonical_memory_envelope(item: &MemoryItem) -> Value {
     };
     let (scope, kind) = ns
         .split_once(':')
-        .unwrap_or(("global", if ns == "default" { "preference" } else { ns }));
+        .unwrap_or(("global", if ns == "default" { "fact" } else { ns }));
     let ns_kind = if matches!(ns, "long_term" | "user_preferences") {
         "custom"
     } else {

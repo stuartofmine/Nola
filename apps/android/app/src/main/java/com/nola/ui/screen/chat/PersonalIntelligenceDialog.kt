@@ -105,10 +105,10 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
     }
     val events = snapshot.array("events")
     val eventObjects = events.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
-    val memories = snapshot.array("memories").mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+    val memories = snapshot.array(if (snapshot?.containsKey("active_memories") == true) "active_memories" else "memories").mapNotNull { runCatching { it.jsonObject }.getOrNull() }
     val activeMemories = memories.filter { it.string("status") == "active" }
     val filteredMemories = activeMemories.filter { memory ->
-        selectedFilter.kind == null || memory.string("kind") == selectedFilter.kind
+        selectedFilter.kind == null || normalizedMemoryKind(memory.string("kind")) == selectedFilter.kind
     }
     val strategies = snapshot.array("strategies").mapNotNull { runCatching { it.jsonObject }.getOrNull() }
     val sourceNames = eventObjects.mapNotNull { it.string("source") }.distinct().sorted()
@@ -191,7 +191,7 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { selectedFilter = filter },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = CircleShape,
                                 colors = com.nola.ui.components.nolaChoiceChipColors(),
                                 border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                                 label = { Text(filter.label()) }
@@ -466,7 +466,7 @@ private fun EmptyMemoryState(isAll: Boolean) {
 
 @Composable
 private fun IntelligenceMemoryCard(memory: JsonObject) {
-    val kind = memory.string("kind")
+    val kind = normalizedMemoryKind(memory.string("kind"))
     val confidence = memory.number("confidence").coerceIn(0.0, 1.0)
     val evidenceCount = memory.array("source_event_ids").size
     val color = memoryColor(kind)
@@ -586,7 +586,9 @@ private enum class IntelligenceFilter(val kind: String?, val labelResource: Int)
     All(null, R.string.personal_intelligence_filter_all),
     Facts("semantic", R.string.personal_intelligence_filter_facts),
     Preferences("procedural", R.string.personal_intelligence_filter_preferences),
-    Episodes("episodic", R.string.personal_intelligence_filter_episodes);
+    Episodes("episodic", R.string.personal_intelligence_filter_episodes),
+    Decisions("decision", R.string.personal_intelligence_kind_decision),
+    Procedures("procedure", R.string.personal_intelligence_kind_procedure);
 
     @Composable
     fun label(): String = stringResource(labelResource)
@@ -601,11 +603,21 @@ private fun JsonObject.string(key: String): String? =
 private fun JsonObject.number(key: String): Double =
     runCatching { get(key)?.jsonPrimitive?.doubleOrNull }.getOrNull() ?: 0.0
 
+private fun normalizedMemoryKind(raw: String?): String = when (raw) {
+    "preference" -> "procedural"
+    "episode" -> "episodic"
+    "fact" -> "semantic"
+    else -> raw ?: "other"
+}
+
 @Composable
 private fun memoryKind(raw: String?): String = when (raw) {
     "procedural" -> stringResource(R.string.personal_intelligence_kind_preference)
     "episodic" -> stringResource(R.string.personal_intelligence_kind_episode)
-    else -> stringResource(R.string.personal_intelligence_kind_fact)
+    "semantic" -> stringResource(R.string.personal_intelligence_kind_fact)
+    "procedure" -> stringResource(R.string.personal_intelligence_kind_procedure)
+    "decision" -> stringResource(R.string.personal_intelligence_kind_decision)
+    else -> stringResource(R.string.personal_intelligence_kind_other)
 }
 
 @Composable

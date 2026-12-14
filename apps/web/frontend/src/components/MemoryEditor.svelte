@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { memoryKinds } from '../lib/memoryCenter';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceDialog } from '../lib/workspacePageLocation';
@@ -59,7 +60,7 @@
             <label>{t($locale, 'memoryCenter.content')}<textarea bind:value={draft.content} rows="6" required maxlength="100000"></textarea></label>
             <label>{t($locale, 'memoryCenter.summary')}<textarea bind:value={draft.summary} rows="2"></textarea></label>
             <label>{t($locale, 'memoryCenter.scope')}<select bind:value={draft.scope}>{#if !['global', 'workspace', 'conversation', 'turn'].includes(draft.scope)}<option value={draft.scope}>{draft.scope}</option>{/if}{#each ['global', 'workspace', 'conversation', 'turn'] as value}<option {value}>{t($locale, `memoryCenter.scope.${value}`)}</option>{/each}</select></label>
-            <label>{t($locale, 'memoryCenter.kind')}<select bind:value={draft.kind}>{#each ['preference', 'identity', 'decision', 'project', 'feedback', 'reference', 'other'] as value}<option {value}>{t($locale, `memoryCenter.kind.${value}`)}</option>{/each}</select></label>
+            <label>{t($locale, 'memoryCenter.kind')}<select bind:value={draft.kind}>{#each memoryKinds as value}<option {value}>{t($locale, `memoryCenter.kind.${value}`)}</option>{/each}</select></label>
             <label>{t($locale, 'memoryCenter.tags')}<input bind:value={tags} /></label>
             {#if record && record.source && record.source !== 'user' && record.source !== 'manual'}
                 <p class="source-note muted">{t($locale, 'memoryCenter.source')}: {record.source}</p>

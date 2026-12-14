@@ -106,8 +106,32 @@ def generate_real_fixtures(fixture_dir: Path) -> dict[str, Path]:
         + "".join(f"<si><t>{s}</t></si>" for s in shared_strings)
         + "</sst>"
     )
-    with zipfile.ZipFile(xlsx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    def workbook(zf, count):
+        office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        package = "http://schemas.openxmlformats.org/package/2006"
+        sheet = "application/vnd.openxmlformats-officedocument.spreadsheetml"
+        names, links, parts = [], [], []
+        for index in range(1, count + 1):
+            target = f"worksheets/sheet{index}.xml"
+            names.append(f'<sheet name="Sheet-{index}" sheetId="{index}" r:id="rId{index}"/>')
+            links.append(f'<Relationship Id="rId{index}" Type="{office}/worksheet" Target="{target}"/>')
+            parts.append(f'<Override PartName="/xl/{target}" ContentType="{sheet}.worksheet+xml"/>')
+        zf.writestr("_rels/.rels", f'<Relationships xmlns="{package}/relationships">'
+                    f'<Relationship Id="rId1" Type="{office}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        zf.writestr("xl/workbook.xml", '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    f'xmlns:r="{office}"><sheets>{"".join(names)}</sheets></workbook>')
+        zf.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{package}/relationships">'
+                    f'<Relationship Id="strings" Type="{office}/sharedStrings" Target="sharedStrings.xml"/>'
+                    + "".join(links) + "</Relationships>")
+        zf.writestr("[Content_Types].xml", f'<Types xmlns="{package}/content-types">'
+                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                    f'<Override PartName="/xl/workbook.xml" ContentType="{sheet}.sheet.main+xml"/>'
+                    f'<Override PartName="/xl/sharedStrings.xml" ContentType="{sheet}.sharedStrings+xml"/>'
+                    + "".join(parts) + "</Types>")
         zf.writestr("xl/sharedStrings.xml", ss_xml)
+
+    with zipfile.ZipFile(xlsx_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        workbook(zf, 12)
         for idx in range(1, 13):
             sheet_xml = (
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -136,7 +160,7 @@ def generate_real_fixtures(fixture_dir: Path) -> dict[str, Path]:
             zf.writestr(f"ppt/slides/slide{idx}.xml", slide_xml)
     files["pptx"] = pptx_path
 
-    # 4. Real oversized multi-sheet `.xlsx` (20 sheets x 1 MiB XML = 20 MiB > 12 MiB cumulative budget)
+    # 4. Real oversized multi-sheet `.xlsx` (72 sheets x ~1 MiB XML > 64 MiB cumulative budget)
     bomb_path = fixture_dir / "zip_bomb_oversized.xlsx"
     padding = "A" * 1024
     big_row = "".join(
@@ -149,20 +173,33 @@ def generate_real_fixtures(fixture_dir: Path) -> dict[str, Path]:
         f"<sheetData>{big_row}</sheetData></worksheet>"
     )
     with zipfile.ZipFile(bomb_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for idx in range(1, 21):
+        workbook(zf, 72)
+        for idx in range(1, 73):
             zf.writestr(f"xl/worksheets/sheet{idx}.xml", big_sheet)
     files["xlsx_oversized"] = bomb_path
 
     # 5. Real PDF binary
     pdf_path = fixture_dir / "spec_document.pdf"
-    pdf_path.write_bytes(
-        b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
-        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj\n"
-        b"4 0 obj << /Length 44 >> stream\nBT /F1 12 Tf 72 720 Td (Nola PDF E2E) Tj ET\nendstream endobj\n"
-        b"xref\n0 5\n0000000000 65535 f \n"
-        b"trailer << /Root 1 0 R /Size 5 >>\nstartxref\n260\n%%EOF\n"
-    )
+    stream = b"BT /F1 12 Tf 72 720 Td (Nola PDF E2E) Tj ET\n"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(b"%d 0 obj\n" % index + obj + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 6\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(b"%010d 00000 n \n" % offset)
+    pdf.extend(b"trailer << /Root 1 0 R /Size 6 >>\nstartxref\n%d\n%%%%EOF\n" % xref)
+    pdf_path.write_bytes(pdf)
     files["pdf"] = pdf_path
     return files
 

@@ -2721,3 +2721,12 @@
 "tools.ui.inherit" = "기본 도구 사용";
 "tools.ui.unavailable" = "사용할 수 없는 도구 세트";
 "tools.ui.strict" = "선택한 세트를 결합하며 제외 및 읽기 전용 제한이 우선합니다.";
+
+"personal.intelligence.memory.procedure" = "절차";
+
+"personal.intelligence.memory.decision" = "결정";
+
+"personal.intelligence.memory.other" = "기타";
+"chat.execution.stage.savingMemory.active" = "기억 저장 중…";
+"chat.execution.stage.savingMemory.group" = "기억 저장";
+"chat.execution.stage.savingMemory.completed_count" = "기억 %d개 저장";

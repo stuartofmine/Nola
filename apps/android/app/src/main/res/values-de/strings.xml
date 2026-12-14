@@ -1621,4 +1621,10 @@
     <string name="conversation_refresh_failed">Die Gespräche konnten nicht aktualisiert werden. Bitte erneut versuchen.</string>
     <string name="chat_calendar_reminders">Kalendererinnerungen</string>
     <string name="chat_calendar_events">Kalendertermine</string>
+    <string name="personal_intelligence_kind_procedure">Ablauf</string>
+    <string name="personal_intelligence_kind_decision">Entscheidung</string>
+    <string name="personal_intelligence_kind_other">Sonstiges</string>
+    <string name="execution_stage_saving_memory_live">Erinnerungen werden gespeichert…</string>
+    <string name="execution_stage_saving_memory_header">Erinnerungen speichern</string>
+    <string name="execution_stage_saving_memory_done">%1$d gespeichert</string>
 </resources>

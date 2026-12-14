@@ -1621,4 +1621,10 @@
     <string name="conversation_refresh_failed">无法刷新对话列表，请重试。</string>
     <string name="chat_calendar_reminders">日历提醒</string>
     <string name="chat_calendar_events">日历日程</string>
+    <string name="personal_intelligence_kind_procedure">流程</string>
+    <string name="personal_intelligence_kind_decision">决策</string>
+    <string name="personal_intelligence_kind_other">其他</string>
+    <string name="execution_stage_saving_memory_live">正在保存记忆…</string>
+    <string name="execution_stage_saving_memory_header">保存记忆</string>
+    <string name="execution_stage_saving_memory_done">保存 %1$d 条记忆</string>
 </resources>

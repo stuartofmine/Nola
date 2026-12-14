@@ -453,6 +453,23 @@ Java_com_nola_core_AgentCoreNative_nativeLlmStreamFree(JNIEnv*, jobject, jlong h
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_nola_core_AgentCoreNative_nativeExtractDocument(
+    JNIEnv* env, jobject, jbyteArray metadata, jbyteArray input
+) {
+    jbyte *meta = nullptr, *data = nullptr;
+    jsize meta_len = 0, data_len = 0;
+    const auto* header = pin_bytes(env, metadata, &meta, &meta_len);
+    if (!header) return nullptr;
+    const auto* bytes = pin_bytes(env, input, &data, &data_len);
+    char* result = bytes ? nola_core_extract_document_json(
+        header, static_cast<size_t>(meta_len), bytes, static_cast<size_t>(data_len)
+    ) : nullptr;
+    release_bytes(env, input, data);
+    release_bytes(env, metadata, meta);
+    return consume_json(env, result);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_nola_core_AgentCoreNative_nativeToolMetadata(JNIEnv* env, jobject, jbyteArray name) {
     jbyte* pinned = nullptr;
     jsize length = 0;

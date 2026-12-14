@@ -652,7 +652,7 @@ struct ChatMessageTimeline: View {
         let candidates = appliesToFuture ? [
             IntelligenceMemoryCandidate(
                 semanticKey: "user-preference-\(statement.lowercased().hashValue)",
-                kind: .semantic,
+                kind: .procedural,
                 statement: statement,
                 confidence: 1.0,
                 sourceEventIDs: [eventID],

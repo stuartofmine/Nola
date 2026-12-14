@@ -16,6 +16,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     case desktop
     case webSearch = "web_search"
     case memory
+    case savingMemory
     case delegating
     case compacting
     case analyzing
@@ -96,6 +97,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return .delegating
         }
 
+        if normalized == "memory_save" || normalized == "save_memory" { return .savingMemory }
         if normalized.contains("memory")
             || normalized.contains("recall")
             || normalized.contains("knowledge")
@@ -221,6 +223,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         case .desktop: return "macwindow"
         case .webSearch: return "globe"
         case .memory: return "brain.head.profile"
+        case .savingMemory: return "bookmark"
         case .delegating: return "arrow.triangle.branch"
         case .compacting: return "arrow.down.right.and.arrow.up.left"
         case .analyzing: return "sparkles"
@@ -252,6 +255,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(localized: "process.stage.running.web", defaultValue: "Searching web…")
         case .memory:
             return String(localized: "process.stage.running.memory", defaultValue: "Consulting memory…")
+        case .savingMemory:
+            return String(localized: "process.stage.running.savingMemory", defaultValue: "Saving memories…")
         case .delegating:
             return String(localized: "process.stage.running.delegating", defaultValue: "Delegating subtask…")
         case .compacting:
@@ -291,6 +296,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(localized: "process.stage.group.web", defaultValue: "Searching web")
         case .memory:
             return String(localized: "process.stage.group.memory", defaultValue: "Consulting memory")
+        case .savingMemory:
+            return String(localized: "process.stage.group.savingMemory", defaultValue: "Save memories")
         case .delegating:
             return String(localized: "process.stage.group.delegating", defaultValue: "Delegating subtasks")
         case .compacting:
@@ -327,6 +334,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(format: String(localized: "process.stage.done.web", defaultValue: "Searched %lld"), value)
         case .memory:
             return String(format: String(localized: "process.stage.done.memory", defaultValue: "Memory %lld"), value)
+        case .savingMemory:
+            return String(format: String(localized: "process.stage.done.savingMemory", defaultValue: "Saved %lld to memory"), value)
         case .delegating:
             return String(format: String(localized: "process.stage.done.delegating", defaultValue: "Delegated %lld"), value)
         case .compacting:
