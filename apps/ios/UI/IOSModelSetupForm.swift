@@ -237,7 +237,7 @@ struct IOSModelSetupForm: View {
             }
             Button(action: save) {
                 HStack(spacing: 8) {
-                    if busy { ProgressView().tint(DesignTokens.onActionColor) }
+                    if busy { ProgressView().tint(DesignTokens.choiceSelectedForegroundColor) }
                     Text(NSLocalizedString("model.setup.save", value: "Save and use", comment: "Save and use model"))
                         .font(.subheadline.weight(.semibold))
                 }

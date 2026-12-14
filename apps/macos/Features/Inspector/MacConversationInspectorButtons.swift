@@ -45,7 +45,11 @@ struct MacConversationInspectorButtons: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(active || hovered ? Color.primary : Color.secondary)
+            .foregroundStyle(
+                colorScheme == .dark
+                    ? (active || hovered ? Color.white : Color.white.opacity(0.62))
+                    : (active || hovered ? Color.black.opacity(0.88) : Color.black.opacity(0.55))
+            )
             .padding(.horizontal, showsLabels ? 11 : 0)
             .frame(minWidth: showsLabels ? nil : 30, minHeight: 30)
             .background {

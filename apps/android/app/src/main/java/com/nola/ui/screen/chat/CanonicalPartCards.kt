@@ -916,7 +916,12 @@ internal suspend fun loadAttachmentPreviewText(
         if (looksLikeBinaryPayload(rawBytes)) return@runCatching null
         val safeBytes = if (truncated) trimTrailingIncompleteUtf8Sequence(rawBytes) else rawBytes
         val decoded = safeBytes.toString(Charsets.UTF_8)
-        if (truncated) decoded + ARTIFACT_TEXT_TRUNCATION_NOTICE else decoded
+        if (truncated) {
+            val notice = context?.getString(R.string.chat_artifact_text_truncated) ?: ARTIFACT_TEXT_TRUNCATION_NOTICE
+            decoded + notice
+        } else {
+            decoded
+        }
     }.getOrNull()
 }
 

@@ -21,17 +21,47 @@ extension IOSApplicationRuntimeError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .applicationUnavailable:
-            return "The Nola Application runtime is unavailable."
+            return NSLocalizedString(
+                "runtime.error.application_unavailable",
+                value: "The Nola Application runtime is unavailable.",
+                comment: "Application runtime unavailable error"
+            )
         case .incompatibleABI(let version):
-            return "The Nola Application runtime ABI is incompatible (received \(version))."
+            return String(
+                format: NSLocalizedString(
+                    "runtime.error.incompatible_abi",
+                    value: "The Nola Application runtime ABI is incompatible (received %u).",
+                    comment: "Incompatible application runtime ABI error"
+                ),
+                version
+            )
         case .incompatibleServiceProtocol(let expected, let actual):
-            return "The Nola Application service protocol is incompatible (expected \(expected), received \(actual))."
+            return String(
+                format: NSLocalizedString(
+                    "runtime.error.incompatible_service_protocol",
+                    value: "The Nola Application service protocol is incompatible (expected %u, received %u).",
+                    comment: "Incompatible application service protocol error"
+                ),
+                expected,
+                actual
+            )
         case .openFailed(let detail):
-            return "The Nola Application store could not be opened: \(detail)"
+            return String(
+                format: NSLocalizedString(
+                    "runtime.error.open_failed",
+                    value: "The Nola Application store could not be opened: %@",
+                    comment: "Application store open failure"
+                ),
+                detail
+            )
         case .outcomePending:
             return String(localized: "The result is still unconfirmed. Refresh before trying again.")
         case .invalidResponse:
-            return "The Nola Application runtime returned an invalid response."
+            return NSLocalizedString(
+                "runtime.error.invalid_response",
+                value: "The Nola Application runtime returned an invalid response.",
+                comment: "Invalid application runtime response error"
+            )
         case .rejected(let detail):
             if let known = AppleMainExpertDispatchRejection(rawValue: detail)?.localizedDescription {
                 return known

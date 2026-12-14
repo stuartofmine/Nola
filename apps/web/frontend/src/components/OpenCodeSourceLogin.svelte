@@ -86,7 +86,7 @@
         <button type="button" onclick={inspect} disabled={!ownerID}>{t($locale, 'sourceAccounts.inspectOwner')}</button><button type="button" onclick={refreshOwners}>{t($locale, 'sourceAccounts.refreshOwners')}</button>
         <details><summary>{t($locale, 'sourceAccounts.connectOwner')}</summary>
             <label>{t($locale, 'sourceAccounts.origin')}<input bind:value={origin} placeholder="http://127.0.0.1:4096" /></label>
-            <label>{t($locale, 'sourceAccounts.directory')} <input bind:value={directory} placeholder="/absolute/project" /></label>
+            <label>{t($locale, 'sourceAccounts.directory')} <input bind:value={directory} placeholder={t($locale, 'sourceAccounts.directoryPlaceholder')} /></label>
             <label>{t($locale, 'sourceAccounts.username')} <input bind:value={username} autocomplete="off" /></label>
             <label>{t($locale, 'sourceAccounts.password')} <input bind:value={password} type="password" autocomplete="new-password" /></label>
             <label><input type="checkbox" bind:checked={consent} /> {t($locale, 'sourceAccounts.openCodeConsent')}</label>

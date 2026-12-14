@@ -740,7 +740,10 @@ struct ChatComposer<AccessControl: View>: View {
     }
 
     private var sendButton: some View {
-        Button {
+        let stopFill = colorScheme == .dark
+            ? Color(red: 0.84, green: 0.27, blue: 0.29)
+            : DesignTokens.dangerColor
+        return Button {
             if isGenerating {
                 NolaHaptics.selection()
                 onStop()
@@ -755,7 +758,7 @@ struct ChatComposer<AccessControl: View>: View {
                 .frame(width: 34, height: 34)
                 .background(
                     Circle()
-                        .fill(isGenerating ? DesignTokens.dangerColor : (canSend ? DesignTokens.actionColor : disabledSendFill))
+                        .fill(isGenerating ? stopFill : (canSend ? DesignTokens.actionColor : disabledSendFill))
                 )
                 .scaleEffect(canSend || isGenerating ? 1.0 : 0.94)
                 .frame(width: composerButtonSize, height: composerButtonSize)

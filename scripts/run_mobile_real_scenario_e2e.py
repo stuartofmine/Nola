@@ -316,12 +316,16 @@ class StrictVisionToolModelServer:
                         has_tool_result = True
                     if role == "user" and not last_user_text:
                         c = msg.get("content")
+                        candidate_text = ""
                         if isinstance(c, str):
-                            last_user_text = c
+                            candidate_text = c
                         elif isinstance(c, list):
-                            last_user_text = " ".join(
+                            candidate_text = " ".join(
                                 p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"
                             )
+                        if candidate_text.strip().startswith("<runtime_reminder"):
+                            continue
+                        last_user_text = candidate_text
 
                 with parent.lock:
                     parent.requests_log.append({

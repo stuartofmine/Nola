@@ -37,17 +37,10 @@
             [agentId]: !expandedExternalAgentIds[agentId],
         };
     }
-    function externalAgentTone(id: string): string {
-        if (id === 'codex') return '#0d9488';
-        if (id === 'claude_code') return '#c96442';
-        if (id === 'antigravity') return '#4f46e5';
-        if (id === 'opencode') return '#6366f1';
-        return '#0d9488';
-    }
-    function quotaFillTone(remaining: number, fallback: string): string {
-        if (remaining <= 15) return '#dc2626';
-        if (remaining <= 35) return '#d97706';
-        return fallback;
+    function quotaFillTone(remaining: number): string | undefined {
+        if (remaining <= 15) return 'var(--danger)';
+        if (remaining <= 35) return 'var(--warning)';
+        return undefined;
     }
     function formatContextK(tokens?: number | null): string {
         if (!tokens || tokens <= 0) return '';
@@ -479,15 +472,14 @@
                 { id: 'antigravity', display_name: 'Antigravity', available: false, models: [], usage_quota: null },
                 { id: 'opencode', display_name: 'OpenCode', available: false, models: [], usage_quota: null },
             ]) as item, idx (item.id)}
-                    {@const tone = externalAgentTone(item.id)}
                     {@const activeModel = item.models?.find(m => m.id === item.default_model_id) ?? item.models?.find(m => m.is_default)}
                     {@const efforts = activeModel?.reasoning_efforts ?? item.models?.[0]?.reasoning_efforts ?? []}
                     {@const activeEffort = item.default_reasoning_effort || activeModel?.default_reasoning_effort || ''}
                     {@const isExpanded = !!expandedExternalAgentIds[item.id]}
                     <article
                         class="external-agent-card"
+                        data-agent={item.id}
                         data-available={item.available || undefined}
-                        style:--agent-tone={tone}
                         style:--stagger={idx}
                     >
                         <div class="external-agent-card-head">
@@ -499,7 +491,7 @@
                                         <span class="version-pill">v{item.version}</span>
                                     {/if}
                                 </div>
-                                <span class="muted">{item.usage_quota?.summary ?? (item.available ? 'Local CLI' : '—')}</span>
+                                <span class="muted">{item.usage_quota?.summary ?? (item.available ? t($locale, 'chatInspector.localCli') : '—')}</span>
                             </div>
                             <span class="status-pill agent-status-pill" data-running={item.available || undefined}>
                                 {#if item.available}<span class="live-dot" aria-hidden="true"></span>{/if}
@@ -523,7 +515,7 @@
                                 <div class="external-agent-usage-bar" role="progressbar" aria-valuenow={rem} aria-valuemin="0" aria-valuemax="100">
                                     <span
                                         style:width={`${rem}%`}
-                                        style:--quota-fill={quotaFillTone(rem, tone)}
+                                        style:--quota-fill={quotaFillTone(rem)}
                                     ></span>
                                 </div>
                             </div>
@@ -686,6 +678,7 @@
     .default-model-picker select { min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
+        --agent-tone: #0d9488;
         display: grid;
         gap: 14px;
         padding: 18px 20px;
@@ -702,6 +695,22 @@
             transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
             border-color 220ms ease,
             box-shadow 220ms ease;
+    }
+    .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
+    .external-agent-card[data-agent='claude_code'] { --agent-tone: #c96442; }
+    .external-agent-card[data-agent='antigravity'] { --agent-tone: #4f46e5; }
+    .external-agent-card[data-agent='opencode'] { --agent-tone: #6366f1; }
+    :global(:root[data-appearance='dark']) .external-agent-card,
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
+    :global(:root[data-appearance='dark']) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .external-agent-card,
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='codex'] { --agent-tone: #2dd4bf; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='claude_code'] { --agent-tone: #e88b68; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='antigravity'] { --agent-tone: #818cf8; }
+        :global(:root:not([data-appearance='light'])) .external-agent-card[data-agent='opencode'] { --agent-tone: #a5b4fc; }
     }
     .external-agent-card:hover {
         transform: translateY(-2px);
@@ -746,7 +755,7 @@
     }
     .external-quota-block { display: grid; gap: 7px; }
     .external-quota-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-    .quota-percent { font-size: .8125rem; font-weight: 600; color: var(--text); }
+    .quota-percent { font-size: .8125rem; font-weight: 600; color: var(--content); }
     .quota-buckets { display: flex; flex-wrap: wrap; gap: 4px; }
     .bucket-pill {
         font-size: .7rem;
@@ -797,9 +806,9 @@
         transition: background-color 180ms ease, color 180ms ease, transform 140ms ease;
     }
     .copy-pill[data-copied] {
-        background: color-mix(in srgb, #0d9488 15%, transparent);
-        color: #0d9488;
-        border-color: color-mix(in srgb, #0d9488 35%, transparent);
+        background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent);
+        color: var(--attr-external-accent, var(--success));
+        border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent);
     }
     .external-agent-footer {
         display: flex;
@@ -820,7 +829,7 @@
         background: color-mix(in srgb, var(--border) 25%, transparent);
     }
     .external-agent-meta-pills .primary-meta {
-        color: var(--text);
+        color: var(--content);
         font-weight: 500;
         border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim));
         background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent);
@@ -862,7 +871,7 @@
     }
     .models-toggle-btn:hover {
         background: color-mix(in srgb, var(--border) 40%, transparent);
-        color: var(--text);
+        color: var(--content);
     }
     .toggle-chevron {
         display: inline-block;

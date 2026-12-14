@@ -584,6 +584,7 @@ private enum ScheduledActionFilter: String, CaseIterable, Identifiable {
 }
 
 private struct ScheduledActionsFilterBar: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var searchText: String
     @Binding var selectedFilter: ScheduledActionFilter
     let totalCount: Int
@@ -624,6 +625,8 @@ private struct ScheduledActionsFilterBar: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
+                let selectedForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+                let unselectedForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
                 HStack(spacing: 8) {
                     ForEach(ScheduledActionFilter.allCases) { filter in
                         let selected = selectedFilter == filter
@@ -632,7 +635,7 @@ private struct ScheduledActionsFilterBar: View {
                         } label: {
                             Text("\(filter.title) \(count(for: filter))")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                                .foregroundStyle(selected ? selectedForeground : unselectedForeground)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 7)
                                 .frame(minHeight: 44)

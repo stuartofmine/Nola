@@ -950,6 +950,12 @@
         color: var(--on-primary);
         font-weight: 600;
     }
+    .tool-chip.selected:hover:not(:disabled),
+    .tool-chip.selected:active:not(:disabled) {
+        background: var(--primary-hover-bg);
+        border-color: var(--primary-hover-border);
+        color: var(--on-primary);
+    }
     .subagent-toggle {
         display: flex;
         align-items: center;

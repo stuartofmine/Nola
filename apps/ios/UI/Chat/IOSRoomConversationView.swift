@@ -2,6 +2,7 @@
 import SwiftUI
 
 struct IOSRoomConversationView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var roomWorkspace: IOSAgentRoomWorkspace
     @StateObject private var submission: IOSRoomSubmissionWorkspace
     @FocusState private var focused: Bool
@@ -43,10 +44,12 @@ struct IOSRoomConversationView: View {
                     if let error = submission.errors[room.room.id] {
                         Text(error).font(.footnote).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled)
                     }
+                    let mentionForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
                     if let id = submission.draft.participantID {
                         let member = room.room.participants.first { $0.id == id }
                         Button { submission.removeMention() } label: {
                             Label("@" + (member?.displayName ?? String(localized: "room.member_unavailable")), systemImage: "xmark.circle")
+                                .foregroundStyle(mentionForeground)
                                 .frame(minHeight: 44)
                         }.buttonStyle(.plain)
                             .accessibilityHint(Text("room.remove_mention"))
@@ -59,8 +62,12 @@ struct IOSRoomConversationView: View {
                                         HStack(spacing: 8) {
                                             IOSAgentRoomAvatar(participant: member)
                                             Text(member.displayName)
+                                                .foregroundStyle(mentionForeground)
                                             Spacer()
-                                            if highlightedID == member.id { Image(systemName: "checkmark") }
+                                            if highlightedID == member.id {
+                                                Image(systemName: "checkmark")
+                                                    .foregroundStyle(mentionForeground)
+                                            }
                                         }.frame(minHeight: 44)
                                     }.buttonStyle(.plain)
                                         .accessibilityLabel("@" + member.displayName)

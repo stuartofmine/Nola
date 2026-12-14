@@ -22,7 +22,7 @@ nonisolated enum MacConversationDisplayStatus: Equatable {
         case .loading: String(localized: "Loading conversation", table: "Chat")
         case .waitingApproval: String(localized: "Waiting for approval", table: "Chat")
         case .waitingInput: String(localized: "Waiting for your input", table: "Chat")
-        case .waitingResource: "Waiting for execution resource"
+        case .waitingResource: String(localized: "Waiting for execution resource", table: "Chat")
         case .checking: String(localized: "Checking execution", table: "Chat")
         case .uncertain: String(localized: "Result not confirmed", table: "Chat")
         case .stopping: String(localized: "Stopping execution", table: "Chat")
@@ -119,7 +119,7 @@ final class MacWorkspaceModel {
         case .local:
             if selectedConversation?.isPersisted == true {
                 let projection = try await repository.displayProjectionAsync(conversationID: owner)
-                guard projection.messages.isEmpty else { throw MacApplicationPortError.rejected("This conversation belongs to local history. Open a new Host conversation to choose its experts.") }
+                guard projection.messages.isEmpty else { throw MacApplicationPortError.rejected(String(localized: "This conversation belongs to local history. Open a new Host conversation to choose its experts.")) }
             }
             epoch = nil
         case .unavailable: throw MacRemoteHostError.invalidResponse
@@ -874,7 +874,7 @@ final class MacWorkspaceModel {
                 authoritative = true
             } else if goalTasks[owner] == nil {
                 guard !isRunning && (activeConversationID == nil || runCoordinator.isFinalized(generationID: activeGenerationID)) else {
-                    throw MacApplicationPortError.rejected("Another run is already active.")
+                    throw MacApplicationPortError.rejected(String(localized: "Another run is already active."))
                 }
                 guard let conversation = conversations.first(where: { $0.id == owner }) else { throw MacApplicationPortError.invalidResponse }
                 let start = intent.control.action == .start
@@ -1665,12 +1665,12 @@ final class MacWorkspaceModel {
 
     func remoteModelIntentForSubmission(tier: MacResponseStyle) throws -> MacRemoteModelIntent? {
         guard !selectedModelConfigurationPending else {
-            throw MacApplicationPortError.rejected("Model configuration is still being saved.")
+            throw MacApplicationPortError.rejected(String(localized: "Model configuration is still being saved."))
         }
         guard executionHost == .remote,
               MacExecutionBackendPolicy.requiresNolaModel(executionBackend.id) else { return nil }
         guard let profile = selectedRemoteModelProfile else {
-            throw MacRemoteHostError.http(400, "Select a model from the connected Host's model catalog before sending.")
+            throw MacRemoteHostError.http(400, String(localized: "Select a model from the connected Host's model catalog before sending."))
         }
         let overrides = conversationModelOverride
         return try MacRemoteModelIntent(profile: profile, tier: tier.rawValue, overrides: overrides,
@@ -1829,7 +1829,7 @@ final class MacWorkspaceModel {
         guard !configurationCommitIsPending(owner) else { return }
         let error = modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] ?? (permissionModeDrafts[owner] != nil &&
             conversations.first(where: { $0.id == owner })?.isPersisted == true
-                ? MacApplicationPortError.rejected("Permission changes are not saved. Retry your selection before sending.") : nil)
+                ? MacApplicationPortError.rejected(String(localized: "Permission changes are not saved. Retry your selection before sending.")) : nil)
         let result: Result<Void, Error> = error.map { .failure($0) } ?? .success(())
         for waiter in modelConfigurationWaiters.removeValue(forKey: owner) ?? [] { waiter.resume(with: result) }
     }
@@ -1840,7 +1840,7 @@ final class MacWorkspaceModel {
         if !configurationCommitIsPending(owner) {
             if let error = modelConfigurationErrors[owner] ?? permissionConfigurationErrors[owner] { throw error }
             if permissionModeDrafts[owner] != nil, conversations.first(where: { $0.id == owner })?.isPersisted == true {
-                throw MacApplicationPortError.rejected("Permission changes are not saved. Retry your selection before sending.")
+                throw MacApplicationPortError.rejected(String(localized: "Permission changes are not saved. Retry your selection before sending."))
             }
             return
         }
@@ -1876,7 +1876,7 @@ final class MacWorkspaceModel {
                 }
                 return
             }
-            updateActivity(title: "Model", detail: "Model configuration is still being saved. Retry after it completes.", state: .failed)
+            updateActivity(title: String(localized: "Model"), detail: String(localized: "Model configuration is still being saved. Retry after it completes."), state: .failed)
             return
         }
         modelConfigurationErrors.removeValue(forKey: conversation.id)
@@ -2017,12 +2017,12 @@ final class MacWorkspaceModel {
                 self.modelConfigurationErrors.removeValue(forKey: owner)
                 self.refreshModelConfiguration()
                 if self.selectedConversationID == owner {
-                    self.updateActivity(title: "Model", detail: "Configuration changed elsewhere and has been refreshed. Retry your change.", state: .failed)
+                    self.updateActivity(title: String(localized: "Model"), detail: String(localized: "Configuration changed elsewhere and has been refreshed. Retry your change."), state: .failed)
                 }
             case .failure(let error):
                 self.modelConfigurationErrors[owner] = error
                 if self.selectedConversationID == owner {
-                    self.updateActivity(title: "Model", detail: error.localizedDescription, state: .failed)
+                    self.updateActivity(title: String(localized: "Model"), detail: error.localizedDescription, state: .failed)
                 }
             }
         }
@@ -4354,10 +4354,10 @@ final class MacWorkspaceModel {
     /// Persists a normal conversation profile without starting any assistant execution.
     func prepareExpertConversation() throws -> String {
         guard let repository = canonicalRepository, var conversation = selectedConversation else {
-            throw MacApplicationPortError.rejected("Open a conversation before sending to experts")
+            throw MacApplicationPortError.rejected(String(localized: "Open a conversation before sending to experts"))
         }
         guard !isSelectedConversationDeleting else {
-            throw MacApplicationPortError.rejected("Conversation deletion is pending")
+            throw MacApplicationPortError.rejected(String(localized: "Conversation deletion is pending"))
         }
         conversation.configurationRevision = try repository.ensureConversation(conversation)
         conversation.isPersisted = true
@@ -4541,13 +4541,13 @@ final class MacWorkspaceModel {
               let conversation = selectedConversation,
               let userID = UUID(uuidString: executionID),
               let assistantID = MacCanonicalMessageIdentity.stableID("\(executionID):assistant") else {
-            throw MacApplicationPortError.rejected("Remote Room configuration is unavailable")
+            throw MacApplicationPortError.rejected(String(localized: "Remote Room configuration is unavailable"))
         }
         if let existing = try repository.remoteSubmissionIntent(conversationID: contextID),
            existing.identity.submission_id == executionID, existing.request_digest != nil { return existing }
         refreshModelConfiguration()
         guard let option = selectedModelOption, let modelIntent = try remoteModelIntentForSubmission(tier: style) else {
-            throw MacApplicationPortError.rejected("Select an available paired Host model")
+            throw MacApplicationPortError.rejected(String(localized: "Select an available paired Host model"))
         }
         let target = try remoteHost.captureSubmissionTarget()
         let useMemory = memoryEnabled
@@ -4587,7 +4587,7 @@ final class MacWorkspaceModel {
               let original = try canonicalRepository?.remoteSubmissionIntent(conversationID: context),
               original.identity == remote.identity, original.request_digest == remote.request_digest,
               let assistantID = MacCanonicalMessageIdentity.stableID(remote.identity.assistant_message_id) else {
-            throw MacApplicationPortError.rejected("The original paired Room request is unavailable")
+            throw MacApplicationPortError.rejected(String(localized: "The original paired Room request is unavailable"))
         }
         let target = try remoteHost.captureSubmissionTarget()
         guard target.configuration.expectedHostID == remote.identity.source_host_id,
@@ -4660,7 +4660,7 @@ final class MacWorkspaceModel {
         guard selectedConversationID == contextID, !isRunning, !selectedModelConfigurationPending,
               let archive = try canonicalRepository?.load(conversationID: contextID, windowed: true),
               let revision = archive.conversation.configurationRevision else {
-            throw MacApplicationPortError.rejected("Room execution configuration is unavailable")
+            throw MacApplicationPortError.rejected(String(localized: "Room execution configuration is unavailable"))
         }
         // A dedicated owner can dispatch before its background presentation
         // load finishes. Read the exact Core-owned context configuration now;
@@ -4673,7 +4673,7 @@ final class MacWorkspaceModel {
         guard let option = selectedModelOption,
               let profile = try modelApplication.modelProfile(option.configurationID ?? option.modelID),
               profile.enabled, profile.deletedAtMs == nil else {
-            throw MacApplicationPortError.rejected("Room execution model is unavailable")
+            throw MacApplicationPortError.rejected(String(localized: "Room execution model is unavailable"))
         }
         return .init(kind: "native", platform: "macos", conversation_configuration_revision: revision,
             model_profile_id: profile.id, model_profile_revision: profile.revision,
@@ -4691,7 +4691,7 @@ final class MacWorkspaceModel {
         guard let native = envelope.native, native.model_profile_id == entry.model_declaration.profile_id,
               native.model_profile_revision == entry.model_declaration.profile_revision,
               native.conversation_configuration_revision == entry.context_configuration_revision else {
-            throw MacApplicationPortError.rejected("The complete expert model declaration changed before dispatch")
+            throw MacApplicationPortError.rejected(String(localized: "The complete expert model declaration changed before dispatch"))
         }
         return envelope
     }
@@ -4699,7 +4699,7 @@ final class MacWorkspaceModel {
     func sendRoomMessage(contextID: String, intent: MacAgentRoomService.ExecutionIntent,
                          expert: AppleExpertMessageEntry<MacCanonicalJSONValue>? = nil) async throws {
         guard let native = intent.envelope.native else {
-            throw MacApplicationPortError.rejected("Remote Room execution requires its bound Host request")
+            throw MacApplicationPortError.rejected(String(localized: "Remote Room execution requires its bound Host request"))
         }
         let text = native.text
         let executionID = intent.execution_id
@@ -4710,7 +4710,7 @@ final class MacWorkspaceModel {
                   expert.model_declaration.profile_id == native.model_profile_id,
                   expert.model_declaration.profile_revision == native.model_profile_revision,
                   expert.context_configuration_revision == native.conversation_configuration_revision else {
-                throw MacApplicationPortError.rejected("The complete expert definition changed before dispatch")
+                throw MacApplicationPortError.rejected(String(localized: "The complete expert definition changed before dispatch"))
             }
             roomTemplateSelectionIsCaptured = true
             guard let service = canonicalRepository?.makeAgentRoomService(),
@@ -4727,16 +4727,16 @@ final class MacWorkspaceModel {
         }
         defer { roomExecutionModelOverride = nil }
         guard roomExecutionModelOverride != nil else {
-            throw MacApplicationPortError.rejected("The captured Room model is unavailable")
+            throw MacApplicationPortError.rejected(String(localized: "The captured Room model is unavailable"))
         }
         guard selectedConversationID == contextID, UUID(uuidString: executionID) != nil,
               !isRunning, try roomExecutionEnvelope(contextID: contextID, text: text) == intent.envelope else {
-            throw MacApplicationPortError.rejected("Room execution owner is unavailable")
+            throw MacApplicationPortError.rejected(String(localized: "Room execution owner is unavailable"))
         }
         send(preassignedSubmissionID: executionID, canonicalUserMessageID: executionID + ":user", preassignedText: text)
         guard activeConversationID == contextID,
               let ticket = runCoordinator.submissionTicket, ticket.identity.submissionID == executionID else {
-            throw MacApplicationPortError.rejected("Room execution was not admitted; observe the claimed execution before retrying")
+            throw MacApplicationPortError.rejected(String(localized: "Room execution was not admitted; observe the claimed execution before retrying"))
         }
         let deadline = Date().addingTimeInterval(30)
         while [.preparing, .dispatching].contains(ticket.phase), isRunning, Date() < deadline {
@@ -4745,7 +4745,7 @@ final class MacWorkspaceModel {
         guard ticket.phase == .accepted,
               try canonicalRepository?.makeAgentRoomService().executionExists(contextID: contextID, executionID: executionID) == true else {
             let failure = localSubmissionFailure?.message ?? activity.last(where: { $0.state == .failed })?.detail
-            throw MacApplicationPortError.rejected(failure ?? "Expert execution admission remains unconfirmed; recover the original intent.")
+            throw MacApplicationPortError.rejected(failure ?? String(localized: "Expert execution admission remains unconfirmed; recover the original intent."))
         }
     }
 
@@ -5191,7 +5191,7 @@ final class MacWorkspaceModel {
                 conversationID: selectedConversationID
             )
         }
-        let prompt = text.isEmpty ? "Review the attached files." : text
+        let prompt = text.isEmpty ? String(localized: "Review the attached files.") : text
         var capturedComponents: [MacCoreContextComponent] = roomCapturedInstructions ?? MacExpertInstructionProducer.definitions(
             style: runResponseStyle, customSystemPrompt: runModelParameters.customSystemPrompt).map {
                 .init(kind: "prompt_template", id: $0.component_id, content: $0.content)

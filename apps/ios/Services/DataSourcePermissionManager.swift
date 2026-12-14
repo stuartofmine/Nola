@@ -316,9 +316,16 @@ public enum PermissionError: Error, LocalizedError {
         case .healthKitUnavailable:
             return NSLocalizedString("autogen.DataSourcePermissionManager.30b06e2f", comment: "AUTOGEN")
         case .permissionDenied(let source):
-            return "\(source) 权限被拒绝"
+            return String(
+                format: NSLocalizedString("permission.error.denied", value: "%@ permission was denied", comment: "Data source permission denied"),
+                source
+            )
         case .requestFailed(let source, let reason):
-            return "\(source) 权限请求失败: \(reason)"
+            return String(
+                format: NSLocalizedString("permission.error.request_failed", value: "%@ permission request failed: %@", comment: "Data source permission request failed"),
+                source,
+                reason
+            )
         }
     }
 }

@@ -15,11 +15,36 @@ nonisolated enum IOSCloudCredentialError: LocalizedError {
     case unavailable, invalidReference, storageFailed, publicationRejected, publicationUnconfirmed
     var errorDescription: String? {
         switch self {
-        case .unavailable: return "The saved cloud credential is unavailable. Reconfigure this model."
-        case .invalidReference: return "The cloud model has no valid credential reference. Reconfigure this model."
-        case .storageFailed: return "Could not save the API key securely."
-        case .publicationRejected: return "The model profile changed before its credential could be saved."
-        case .publicationUnconfirmed: return "The credential publication could not be confirmed. Reload the model profile before retrying."
+        case .unavailable:
+            return NSLocalizedString(
+                "cloud.credential.error.unavailable",
+                value: "The saved cloud credential is unavailable. Reconfigure this model.",
+                comment: "Saved cloud credential unavailable error"
+            )
+        case .invalidReference:
+            return NSLocalizedString(
+                "cloud.credential.error.invalid_reference",
+                value: "The cloud model has no valid credential reference. Reconfigure this model.",
+                comment: "Invalid cloud credential reference error"
+            )
+        case .storageFailed:
+            return NSLocalizedString(
+                "cloud.credential.error.storage_failed",
+                value: "Could not save the API key securely.",
+                comment: "Cloud API key storage failure"
+            )
+        case .publicationRejected:
+            return NSLocalizedString(
+                "cloud.credential.error.publication_rejected",
+                value: "The model profile changed before its credential could be saved.",
+                comment: "Cloud credential publication rejected error"
+            )
+        case .publicationUnconfirmed:
+            return NSLocalizedString(
+                "cloud.credential.error.publication_unconfirmed",
+                value: "The credential publication could not be confirmed. Reload the model profile before retrying.",
+                comment: "Cloud credential publication unconfirmed error"
+            )
         }
     }
 }

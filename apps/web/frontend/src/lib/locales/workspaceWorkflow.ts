@@ -11,7 +11,7 @@ const entries: Record<string, readonly string[]> = {
     buildModeHint: ['Build 模式：允许按权限策略执行代码修改与工具调用', 'Build mode: file edits and tool mutations follow active permission rules', 'Build-Modus: Dateiänderungen und Werkzeuge folgen den aktiven Berechtigungsregeln', 'Modo Build: las ediciones y herramientas siguen las reglas de permisos activas', 'Mode Build : les modifications et outils suivent les règles d’autorisation actives', 'Build モード：権限ルールに従って編集やツール実行を許可します', 'Режим сборки: изменения файлов и инструменты работают по правилам разрешений', 'Build 模式：檔案編輯與工具變更將依目前的權限規則執行', 'Build 모드: 파일 편집 및 도구 변경이 활성 권한 규칙에 따라 수행됩니다'],
     tabDiff: ['差异', 'Diff', 'Diff', 'Diff', 'Diff', '差分', 'Diff', '差異', 'Diff'],
     tabCheckpoints: ['检查点', 'Checkpoints', 'Prüfpunkte', 'Puntos de control', 'Points de contrôle', 'チェックポイント', 'Контрольные точки', '檢查點', '체크포인트'],
-    tabWorktrees: ['Worktrees', 'Worktrees', 'Worktrees', 'Worktrees', 'Worktrees', 'Worktrees', 'Worktrees', 'Worktrees', 'Worktrees'],
+    tabWorktrees: ['工作树', 'Worktrees', 'Arbeitsbäume', 'Árboles de trabajo', 'Arbres de travail', 'ワークツリー', 'Рабочие деревья', '工作樹', '워크트리'],
     undoTurn: ['撤销轮次', 'Undo Turn', 'Zug rückgängig', 'Deshacer turno', 'Annuler le tour', 'ターンを戻す', 'Отменить шаг', '復原輪次', '턴 실행 취소'],
     redoTurn: ['重做', 'Redo', 'Wiederholen', 'Rehacer', 'Rétablir', 'やり直す', 'Повторить', '重做', '다시 실행'],
     allFiles: ['全部文件', 'All files', 'Alle Dateien', 'Todos los archivos', 'Tous les fichiers', 'すべてのファイル', 'Все файлы', '全部檔案', '모든 파일'],

@@ -108,8 +108,8 @@ internal class AndroidAttachmentImportCoordinator(
         hostDocumentParser: (suspend (filename: String, mimeType: String, bytes: ByteArray) -> String?)?,
     ): AndroidChatAttachment {
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
-            readLimitedAttachmentBytes(input)
-        } ?: throw java.io.IOException("Unable to open attachment stream")
+            readLimitedAttachmentBytes(input, context = applicationContext)
+        } ?: throw java.io.IOException(applicationContext.getString(com.nola.R.string.chat_attachment_open_stream_failed))
         val name = displayName(uri) ?: uri.lastPathSegment ?: defaultAttachmentName()
         val declaredMimeType = contentResolver.getType(uri) ?: "*/*"
         val parsed = parseAttachment(name, declaredMimeType, bytes, hostDocumentParser)
@@ -151,7 +151,7 @@ internal class AndroidAttachmentImportCoordinator(
         bytes: ByteArray,
         hostDocumentParser: (suspend (filename: String, mimeType: String, bytes: ByteArray) -> String?)?,
     ): ParsedAndroidAttachment {
-        val image = prepareAndroidAttachmentImage(name, declaredMimeType, bytes)
+        val image = prepareAndroidAttachmentImage(name, declaredMimeType, bytes, context = applicationContext)
         if (image != null) {
             return ParsedAndroidAttachment("IMAGE", "Image", "", image, image.mimeType)
         }
@@ -191,7 +191,11 @@ internal class AndroidAttachmentImportCoordinator(
         }
         val count = minOf(MAX_CHAT_ATTACHMENT_CHARS, text.codePointCount(0, text.length))
         return ParsedAndroidAttachment(
-            label, if (local != null) "Core" else "Host parser",
+            label,
+            applicationContext.getString(
+                if (local != null) com.nola.R.string.chat_attachment_extractor_core
+                else com.nola.R.string.chat_attachment_extractor_host
+            ),
             text.substring(0, text.offsetByCodePoints(0, count)), resolvedMimeType = mime,
         )
     }
@@ -201,7 +205,6 @@ internal class AndroidAttachmentImportCoordinator(
         val tags = listOf(
             "attachment",
             "document",
-            "文件",
             attachment.typeLabel.lowercase(),
             attachment.name.lowercase(),
         )
@@ -213,8 +216,13 @@ internal class AndroidAttachmentImportCoordinator(
                         source = "attachment",
                         kind = "document.imported",
                         subject = attachment.contentDigest,
-                        summary = "Imported ${attachment.name} (${attachment.typeLabel}, " +
-                            "${attachment.extractionLabel}, ${attachment.sizeBytes} bytes)",
+                        summary = applicationContext.getString(
+                            com.nola.R.string.chat_attachment_import_summary,
+                            attachment.name,
+                            attachment.typeLabel,
+                            attachment.extractionLabel,
+                            attachment.sizeBytes,
+                        ),
                         importance = 0.35,
                         confidence = 1.0,
                         tags = tags,
@@ -234,10 +242,14 @@ internal class AndroidAttachmentImportCoordinator(
                         source = "attachment",
                         kind = "document.import_failed",
                         subject = name,
-                        summary = "Failed to import $name: $reason",
+                        summary = applicationContext.getString(
+                            com.nola.R.string.chat_attachment_import_failed_summary,
+                            name,
+                            reason,
+                        ),
                         importance = 0.3,
                         confidence = 1.0,
-                        tags = listOf("attachment", "failure", "文件", name.lowercase()),
+                        tags = listOf("attachment", "failure", name.lowercase()),
                         dedupe_key = "attachment.failure.$name.$reason",
                     ),
                 ),
@@ -289,6 +301,7 @@ private fun attachmentDigest(bytes: ByteArray): String =
 internal fun readLimitedAttachmentBytes(
     input: InputStream,
     maximumBytes: Int = MAX_CHAT_ATTACHMENT_BYTES,
+    context: Context? = null,
 ): ByteArray {
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -303,7 +316,8 @@ internal fun readLimitedAttachmentBytes(
     require(bytes.size <= maximumBytes) {
         val mb = maximumBytes / (1024 * 1024)
         val limitLabel = if (mb > 0) "$mb MB" else "${maxOf(1, maximumBytes / 1024)} KB"
-        "Attachment exceeds the $limitLabel limit"
+        context?.getString(com.nola.R.string.chat_attachment_exceeds_limit, limitLabel)
+            ?: "Attachment exceeds the $limitLabel limit"
     }
     return bytes
 }

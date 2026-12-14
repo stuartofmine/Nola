@@ -200,7 +200,7 @@ class ModelsViewModel @Inject constructor(
                 status.authorizationUrl?.takeIf { it.startsWith("https://") }?.let(onOpenUrl)
                 startChatGptPolling()
             }.onFailure { err ->
-                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: "Sign-in failed") }
+                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: context.getString(R.string.models_chatgpt_signin_failed)) }
             }
         }
     }
@@ -694,7 +694,7 @@ class ModelsViewModel @Inject constructor(
                 savedModels = configuredModels
                 val configured = requireNotNull(configuredModels.firstOrNull {
                     it.id == primaryModel && modelRepo.getApiModelConfigFor(it)?.endpoint == normalizedEndpoint
-                }) { "The saved model was not published" }
+                }) { context.getString(R.string.models_saved_not_published) }
                 configureOpenAiProvider(config.copy(model = primaryModel), configured, "cloud")
                 prefs.saveDefaultModelSelection(configured)
                 _uiState.update {

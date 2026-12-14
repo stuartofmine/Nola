@@ -1388,6 +1388,162 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await waitUI("document.querySelector('.toolset-popover-item:enabled')?.classList.contains('selected')");
 
         // =========================================================================
+        // 8b. Desktop File & Image Preview Modal — Adversarial Edge Cases
+        //     (ultra-wide 2400x200, ultra-tall 220x3200, 16x16 pixel-crisp,
+        //      duplicate filenames, 120-char special-char XSS/400-line file,
+        //      narrow 880x580 split-screen, Dark Mode contrast, Inspector
+        //      independence, backdrop/Esc dismissal, conversation-switch reset)
+        // =========================================================================
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 1280,
+            height: 800,
+            deviceScaleFactor: 2,
+            mobile: false,
+        });
+        await cdp.navigate(chatURL);
+        await waitUI("!!document.querySelector('#chat-composer')");
+        await cdp.evalJson(`(async () => {
+            function makePng(w, h, color, label) {
+                const c = document.createElement('canvas');
+                c.width = w; c.height = h;
+                const ctx = c.getContext('2d');
+                ctx.fillStyle = color; ctx.fillRect(0, 0, w, h);
+                ctx.fillStyle = '#ffffff'; ctx.font = 'bold 20px sans-serif';
+                ctx.fillText(label, 8, Math.min(28, h - 4));
+                return new Promise(r => c.toBlob(r, 'image/png'));
+            }
+            const wideBlob = await makePng(2400, 200, '#1d4ed8', 'WIDE');
+            const tallBlob = await makePng(220, 3200, '#047857', 'TALL');
+            const tinyBlob = await makePng(16, 16, '#dc2626', '');
+            const dup1Blob = await makePng(320, 180, '#b91c1c', 'DUP1');
+            const dup2Blob = await makePng(180, 320, '#15803d', 'DUP2');
+            const longLine = 'x'.repeat(2000);
+            const xssPayload = '<script>window.__nolaXssFired=true<\\/script><img src=x onerror="window.__nolaXssFired=true">';
+            const bigText = [xssPayload, longLine, ...Array.from({ length: 400 }, (_, i) => '行 ' + (i + 1) + ' — 🚀 CJK & ASCII content')].join('\\n');
+            const longName = '报告_(2026)_#1_&_%20_[final]_超长文件名测试_' + 'a'.repeat(70) + '.txt';
+
+            const input = document.querySelector('input[type="file"]');
+            const dt = new DataTransfer();
+            dt.items.add(new File([wideBlob], 'ultra-wide-panorama.png', { type: 'image/png' }));
+            dt.items.add(new File([tallBlob], 'ultra-tall-receipt.png', { type: 'image/png' }));
+            dt.items.add(new File([tinyBlob], 'pixel-icon.png', { type: 'image/png' }));
+            dt.items.add(new File([dup1Blob], 'image.png', { type: 'image/png' }));
+            dt.items.add(new File([dup2Blob], 'image.png', { type: 'image/png' }));
+            dt.items.add(new File([bigText], longName, { type: 'text/plain' }));
+            input.files = dt.files;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            return true;
+        })()`);
+        await waitUI("document.querySelectorAll('.chip-preview-btn').length >= 6");
+
+        async function assertModalGeometryAndNoInspector(expectedKind) {
+            await waitUI("!!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+            const check = await cdp.evalJson(`(() => {
+                const modal = document.querySelector('[data-testid="file-preview-modal"]');
+                const dialog = modal.querySelector('.file-preview-dialog');
+                const closeBtn = modal.querySelector('.file-preview-close-btn');
+                const pillBtn = modal.querySelector('.file-preview-pill');
+                const title = modal.querySelector('.file-preview-title');
+                const dr = dialog.getBoundingClientRect();
+                const cr = closeBtn.getBoundingClientRect();
+                const tr = title.getBoundingClientRect();
+                const pr = pillBtn ? pillBtn.getBoundingClientRect() : null;
+                const img = modal.querySelector('img.file-preview-image');
+                const ir = img ? img.getBoundingClientRect() : null;
+                const body = modal.querySelector('.file-preview-body');
+                return {
+                    vw: window.innerWidth,
+                    vh: window.innerHeight,
+                    inspectorOpen: Boolean(document.querySelector('[data-testid="conversation-inspector"]')),
+                    dialogInBounds: dr.left >= 0 && dr.top >= 0 && dr.right <= window.innerWidth + 1 && dr.bottom <= window.innerHeight + 1,
+                    closeInDialog: cr.right <= dr.right + 1 && cr.left >= tr.right - 1,
+                    pillNoOverlap: !pr || (pr.left >= tr.right - 1 && pr.right <= cr.left + 1),
+                    pillLabel: pillBtn ? pillBtn.textContent.trim() : null,
+                    imgInDialog: !ir || (ir.left >= dr.left - 1 && ir.right <= dr.right + 1 && ir.top >= dr.top - 1 && ir.bottom <= dr.bottom + 1),
+                    imgNatural: img ? { w: img.naturalWidth, h: img.naturalHeight } : null,
+                    pixelCrisp: img ? img.classList.contains('pixel-crisp') : false,
+                    bodyScrollable: body ? body.scrollHeight > body.clientHeight : false,
+                    bodyDims: body ? { sh: body.scrollHeight, ch: body.clientHeight, textLen: (modal.querySelector('pre.file-preview-text')?.textContent ?? '').length } : null,
+                    xssFired: Boolean(window.__nolaXssFired),
+                };
+            })()`);
+            assert.equal(check.dialogInBounds, true, `Modal escaped viewport (${expectedKind}): ${JSON.stringify(check)}`);
+            assert.equal(check.closeInDialog, true, `Close button clipped/overlapping (${expectedKind}): ${JSON.stringify(check)}`);
+            assert.equal(check.pillNoOverlap, true, `Action pill overlapped title/close (${expectedKind}): ${JSON.stringify(check)}`);
+            assert.equal(check.imgInDialog, true, `Image escaped modal bounds (${expectedKind}): ${JSON.stringify(check)}`);
+            assert.equal(check.xssFired, false, 'XSS payload must never execute inside file preview modal');
+            return check;
+        }
+
+        // 1) Ultra-wide 2400x200 panorama — inspector must stay closed, download button must NOT say "PDF"
+        await cdp.evalJson(`document.querySelector('.chip-preview-btn[title="ultra-wide-panorama.png"]').click(); true`);
+        const wideCheck = await assertModalGeometryAndNoInspector('ultra-wide');
+        assert.equal(wideCheck.inspectorOpen, false, 'Right inspector must remain closed when opening image');
+        assert.deepEqual(wideCheck.imgNatural, { w: 2400, h: 200 });
+        assert.ok(wideCheck.pillLabel && !wideCheck.pillLabel.includes('PDF'), `Image download pill must not say PDF, got: ${wideCheck.pillLabel}`);
+
+        // Clicking inside dialog must NOT close it; clicking backdrop MUST close it
+        await cdp.evalJson(`document.querySelector('.file-preview-dialog').click(); true`);
+        assert.equal(await cdp.evalJson(`Boolean(document.querySelector('[data-testid="file-preview-modal"]'))`), true, 'Clicking inside dialog must not dismiss modal');
+        await cdp.evalJson(`document.querySelector('[data-testid="file-preview-modal"]').click(); true`);
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+
+        // 2) Ultra-tall 220x3200 receipt in narrow split-screen 880x580 + Dark Mode contrast assertion
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 880, height: 580, deviceScaleFactor: 2, mobile: false });
+        await cdp.evalJson(`document.documentElement.setAttribute('data-appearance', 'dark'); true`);
+        await cdp.evalJson(`document.querySelector('.chip-preview-btn[title="ultra-tall-receipt.png"]').click(); true`);
+        const tallCheck = await assertModalGeometryAndNoInspector('ultra-tall-dark-narrow');
+        assert.equal(tallCheck.inspectorOpen, false);
+        assert.deepEqual(tallCheck.imgNatural, { w: 220, h: 3200 });
+        const darkContrast = await cdp.evalJson(`(() => {
+            const parseRgb = (s) => (s.match(/\\d+/g) || []).slice(0, 3).map(Number);
+            const titleRgb = parseRgb(getComputedStyle(document.querySelector('.file-preview-title')).color);
+            const pillRgb = parseRgb(getComputedStyle(document.querySelector('.file-preview-pill')).color);
+            return { titleRgb, pillRgb };
+        })()`);
+        assert.ok(Math.max(...darkContrast.titleRgb) >= 180, `Dark mode modal title too dim: ${JSON.stringify(darkContrast)}`);
+        assert.ok(Math.max(...darkContrast.pillRgb) >= 180, `Dark mode modal button too dim: ${JSON.stringify(darkContrast)}`);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+
+        // 3) 16x16 tiny pixel icon activates pixel-crisp scaling
+        await cdp.evalJson(`document.querySelector('.chip-preview-btn[title="pixel-icon.png"]').click(); true`);
+        await waitUI("document.querySelector('img.file-preview-image.pixel-crisp')?.naturalWidth === 16");
+        const tinyCheck = await assertModalGeometryAndNoInspector('pixel-crisp');
+        assert.equal(tinyCheck.pixelCrisp, true, '16x16 image must enable pixel-crisp rendering');
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+
+        // 4) Duplicate filenames ("image.png" #1 vs #2) open their own distinct images
+        await cdp.evalJson(`document.querySelectorAll('.chip-preview-btn[title="image.png"]')[0].click(); true`);
+        await waitUI("document.querySelector('img.file-preview-image')?.naturalWidth === 320");
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+        await cdp.evalJson(`document.querySelectorAll('.chip-preview-btn[title="image.png"]')[1].click(); true`);
+        await waitUI("document.querySelector('img.file-preview-image')?.naturalWidth === 180");
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+
+        // 5) 120-char special-char filename + 400-line + 2000-char line + XSS payload in narrow viewport
+        await cdp.evalJson(`Array.from(document.querySelectorAll('.chip-preview-btn')).find(b => b.title.includes('超长文件名测试')).click(); true`);
+        const bigTextCheck = await assertModalGeometryAndNoInspector('long-name-400-line-xss');
+        assert.equal(bigTextCheck.inspectorOpen, false);
+        assert.equal(bigTextCheck.bodyScrollable, true, `400-line file must scroll inside modal body: ${JSON.stringify(bigTextCheck.bodyDims)}`);
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+
+        // 6) Inspector-already-open independence + conversation switch auto-closes modal
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+        await cdp.evalJson(`document.documentElement.setAttribute('data-appearance', 'light'); true`);
+        await clickUI('button[aria-label="会话详情"], button[title="会话详情"]');
+        assert.equal(await waitUI("!!document.querySelector('[data-testid=\"conversation-inspector\"]')"), true, 'Inspector must open when clicking details button');
+        await cdp.evalJson(`document.querySelector('.chip-preview-btn[title="ultra-wide-panorama.png"]').click(); true`);
+        await waitUI("!!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
+        assert.equal(await cdp.evalJson(`Boolean(document.querySelector('[data-testid="conversation-inspector"]'))`), true, 'Closing file modal must keep already-open inspector intact');
+
+        // =========================================================================
         // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session
         // =========================================================================
         assert.deepEqual(cdp.exceptions, [], `Uncaught runtime exceptions in Chrome: ${cdp.exceptions.join('; ')}`);

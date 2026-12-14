@@ -355,7 +355,14 @@ public final class HealthDataSource: DataSource, @unchecked Sendable {
                     let daysSinceWorkout = Calendar.current.dateComponents([.day], from: last.startDate, to: Date()).day ?? 0
                     
                     if daysSinceWorkout > 3 {
-                        notes = "您已经 \(daysSinceWorkout) 天没有锻炼了。建议每周进行至少150分钟中等强度的有氧运动，保持身体活力。"
+                        notes = String(
+                            format: NSLocalizedString(
+                                "health.workout.inactivity_reminder",
+                                value: "You haven't worked out for %d days. Aim for at least 150 minutes of moderate aerobic activity per week to stay active.",
+                                comment: "Workout inactivity reminder"
+                            ),
+                            daysSinceWorkout
+                        )
                     } else if durationMin >= 30 {
                         notes = NSLocalizedString("autogen.HealthDataSource.1afa6cc5", comment: "AUTOGEN")
                     } else {

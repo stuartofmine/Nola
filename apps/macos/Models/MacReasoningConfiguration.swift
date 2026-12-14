@@ -12,7 +12,7 @@ nonisolated enum MacModelWireProtocol: String, Codable, CaseIterable, Identifiab
         switch self {
         case .chatCompletions: return "Chat Completions"
         case .responses: return "Responses"
-        case .siwcResponses: return "ChatGPT Authorization · Responses"
+        case .siwcResponses: return String(localized: "ChatGPT Authorization · Responses")
         case .anthropic: return "Anthropic Messages"
         }
     }

@@ -986,6 +986,7 @@ fn prompt_wizard_line(
     reader: &mut dyn BufRead,
     prompt: &str,
     default: Option<&str>,
+    locale: TuiLocale,
 ) -> Result<String, String> {
     let mut stdout = io::stdout();
     if let Some(def) = default {
@@ -997,7 +998,19 @@ fn prompt_wizard_line(
     let mut line = String::new();
     let n = reader.read_line(&mut line).map_err(|e| e.to_string())?;
     if n == 0 {
-        return Err("configuration cancelled (EOF)".into());
+        return Err(locale
+            .pick([
+                "configuration cancelled (EOF)",
+                "已取消配置（EOF）",
+                "已取消設定（EOF）",
+                "設定がキャンセルされました（EOF）",
+                "설정이 취소되었습니다 (EOF)",
+                "Konfiguration abgebrochen (EOF)",
+                "configuración cancelada (EOF)",
+                "configuration annulée (EOF)",
+                "настройка отменена (EOF)",
+            ])
+            .into());
     }
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -1053,7 +1066,22 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
         ])
     );
     for (idx, preset) in WIZARD_PRESETS.iter().enumerate() {
-        println!("  {}. {}", idx + 1, preset.label);
+        let label = if preset.id == "custom" {
+            locale.pick([
+                "OpenAI-Compatible / Custom (chat_completions)",
+                "OpenAI 兼容 / 自定义 (chat_completions)",
+                "OpenAI 相容 / 自訂 (chat_completions)",
+                "OpenAI 互換 / カスタム (chat_completions)",
+                "OpenAI 호환 / 사용자 지정 (chat_completions)",
+                "OpenAI-kompatibel / Benutzerdefiniert (chat_completions)",
+                "Compatible con OpenAI / Personalizado (chat_completions)",
+                "Compatible OpenAI / Personnalisé (chat_completions)",
+                "OpenAI-совместимый / Пользовательский (chat_completions)",
+            ])
+        } else {
+            preset.label
+        };
+        println!("  {}. {}", idx + 1, label);
     }
 
     let choice_raw = prompt_wizard_line(
@@ -1070,6 +1098,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
             "Выберите провайдера (1-4)",
         ]),
         Some("1"),
+        locale,
     )?;
     let preset_idx = choice_raw
         .parse::<usize>()
@@ -1093,6 +1122,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
             "URL API (Endpoint)",
         ]),
         Some(preset.endpoint),
+        locale,
     )?;
     if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
         return Err(format!(
@@ -1114,6 +1144,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
             "ID модели",
         ]),
         Some(preset.model),
+        locale,
     )?;
     if model_id.trim().is_empty() {
         return Err("model id must not be empty".into());
@@ -1133,6 +1164,7 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
             "API-ключ или имя переменной окружения",
         ]),
         Some(preset.env_var),
+        locale,
     )?;
 
     let (api_key_env, api_key) = if let Some(var) = auth_input

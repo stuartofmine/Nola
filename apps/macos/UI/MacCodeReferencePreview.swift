@@ -19,6 +19,9 @@ enum MacFilePreviewPolicy {
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return !type.conforms(to: .text) && !type.conforms(to: .sourceCode)
     }
+    nonisolated static func isImage(_ url: URL) -> Bool {
+        UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
+    }
 }
 
 struct MacNativeDocumentPreview: NSViewRepresentable {
@@ -157,10 +160,14 @@ struct MacNativeDocumentPreview: NSViewRepresentable {
     }
 }
 
-struct MacCodeReference: Hashable, Sendable {
+struct MacCodeReference: Hashable, Sendable, Identifiable {
     let url: URL
     let line: Int?
     let column: Int?
+
+    var id: String {
+        "\(url.path):\(line ?? 0):\(column ?? 0)"
+    }
 
     var targetDescription: String? {
         guard let line else { return nil }
@@ -634,6 +641,8 @@ struct MacCodeReferenceInspector: View {
     var openInTab: (() -> Void)? = nil
 
     @State private var document: MacCodeReferenceDocument?
+    @State private var previewImage: NSImage?
+    @State private var previewImageByteCount: Int?
     @State private var errorMessage: String?
     @State private var isLoading = true
     @State private var copied = false
@@ -641,7 +650,6 @@ struct MacCodeReferenceInspector: View {
     @State private var manualCopy = ""
     @State private var showsManualCopy = false
     @State private var scopedURL: URL?
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         VStack(spacing: 0) {
@@ -655,15 +663,7 @@ struct MacCodeReferenceInspector: View {
                 Button("Close", action: close).padding(16)
             }
         }
-        .background {
-            if reduceTransparency {
-                MacDesignColor.inspector
-            } else {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(MacDesignColor.inspectorGlass)
-            }
-        }
+        .background(MacDesignColor.panel)
         .task(id: "\(reference)/\(canReadLocally)") {
             guard canReadLocally, MacFilePreviewPolicy.isLocalFileURL(reference.url) else {
                 document = nil
@@ -776,6 +776,7 @@ struct MacCodeReferenceInspector: View {
             ) {
                 close()
             }
+            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, MacDesignTokens.Spacing.md)
         .padding(.vertical, MacDesignTokens.Spacing.sm)
@@ -792,6 +793,8 @@ struct MacCodeReferenceInspector: View {
     private var content: some View {
         if isLoading {
             MacLoadingState(String(localized: "Loading"))
+        } else if errorMessage == nil, let previewImage {
+            MacImageReferencePreviewView(image: previewImage, byteCount: previewImageByteCount)
         } else if errorMessage == nil, MacFilePreviewPolicy.usesDocumentPreview(reference.url) {
             MacNativeDocumentPreview(url: reference.url)
                 .id(reference.url)
@@ -831,10 +834,22 @@ struct MacCodeReferenceInspector: View {
         scopedURL = reference.url.startAccessingSecurityScopedResource() ? reference.url : nil
         isLoading = true
         document = nil
+        previewImage = nil
+        previewImageByteCount = nil
         errorMessage = nil
         if MacFilePreviewPolicy.usesDocumentPreview(reference.url) {
             if !FileManager.default.isReadableFile(atPath: reference.url.path) {
                 errorMessage = MacCodeReferenceLoadError.unreadable.localizedDescription
+            } else if MacFilePreviewPolicy.isImage(reference.url) {
+                let targetURL = reference.url
+                let result: (NSImage?, Int?) = await Task.detached(priority: .userInitiated) {
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path)
+                    let bytes = (attrs?[.size] as? NSNumber)?.intValue
+                    return (NSImage(contentsOf: targetURL), bytes)
+                }.value
+                guard !Task.isCancelled else { return }
+                previewImage = result.0
+                previewImageByteCount = result.1
             }
             isLoading = false
             return
@@ -859,6 +874,8 @@ struct MacCodeReferenceInspector: View {
         case "js", "ts", "jsx", "tsx": return "curlybraces"
         case "json", "yaml", "yml", "toml": return "text.alignleft"
         case "md": return "text.document"
+        case "pdf": return "doc.richtext"
+        case "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg": return "photo"
         default: return "doc.text"
         }
     }
@@ -879,6 +896,58 @@ struct MacCodeReferenceInspector: View {
         case "js", "ts", "jsx", "tsx": return .yellow
         case "json", "yaml", "yml", "toml": return .green
         default: return .accentColor
+        }
+    }
+}
+
+private struct MacImageReferencePreviewView: View {
+    let image: NSImage
+    let byteCount: Int?
+
+    private var pixelDimensionsText: String? {
+        if let rep = image.representations.first, rep.pixelsWide > 0, rep.pixelsHigh > 0 {
+            return "\(rep.pixelsWide) × \(rep.pixelsHigh) px"
+        }
+        let w = Int(image.size.width.rounded())
+        let h = Int(image.size.height.rounded())
+        guard w > 0, h > 0 else { return nil }
+        return "\(w) × \(h) px"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                MacDesignColor.panel
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(20)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if pixelDimensionsText != nil || byteCount != nil {
+                Rectangle()
+                    .fill(MacDesignColor.borderSubtle)
+                    .frame(height: 1)
+
+                HStack(spacing: 7) {
+                    if let dims = pixelDimensionsText {
+                        Text(dims)
+                    }
+                    if pixelDimensionsText != nil && byteCount != nil {
+                        Text("•")
+                    }
+                    if let byteCount {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(byteCount), countStyle: .file))
+                    }
+                    Spacer()
+                }
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 13)
+                .frame(height: 30)
+                .background(MacDesignColor.inspector)
+            }
         }
     }
 }
@@ -913,7 +982,7 @@ private struct MacCodeReferenceDocumentView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 13)
             .frame(height: 30)
-            .background(MacDesignColor.chrome)
+            .background(MacDesignColor.inspector)
         }
     }
 }

@@ -1095,10 +1095,26 @@ struct ChatView: View {
 
     private var availablePromptTemplates: [PromptTemplate] {
         guard let service = container.promptTemplates else { return [] }
-        let currentLang = Locale.current.language.languageCode?.identifier ?? "en"
+        let langCode = Locale.current.language.languageCode?.identifier.lowercased() ?? "en"
+        let scriptCode = Locale.current.language.script?.identifier
+        let regionCode = Locale.current.region?.identifier.uppercased()
+        let preferredTag: String
+        if langCode == "zh" {
+            if scriptCode == "Hant" || (scriptCode == nil && ["TW", "HK", "MO"].contains(regionCode ?? "")) {
+                preferredTag = "zh-hant"
+            } else {
+                preferredTag = "zh-hans"
+            }
+        } else {
+            preferredTag = langCode
+        }
         return service.templates.filter { tmpl in
-            let lang = tmpl.language ?? ""
-            return lang.isEmpty || lang.hasPrefix(currentLang)
+            let lang = (tmpl.language ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lang.isEmpty { return true }
+            if preferredTag.hasPrefix("zh-") {
+                return lang == preferredTag
+            }
+            return lang == preferredTag || lang.hasPrefix(preferredTag + "-")
         }
     }
 
@@ -2435,12 +2451,18 @@ struct ChatView: View {
     }
 
     private func externalBackendAccent(_ id: String) -> Color {
+        let isDark = colorScheme == .dark
         switch id {
-        case "codex": return Color(red: 0.05, green: 0.58, blue: 0.53)
-        case "claude_code": return Color(red: 0.79, green: 0.39, blue: 0.26)
-        case "antigravity": return Color(red: 0.31, green: 0.27, blue: 0.90)
-        case "opencode": return Color(red: 0.39, green: 0.40, blue: 0.95)
-        default: return DesignTokens.actionColor
+        case "codex":
+            return isDark ? Color(red: 45 / 255, green: 212 / 255, blue: 191 / 255) : Color(red: 0.05, green: 0.58, blue: 0.53)
+        case "claude_code":
+            return isDark ? Color(red: 232 / 255, green: 139 / 255, blue: 104 / 255) : Color(red: 0.79, green: 0.39, blue: 0.26)
+        case "antigravity":
+            return isDark ? Color(red: 129 / 255, green: 140 / 255, blue: 248 / 255) : Color(red: 0.31, green: 0.27, blue: 0.90)
+        case "opencode":
+            return isDark ? Color(red: 165 / 255, green: 180 / 255, blue: 252 / 255) : Color(red: 0.39, green: 0.40, blue: 0.95)
+        default:
+            return DesignTokens.actionColor
         }
     }
 
@@ -4646,10 +4668,18 @@ struct ChatView: View {
                 let transport = IOSPairedHostRoster.transportLabel(for: baseURL)
                 guard !Task.isCancelled, hostSkillsRequestID == requestID else { return }
                 guard settings.host_identity?.permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion else {
-                    throw NolaError.llm(.invalidResponse(reason: "The connected host uses an unsupported permission protocol version."))
+                    throw NolaError.llm(.invalidResponse(reason: NSLocalizedString(
+                        "host.error.unsupported_permission_protocol",
+                        value: "The connected host uses an unsupported permission protocol version.",
+                        comment: "Host permission protocol mismatch error"
+                    )))
                 }
                 guard settings.host_identity?.id == expectedHostID else {
-                    throw NolaError.llm(.invalidResponse(reason: "The connected host identity changed. Forget the existing host pairing before reconnecting."))
+                    throw NolaError.llm(.invalidResponse(reason: NSLocalizedString(
+                        "host.error.identity_changed",
+                        value: "The connected host identity changed. Forget the existing host pairing before reconnecting.",
+                        comment: "Host identity changed error"
+                    )))
                 }
                 currentHostComputerUseStatus = settings.computer_use
                 currentHostNativeBrowserStatus = settings.native_browser
@@ -5190,6 +5220,8 @@ struct IOSHostWorkspacePickerSheet: View {
 
     private func tabButton(_ tab: Tab, title: String) -> some View {
         let isSelected = selectedTab == tab
+        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
         return Button {
             selectedTab = tab
             errorMessage = nil
@@ -5197,10 +5229,10 @@ struct IOSHostWorkspacePickerSheet: View {
             VStack(spacing: 8) {
                 Text(title)
                     .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .foregroundStyle(isSelected ? primaryForeground : secondaryForeground)
                     .lineLimit(1)
                 Rectangle()
-                    .fill(isSelected ? DesignTokens.primaryColor : Color.clear)
+                    .fill(isSelected ? primaryForeground : Color.clear)
                     .frame(height: 2)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
@@ -5413,6 +5445,7 @@ struct IOSHostWorkspacePickerSheet: View {
                                     .font(.caption.weight(.semibold))
                             }
                             .buttonStyle(.borderedProminent)
+                            .foregroundStyle(DesignTokens.onActionColor)
                             .controlSize(.small)
                             .disabled(isUpdating)
                             .accessibilityIdentifier("chat.host_workspace.use_this")
@@ -5514,6 +5547,7 @@ struct IOSHostWorkspacePickerSheet: View {
                             Task { await applyWorkspace(trimmed) }
                         }
                         .buttonStyle(.borderedProminent)
+                        .foregroundStyle(DesignTokens.onActionColor)
                         .controlSize(.small)
                         .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
@@ -5658,6 +5692,7 @@ struct IOSHostWorkspacePickerSheet: View {
 }
 
 private struct IOSRuntimePickerSheetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let backends: [WebAgentProvider.HostAgentSettings.ExecutionBackend]
     let currentExecutionBackend: String
     @Binding var selectedExternalModelID: String
@@ -5731,6 +5766,8 @@ private struct IOSRuntimePickerSheetView: View {
         let isSelected = backend.id == currentExecutionBackend
         let isAvailable = backend.availabilityState == .available
         let tone = accentForBackend(backend.id)
+        let primaryForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+        let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
@@ -5739,20 +5776,21 @@ private struct IOSRuntimePickerSheetView: View {
         } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(isAvailable ? tone : .secondary.opacity(0.4))
+                    .fill(isAvailable ? tone : secondaryForeground.opacity(0.4))
                     .frame(width: 6, height: 6)
                 Text(backend.display_name)
                     .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(primaryForeground)
                 if let ver = backend.version, !ver.isEmpty, backend.id != "nola" {
                     Text("v\(ver)")
                         .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryForeground)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(
-                isSelected ? tone.opacity(0.14) : Color.primary.opacity(0.05),
+                isSelected ? tone.opacity(0.14) : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)),
                 in: Capsule()
             )
             .overlay(
@@ -5816,7 +5854,7 @@ private struct IOSRuntimePickerSheetView: View {
         let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
         let effectiveSelected = selectedReasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "chat.reasoning_effort.title"))
+            Text(String(localized: "reasoning.effort.title", table: "Reasoning"))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {

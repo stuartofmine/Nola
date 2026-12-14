@@ -112,6 +112,7 @@
     import ChatConversationManager from '../components/ChatConversationManager.svelte';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import ConversationInspector from '../components/ConversationInspector.svelte';
+    import FilePreviewModal from '../components/FilePreviewModal.svelte';
     import type { InspectorPreviewItem } from '../lib/inspectorPreview';
     import DesktopPluginNavigation from '../components/DesktopPluginNavigation.svelte';
     import ExpertRoomManager from '../components/ExpertRoomManager.svelte';
@@ -189,15 +190,16 @@
     const importingFiles = $derived((pendingImports[currentDraftKey()] ?? 0) > 0);
     let reasoningOpenByMessage = $state<Record<string, boolean>>({});
     let inspectorPreview = $state<InspectorPreviewItem | null>(null);
+    let filePreviewModal = $state<InspectorPreviewItem | null>(null);
     let loading = $state(false);
     let sending = $state(false);
     let surfaceCommitConversation = $state<string | null>(null);
     let streaming = $state(false);
     let lastCompositionEndMs = 0;
 
-    function openAttachmentInInspector(att: V2Attachment) {
+    function openAttachmentPreview(att: V2Attachment) {
         const isImage = Boolean(att.dataUrl) || att.mimeType.toLowerCase().startsWith('image/');
-        inspectorPreview = {
+        filePreviewModal = {
             title: att.name,
             subtitle: att.mimeType,
             kind: isImage ? 'image' : 'text',
@@ -205,12 +207,12 @@
             imageUrl: isImage ? att.dataUrl : undefined,
             text: isImage ? undefined : att.text || att.name,
         };
-        inspectorOpen = true;
     }
 
     $effect(() => {
         active?.conversationId;
         inspectorPreview = null;
+        filePreviewModal = null;
     });
 
     function isReasoningOpen(msgId: string, defaultOpen: boolean): boolean {
@@ -3595,7 +3597,7 @@
                                         onconfirmEdit={text => void replaceMessage(msg, text)}
                                         oncancelEdit={() => (confirmEditIndex = null)}
                                         onregenerate={() => regenerateFrom(msgIndex)}
-                                        onopenAttachment={openAttachmentInInspector}
+                                        onopenAttachment={openAttachmentPreview}
                                         ontoggleReasoning={next => {
                                             reasoningOpenByMessage = { ...reasoningOpenByMessage, [msg.id]: next };
                                         }}
@@ -3884,7 +3886,7 @@
                                                     type="button"
                                                     class="chip-preview-btn"
                                                     title={att.name}
-                                                    onclick={() => openAttachmentInInspector(att)}
+                                                    onclick={() => openAttachmentPreview(att)}
                                                 >
                                                     {#if att.dataUrl}
                                                         <img class="attachment-thumb" src={att.dataUrl} alt={att.name} />
@@ -4028,6 +4030,13 @@
                 {/if}
             </div>
         </div>
+
+        <FilePreviewModal
+            item={filePreviewModal}
+            onclose={() => {
+                filePreviewModal = null;
+            }}
+        />
 
         {#each contentTabs.items as tab (tab.key)}
             {#if tab.kind === 'page'}
@@ -4995,8 +5004,13 @@
     @keyframes stop-in {
         from { transform: scale(.72); opacity: .6; }
     }
-    .composer-send-btn:not(:disabled):active,
-    .composer-stop-btn:not(:disabled):active {
+    .composer-send-btn:not(:disabled):hover {
+        background: var(--primary-hover-bg);
+        color: var(--on-accent, var(--on-primary));
+    }
+    .composer-send-btn:not(:disabled):active {
+        background: var(--primary-active-bg);
+        color: var(--on-accent, var(--on-primary));
         transform: scale(0.94);
     }
     .composer-send-btn:disabled {
@@ -5006,8 +5020,14 @@
         opacity: 0.72;
         box-shadow: none;
     }
-    .composer-stop-btn:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--accent) 85%, var(--canvas));
+    .composer-stop-btn:not(:disabled):hover {
+        background: var(--danger);
+        color: var(--on-accent, var(--on-primary));
+    }
+    .composer-stop-btn:not(:disabled):active {
+        background: color-mix(in srgb, var(--danger) 85%, var(--content));
+        color: var(--on-accent, var(--on-primary));
+        transform: scale(0.94);
     }
     .notice {
         margin: 0;

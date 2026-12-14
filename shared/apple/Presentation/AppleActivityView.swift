@@ -925,7 +925,13 @@ struct AppleActivityView: View {
                             } label: {
                                 Text(Self.inlineActionLabel(action.id))
                                     .font(.caption.weight(isPrimary ? .semibold : .medium))
-                                    .foregroundStyle(isPrimary ? Color.white : (isDestructive ? Color("NolaDanger") : .primary))
+                                    .foregroundStyle(
+                                        isPrimary
+                                            ? Color("NolaOnAccent")
+                                            : (isDestructive
+                                                ? Color("NolaDanger")
+                                                : (colorScheme == .dark ? Color.white : Color.black.opacity(0.86)))
+                                    )
                                     .padding(.horizontal, isPrimary ? 14 : 11)
                                     .padding(.vertical, isPrimary ? 7 : 5.5)
                                     .background(
@@ -950,10 +956,15 @@ struct AppleActivityView: View {
                     } label: {
                         Text(LocalizedStringKey(isFailed ? "common.retry" : "activity.reviewSource"))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(isFailed ? Color.white : Color("NolaOnAccent"))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
-                            .background(isFailed ? Color("NolaDanger") : Color("AccentColor"), in: Capsule())
+                            .background(
+                                isFailed
+                                    ? (colorScheme == .dark ? Color(red: 0.84, green: 0.27, blue: 0.29) : Color("NolaDanger"))
+                                    : Color("AccentColor"),
+                                in: Capsule()
+                            )
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -963,7 +974,7 @@ struct AppleActivityView: View {
                     } label: {
                         Text("activity.action.viewProgress")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.86))
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5.5)
                             .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Capsule())
@@ -975,7 +986,7 @@ struct AppleActivityView: View {
                     } label: {
                         Text("activity.action.open")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.86))
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5.5)
                             .background(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06), in: Capsule())
@@ -1051,6 +1062,7 @@ struct AppleActivityView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(colorScheme == .dark ? Color.white : Color.black.opacity(0.86))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .activityLiquidGlass(in: Capsule(), showShadow: false)
@@ -1265,6 +1277,7 @@ struct AppleActivityDetailView: View {
                         } label: {
                             Text(LocalizedStringKey(value.review_in_source ? "activity.reviewSource" : "activity.openSource"))
                                 .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color("NolaOnAccent"))
                         }
                         .buttonStyle(.borderedProminent)
                     } else if !entry.conversation_id.isEmpty && canOpenSource(entry.conversation_id) {
@@ -1272,7 +1285,9 @@ struct AppleActivityDetailView: View {
                             if !embedded { dismiss() }
                             openSource(entry.conversation_id)
                         } label: {
-                            Text("activity.openSource").font(.subheadline.weight(.semibold))
+                            Text("activity.openSource")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color("NolaOnAccent"))
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -1310,7 +1325,9 @@ struct AppleActivityDetailView: View {
                             if !embedded { dismiss() }
                             openSource(entry.conversation_id)
                         } label: {
-                            Text("activity.openSource").font(.subheadline.weight(.semibold))
+                            Text("activity.openSource")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color("NolaOnAccent"))
                         }
                         .buttonStyle(.borderedProminent)
                     }

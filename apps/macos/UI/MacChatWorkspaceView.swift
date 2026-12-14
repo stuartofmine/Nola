@@ -783,6 +783,14 @@ struct MacChatWorkspaceView: View {
         } message: {
             Text(String(localized: "This file belongs to a remote Host and cannot be opened directly from this Mac.", table: "Chat"))
         }
+        .sheet(item: $codeReference) { reference in
+            MacCodeReferenceInspector(
+                reference: reference,
+                canReadLocally: canReadLocalConversationFiles,
+                close: { self.codeReference = nil }
+            )
+            .frame(minWidth: 720, idealWidth: 920, maxWidth: 1120, minHeight: 540, idealHeight: 680, maxHeight: 860)
+        }
         .environment(\.macDetailScrollPositions, detailScrollPositions)
         .environment(\.macFileReferenceBaseURL, model.effectiveWorkspaceURL)
         .environment(
@@ -1044,28 +1052,20 @@ struct MacChatWorkspaceView: View {
 
     @ViewBuilder
     private func inspectorContent(showsHeader: Bool) -> some View {
-        if let codeReference {
-            MacCodeReferenceInspector(
-                reference: codeReference,
-                canReadLocally: canReadLocalConversationFiles,
-                close: { self.codeReference = nil }
-            )
-        } else {
-            MacChatInspector(
-                model: model,
-                hostDisplayName: hostSelectorTitle,
-                dependencies: inspectorDependencies,
-                navigation: inspectorNavigation,
-                close: { activeOverlay = nil; showsInspector = false; codeReference = nil },
-                showsHeader: showsHeader,
-                showsHeaderNavigation: false,
-                participants: inspectorParticipants,
-                expertHistory: AnyView(expertHistory),
-                canReadLocalFiles: canReadLocalConversationFiles,
-                inspectFile: openCodeReference,
-                openReview: { openWindow(value: MacWorkspaceReviewRoute(path: $0.path)) }
-            )
-        }
+        MacChatInspector(
+            model: model,
+            hostDisplayName: hostSelectorTitle,
+            dependencies: inspectorDependencies,
+            navigation: inspectorNavigation,
+            close: { activeOverlay = nil; showsInspector = false },
+            showsHeader: showsHeader,
+            showsHeaderNavigation: false,
+            participants: inspectorParticipants,
+            expertHistory: AnyView(expertHistory),
+            canReadLocalFiles: canReadLocalConversationFiles,
+            inspectFile: openCodeReference,
+            openReview: { openWindow(value: MacWorkspaceReviewRoute(path: $0.path)) }
+        )
     }
 
     @ViewBuilder
@@ -2749,13 +2749,7 @@ struct MacChatWorkspaceView: View {
             blockedFileReference = reference
             return
         }
-        withAnimation(MacDesignTokens.Motion.structure) {
-            codeReference = reference
-            showsInspector = true
-            if layoutMode != .threeColumn {
-                activeOverlay = .inspector
-            }
-        }
+        codeReference = reference
     }
 
     private func openSelectedConversationWindow() {

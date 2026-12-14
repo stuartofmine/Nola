@@ -2167,7 +2167,18 @@ pub(super) fn execute_agent_turn(
                     }
                     AgentEvent::StreamReset => {
                         if io::stderr().is_terminal() {
-                            eprintln!("\n\x1b[2m↻ Retrying response stream…\x1b[0m");
+                            let label = crate::tui::i18n::TuiLocale::detect().pick([
+                                "↻ Retrying response stream…",
+                                "↻ 正在重试响应流…",
+                                "↻ 正在重試回應串流…",
+                                "↻ 応答ストリームを再試行しています…",
+                                "↻ 응답 스트림을 다시 시도하는 중…",
+                                "↻ Antwort-Stream wird erneut versucht…",
+                                "↻ Reintentando flujo de respuesta…",
+                                "↻ Nouvelle tentative du flux de réponse…",
+                                "↻ Повторная попытка потока ответа…",
+                            ]);
+                            eprintln!("\n\x1b[2m{label}\x1b[0m");
                         }
                     }
                     AgentEvent::ToolStarted {
@@ -2480,8 +2491,19 @@ pub(super) fn format_user_facing_run_error(raw: &str, endpoint: &str) -> String 
         || ep_lower.contains("://172.")
         || ep_lower.contains(".local");
     if is_local_route_block && is_lan_endpoint {
-        return format!(
-            "无法连接到局域网模型服务（{endpoint}）：macOS 阻止了本地网络访问（No route to host / os error 65）。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 Nola，或确认局域网服务已启动后重试。\n\n原始错误：{raw}"
+        return crate::tui::i18n::TuiLocale::detect().fmt(
+            [
+                "Unable to connect to the LAN model service ({0}): macOS blocked local network access (No route to host / os error 65). Please allow Nola in System Settings → Privacy & Security → Local Network, or verify the LAN service is running and try again.\n\nOriginal error: {1}",
+                "无法连接到局域网模型服务（{0}）：macOS 阻止了本地网络访问（No route to host / os error 65）。请在「系统设置 → 隐私与安全性 → 本地网络」中允许 Nola，或确认局域网服务已启动后重试。\n\n原始错误：{1}",
+                "無法連線至區域網路模型服務（{0}）：macOS 封鎖了區域網路存取（No route to host / os error 65）。請在「系統設定 → 隱私權與安全性 → 區域網路」中允許 Nola，或確認區域網路服務已啟動後重試。\n\n原始錯誤：{1}",
+                "LAN モデルサービス（{0}）に接続できません：macOS によりローカルネットワークアクセスがブロックされました（No route to host / os error 65）。「システム設定 → プライバシーとセキュリティ → ローカルネットワーク」で Nola を許可するか、LAN サービスが起動していることを確認して再試行してください。\n\n元のエラー：{1}",
+                "LAN 모델 서비스({0})에 연결할 수 없습니다: macOS가 로컬 네트워크 접근을 차단했습니다(No route to host / os error 65). '시스템 설정 → 개인정보 보호 및 보안 → 로컬 네트워크'에서 Nola를 허용하거나 LAN 서비스가 실행 중인지 확인한 후 다시 시도하세요.\n\n원본 오류: {1}",
+                "Verbindung zum LAN-Modelldienst ({0}) fehlgeschlagen: macOS hat den Zugriff auf das lokale Netzwerk blockiert (No route to host / os error 65). Bitte erlaube Nola unter Systemeinstellungen → Datenschutz & Sicherheit → Lokales Netzwerk oder prüfe, ob der LAN-Dienst läuft, und versuche es erneut.\n\nUrsprünglicher Fehler: {1}",
+                "No se pudo conectar al servicio de modelos LAN ({0}): macOS bloqueó el acceso a la red local (No route to host / os error 65). Permite a Nola en Ajustes del Sistema → Privacidad y seguridad → Red local, o verifica que el servicio LAN esté activo e inténtalo de nuevo.\n\nError original: {1}",
+                "Impossible de se connecter au service de modèle LAN ({0}) : macOS a bloqué l'accès au réseau local (No route to host / os error 65). Autorisez Nola dans Réglages Système → Confidentialité et sécurité → Réseau local, ou vérifiez que le service LAN est démarré puis réessayez.\n\nErreur d'origine : {1}",
+                "Не удалось подключиться к локальному сервису модели ({0}): macOS заблокировала доступ к локальной сети (No route to host / os error 65). Разрешите Nola в «Системные настройки → Конфиденциальность и безопасность → Локальная сеть» или убедитесь, что сервис запущен, и повторите попытку.\n\nИсходная ошибка: {1}",
+            ],
+            &[("{0}", endpoint), ("{1}", raw)],
         );
     }
     raw.to_string()

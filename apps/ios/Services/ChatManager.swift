@@ -990,9 +990,7 @@ public final class ChatManager: ObservableObject {
         return normalized.isEmpty
             || normalized == L10n.chatConversationDefaultTitle
             || normalized == L10n.chatConversationRecoveredTitle
-            || normalized == "新对话"
-            || normalized == "会话"
-            || normalized == "Conversation"
+            || IOSConversationTitlePresentationPolicy.defaultPlaceholderTitles.contains(normalized)
     }
 
     func firstQueryTitle(from message: String) -> String? {

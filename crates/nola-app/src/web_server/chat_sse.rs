@@ -348,20 +348,39 @@ pub(super) fn handle_sse_chat_turn(
     };
 
     let settings = build_agent_settings_snapshot(&store, &suite);
-    let candidate = body.get("permissionProfile").or_else(|| body.get("permission_profile"))
-        .or_else(|| settings.get("permission_profile"));
-    let initial_profile = match candidate.map(|v| PermissionProfile::parse_strict(v.as_str().unwrap_or(""))).transpose() {
-        Ok(value) => value.unwrap_or(PermissionProfile::WorkspaceAuto),
+    let body_perm_val = body.get("permissionProfile").or_else(|| body.get("permission_profile"));
+    let explicit_body_profile = match body_perm_val
+        .map(|v| PermissionProfile::parse_strict(v.as_str().unwrap_or("")))
+        .transpose()
+    {
+        Ok(value) => value,
         Err(error) => {
             let _ = respond_api_json(req, 400, &json!({"error":"invalid_permission_profile","message":error}), crypto_tok.as_deref());
             return;
         }
     };
-    let _seeded_profile = match crate::runtime_state::permission_profile_for_turn(&store, &conversation_id, initial_profile) {
-        Ok(profile) => profile,
-        Err(error) => {
-            let _ = respond_api_json(req, 500, &json!({"error":"storage_error","message":error.to_string()}), crypto_tok.as_deref());
-            return;
+    let initial_profile = explicit_body_profile.unwrap_or_else(|| {
+        settings
+            .get("permission_profile")
+            .and_then(|v| v.as_str())
+            .and_then(|s| PermissionProfile::parse_strict(s).ok())
+            .unwrap_or(PermissionProfile::WorkspaceAuto)
+    });
+    let _seeded_profile = if let Some(explicit) = explicit_body_profile {
+        match crate::runtime_state::override_permission_profile_for_turn(&store, &conversation_id, explicit) {
+            Ok(profile) => profile,
+            Err(error) => {
+                let _ = respond_api_json(req, 500, &json!({"error":"storage_error","message":error.to_string()}), crypto_tok.as_deref());
+                return;
+            }
+        }
+    } else {
+        match crate::runtime_state::permission_profile_for_turn(&store, &conversation_id, initial_profile) {
+            Ok(profile) => profile,
+            Err(error) => {
+                let _ = respond_api_json(req, 500, &json!({"error":"storage_error","message":error.to_string()}), crypto_tok.as_deref());
+                return;
+            }
         }
     };
     let turn_policy = crate::turn_context::resolve_turn_policy(
@@ -369,7 +388,7 @@ pub(super) fn handle_sse_chat_turn(
         &cfg,
         Some(&conversation_id),
         None,
-        None,
+        explicit_body_profile,
     );
     let profile = turn_policy.effective_permission_profile;
 

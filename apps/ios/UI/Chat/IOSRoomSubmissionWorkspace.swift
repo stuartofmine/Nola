@@ -135,7 +135,11 @@ nonisolated struct IOSRoomDraft: Codable, Equatable, Sendable {
         if let pendingAdmission {
             guard pendingAdmission.conversationID == conversationID,
                   messageID == nil || (pendingAdmission.messageID == messageID && pendingAdmission.text == text && pendingAdmission.createdAtMs == createdAtMs) else {
-                admissionError = "Retry the pending expert message in its original conversation."
+                admissionError = NSLocalizedString(
+                    "chat.room.retry_original_conversation",
+                    value: "Retry the pending expert message in its original conversation.",
+                    comment: "Error when retrying pending expert admission in a different conversation"
+                )
                 return nil
             }
         } else {

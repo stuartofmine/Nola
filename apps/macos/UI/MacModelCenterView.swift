@@ -486,15 +486,28 @@ private struct MacExternalAgentsUsageView: View {
 
 private struct MacExternalAgentCardView: View {
     let backend: MacRemoteExecutionBackend
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
     @State private var isModelsExpanded = false
 
     private var accentColor: Color {
         switch backend.id {
-        case "codex": return Color(red: 0.05, green: 0.58, blue: 0.53)
-        case "claude_code": return Color(red: 0.79, green: 0.39, blue: 0.26)
-        case "antigravity": return Color(red: 0.31, green: 0.27, blue: 0.90)
-        case "opencode": return Color(red: 0.39, green: 0.40, blue: 0.95)
+        case "codex":
+            return colorScheme == .dark
+                ? Color(red: 0.176, green: 0.831, blue: 0.749) // #2DD4BF
+                : Color(red: 0.05, green: 0.58, blue: 0.53)
+        case "claude_code":
+            return colorScheme == .dark
+                ? Color(red: 0.910, green: 0.545, blue: 0.408) // #E88B68
+                : Color(red: 0.79, green: 0.39, blue: 0.26)
+        case "antigravity":
+            return colorScheme == .dark
+                ? Color(red: 0.506, green: 0.549, blue: 0.973) // #818CF8
+                : Color(red: 0.31, green: 0.27, blue: 0.90)
+        case "opencode":
+            return colorScheme == .dark
+                ? Color(red: 0.647, green: 0.706, blue: 0.988) // #A5B4FC
+                : Color(red: 0.39, green: 0.40, blue: 0.95)
         default: return .teal
         }
     }

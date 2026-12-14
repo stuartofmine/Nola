@@ -90,7 +90,7 @@ struct DataSourceDetailView: View {
                 } label: {
                     HStack(spacing: 9) {
                         if isRefreshing || isCheckingPermission {
-                            ProgressView().tint(DesignTokens.onActionColor)
+                            ProgressView().tint(DesignTokens.choiceSelectedForegroundColor)
                         } else {
                             Image(systemName: primaryActionIcon)
                                 .contentTransition(.symbolEffect(.replace))

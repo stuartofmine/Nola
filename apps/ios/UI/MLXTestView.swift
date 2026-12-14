@@ -104,7 +104,11 @@ struct MLXTestView: View {
                             if clamped != newValue { maxTokens = clamped }
                         }
                 }
-                Text("16 ... 1024 tokens")
+                Text(String(
+                    format: NSLocalizedString("model.parameters.token_range", value: "%d ... %d tokens", comment: "Token range hint"),
+                    16,
+                    1024
+                ))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                 HStack {

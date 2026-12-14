@@ -55,6 +55,10 @@ struct ChatTopBar: View {
     var onSelectReasoning: (String) -> Void = { _ in }
     var onShowHostModels: (() -> Void)? = nil
 
+    private var actionForeground: Color {
+        colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
+    }
+
     @ViewBuilder var body: some View {
         switch presentation {
         case .model: modelPicker
@@ -62,6 +66,7 @@ struct ChatTopBar: View {
             HStack(spacing: 0) {
                 Button(action: onShowResources) {
                     Image("nola-file").renderingMode(.template).resizable().scaledToFit()
+                        .foregroundStyle(actionForeground)
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(Text(String(localized: "inspector.resources", table: "ConversationInspector")))
@@ -69,6 +74,7 @@ struct ChatTopBar: View {
                 .accessibilityIdentifier("chat.inspector.resources")
                 Button(action: onShowRooms) {
                     Image("nola-person").renderingMode(.template).resizable().scaledToFit()
+                        .foregroundStyle(actionForeground)
                         .frame(width: 20, height: 20).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(Text(String(localized: "chat.experts.title")))
@@ -395,14 +401,16 @@ struct ChatTopBar: View {
         } label: {
             if fillsRow {
                 HStack {
-                    Text("chat.execution_unit.choose").foregroundStyle(.primary)
+                    Text("chat.execution_unit.choose").foregroundStyle(actionForeground)
                     Spacer(minLength: 8)
                     Label(selectedExecutionBackend?.display_name ?? "Nola", systemImage: "terminal")
+                        .foregroundStyle(actionForeground)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
             } else {
                 Label(selectedExecutionBackend?.display_name ?? "Nola", systemImage: "terminal")
+                    .foregroundStyle(actionForeground)
             }
         }
         .buttonStyle(.plain)

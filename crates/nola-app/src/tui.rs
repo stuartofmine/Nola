@@ -2215,7 +2215,13 @@ impl TuiApp {
                     }
                     reply_rx.recv().unwrap_or(ApprovalChoice::Deny)
                 } else {
-                    prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason)
+                    prompt_approval_line_mode(
+                        &spec.schema.name,
+                        &display_target,
+                        &summary,
+                        reason,
+                        TuiLocale::detect(),
+                    )
                 };
 
                 match choice {
@@ -2301,7 +2307,7 @@ impl TuiApp {
             body: body.into(),
         };
         if !self.interactive {
-            print_entry_line_mode(&entry);
+            print_entry_line_mode(&entry, self.locale);
         }
         self.transcript.push(entry);
         self.entry_render_cache.push(None);
@@ -3380,7 +3386,11 @@ impl TuiApp {
                             let _ = out.flush();
                         }
                         AgentEvent::StreamReset => {
-                            eprintln!("\n[retrying response stream]");
+                            let label = self.locale.t(
+                                "[retrying response stream]",
+                                "[正在重试响应流]",
+                            );
+                            eprintln!("\n{label}");
                         }
                         AgentEvent::ToolStarted {
                             name, arguments, ..
@@ -3879,11 +3889,21 @@ impl TuiApp {
                 let label = if rest.is_empty() { "tui" } else { rest };
                 match self.ctx.checkpoints.create(&self.workspace, label) {
                     Ok((id, files)) => {
-                        self.push_system(if self.locale == TuiLocale::ZhHans {
-                            format!("已创建检查点 {id}（{files} 个文件）")
-                        } else {
-                            format!("Created checkpoint {id} ({files} files)")
-                        });
+                        let fs = files.to_string();
+                        self.push_system(self.locale.fmt(
+                            [
+                                "Created checkpoint {0} ({1} files)",
+                                "已创建检查点 {0}（{1} 个文件）",
+                                "已建立檢查點 {0}（{1} 個檔案）",
+                                "チェックポイント {0} を作成しました（{1} ファイル）",
+                                "체크포인트 {0} 생성됨 ({1}개 파일)",
+                                "Prüfpunkt {0} erstellt ({1} Dateien)",
+                                "Punto de control {0} creado ({1} archivos)",
+                                "Point de contrôle {0} créé ({1} fichiers)",
+                                "Создана точка восстановления {0} ({1} файлов)",
+                            ],
+                            &[("{0}", &id), ("{1}", &fs)],
+                        ));
                     }
                     Err(e) => self.push_error(format!(
                         "{}: {e}",
@@ -3894,18 +3914,37 @@ impl TuiApp {
             "/checkpoints" => {
                 let list = self.ctx.checkpoints.list_in(&self.workspace);
                 let (undo_d, redo_d) = self.ctx.checkpoints.stack_depths(&self.workspace);
+                let (ud, rd) = (undo_d.to_string(), redo_d.to_string());
                 if list.is_empty() {
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("暂无检查点（可撤销={undo_d}，可重做={redo_d}）")
-                    } else {
-                        format!("No checkpoints found. (undo_depth={undo_d}, redo_depth={redo_d})")
-                    });
+                    self.push_system(self.locale.fmt(
+                        [
+                            "No checkpoints found. (undo_depth={0}, redo_depth={1})",
+                            "暂无检查点（可撤销={0}，可重做={1}）",
+                            "暫無檢查點（可復原={0}，可重做={1}）",
+                            "チェックポイントがありません（元に戻す={0}、やり直す={1}）",
+                            "체크포인트가 없습니다 (실행 취소={0}, 다시 실행={1})",
+                            "Keine Prüfpunkte gefunden (Rückgängig={0}, Wiederholen={1})",
+                            "No hay puntos de control (deshacer={0}, rehacer={1})",
+                            "Aucun point de contrôle (annuler={0}, rétablir={1})",
+                            "Точки восстановления не найдены (отмена={0}, повтор={1})",
+                        ],
+                        &[("{0}", &ud), ("{1}", &rd)],
+                    ));
                 } else {
-                    let mut lines = vec![if self.locale == TuiLocale::ZhHans {
-                        format!("检查点列表（可撤销={undo_d}，可重做={redo_d}）：")
-                    } else {
-                        format!("Checkpoints (undo_depth={undo_d}, redo_depth={redo_d}):")
-                    }];
+                    let mut lines = vec![self.locale.fmt(
+                        [
+                            "Checkpoints (undo_depth={0}, redo_depth={1}):",
+                            "检查点列表（可撤销={0}，可重做={1}）：",
+                            "檢查點列表（可復原={0}，可重做={1}）：",
+                            "チェックポイント一覧（元に戻す={0}、やり直す={1}）：",
+                            "체크포인트 목록 (실행 취소={0}, 다시 실행={1}):",
+                            "Prüfpunkte (Rückgängig={0}, Wiederholen={1}):",
+                            "Puntos de control (deshacer={0}, rehacer={1}):",
+                            "Points de contrôle (annuler={0}, rétablir={1}) :",
+                            "Точки восстановления (отмена={0}, повтор={1}):",
+                        ],
+                        &[("{0}", &ud), ("{1}", &rd)],
+                    )];
                     for cp in list {
                         let id = cp["id"].as_str().unwrap_or("");
                         let label = cp["label"].as_str().unwrap_or("");
@@ -3918,12 +3957,21 @@ impl TuiApp {
             }
             "/undo" => match self.ctx.checkpoints.undo(&self.ctx) {
                 Ok((id, effects)) => {
-                    let n = effects.len();
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("已从检查点 {id} 撤销（{n} 处文件变更）。")
-                    } else {
-                        format!("Undo applied from {id} ({n} file change(s)).")
-                    });
+                    let ns = effects.len().to_string();
+                    self.push_system(self.locale.fmt(
+                        [
+                            "Undo applied from {0} ({1} file change(s)).",
+                            "已从检查点 {0} 撤销（{1} 处文件变更）。",
+                            "已從檢查點 {0} 復原（{1} 處檔案變更）。",
+                            "チェックポイント {0} から元に戻しました（{1} 件の変更）。",
+                            "체크포인트 {0}에서 실행 취소됨 ({1}개 파일 변경).",
+                            "Änderungen von {0} rückgängig gemacht ({1} Dateiänderung(en)).",
+                            "Deshecho desde {0} ({1} cambio(s) de archivo).",
+                            "Annulation appliquée depuis {0} ({1} modification(s)).",
+                            "Отменено из {0} ({1} изм. файлов).",
+                        ],
+                        &[("{0}", &id), ("{1}", &ns)],
+                    ));
                 }
                 Err(e) => {
                     self.push_error(format!("{}: {e}", self.locale.t("undo error", "撤销失败")))
@@ -3931,12 +3979,21 @@ impl TuiApp {
             },
             "/redo" => match self.ctx.checkpoints.redo(&self.ctx) {
                 Ok((id, effects)) => {
-                    let n = effects.len();
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("已从检查点 {id} 重做（{n} 处文件变更）。")
-                    } else {
-                        format!("Redo applied from {id} ({n} file change(s)).")
-                    });
+                    let ns = effects.len().to_string();
+                    self.push_system(self.locale.fmt(
+                        [
+                            "Redo applied from {0} ({1} file change(s)).",
+                            "已从检查点 {0} 重做（{1} 处文件变更）。",
+                            "已從檢查點 {0} 重做（{1} 處檔案變更）。",
+                            "チェックポイント {0} からやり直しました（{1} 件の変更）。",
+                            "체크포인트 {0}에서 다시 실행됨 ({1}개 파일 변경).",
+                            "Änderungen von {0} wiederhergestellt ({1} Dateiänderung(en)).",
+                            "Rehecho desde {0} ({1} cambio(s) de archivo).",
+                            "Rétablissement appliqué depuis {0} ({1} modification(s)).",
+                            "Повторено из {0} ({1} изм. файлов).",
+                        ],
+                        &[("{0}", &id), ("{1}", &ns)],
+                    ));
                 }
                 Err(e) => {
                     self.push_error(format!("{}: {e}", self.locale.t("redo error", "重做失败")))
@@ -4369,11 +4426,20 @@ impl TuiApp {
             }
             if !matched {
                 if arg.contains(':') {
-                    self.push_error(if self.locale == TuiLocale::ZhHans {
-                        format!("未找到模型连接或模型：{arg}（请使用 /model 查看可用模型）")
-                    } else {
-                        format!("Unknown model or connection '{arg}'. Run `/model` to list configured models.")
-                    });
+                    self.push_error(self.locale.fmt(
+                        [
+                            "Unknown model or connection '{0}'. Run `/model` to list configured models.",
+                            "未找到模型连接或模型：{0}（请使用 /model 查看可用模型）",
+                            "找不到模型連線或模型：{0}（請使用 /model 查看可用模型）",
+                            "不明なモデルまたは接続 '{0}'。`/model` で設定済みモデルを確認してください。",
+                            "알 수 없는 모델 또는 연결 '{0}'. `/model` 로 구성된 모델을 확인하세요.",
+                            "Unbekanntes Modell oder Verbindung '{0}'. `/model` listet konfigurierte Modelle.",
+                            "Modelo o conexión desconocidos '{0}'. Usa `/model` para ver los modelos configurados.",
+                            "Modèle ou connexion inconnus '{0}'. Utilisez `/model` pour la liste.",
+                            "Неизвестная модель или подключение '{0}'. Введите `/model` для списка.",
+                        ],
+                        &[("{0}", arg)],
+                    ));
                     return;
                 }
                 // Bare model ID not listed in configured connections: apply as a session-only
@@ -4398,15 +4464,20 @@ impl TuiApp {
                 route.reasoning_effort.as_deref(),
                 self.running,
             )
-        } else if self.locale == TuiLocale::ZhHans {
-            format!(
-                "已为当前会话临时切换模型为 {}:{}（未在已配置列表中，未写入默认配置）",
-                route.connection_id, route.model
-            )
         } else {
-            format!(
-                "Temporarily switched session model to {}:{} (unrecognized model ID; default_model was not overwritten)",
-                route.connection_id, route.model
+            self.locale.fmt(
+                [
+                    "Temporarily switched session model to {0}:{1} (unrecognized model ID; default_model was not overwritten)",
+                    "已为当前会话临时切换模型为 {0}:{1}（未在已配置列表中，未写入默认配置）",
+                    "已為目前工作階段暫時切換模型為 {0}:{1}（未在已設定列表中，未寫入預設設定）",
+                    "現在のセッションのモデルを一時的に {0}:{1} に切り替えました（未登録のため既定設定は未変更）",
+                    "현재 세션 모델을 {0}:{1}(으)로 임시 전환했습니다 (미등록 모델 ID; 기본 설정 유지)",
+                    "Sitzungsmodell vorübergehend auf {0}:{1} umgestellt (unbekannte Modell-ID; Standard unverändert)",
+                    "Modelo de sesión cambiado temporalmente a {0}:{1} (ID no reconocido; no se sobrescribió el predeterminado)",
+                    "Modèle de session temporairement changé vers {0}:{1} (ID non reconnu ; modèle par défaut conservé)",
+                    "Модель сессии временно переключена на {0}:{1} (неизвестный ID; модель по умолчанию не изменена)",
+                ],
+                &[("{0}", &route.connection_id), ("{1}", &route.model)],
             )
         };
         if matched
@@ -4486,12 +4557,21 @@ impl TuiApp {
                 return;
             }
         }
-        let chars = text.chars().count();
-        self.push_system(if self.locale == TuiLocale::ZhHans {
-            format!("已通过 OSC 52 将最新助手回复复制到剪贴板（{chars} 字符）。")
-        } else {
-            format!("Copied latest assistant reply to clipboard via OSC 52 ({chars} chars).")
-        });
+        let chars = text.chars().count().to_string();
+        self.push_system(self.locale.fmt(
+            [
+                "Copied latest assistant reply to clipboard via OSC 52 ({0} chars).",
+                "已通过 OSC 52 将最新助手回复复制到剪贴板（{0} 字符）。",
+                "已透過 OSC 52 將最新助手回覆複製到剪貼簿（{0} 字元）。",
+                "最新の回答を OSC 52 でクリップボードにコピーしました（{0} 文字）。",
+                "OSC 52로 최신 어시스턴트 응답을 클립보드에 복사했습니다 ({0}자).",
+                "Letzte Antwort per OSC 52 in die Zwischenablage kopiert ({0} Zeichen).",
+                "Última respuesta copiada al portapapeles vía OSC 52 ({0} car.).",
+                "Dernière réponse copiée dans le presse-papiers via OSC 52 ({0} car.).",
+                "Последний ответ скопирован в буфер через OSC 52 ({0} симв.).",
+            ],
+            &[("{0}", &chars)],
+        ));
     }
 
     fn cycle_reasoning_effort(&mut self, forward: bool) {
@@ -4579,17 +4659,25 @@ impl TuiApp {
     fn cmd_thinking(&mut self, arg: &str) {
         let mut route = self.route_snapshot();
         if arg.is_empty() {
-            let cur = route.reasoning_effort.as_deref().unwrap_or("automatic");
             if self.interactive {
                 self.open_thinking_picker(None);
                 return;
             }
             let cur_label = self.locale.effort_label(route.reasoning_effort.as_deref());
-            self.push_system(if self.locale == TuiLocale::ZhHans {
-                format!("当前思考强度：{cur_label}（可选：none | low | medium | high | auto）")
-            } else {
-                format!("Reasoning effort: {cur} (options: none | low | medium | high | automatic)")
-            });
+            self.push_system(self.locale.fmt(
+                [
+                    "Reasoning effort: {0} (options: none | low | medium | high | automatic)",
+                    "当前思考强度：{0}（可选：none | low | medium | high | auto）",
+                    "目前思考強度：{0}（可選：none | low | medium | high | auto）",
+                    "現在の思考強度：{0}（選択：none | low | medium | high | auto）",
+                    "현재 사고 강도: {0} (옵션: none | low | medium | high | auto)",
+                    "Aktuelle Denktiefe: {0} (Optionen: none | low | medium | high | auto)",
+                    "Intensidad de razonamiento: {0} (opciones: none | low | medium | high | auto)",
+                    "Intensité de réflexion : {0} (options : none | low | medium | high | auto)",
+                    "Глубина мышления: {0} (варианты: none | low | medium | high | auto)",
+                ],
+                &[("{0}", cur_label)],
+            ));
             return;
         }
         let norm = arg.trim().to_ascii_lowercase();
@@ -4600,11 +4688,20 @@ impl TuiApp {
             "high" => route.reasoning_effort = Some("high".to_string()),
             "auto" | "automatic" | "default" => route.reasoning_effort = None,
             other => {
-                self.push_error(if self.locale == TuiLocale::ZhHans {
-                    format!("无效的思考强度 '{other}'，可选：none | low | medium | high | auto")
-                } else {
-                    format!("Invalid thinking level '{other}'. Expected: none | low | medium | high | automatic")
-                });
+                self.push_error(self.locale.fmt(
+                    [
+                        "Invalid thinking level '{0}'. Expected: none | low | medium | high | automatic",
+                        "无效的思考强度 '{0}'，可选：none | low | medium | high | auto",
+                        "無效的思考強度 '{0}'，可選：none | low | medium | high | auto",
+                        "無効な思考強度 '{0}'。指定可能：none | low | medium | high | auto",
+                        "잘못된 사고 강도 '{0}'. 사용 가능: none | low | medium | high | auto",
+                        "Ungültige Denktiefe '{0}'. Erwartet: none | low | medium | high | auto",
+                        "Nivel de razonamiento inválido '{0}'. Esperado: none | low | medium | high | auto",
+                        "Niveau de réflexion invalide '{0}'. Attendu : none | low | medium | high | auto",
+                        "Недопустимый уровень мышления '{0}'. Доступно: none | low | medium | high | auto",
+                    ],
+                    &[("{0}", other)],
+                ));
                 return;
             }
         }
@@ -4793,14 +4890,20 @@ impl TuiApp {
                 return;
             }
             let perm_label = self.locale.permission_label(self.permission_profile);
-            self.push_system(if self.locale == TuiLocale::ZhHans {
-                format!("当前权限模式：{perm_label}（可用 `/allow workspace_auto`、`/allow cautious` 或 `/allow allow_all` 切换）")
-            } else {
-                format!(
-                    "Active permission profile: {} (use `/allow workspace_auto`, `/allow cautious`, or `/allow allow_all`)",
-                    self.permission_profile.as_canonical_str()
-                )
-            });
+            self.push_system(self.locale.fmt(
+                [
+                    "Active permission profile: {0} (use `/allow workspace_auto`, `/allow cautious`, or `/allow allow_all`)",
+                    "当前权限模式：{0}（可用 `/allow workspace_auto`、`/allow cautious` 或 `/allow allow_all` 切换）",
+                    "目前權限模式：{0}（可用 `/allow workspace_auto`、`/allow cautious` 或 `/allow allow_all` 切換）",
+                    "現在の権限モード：{0}（`/allow workspace_auto`、`/allow cautious`、`/allow allow_all` で切替）",
+                    "현재 권한 모드: {0} (`/allow workspace_auto`, `/allow cautious`, `/allow allow_all` 로 전환)",
+                    "Aktiver Berechtigungsmodus: {0} (`/allow workspace_auto`, `/allow cautious` oder `/allow allow_all`)",
+                    "Perfil de permisos activo: {0} (usa `/allow workspace_auto`, `/allow cautious` o `/allow allow_all`)",
+                    "Mode de permissions actif : {0} (`/allow workspace_auto`, `/allow cautious` ou `/allow allow_all`)",
+                    "Активный режим разрешений: {0} (`/allow workspace_auto`, `/allow cautious` или `/allow allow_all`)",
+                ],
+                &[("{0}", perm_label)],
+            ));
             return;
         }
         match PermissionProfile::parse_strict(rest) {
@@ -4947,11 +5050,21 @@ impl TuiApp {
                     self.cached_plan_mode = false;
                     let rev = plan["revision"].as_u64().unwrap_or(1);
                     let title = plan["title"].as_str().unwrap_or("Plan");
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("已批准计划 v{rev}（{title}）并退出计划模式。")
-                    } else {
-                        format!("Approved plan rev {rev} ({title}) and exited Plan Mode.")
-                    });
+                    let rev_s = rev.to_string();
+                    self.push_system(self.locale.fmt(
+                        [
+                            "Approved plan rev {0} ({1}) and exited Plan Mode.",
+                            "已批准计划 v{0}（{1}）并退出计划模式。",
+                            "已核准計畫 v{0}（{1}）並退出計畫模式。",
+                            "計画 v{0}（{1}）を承認し、プランモードを終了しました。",
+                            "계획 v{0} ({1}) 승인됨 — 플랜 모드를 종료합니다.",
+                            "Plan v{0} ({1}) freigegeben und Planmodus beendet.",
+                            "Plan v{0} ({1}) aprobado y Modo Plan cerrado.",
+                            "Plan v{0} ({1}) approuvé et Mode Plan quitté.",
+                            "План v{0} ({1}) утверждён, выход из режима плана.",
+                        ],
+                        &[("{0}", &rev_s), ("{1}", title)],
+                    ));
                 }
                 Err(e) => self.push_error(format!(
                     "{}: {e}",
@@ -4959,11 +5072,20 @@ impl TuiApp {
                 )),
             },
             other => {
-                self.push_error(if self.locale == TuiLocale::ZhHans {
-                    format!("未知 /plan 参数 '{other}'。用法：/plan [on|off|show|approve]")
-                } else {
-                    format!("Unknown /plan option '{other}'. Usage: /plan [on|off|show|approve]")
-                });
+                self.push_error(self.locale.fmt(
+                    [
+                        "Unknown /plan option '{0}'. Usage: /plan [on|off|show|approve]",
+                        "未知 /plan 参数 '{0}'。用法：/plan [on|off|show|approve]",
+                        "未知 /plan 參數 '{0}'。用法：/plan [on|off|show|approve]",
+                        "不明な /plan オプション '{0}'。使用法：/plan [on|off|show|approve]",
+                        "알 수 없는 /plan 옵션 '{0}'. 사용법: /plan [on|off|show|approve]",
+                        "Unbekannte /plan-Option '{0}'. Verwendung: /plan [on|off|show|approve]",
+                        "Opción /plan desconocida '{0}'. Uso: /plan [on|off|show|approve]",
+                        "Option /plan inconnue '{0}'. Usage : /plan [on|off|show|approve]",
+                        "Неизвестный параметр /plan '{0}'. Использование: /plan [on|off|show|approve]",
+                    ],
+                    &[("{0}", other)],
+                ));
             }
         }
     }
@@ -5005,13 +5127,13 @@ impl TuiApp {
         let mut out = String::new();
         out.push_str("=== git status ===\n");
         out.push_str(if status_txt.trim().is_empty() {
-            "(clean)\n"
+            self.locale.t("(clean)\n", "（干净）\n")
         } else {
             &status_txt
         });
         out.push_str("\n=== git diff --stat ===\n");
         out.push_str(if diff_txt.trim().is_empty() {
-            "(no diff)"
+            self.locale.t("(no diff)", "（无差异）")
         } else {
             &diff_txt
         });
@@ -5025,7 +5147,10 @@ impl TuiApp {
             "list" => json!({"action": "worktree_list"}),
             "create" => {
                 let Some(target) = parts.get(1) else {
-                    self.push_error("Usage: /worktree create <path> [branch]");
+                    self.push_error(self.locale.t(
+                        "Usage: /worktree create <path> [branch]",
+                        "用法：/worktree create <路径> [分支]",
+                    ));
                     return;
                 };
                 if let Some(branch) = parts.get(2) {
@@ -5036,22 +5161,39 @@ impl TuiApp {
             }
             "remove" => {
                 let Some(target) = parts.get(1) else {
-                    self.push_error("Usage: /worktree remove <path>");
+                    self.push_error(self.locale.t(
+                        "Usage: /worktree remove <path>",
+                        "用法：/worktree remove <路径>",
+                    ));
                     return;
                 };
                 json!({"action": "worktree_remove", "target": target})
             }
             "integrate" => {
                 let Some(target) = parts.get(1) else {
-                    self.push_error("Usage: /worktree integrate <path> [merge|cherry_pick]");
+                    self.push_error(self.locale.t(
+                        "Usage: /worktree integrate <path> [merge|cherry_pick]",
+                        "用法：/worktree integrate <路径> [merge|cherry_pick]",
+                    ));
                     return;
                 };
                 let strategy = parts.get(2).copied().unwrap_or("merge");
                 json!({"action": "worktree_integrate", "target": target, "strategy": strategy})
             }
             other => {
-                self.push_error(format!(
-                    "Unknown /worktree action '{other}'. Usage: /worktree [list|create|remove|integrate]"
+                self.push_error(self.locale.fmt(
+                    [
+                        "Unknown /worktree action '{0}'. Usage: /worktree [list|create|remove|integrate]",
+                        "未知 /worktree 操作 '{0}'。用法：/worktree [list|create|remove|integrate]",
+                        "未知 /worktree 操作 '{0}'。用法：/worktree [list|create|remove|integrate]",
+                        "不明な /worktree 操作 '{0}'。使用法：/worktree [list|create|remove|integrate]",
+                        "알 수 없는 /worktree 작업 '{0}'. 사용법: /worktree [list|create|remove|integrate]",
+                        "Unbekannte /worktree-Aktion '{0}'. Verwendung: /worktree [list|create|remove|integrate]",
+                        "Acción /worktree desconocida '{0}'. Uso: /worktree [list|create|remove|integrate]",
+                        "Action /worktree inconnue '{0}'. Usage : /worktree [list|create|remove|integrate]",
+                        "Неизвестное действие /worktree '{0}'. Использование: /worktree [list|create|remove|integrate]",
+                    ],
+                    &[("{0}", other)],
                 ));
                 return;
             }
@@ -5133,11 +5275,20 @@ impl TuiApp {
                 found.task_id
             ));
         } else {
-            self.push_error(if self.locale == TuiLocale::ZhHans {
-                format!("未找到子智能体 '{target}'，输入 `/tasks` 查看当前列表。")
-            } else {
-                format!("Subagent '{target}' not found. Run `/tasks` to list tasks.")
-            });
+            self.push_error(self.locale.fmt(
+                [
+                    "Subagent '{0}' not found. Run `/tasks` to list tasks.",
+                    "未找到子智能体 '{0}'，输入 `/tasks` 查看当前列表。",
+                    "找不到子智慧體 '{0}'，輸入 `/tasks` 查看目前列表。",
+                    "サブエージェント '{0}' が見つかりません。`/tasks` で一覧を確認してください。",
+                    "서브에이전트 '{0}'을(를) 찾을 수 없습니다. `/tasks` 로 목록을 확인하세요.",
+                    "Subagent '{0}' nicht gefunden. `/tasks` zeigt aktive Aufgaben.",
+                    "Subagente '{0}' no encontrado. Usa `/tasks` para ver la lista.",
+                    "Sous-agent '{0}' introuvable. Utilisez `/tasks` pour la liste.",
+                    "Субагент '{0}' не найден. Введите `/tasks` для списка.",
+                ],
+                &[("{0}", target)],
+            ));
         }
     }
 
@@ -5339,11 +5490,20 @@ impl TuiApp {
                         let text = self.format_task_detail(&snap, true);
                         self.push_system(text);
                     }
-                    None => self.push_error(if self.locale == TuiLocale::ZhHans {
-                        format!("未找到任务 '{arg}'，输入 `/tasks` 查看当前列表。")
-                    } else {
-                        format!("Task '{arg}' not found. Run `/tasks` to list tasks.")
-                    }),
+                    None => self.push_error(self.locale.fmt(
+                        [
+                            "Task '{0}' not found. Run `/tasks` to list tasks.",
+                            "未找到任务 '{0}'，输入 `/tasks` 查看当前列表。",
+                            "找不到任務 '{0}'，輸入 `/tasks` 查看目前列表。",
+                            "タスク '{0}' が見つかりません。`/tasks` で一覧を確認してください。",
+                            "작업 '{0}'을(를) 찾을 수 없습니다. `/tasks` 로 목록을 확인하세요.",
+                            "Aufgabe '{0}' nicht gefunden. `/tasks` zeigt alle Aufgaben.",
+                            "Tarea '{0}' no encontrada. Usa `/tasks` para ver la lista.",
+                            "Tâche '{0}' introuvable. Utilisez `/tasks` pour la liste.",
+                            "Задача '{0}' не найдена. Введите `/tasks` для списка.",
+                        ],
+                        &[("{0}", arg)],
+                    )),
                 }
                 return;
             }
@@ -5498,11 +5658,20 @@ impl TuiApp {
             if res.is_error {
                 self.push_error(res.payload.to_model_string());
             } else {
-                self.push_system(if self.locale == TuiLocale::ZhHans {
-                    format!("已停止后台终端任务 {target}。")
-                } else {
-                    format!("Stopped shell job {target}.")
-                });
+                self.push_system(self.locale.fmt(
+                    [
+                        "Stopped shell job {0}.",
+                        "已停止后台终端任务 {0}。",
+                        "已停止背景終端任務 {0}。",
+                        "バックグラウンドジョブ {0} を停止しました。",
+                        "백그라운드 셸 작업 {0}을(를) 중지했습니다.",
+                        "Shell-Job {0} gestoppt.",
+                        "Trabajo shell {0} detenido.",
+                        "Tâche shell {0} arrêtée.",
+                        "Фоновая задача {0} остановлена.",
+                    ],
+                    &[("{0}", target)],
+                ));
             }
             return;
         }
@@ -5510,17 +5679,21 @@ impl TuiApp {
         match self.subagents.stop(target) {
             Ok(snap) => {
                 let st = self.locale.task_status_label(&snap.status);
-                self.push_system(if self.locale == TuiLocale::ZhHans {
-                    format!(
-                        "已停止子智能体 {}（状态={st}，{} 步）",
-                        snap.task_id, snap.steps
-                    )
-                } else {
-                    format!(
-                        "Stopped subagent {} (status={st}, steps={})",
-                        snap.task_id, snap.steps
-                    )
-                });
+                let steps_s = snap.steps.to_string();
+                self.push_system(self.locale.fmt(
+                    [
+                        "Stopped subagent {0} (status={1}, steps={2})",
+                        "已停止子智能体 {0}（状态={1}，{2} 步）",
+                        "已停止子智慧體 {0}（狀態={1}，{2} 步）",
+                        "サブエージェント {0} を停止しました（状態={1}、{2} ステップ）",
+                        "서브에이전트 {0} 중지됨 (상태={1}, {2}단계)",
+                        "Subagent {0} gestoppt (Status={1}, Schritte={2})",
+                        "Subagente {0} detenido (estado={1}, pasos={2})",
+                        "Sous-agent {0} arrêté (état={1}, étapes={2})",
+                        "Субагент {0} остановлен (статус={1}, шагов={2})",
+                    ],
+                    &[("{0}", &snap.task_id), ("{1}", st), ("{2}", &steps_s)],
+                ));
             }
             Err(e) => self.push_error(format!(
                 "{}: {e}",
@@ -5575,7 +5748,10 @@ impl TuiApp {
                     None => (body, body),
                 };
                 if title.is_empty() || objective.is_empty() {
-                    self.push_error("Goal title and objective must not be empty.");
+                    self.push_error(self.locale.t(
+                        "Goal title and objective must not be empty.",
+                        "目标标题和内容不能为空。",
+                    ));
                     return;
                 }
                 let ts = now_ms();
@@ -5596,34 +5772,93 @@ impl TuiApp {
                     accepted: false,
                 };
                 match self.suite.upsert_record("goal", &rec.id, &rec) {
-                    Ok(()) => self.push_system(format!("Created goal {} — {}", rec.id, rec.title)),
-                    Err(e) => self.push_error(format!("goal create error: {e}")),
+                    Ok(()) => self.push_system(self.locale.fmt(
+                        [
+                            "Created goal {0} — {1}",
+                            "已创建目标 {0} — {1}",
+                            "已建立目標 {0} — {1}",
+                            "目標を作成しました {0} — {1}",
+                            "목표 생성됨 {0} — {1}",
+                            "Ziel erstellt {0} — {1}",
+                            "Objetivo creado {0} — {1}",
+                            "Objectif créé {0} — {1}",
+                            "Создана цель {0} — {1}",
+                        ],
+                        &[("{0}", &rec.id), ("{1}", &rec.title)],
+                    )),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("goal create error", "创建目标失败")
+                    )),
                 }
             }
             "status" => {
                 if body.is_empty() {
-                    self.push_error("Usage: /goal status <goal-id>");
+                    self.push_error(self.locale.t(
+                        "Usage: /goal status <goal-id>",
+                        "用法：/goal status <目标ID>",
+                    ));
                     return;
                 }
                 match self.suite.get_record::<ExtendedGoalRecord>("goal", body) {
                     Ok(Some(g)) => {
                         let notes = if g.progress_notes.is_empty() {
-                            "(none)".to_string()
+                            self.locale.t("(none)", "（无）").to_string()
                         } else {
                             g.progress_notes.join("\n  - ")
                         };
-                        self.push_system(format!(
-                            "Goal {} [{:?}]\nTitle: {}\nObjective: {}\nRetries: {}\nAccepted: {}\nNotes:\n  - {}",
-                            g.id, g.status, g.title, g.objective, g.retry_count, g.accepted, notes
+                        let status_s = format!("{:?}", g.status);
+                        let retries_s = g.retry_count.to_string();
+                        let accepted_s = g.accepted.to_string();
+                        self.push_system(self.locale.fmt(
+                            [
+                                "Goal {0} [{1}]\nTitle: {2}\nObjective: {3}\nRetries: {4}\nAccepted: {5}\nNotes:\n  - {6}",
+                                "目标 {0} [{1}]\n标题：{2}\n目标内容：{3}\n重试次数：{4}\n已验收：{5}\n记录：\n  - {6}",
+                                "目標 {0} [{1}]\n標題：{2}\n目標內容：{3}\n重試次數：{4}\n已驗收：{5}\n記錄：\n  - {6}",
+                                "目標 {0} [{1}]\nタイトル：{2}\n目的：{3}\nリトライ：{4}\n承認済み：{5}\nメモ：\n  - {6}",
+                                "목표 {0} [{1}]\n제목: {2}\n목표 내용: {3}\n재시도: {4}\n승인됨: {5}\n메모:\n  - {6}",
+                                "Ziel {0} [{1}]\nTitel: {2}\nZielsetzung: {3}\nWiederholungen: {4}\nAkzeptiert: {5}\nNotizen:\n  - {6}",
+                                "Objetivo {0} [{1}]\nTítulo: {2}\nObjetivo: {3}\nReintentos: {4}\nAceptado: {5}\nNotas:\n  - {6}",
+                                "Objectif {0} [{1}]\nTitre : {2}\nObjectif : {3}\nEssais : {4}\nAccepté : {5}\nNotes :\n  - {6}",
+                                "Цель {0} [{1}]\nНазвание: {2}\nОписание: {3}\nПовторы: {4}\nПринято: {5}\nЗаметки:\n  - {6}",
+                            ],
+                            &[
+                                ("{0}", &g.id),
+                                ("{1}", &status_s),
+                                ("{2}", &g.title),
+                                ("{3}", &g.objective),
+                                ("{4}", &retries_s),
+                                ("{5}", &accepted_s),
+                                ("{6}", &notes),
+                            ],
                         ));
                     }
-                    Ok(None) => self.push_error(format!("Goal '{body}' not found.")),
-                    Err(e) => self.push_error(format!("goal status error: {e}")),
+                    Ok(None) => self.push_error(self.locale.fmt(
+                        [
+                            "Goal '{0}' not found.",
+                            "未找到目标 '{0}'。",
+                            "找不到目標 '{0}'。",
+                            "目標 '{0}' が見つかりません。",
+                            "목표 '{0}'을(를) 찾을 수 없습니다.",
+                            "Ziel '{0}' nicht gefunden.",
+                            "Objetivo '{0}' no encontrado.",
+                            "Objectif '{0}' introuvable.",
+                            "Цель '{0}' не найдена.",
+                        ],
+                        &[("{0}", body)],
+                    )),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("goal status error", "获取目标状态失败")
+                    )),
                 }
             }
             "pause" => {
                 if body.is_empty() {
-                    self.push_error("Usage: /goal pause <goal-id>");
+                    self.push_error(self.locale.t(
+                        "Usage: /goal pause <goal-id>",
+                        "用法：/goal pause <目标ID>",
+                    ));
                     return;
                 }
                 match self.suite.get_record::<ExtendedGoalRecord>("goal", body) {
@@ -5632,17 +5867,52 @@ impl TuiApp {
                         g.lease_until_ms = None;
                         g.updated_at_ms = now_ms();
                         match self.suite.upsert_record("goal", &g.id, &g) {
-                            Ok(()) => self.push_system(format!("Paused goal {}", g.id)),
-                            Err(e) => self.push_error(format!("goal pause error: {e}")),
+                            Ok(()) => self.push_system(self.locale.fmt(
+                                [
+                                    "Paused goal {0}",
+                                    "已暂停目标 {0}",
+                                    "已暫停目標 {0}",
+                                    "目標 {0} を一時停止しました",
+                                    "목표 {0} 일시 중지됨",
+                                    "Ziel {0} pausiert",
+                                    "Objetivo {0} pausado",
+                                    "Objectif {0} mis en pause",
+                                    "Цель {0} приостановлена",
+                                ],
+                                &[("{0}", &g.id)],
+                            )),
+                            Err(e) => self.push_error(format!(
+                                "{}: {e}",
+                                self.locale.t("goal pause error", "暂停目标失败")
+                            )),
                         }
                     }
-                    Ok(None) => self.push_error(format!("Goal '{body}' not found.")),
-                    Err(e) => self.push_error(format!("goal pause error: {e}")),
+                    Ok(None) => self.push_error(self.locale.fmt(
+                        [
+                            "Goal '{0}' not found.",
+                            "未找到目标 '{0}'。",
+                            "找不到目標 '{0}'。",
+                            "目標 '{0}' が見つかりません。",
+                            "목표 '{0}'을(를) 찾을 수 없습니다.",
+                            "Ziel '{0}' nicht gefunden.",
+                            "Objetivo '{0}' no encontrado.",
+                            "Objectif '{0}' introuvable.",
+                            "Цель '{0}' не найдена.",
+                        ],
+                        &[("{0}", body)],
+                    )),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("goal pause error", "暂停目标失败")
+                    )),
                 }
             }
             "cancel" => {
                 if body.is_empty() {
-                    self.push_error("Usage: /goal cancel <goal-id>");
+                    self.push_error(self.locale.t(
+                        "Usage: /goal cancel <goal-id>",
+                        "用法：/goal cancel <目标ID>",
+                    ));
                     return;
                 }
                 match self.suite.get_record::<ExtendedGoalRecord>("goal", body) {
@@ -5652,17 +5922,52 @@ impl TuiApp {
                         g.progress_notes.push("[cancelled by user in TUI]".into());
                         g.updated_at_ms = now_ms();
                         match self.suite.upsert_record("goal", &g.id, &g) {
-                            Ok(()) => self.push_system(format!("Cancelled goal {}", g.id)),
-                            Err(e) => self.push_error(format!("goal cancel error: {e}")),
+                            Ok(()) => self.push_system(self.locale.fmt(
+                                [
+                                    "Cancelled goal {0}",
+                                    "已取消目标 {0}",
+                                    "已取消目標 {0}",
+                                    "目標 {0} をキャンセルしました",
+                                    "목표 {0} 취소됨",
+                                    "Ziel {0} abgebrochen",
+                                    "Objetivo {0} cancelado",
+                                    "Objectif {0} annulé",
+                                    "Цель {0} отменена",
+                                ],
+                                &[("{0}", &g.id)],
+                            )),
+                            Err(e) => self.push_error(format!(
+                                "{}: {e}",
+                                self.locale.t("goal cancel error", "取消目标失败")
+                            )),
                         }
                     }
-                    Ok(None) => self.push_error(format!("Goal '{body}' not found.")),
-                    Err(e) => self.push_error(format!("goal cancel error: {e}")),
+                    Ok(None) => self.push_error(self.locale.fmt(
+                        [
+                            "Goal '{0}' not found.",
+                            "未找到目标 '{0}'。",
+                            "找不到目標 '{0}'。",
+                            "目標 '{0}' が見つかりません。",
+                            "목표 '{0}'을(를) 찾을 수 없습니다.",
+                            "Ziel '{0}' nicht gefunden.",
+                            "Objetivo '{0}' no encontrado.",
+                            "Objectif '{0}' introuvable.",
+                            "Цель '{0}' не найдена.",
+                        ],
+                        &[("{0}", body)],
+                    )),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("goal cancel error", "取消目标失败")
+                    )),
                 }
             }
             "run" => {
                 if body.is_empty() {
-                    self.push_error("Usage: /goal run <goal-id>");
+                    self.push_error(self.locale.t(
+                        "Usage: /goal run <goal-id>",
+                        "用法：/goal run <目标ID>",
+                    ));
                     return;
                 }
                 let suite = Arc::clone(&self.suite);
@@ -5672,21 +5977,67 @@ impl TuiApp {
                 let goal_id = body.to_string();
                 let max_steps = self.cfg.max_iterations.unwrap_or(24);
                 let cancel = Arc::new(AtomicBool::new(false));
+                let locale = self.locale;
                 if self.interactive {
                     let tx = self.worker_tx.clone();
-                    self.push_system(format!("Started autonomous goal {goal_id} in background..."));
+                    self.push_system(locale.fmt(
+                        [
+                            "Started autonomous goal {0} in background...",
+                            "已在后台启动自主目标 {0}...",
+                            "已在背景啟動自主目標 {0}...",
+                            "自律目標 {0} をバックグラウンドで開始しました...",
+                            "자율 목표 {0}을(를) 백그라운드에서 시작했습니다...",
+                            "Autonomes Ziel {0} im Hintergrund gestartet...",
+                            "Objetivo autónomo {0} iniciado en segundo plano...",
+                            "Objectif autonome {0} démarré en arrière-plan...",
+                            "Автономная цель {0} запущена в фоне...",
+                        ],
+                        &[("{0}", &goal_id)],
+                    ));
                     thread::spawn(move || {
                         let msg = match GoalWorker::execute_goal_ext(
                             &suite, caller, route, policy, &goal_id, max_steps, cancel,
                         ) {
-                            Ok(g) => WorkerMsg::Notice {
-                                is_error: false,
-                                text: format!("Goal {} finished with status {:?}", g.id, g.status),
-                            },
-                            Err(e) => WorkerMsg::Notice {
-                                is_error: true,
-                                text: format!("Goal {goal_id} error: {e}"),
-                            },
+                            Ok(g) => {
+                                let st = format!("{:?}", g.status);
+                                WorkerMsg::Notice {
+                                    is_error: false,
+                                    text: locale.fmt(
+                                        [
+                                            "Goal {0} finished with status {1}",
+                                            "目标 {0} 执行结束，状态：{1}",
+                                            "目標 {0} 執行結束，狀態：{1}",
+                                            "目標 {0} が完了しました（状態：{1}）",
+                                            "목표 {0} 완료됨 (상태: {1})",
+                                            "Ziel {0} abgeschlossen (Status: {1})",
+                                            "Objetivo {0} finalizado con estado {1}",
+                                            "Objectif {0} terminé (statut : {1})",
+                                            "Цель {0} завершена со статусом {1}",
+                                        ],
+                                        &[("{0}", &g.id), ("{1}", &st)],
+                                    ),
+                                }
+                            }
+                            Err(e) => {
+                                let err_s = e.to_string();
+                                WorkerMsg::Notice {
+                                    is_error: true,
+                                    text: locale.fmt(
+                                        [
+                                            "Goal {0} error: {1}",
+                                            "目标 {0} 执行出错：{1}",
+                                            "目標 {0} 執行出錯：{1}",
+                                            "目標 {0} エラー：{1}",
+                                            "목표 {0} 오류: {1}",
+                                            "Ziel {0} Fehler: {1}",
+                                            "Error del objetivo {0}: {1}",
+                                            "Erreur de l'objectif {0} : {1}",
+                                            "Ошибка цели {0}: {1}",
+                                        ],
+                                        &[("{0}", &goal_id), ("{1}", &err_s)],
+                                    ),
+                                }
+                            }
                         };
                         let _ = tx.send(msg);
                     });
@@ -5695,15 +6046,33 @@ impl TuiApp {
                         &suite, caller, route, policy, &goal_id, max_steps, cancel,
                     ) {
                         Ok(g) => {
-                            self.push_system(format!("Goal {} status: {:?}", g.id, g.status));
+                            let st = format!("{:?}", g.status);
+                            self.push_system(locale.fmt(
+                                [
+                                    "Goal {0} status: {1}",
+                                    "目标 {0} 状态：{1}",
+                                    "目標 {0} 狀態：{1}",
+                                    "目標 {0} の状態：{1}",
+                                    "목표 {0} 상태: {1}",
+                                    "Ziel {0} Status: {1}",
+                                    "Estado del objetivo {0}: {1}",
+                                    "Statut de l'objectif {0} : {1}",
+                                    "Статус цели {0}: {1}",
+                                ],
+                                &[("{0}", &g.id), ("{1}", &st)],
+                            ));
                         }
-                        Err(e) => self.push_error(format!("goal run error: {e}")),
+                        Err(e) => self.push_error(format!(
+                            "{}: {e}",
+                            self.locale.t("goal run error", "执行目标失败")
+                        )),
                     }
                 }
             }
-            _ => self.push_error(
+            _ => self.push_error(self.locale.t(
                 "Usage: /goal [list|create <title> | <objective>|run <id>|pause <id>|cancel <id>|status <id>]",
-            ),
+                "用法：/goal [list|create <标题> | <目标>|run <id>|pause <id>|cancel <id>|status <id>]",
+            )),
         }
     }
 
@@ -5747,7 +6116,10 @@ impl TuiApp {
                         ));
                     }
                 }
-                Err(e) => self.push_error(format!("sources list error: {e}")),
+                Err(e) => self.push_error(format!(
+                    "{}: {e}",
+                    self.locale.t("sources list error", "获取数据源列表失败")
+                )),
             },
             "enable" | "disable" => {
                 if body.is_empty() {
@@ -5762,7 +6134,10 @@ impl TuiApp {
             "add" => {
                 let toks: Vec<&str> = body.splitn(3, char::is_whitespace).collect();
                 if toks.len() < 3 {
-                    self.push_error("Usage: /sources add <name> <dir|file|url> <location>");
+                    self.push_error(self.locale.t(
+                        "Usage: /sources add <name> <dir|file|url> <location>",
+                        "用法：/sources add <名称> <dir|file|url> <位置>",
+                    ));
                     return;
                 }
                 let id = new_id();
@@ -5800,27 +6175,64 @@ impl TuiApp {
                     "deleted_at_ms": Value::Null
                 });
                 match self.suite.upsert_record("data_source", &id, &rec) {
-                    Ok(()) => self.push_system(format!(
-                        "Added data source {id} ({name} -> {location}). Run `/sources index {id}` to index."
+                    Ok(()) => self.push_system(self.locale.fmt(
+                        [
+                            "Added data source {0} ({1} -> {2}). Run `/sources index {0}` to index.",
+                            "已添加数据源 {0}（{1} -> {2}）。运行 `/sources index {0}` 建立索引。",
+                            "已新增資料來源 {0}（{1} -> {2}）。執行 `/sources index {0}` 建立索引。",
+                            "データソース {0} を追加しました（{1} -> {2}）。`/sources index {0}` でインデックス化できます。",
+                            "데이터 소스 {0} 추가됨 ({1} -> {2}). `/sources index {0}` 로 인덱싱하세요.",
+                            "Datenquelle {0} hinzugefügt ({1} -> {2}). `/sources index {0}` zum Indexieren.",
+                            "Fuente de datos {0} añadida ({1} -> {2}). Usa `/sources index {0}` para indexar.",
+                            "Source de données {0} ajoutée ({1} -> {2}). Lancez `/sources index {0}`.",
+                            "Добавлен источник данных {0} ({1} -> {2}). Запустите `/sources index {0}`.",
+                        ],
+                        &[("{0}", &id), ("{1}", &name), ("{2}", &location)],
                     )),
-                    Err(e) => self.push_error(format!("sources add error: {e}")),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("sources add error", "添加数据源失败")
+                    )),
                 }
             }
             "index" => {
                 if body.is_empty() {
-                    self.push_error("Usage: /sources index <source-id>");
+                    self.push_error(self.locale.t(
+                        "Usage: /sources index <source-id>",
+                        "用法：/sources index <数据源ID>",
+                    ));
                     return;
                 }
                 match index_data_source(&self.store, body) {
                     Ok(chunks) => {
-                        self.push_system(format!("Indexed data source {body}: {chunks} chunk(s)."));
+                        let cs = chunks.to_string();
+                        self.push_system(self.locale.fmt(
+                            [
+                                "Indexed data source {0}: {1} chunk(s).",
+                                "已索引数据源 {0}：共 {1} 个片段。",
+                                "已索引資料來源 {0}：共 {1} 個片段。",
+                                "データソース {0} をインデックス化しました：{1} チャンク。",
+                                "데이터 소스 {0} 인덱싱 완료: {1}개 청크.",
+                                "Datenquelle {0} indexiert: {1} Abschnitt(e).",
+                                "Fuente de datos {0} indexada: {1} fragmento(s).",
+                                "Source de données {0} indexée : {1} fragment(s).",
+                                "Источник {0} проиндексирован: {1} фрагм.",
+                            ],
+                            &[("{0}", body), ("{1}", &cs)],
+                        ));
                     }
-                    Err(e) => self.push_error(format!("sources index error: {e}")),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("sources index error", "索引数据源失败")
+                    )),
                 }
             }
             "search" => {
                 if body.is_empty() {
-                    self.push_error("Usage: /sources search <query>");
+                    self.push_error(self.locale.t(
+                        "Usage: /sources search <query>",
+                        "用法：/sources search <关键词>",
+                    ));
                     return;
                 }
                 match self.store.search_doc_chunks(None, body, 8) {
@@ -5838,13 +6250,30 @@ impl TuiApp {
                             .collect();
                         self.push_system(lines.join("\n"));
                     }
-                    Ok(_) => self.push_system(format!("No document chunks matched '{body}'.")),
-                    Err(e) => self.push_error(format!("sources search error: {e}")),
+                    Ok(_) => self.push_system(self.locale.fmt(
+                        [
+                            "No document chunks matched '{0}'.",
+                            "未找到匹配 '{0}' 的文档片段。",
+                            "找不到符合 '{0}' 的文件片段。",
+                            "'{0}' に一致するドキュメントが見つかりません。",
+                            "'{0}'와(과) 일치하는 문서 청크가 없습니다.",
+                            "Keine Dokumentabschnitte für '{0}' gefunden.",
+                            "No se encontraron fragmentos para '{0}'.",
+                            "Aucun fragment de document ne correspond à '{0}'.",
+                            "Фрагменты документов по запросу '{0}' не найдены.",
+                        ],
+                        &[("{0}", body)],
+                    )),
+                    Err(e) => self.push_error(format!(
+                        "{}: {e}",
+                        self.locale.t("sources search error", "检索数据源失败")
+                    )),
                 }
             }
-            _ => self.push_error(
+            _ => self.push_error(self.locale.t(
                 "Usage: /sources [list|add <name> <kind> <location>|index <id>|search <query>]",
-            ),
+                "用法：/sources [list|add <名称> <类型> <位置>|index <id>|search <关键词>]",
+            )),
         }
     }
 
@@ -5911,33 +6340,77 @@ impl TuiApp {
                 let servers = match effective_mcp_servers(&self.store, &self.workspace) {
                     Ok(s) => s,
                     Err(e) => {
-                        self.push_error(format!("mcp auth error: {e}"));
+                        self.push_error(format!(
+                            "{}: {e}",
+                            self.locale.t("mcp auth error", "MCP 授权失败")
+                        ));
                         return;
                     }
                 };
                 let Some(srv) = servers.into_iter().find(|s| s.id == body) else {
-                    self.push_error(format!("MCP server '{body}' not found."));
+                    self.push_error(self.locale.fmt(
+                        [
+                            "MCP server '{0}' not found.",
+                            "未找到 MCP 服务 '{0}'。",
+                            "找不到 MCP 服務 '{0}'。",
+                            "MCP サーバー '{0}' が見つかりません。",
+                            "MCP 서버 '{0}'을(를) 찾을 수 없습니다.",
+                            "MCP-Server '{0}' nicht gefunden.",
+                            "Servidor MCP '{0}' no encontrado.",
+                            "Serveur MCP '{0}' introuvable.",
+                            "Сервер MCP '{0}' не найден.",
+                        ],
+                        &[("{0}", body)],
+                    ));
                     return;
                 };
                 let Some(url) = srv.url.clone() else {
-                    self.push_error(format!(
-                        "MCP server '{body}' has no HTTP/SSE URL for OAuth."
+                    self.push_error(self.locale.fmt(
+                        [
+                            "MCP server '{0}' has no HTTP/SSE URL for OAuth.",
+                            "MCP 服务 '{0}' 未配置用于 OAuth 的 HTTP/SSE 地址。",
+                            "MCP 服務 '{0}' 未設定用於 OAuth 的 HTTP/SSE 位址。",
+                            "MCP サーバー '{0}' に OAuth 用の HTTP/SSE URL がありません。",
+                            "MCP 서버 '{0}'에 OAuth용 HTTP/SSE URL이 없습니다.",
+                            "MCP-Server '{0}' hat keine HTTP/SSE-URL für OAuth.",
+                            "El servidor MCP '{0}' no tiene URL HTTP/SSE para OAuth.",
+                            "Le serveur MCP '{0}' n'a pas d'URL HTTP/SSE pour OAuth.",
+                            "У сервера MCP '{0}' нет HTTP/SSE URL для OAuth.",
+                        ],
+                        &[("{0}", body)],
                     ));
                     return;
                 };
                 let vault = match Vault::open(default_vault_path(&self.db_path)) {
                     Ok(v) => Arc::new(v),
                     Err(e) => {
-                        self.push_error(format!("failed to open vault: {e}"));
+                        self.push_error(format!(
+                            "{}: {e}",
+                            self.locale.t("failed to open vault", "打开凭据库失败")
+                        ));
                         return;
                     }
                 };
+                let locale = self.locale;
                 if self.interactive {
                     let tx = self.worker_tx.clone();
                     let sid = srv.id.clone();
                     let client_id = srv.oauth_client_id.clone();
                     let scopes = srv.oauth_scopes.clone();
-                    self.push_system(format!("Starting MCP OAuth 2.1 flow for '{sid}'..."));
+                    self.push_system(locale.fmt(
+                        [
+                            "Starting MCP OAuth 2.1 flow for '{0}'...",
+                            "正在为 '{0}' 启动 MCP OAuth 2.1 授权流程...",
+                            "正在為 '{0}' 啟動 MCP OAuth 2.1 授權流程...",
+                            "'{0}' の MCP OAuth 2.1 フローを開始しています...",
+                            "'{0}'의 MCP OAuth 2.1 흐름을 시작하는 중...",
+                            "Starte MCP-OAuth-2.1-Flow für '{0}'...",
+                            "Iniciando flujo MCP OAuth 2.1 para '{0}'...",
+                            "Démarrage du flux MCP OAuth 2.1 pour '{0}'...",
+                            "Запуск потока MCP OAuth 2.1 для '{0}'...",
+                        ],
+                        &[("{0}", &sid)],
+                    ));
                     thread::spawn(move || {
                         let tx_url = tx.clone();
                         let sid_for_url = sid.clone();
@@ -5951,8 +6424,19 @@ impl TuiApp {
                             move |auth_url| {
                                 let _ = tx_url.send(WorkerMsg::Notice {
                                     is_error: false,
-                                    text: format!(
-                                        "Open this URL to authorize MCP '{sid_for_url}':\n{auth_url}"
+                                    text: locale.fmt(
+                                        [
+                                            "Open this URL to authorize MCP '{0}':\n{1}",
+                                            "请打开以下链接以授权 MCP '{0}'：\n{1}",
+                                            "請開啟以下連結以授權 MCP '{0}'：\n{1}",
+                                            "MCP '{0}' を認可するため次の URL を開いてください：\n{1}",
+                                            "MCP '{0}' 인증을 위해 다음 URL을 여세요:\n{1}",
+                                            "Öffne diese URL zur Autorisierung von MCP '{0}':\n{1}",
+                                            "Abre esta URL para autorizar MCP '{0}':\n{1}",
+                                            "Ouvrez cette URL pour autoriser MCP '{0}' :\n{1}",
+                                            "Откройте эту ссылку для авторизации MCP '{0}':\n{1}",
+                                        ],
+                                        &[("{0}", &sid_for_url), ("{1}", auth_url)],
                                     ),
                                 });
                             },
@@ -5960,14 +6444,41 @@ impl TuiApp {
                         let notice = match res {
                             Ok(_) => WorkerMsg::Notice {
                                 is_error: false,
-                                text: format!(
-                                    "MCP OAuth succeeded for '{sid}' and saved tokens to Vault."
+                                text: locale.fmt(
+                                    [
+                                        "MCP OAuth succeeded for '{0}' and saved tokens to Vault.",
+                                        "MCP '{0}' OAuth 授权成功，令牌已保存至凭据库。",
+                                        "MCP '{0}' OAuth 授權成功，權杖已儲存至金庫。",
+                                        "MCP '{0}' の OAuth 認証に成功し、トークンを保存しました。",
+                                        "MCP '{0}' OAuth 인증 성공, 토큰이 저장되었습니다.",
+                                        "MCP-OAuth für '{0}' erfolgreich; Token im Vault gespeichert.",
+                                        "MCP OAuth completado para '{0}'; tokens guardados.",
+                                        "OAuth MCP réussi pour '{0}' ; jetons enregistrés.",
+                                        "MCP OAuth для '{0}' выполнен; токены сохранены.",
+                                    ],
+                                    &[("{0}", &sid)],
                                 ),
                             },
-                            Err(e) => WorkerMsg::Notice {
-                                is_error: true,
-                                text: format!("MCP OAuth failed for '{sid}': {e}"),
-                            },
+                            Err(e) => {
+                                let err_s = e.to_string();
+                                WorkerMsg::Notice {
+                                    is_error: true,
+                                    text: locale.fmt(
+                                        [
+                                            "MCP OAuth failed for '{0}': {1}",
+                                            "MCP '{0}' OAuth 授权失败：{1}",
+                                            "MCP '{0}' OAuth 授權失敗：{1}",
+                                            "MCP '{0}' の OAuth 認証に失敗：{1}",
+                                            "MCP '{0}' OAuth 인증 실패: {1}",
+                                            "MCP-OAuth für '{0}' fehlgeschlagen: {1}",
+                                            "Error de MCP OAuth para '{0}': {1}",
+                                            "Échec OAuth MCP pour '{0}' : {1}",
+                                            "Ошибка MCP OAuth для '{0}': {1}",
+                                        ],
+                                        &[("{0}", &sid), ("{1}", &err_s)],
+                                    ),
+                                }
+                            }
                         };
                         let _ = tx.send(notice);
                     });
@@ -5980,19 +6491,51 @@ impl TuiApp {
                         &srv.oauth_scopes,
                         DEFAULT_OAUTH_CALLBACK_TIMEOUT,
                         |auth_url| {
-                            println!("Open this URL to authorize MCP '{}':\n{auth_url}", srv.id);
+                            println!(
+                                "{}",
+                                locale.fmt(
+                                    [
+                                        "Open this URL to authorize MCP '{0}':\n{1}",
+                                        "请打开以下链接以授权 MCP '{0}'：\n{1}",
+                                        "請開啟以下連結以授權 MCP '{0}'：\n{1}",
+                                        "MCP '{0}' を認可するため次の URL を開いてください：\n{1}",
+                                        "MCP '{0}' 인증을 위해 다음 URL을 여세요:\n{1}",
+                                        "Öffne diese URL zur Autorisierung von MCP '{0}':\n{1}",
+                                        "Abre esta URL para autorizar MCP '{0}':\n{1}",
+                                        "Ouvrez cette URL pour autoriser MCP '{0}' :\n{1}",
+                                        "Откройте эту ссылку для авторизации MCP '{0}':\n{1}",
+                                    ],
+                                    &[("{0}", &srv.id), ("{1}", auth_url)],
+                                )
+                            );
                         },
                     );
                     match res {
-                        Ok(_) => self.push_system(format!(
-                            "MCP OAuth succeeded for '{}' and saved tokens to Vault.",
-                            srv.id
+                        Ok(_) => self.push_system(locale.fmt(
+                            [
+                                "MCP OAuth succeeded for '{0}' and saved tokens to Vault.",
+                                "MCP '{0}' OAuth 授权成功，令牌已保存至凭据库。",
+                                "MCP '{0}' OAuth 授權成功，權杖已儲存至金庫。",
+                                "MCP '{0}' の OAuth 認証に成功し、トークンを保存しました。",
+                                "MCP '{0}' OAuth 인증 성공, 토큰이 저장되었습니다.",
+                                "MCP-OAuth für '{0}' erfolgreich; Token im Vault gespeichert.",
+                                "MCP OAuth completado para '{0}'; tokens guardados.",
+                                "OAuth MCP réussi pour '{0}' ; jetons enregistrés.",
+                                "MCP OAuth для '{0}' выполнен; токены сохранены.",
+                            ],
+                            &[("{0}", &srv.id)],
                         )),
-                        Err(e) => self.push_error(format!("MCP OAuth failed: {e}")),
+                        Err(e) => self.push_error(format!(
+                            "{}: {e}",
+                            self.locale.t("MCP OAuth failed", "MCP OAuth 授权失败")
+                        )),
                     }
                 }
             }
-            _ => self.push_error("Usage: /mcp [list|tools [server-id]|auth <server-id>]"),
+            _ => self.push_error(self.locale.t(
+                "Usage: /mcp [list|tools [server-id]|auth <server-id>]",
+                "用法：/mcp [list|tools [服务ID]|auth <服务ID>]",
+            )),
         }
     }
 
@@ -6049,11 +6592,20 @@ impl TuiApp {
                             .collect();
                         self.push_system(lines.join("\n"));
                     }
-                    Ok(_) => self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("未找到匹配 '{body}' 的记忆记录。")
-                    } else {
-                        format!("No memory records matched '{body}'.")
-                    }),
+                    Ok(_) => self.push_system(self.locale.fmt(
+                        [
+                            "No memory records matched '{0}'.",
+                            "未找到匹配 '{0}' 的记忆记录。",
+                            "找不到符合 '{0}' 的記憶記錄。",
+                            "'{0}' に一致するメモリ記録がありません。",
+                            "'{0}'와(과) 일치하는 메모리 기록이 없습니다.",
+                            "Keine Speichereinträge für '{0}' gefunden.",
+                            "No hay registros de memoria para '{0}'.",
+                            "Aucun souvenir ne correspond à '{0}'.",
+                            "Записи памяти по запросу '{0}' не найдены.",
+                        ],
+                        &[("{0}", body)],
+                    )),
                     Err(e) => self.push_error(format!(
                         "{}: {e}",
                         self.locale.t("memory search error", "检索记忆失败")
@@ -6126,11 +6678,20 @@ impl TuiApp {
             }
             let mut lines = Vec::new();
             if let Some(ref active) = self.active_expert {
-                lines.push(format!("Active expert: @{} ({})", active.name, active.role));
+                lines.push(format!(
+                    "{}: @{} ({})",
+                    self.locale.t("Active expert", "当前专家"),
+                    active.name,
+                    active.role
+                ));
             } else {
-                lines.push("Active expert: (default assistant)".to_string());
+                lines.push(
+                    self.locale
+                        .t("Active expert: (default assistant)", "当前专家：（默认主助手）")
+                        .to_string(),
+                );
             }
-            lines.push("Built-in roles:".to_string());
+            lines.push(self.locale.t("Built-in roles:", "内置角色：").to_string());
             for tpl in built_in_role_templates() {
                 let id = tpl["id"].as_str().unwrap_or("");
                 let desc = tpl["description"].as_str().unwrap_or("");
@@ -6138,7 +6699,11 @@ impl TuiApp {
             }
             if let Ok(peers) = self.callable_experts() {
                 if !peers.is_empty() {
-                    lines.push("Custom ExpertPeers:".to_string());
+                    lines.push(
+                        self.locale
+                            .t("Custom ExpertPeers:", "自定义专家：")
+                            .to_string(),
+                    );
                     for p in peers {
                         lines.push(format!("  @{} ({})", p.name, p.role));
                     }
@@ -6167,11 +6732,20 @@ impl TuiApp {
             Ok(None) => {}
         }
 
-        self.push_error(if self.locale == TuiLocale::ZhHans {
-            format!("未找到专家 '{arg}'，输入 `/experts` 查看可用列表。")
-        } else {
-            format!("Expert '{arg}' not found. Run `/experts` to list available experts.")
-        });
+        self.push_error(self.locale.fmt(
+            [
+                "Expert '{0}' not found. Run `/experts` to list available experts.",
+                "未找到专家 '{0}'，输入 `/experts` 查看可用列表。",
+                "找不到專家 '{0}'，輸入 `/experts` 查看可用列表。",
+                "エキスパート '{0}' が見つかりません。`/experts` で一覧を確認してください。",
+                "전문가 '{0}'을(를) 찾을 수 없습니다. `/experts` 로 목록을 확인하세요.",
+                "Experte '{0}' nicht gefunden. `/experts` listet verfügbare Experten.",
+                "Experto '{0}' no encontrado. Usa `/experts` para ver los disponibles.",
+                "Expert '{0}' introuvable. Utilisez `/experts` pour la liste.",
+                "Эксперт '{0}' не найден. Введите `/experts` для списка.",
+            ],
+            &[("{0}", arg)],
+        ));
     }
 
     fn cmd_guide(&mut self, rest: &str) {
@@ -6383,13 +6957,22 @@ impl TuiApp {
             return;
         }
         if arg == "clear" {
-            let n = self.pending_attachments.len();
+            let n = self.pending_attachments.len().to_string();
             self.pending_attachments.clear();
-            self.push_system(if self.locale == TuiLocale::ZhHans {
-                format!("已清空 {n} 个待发送附件。")
-            } else {
-                format!("Cleared {n} pending attachment(s).")
-            });
+            self.push_system(self.locale.fmt(
+                [
+                    "Cleared {0} pending attachment(s).",
+                    "已清空 {0} 个待发送附件。",
+                    "已清空 {0} 個待傳送附件。",
+                    "{0} 件の添付ファイルをクリアしました。",
+                    "대기 중인 첨부파일 {0}개를 비웠습니다.",
+                    "{0} ausstehende Anhänge entfernt.",
+                    "Se eliminaron {0} adjunto(s) pendiente(s).",
+                    "{0} pièce(s) jointe(s) effacée(s).",
+                    "Очищено вложений: {0}.",
+                ],
+                &[("{0}", &n)],
+            ));
             return;
         }
         match load_file_attachment(&self.workspace, arg) {
@@ -6417,13 +7000,23 @@ impl TuiApp {
             }
             Ok(ClipboardPayload::Text(text)) => {
                 let preview_len = text.chars().count();
+                let preview_s = preview_len.to_string();
                 if self.interactive && !text.contains('\n') && preview_len <= 400 {
                     self.composer.insert_str(&text);
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("已向输入框粘贴 {preview_len} 字。")
-                    } else {
-                        format!("Pasted {preview_len} chars into composer.")
-                    });
+                    self.push_system(self.locale.fmt(
+                        [
+                            "Pasted {0} chars into composer.",
+                            "已向输入框粘贴 {0} 字。",
+                            "已向輸入框貼上 {0} 字。",
+                            "入力欄に {0} 文字を貼り付けました。",
+                            "입력창에 {0}자를 붙여넣었습니다.",
+                            "{0} Zeichen in die Eingabe eingefügt.",
+                            "Se pegaron {0} caracteres en el editor.",
+                            "{0} caractères collés dans la saisie.",
+                            "Вставлено {0} симв. в поле ввода.",
+                        ],
+                        &[("{0}", &preview_s)],
+                    ));
                 } else {
                     self.pending_attachments.push(PendingAttachment {
                         display_name: format!("clipboard.txt ({preview_len} chars)"),
@@ -6432,13 +7025,20 @@ impl TuiApp {
                             text: text.chars().take(MAX_DOC_ATTACHMENT_CHARS).collect(),
                         },
                     });
-                    self.push_system(if self.locale == TuiLocale::ZhHans {
-                        format!("已将剪贴板文本（{preview_len} 字）作为下条消息附件。")
-                    } else {
-                        format!(
-                            "Attached pasted clipboard text ({preview_len} chars) to next prompt."
-                        )
-                    });
+                    self.push_system(self.locale.fmt(
+                        [
+                            "Attached pasted clipboard text ({0} chars) to next prompt.",
+                            "已将剪贴板文本（{0} 字）作为下条消息附件。",
+                            "已將剪貼簿文字（{0} 字）作為下則訊息附件。",
+                            "クリップボードのテキスト（{0} 文字）を次の送信に添付しました。",
+                            "클립보드 텍스트({0}자)를 다음 메시지에 첨부했습니다.",
+                            "Zwischenablage-Text ({0} Zeichen) an nächste Nachricht angehängt.",
+                            "Texto del portapapeles ({0} car.) adjuntado al próximo mensaje.",
+                            "Texte du presse-papiers ({0} car.) joint au prochain message.",
+                            "Текст из буфера ({0} симв.) прикреплён к следующему сообщению.",
+                        ],
+                        &[("{0}", &preview_s)],
+                    ));
                 }
             }
             Err(e) => self.push_error(format!("{}: {e}", self.locale.t("paste error", "粘贴失败"))),
@@ -8680,7 +9280,10 @@ pub fn run_tui(
             if explicit_cli_profile.is_some() {
                 let _ = persist_session_profile(&app.store, &session_id, app.permission_profile);
             }
-            app.push_system(format!("Resuming session {session_id}"));
+            app.push_system(format!(
+                "{} {session_id}",
+                app.locale.t("Resuming session", "正在恢复会话")
+            ));
             app.load_session_preview(&session_id);
         }
     } else if launch.resume {
@@ -8863,7 +9466,7 @@ fn run_line_fallback_loop(app: &mut TuiApp) -> Result<(), String> {
 // Helper Functions
 // ============================================================================
 
-fn print_entry_line_mode(entry: &TranscriptEntry) {
+fn print_entry_line_mode(entry: &TranscriptEntry, locale: TuiLocale) {
     match entry.kind {
         TranscriptKind::User => {}
         TranscriptKind::Assistant => {
@@ -8874,7 +9477,7 @@ fn print_entry_line_mode(entry: &TranscriptEntry) {
             }
         }
         TranscriptKind::Reasoning => {
-            println!("[reasoning] {}", entry.body);
+            println!("{} {}", locale.t("[reasoning]", "[思考过程]"), entry.body);
         }
         TranscriptKind::Tool { .. } => {
             eprintln!("[{}] {}", entry.title, entry.body);
@@ -9024,14 +9627,23 @@ fn prompt_approval_line_mode(
     target_key: &str,
     summary: &str,
     reason: &str,
+    locale: TuiLocale,
 ) -> ApprovalChoice {
-    eprintln!("\n┌─ Permission Approval ─────────────────────────");
-    eprintln!("│ Tool:    {tool_name}");
-    eprintln!("│ Target:  {target_key}");
-    eprintln!("│ Summary: {summary}");
-    eprintln!("│ Reason:  {reason}");
+    eprintln!(
+        "\n┌─ {} ─────────────────────────",
+        locale.t("Permission Approval", "权限审批")
+    );
+    eprintln!("│ {}:    {tool_name}", locale.t("Tool", "工具"));
+    eprintln!("│ {}:  {target_key}", locale.t("Target", "目标"));
+    eprintln!("│ {}: {summary}", locale.t("Summary", "摘要"));
+    eprintln!("│ {}:  {reason}", locale.t("Reason", "原因"));
     eprint!(
-        "└─ [1] Allow once / [2] Allow in session / [3] Return / [n] Deny / [5/s] Allow all in session > "
+        "└─ [1] {} / [2] {} / [3] {} / [n] {} / [5/s] {} > ",
+        locale.t("Allow once", "允许一次"),
+        locale.t("Allow in session", "本会话始终允许"),
+        locale.t("Return", "返回"),
+        locale.t("Deny", "拒绝"),
+        locale.t("Allow all in session", "本会话全部自动放行"),
     );
     let _ = io::stderr().flush();
 
@@ -9150,7 +9762,13 @@ pub(crate) fn build_line_mode_approval_callback(
                 .unwrap_or_else(|| workspace.clone());
             let display_target = format_approval_target(&spec.schema.name, args);
             let summary = format_permission_summary(&spec.schema.name, &display_target, args);
-            match prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason) {
+            match prompt_approval_line_mode(
+                &spec.schema.name,
+                &display_target,
+                &summary,
+                reason,
+                TuiLocale::detect(),
+            ) {
                 ApprovalChoice::AllowOnce => true,
                 ApprovalChoice::AllowForTargetInSession => {
                     if approval_meta.allow_session_grant {

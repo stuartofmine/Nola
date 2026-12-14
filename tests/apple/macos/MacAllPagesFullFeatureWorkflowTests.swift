@@ -2041,4 +2041,136 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             "Composer model pill must cap long model names to <= 176pt (got \(fittingWidth)pt)"
         )
     }
+
+    @MainActor
+    func testDesktopFilePreviewModalAdversarialCases() async throws {
+        let dir = try makeTempDirectory("file-preview-modal-adversarial")
+
+        // 1. Security & Host ownership policy boundaries
+        let localFile = dir.appendingPathComponent("local.txt")
+        try "hello".write(to: localFile, atomically: true, encoding: .utf8)
+        XCTAssertTrue(MacFilePreviewPolicy.allowsLocalRead(sourceOwner: .local, isLocalExecutionHost: true, url: localFile))
+        XCTAssertFalse(MacFilePreviewPolicy.allowsLocalRead(sourceOwner: .remote(hostID: "host-remote", storeEpoch: "epoch-1"), isLocalExecutionHost: true, url: localFile))
+        XCTAssertFalse(MacFilePreviewPolicy.allowsLocalRead(sourceOwner: .local, isLocalExecutionHost: false, url: localFile))
+        XCTAssertFalse(MacFilePreviewPolicy.allowsLocalRead(sourceOwner: nil, isLocalExecutionHost: true, url: localFile))
+        XCTAssertFalse(MacFilePreviewPolicy.allowsLocalRead(sourceOwner: .local, isLocalExecutionHost: true, url: URL(string: "https://example.com/a.png")!))
+        XCTAssertFalse(MacFilePreviewPolicy.allowsLocalRead(sourceOwner: .local, isLocalExecutionHost: true, url: URL(string: "file://remote-host.local/etc/passwd")!))
+
+        // 2. Identifiable uniqueness for .sheet(item: $codeReference) across line targets
+        let refNoLine = MacCodeReference(url: localFile, line: nil, column: nil)
+        let refLine10 = MacCodeReference(url: localFile, line: 10, column: nil)
+        let refLine450 = MacCodeReference(url: localFile, line: 450, column: 8)
+        XCTAssertEqual(Set([refNoLine.id, refLine10.id, refLine450.id]).count, 3)
+
+        // 3. Adversarial MacCodeReferenceLoader edge cases
+        let missingURL = dir.appendingPathComponent("does-not-exist.swift")
+        XCTAssertThrowsError(try MacCodeReferenceLoader.load(.init(url: missingURL, line: nil, column: nil))) { err in
+            guard case MacCodeReferenceLoadError.missing = err else {
+                return XCTFail("Expected .missing, got \(err)")
+            }
+        }
+        XCTAssertThrowsError(try MacCodeReferenceLoader.load(.init(url: dir, line: nil, column: nil))) { err in
+            guard case MacCodeReferenceLoadError.directory = err else {
+                return XCTFail("Expected .directory, got \(err)")
+            }
+        }
+        let binaryURL = dir.appendingPathComponent("payload.bin")
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0xFF, 0xFE]).write(to: binaryURL)
+        XCTAssertThrowsError(try MacCodeReferenceLoader.load(.init(url: binaryURL, line: nil, column: nil))) { err in
+            guard case MacCodeReferenceLoadError.binary = err else {
+                return XCTFail("Expected .binary, got \(err)")
+            }
+        }
+        let oversizedURL = dir.appendingPathComponent("huge.log")
+        try Data(count: MacCodeReferenceDocument.maximumPreviewBytes + 1024).write(to: oversizedURL)
+        XCTAssertThrowsError(try MacCodeReferenceLoader.load(.init(url: oversizedURL, line: nil, column: nil))) { err in
+            guard case MacCodeReferenceLoadError.tooLarge = err else {
+                return XCTFail("Expected .tooLarge, got \(err)")
+            }
+        }
+        let utf16URL = dir.appendingPathComponent("unicode-utf16le.txt")
+        var utf16Data = Data([0xFF, 0xFE])
+        utf16Data.append("你好 Nola 🚀\nLine 2".data(using: .utf16LittleEndian)!)
+        try utf16Data.write(to: utf16URL)
+        let decodedUtf16 = try MacCodeReferenceLoader.load(.init(url: utf16URL, line: nil, column: nil))
+        XCTAssertEqual(decodedUtf16.encodingName, "UTF-16 LE")
+        XCTAssertEqual(decodedUtf16.lineCount, 2)
+        XCTAssertTrue(decodedUtf16.text.contains("你好 Nola 🚀"))
+
+        // 4. Real 600-line Swift file with 2500-char unbroken line & target line 450
+        let bigSwiftURL = dir.appendingPathComponent("报告 (2026) #1 & %20 [final].swift")
+        let longComment = "// " + String(repeating: "x", count: 2500)
+        let lines = [longComment] + (2...600).map { "let line\($0) = \"行 \($0) 🚀\"" }
+        try lines.joined(separator: "\n").write(to: bigSwiftURL, atomically: true, encoding: .utf8)
+        let loadedSwift = try MacCodeReferenceLoader.load(.init(url: bigSwiftURL, line: 450, column: nil))
+        XCTAssertEqual(loadedSwift.lineCount, 600)
+
+        // 5. Real extreme-aspect-ratio PNGs (2400x200 ultra-wide & 220x3200 ultra-tall) + real multi-page PDF
+        func writePNG(width: Int, height: Int, color: NSColor, name: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: width,
+                pixelsHigh: height,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) else {
+                throw NSError(domain: "Test", code: 1)
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            color.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+            try png.write(to: url)
+            return url
+        }
+
+        let widePNG = try writePNG(width: 2400, height: 200, color: .systemBlue, name: "ultra-wide (2400x200).png")
+        let tallPNG = try writePNG(width: 220, height: 3200, color: .systemGreen, name: "ultra-tall [220x3200].png")
+        XCTAssertTrue(MacFilePreviewPolicy.isImage(widePNG))
+        XCTAssertTrue(MacFilePreviewPolicy.usesDocumentPreview(widePNG))
+
+        let pdfURL = dir.appendingPathComponent("multipage-spec.pdf")
+        var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let pdfCtx = CGContext(pdfURL as CFURL, mediaBox: &mediaBox, nil) else {
+            XCTFail("Failed to create PDF context")
+            return
+        }
+        for _ in 1...3 {
+            pdfCtx.beginPDFPage(nil)
+            pdfCtx.setFillColor(NSColor.systemIndigo.cgColor)
+            pdfCtx.fill(CGRect(x: 40, y: 40, width: 532, height: 712))
+            pdfCtx.endPDFPage()
+        }
+        pdfCtx.closePDF()
+        XCTAssertFalse(MacFilePreviewPolicy.isImage(pdfURL))
+        XCTAssertTrue(MacFilePreviewPolicy.usesDocumentPreview(pdfURL))
+
+        // 6. Render modal sheet view in real AppKit NSHostingView (Light & Dark, desktop sheet size 920x680)
+        let modalSize = NSSize(width: 920, height: 680)
+        let cases: [(MacCodeReference, Bool, String)] = [
+            (.init(url: widePNG, line: nil, column: nil), true, "modal-wide-png"),
+            (.init(url: tallPNG, line: nil, column: nil), true, "modal-tall-png"),
+            (.init(url: pdfURL, line: nil, column: nil), true, "modal-pdf"),
+            (.init(url: bigSwiftURL, line: 450, column: nil), true, "modal-600line-swift"),
+            (.init(url: widePNG, line: nil, column: nil), false, "modal-remote-blocked"),
+        ]
+        for (ref, canRead, label) in cases {
+            for scheme in [ColorScheme.light, .dark] {
+                try await renderHostedView(
+                    MacCodeReferenceInspector(reference: ref, canReadLocally: canRead, close: {}),
+                    label: "\(label).\(scheme == .dark ? "dark" : "light")",
+                    size: modalSize,
+                    colorScheme: scheme
+                )
+            }
+        }
+    }
 }

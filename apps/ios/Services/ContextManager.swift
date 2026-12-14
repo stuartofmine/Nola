@@ -388,7 +388,11 @@ nonisolated public enum ChatMemoryProfileStoreError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .textTooLong(let field, let maxCharacters):
-            return "\(field) 不能超过 \(maxCharacters) 个字符。"
+            return String(
+                format: NSLocalizedString("context.error.text_too_long", value: "%@ cannot exceed %d characters.", comment: "Context memory field length limit error"),
+                field,
+                maxCharacters
+            )
         }
     }
 }
@@ -704,20 +708,43 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     private static func validated(_ profile: ChatMemoryProfile, maxCharacters: Int) throws -> ChatMemoryProfile {
         let normalized = normalized(profile)
         if normalized.longTermMemory.count > maxCharacters {
-            throw ChatMemoryProfileStoreError.textTooLong(field: "长期记忆", maxCharacters: maxCharacters)
+            throw ChatMemoryProfileStoreError.textTooLong(
+                field: NSLocalizedString("context.field.long_term_memory", value: "Long-term memory", comment: "Long-term memory field label"),
+                maxCharacters: maxCharacters
+            )
         }
         if normalized.userPreferences.count > maxCharacters {
-            throw ChatMemoryProfileStoreError.textTooLong(field: "用户偏好", maxCharacters: maxCharacters)
+            throw ChatMemoryProfileStoreError.textTooLong(
+                field: NSLocalizedString("context.field.user_preferences", value: "User preferences", comment: "User preferences field label"),
+                maxCharacters: maxCharacters
+            )
         }
         for record in normalized.memoryRecords where record.text.count > maxCharacters {
-            throw ChatMemoryProfileStoreError.textTooLong(field: "Memory record", maxCharacters: maxCharacters)
+            throw ChatMemoryProfileStoreError.textTooLong(
+                field: NSLocalizedString("context.field.memory_record", value: "Memory record", comment: "Memory record field label"),
+                maxCharacters: maxCharacters
+            )
         }
         for item in normalized.uploadedSkills {
             let limit = item.packageReference == nil ? maxCharacters * 8 : 200_000
-            if item.content.count > limit { throw ChatMemoryProfileStoreError.textTooLong(field: "Skill: \(item.name)", maxCharacters: limit) }
+            if item.content.count > limit {
+                throw ChatMemoryProfileStoreError.textTooLong(
+                    field: String(
+                        format: NSLocalizedString("context.field.skill_named", value: "Skill: %@", comment: "Named skill field label"),
+                        item.name
+                    ),
+                    maxCharacters: limit
+                )
+            }
         }
         for item in normalized.uploadedDocuments where item.content.count > maxCharacters * 8 {
-            throw ChatMemoryProfileStoreError.textTooLong(field: "文档: \(item.name)", maxCharacters: maxCharacters * 8)
+            throw ChatMemoryProfileStoreError.textTooLong(
+                field: String(
+                    format: NSLocalizedString("context.field.document_named", value: "Document: %@", comment: "Named document field label"),
+                    item.name
+                ),
+                maxCharacters: maxCharacters * 8
+            )
         }
         return normalized
     }
@@ -1335,15 +1362,23 @@ public final class DefaultContextManager {
         if percentage >= 90 {
             addSuggestion(
                 .high,
-                "上下文即将触顶",
-                "当前约 \(totalTokens)/\(tokenLimit) tokens。建议先 compact，再继续长链路推理。",
+                NSLocalizedString("context.suggestion.near_limit.title", value: "Context near limit", comment: "Context near limit suggestion title"),
+                String(
+                    format: NSLocalizedString("context.suggestion.near_limit.detail", value: "Currently around %d/%d tokens. Compact first before continuing long-chain reasoning.", comment: "Context near limit suggestion detail"),
+                    totalTokens,
+                    tokenLimit
+                ),
                 max(1_500, Int(Double(activeMessageTokens) * 0.35))
             )
         } else if percentage >= 75 {
             addSuggestion(
                 .medium,
-                "上下文已进入高水位",
-                "当前约 \(totalTokens)/\(tokenLimit) tokens。建议提前 compact，避免后续请求触发截断。",
+                NSLocalizedString("context.suggestion.high_watermark.title", value: "Context usage is high", comment: "High context usage suggestion title"),
+                String(
+                    format: NSLocalizedString("context.suggestion.high_watermark.detail", value: "Currently around %d/%d tokens. Compact early to avoid truncation on upcoming requests.", comment: "High context usage suggestion detail"),
+                    totalTokens,
+                    tokenLimit
+                ),
                 max(1_000, Int(Double(activeMessageTokens) * 0.28))
             )
         }
@@ -1351,8 +1386,12 @@ public final class DefaultContextManager {
         if activeMessageTokens >= 4_000 && activeShare >= 45 {
             addSuggestion(
                 .medium,
-                "对话消息占用偏高",
-                "Active messages 占上下文约 \(activeShare)%（\(activeMessageCount) 条），可折叠较早轮次。",
+                NSLocalizedString("context.suggestion.active_messages.title", value: "Active messages using high share", comment: "Active messages high share suggestion title"),
+                String(
+                    format: NSLocalizedString("context.suggestion.active_messages.detail", value: "Active messages account for about %d%% of context (%d messages). Consider folding earlier turns.", comment: "Active messages high share suggestion detail"),
+                    activeShare,
+                    activeMessageCount
+                ),
                 max(900, Int(Double(activeMessageTokens) * 0.25))
             )
         }
@@ -1360,8 +1399,8 @@ public final class DefaultContextManager {
         if sessionMemoryTokens >= 5_000 {
             addSuggestion(
                 .medium,
-                "Session memory 过长",
-                "建议删除已完成阶段和重复约束，保留事实、决策和未完成事项。",
+                NSLocalizedString("context.suggestion.session_memory.title", value: "Session memory is long", comment: "Session memory long suggestion title"),
+                NSLocalizedString("context.suggestion.session_memory.detail", value: "Remove completed stages and duplicate constraints; keep facts, decisions, and open items.", comment: "Session memory long suggestion detail"),
                 max(500, Int(Double(sessionMemoryTokens) * 0.2))
             )
         }
@@ -1369,8 +1408,8 @@ public final class DefaultContextManager {
         if uploadedContextTokens >= 4_000 {
             addSuggestion(
                 .medium,
-                "上传的 Skill/文档占用较高",
-                "建议只启用当前任务需要的条目，其他内容先停用。",
+                NSLocalizedString("context.suggestion.uploaded_context.title", value: "Uploaded skills/documents using high share", comment: "Uploaded context high share suggestion title"),
+                NSLocalizedString("context.suggestion.uploaded_context.detail", value: "Enable only the items needed for the current task and disable the rest.", comment: "Uploaded context high share suggestion detail"),
                 max(600, Int(Double(uploadedContextTokens) * 0.35))
             )
         }
@@ -1378,8 +1417,8 @@ public final class DefaultContextManager {
         if longTermMemoryTokens >= 2_000 {
             addSuggestion(
                 .low,
-                "长期记忆可以进一步收敛",
-                "仅保留跨会话稳定事实，避免把一次性目标写入长期记忆。",
+                NSLocalizedString("context.suggestion.long_term_memory.title", value: "Long-term memory can be trimmed", comment: "Long-term memory trim suggestion title"),
+                NSLocalizedString("context.suggestion.long_term_memory.detail", value: "Keep only stable cross-session facts and avoid saving one-off goals to long-term memory.", comment: "Long-term memory trim suggestion detail"),
                 max(200, Int(Double(longTermMemoryTokens) * 0.15))
             )
         }
@@ -1387,8 +1426,8 @@ public final class DefaultContextManager {
         if userPreferencesTokens >= 1_500 {
             addSuggestion(
                 .low,
-                "用户偏好建议精简",
-                "保留少量稳定输出风格规则，临时偏好放入当前对话即可。",
+                NSLocalizedString("context.suggestion.user_preferences.title", value: "User preferences can be simplified", comment: "User preferences simplify suggestion title"),
+                NSLocalizedString("context.suggestion.user_preferences.detail", value: "Keep a few stable output style rules; place temporary preferences in the current conversation.", comment: "User preferences simplify suggestion detail"),
                 max(150, Int(Double(userPreferencesTokens) * 0.2))
             )
         }
@@ -1396,8 +1435,8 @@ public final class DefaultContextManager {
         if mcpServersTokens >= 2_500 {
             addSuggestion(
                 .low,
-                "MCP 描述信息偏长",
-                "可缩短 endpoint 描述，只保留调用所需关键信息。",
+                NSLocalizedString("context.suggestion.mcp_servers.title", value: "MCP descriptions are verbose", comment: "MCP descriptions verbose suggestion title"),
+                NSLocalizedString("context.suggestion.mcp_servers.detail", value: "Shorten endpoint descriptions to keep only the key details needed for tool calls.", comment: "MCP descriptions verbose suggestion detail"),
                 max(200, Int(Double(mcpServersTokens) * 0.2))
             )
         }
@@ -1405,8 +1444,11 @@ public final class DefaultContextManager {
         if supplementalTokens >= 3_000 && supplementalShare >= 20 {
             addSuggestion(
                 .info,
-                "系统附加上下文占比偏高",
-                "附加上下文约占 \(supplementalShare)%，可按需减少数据源注入范围。",
+                NSLocalizedString("context.suggestion.supplemental.title", value: "Supplemental system context share is high", comment: "Supplemental context high share suggestion title"),
+                String(
+                    format: NSLocalizedString("context.suggestion.supplemental.detail", value: "Supplemental context accounts for about %d%%. Narrow data source injection scope if needed.", comment: "Supplemental context high share suggestion detail"),
+                    supplementalShare
+                ),
                 0
             )
         }
@@ -1414,8 +1456,11 @@ public final class DefaultContextManager {
         if archivedMessageCount > 0 {
             addSuggestion(
                 .info,
-                "历史消息已折叠",
-                "已有 \(archivedMessageCount) 条较早消息从模型上下文移除，但仍保留在本地历史。",
+                NSLocalizedString("context.suggestion.archived_messages.title", value: "Earlier messages folded", comment: "Archived messages folded suggestion title"),
+                String(
+                    format: NSLocalizedString("context.suggestion.archived_messages.detail", value: "%d earlier messages have been removed from model context while remaining in local history.", comment: "Archived messages folded suggestion detail"),
+                    archivedMessageCount
+                ),
                 0
             )
         }
@@ -1423,8 +1468,8 @@ public final class DefaultContextManager {
         if suggestions.isEmpty && percentage <= 55 {
             addSuggestion(
                 .info,
-                "当前上下文状态良好",
-                "暂不需要 compact，可继续当前工作流。",
+                NSLocalizedString("context.suggestion.healthy.title", value: "Context status is healthy", comment: "Healthy context suggestion title"),
+                NSLocalizedString("context.suggestion.healthy.detail", value: "No compaction needed right now; continue your current workflow.", comment: "Healthy context suggestion detail"),
                 0
             )
         }
@@ -1560,7 +1605,7 @@ public final class DefaultContextManager {
             if score > 0 || !hasQuery {
                 appendHit(
                     source: .compactSnapshot,
-                    sourceLabel: "Compact 原始快照",
+                    sourceLabel: NSLocalizedString("context.search.source.compact_snapshot", value: "Compact snapshot", comment: "Context search source label for compact snapshot"),
                     text: combinedText,
                     createdAt: entry.createdAt,
                     score: score,
@@ -1577,7 +1622,7 @@ public final class DefaultContextManager {
             if score > 0 {
                 appendHit(
                     source: .archivedMessage,
-                    sourceLabel: "已折叠消息",
+                    sourceLabel: NSLocalizedString("context.search.source.archived_message", value: "Folded message", comment: "Context search source label for archived message"),
                     text: content,
                     createdAt: msg.createdAt,
                     score: score,

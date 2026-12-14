@@ -19,6 +19,9 @@ const entries: Record<string, Translations> = {
     "a2ui.diagramSource": ["查看图形源码", "View diagram source", "Diagrammquelle anzeigen", "Ver código del diagrama", "Voir le code du diagramme", "図のソースを表示", "Показать исходный код диаграммы", "檢視圖表原始碼", "다이어그램 소스 보기"],
     "a2ui.diagramFailed": ["图形暂时无法显示，可展开查看源码。", "Unable to display this diagram. Expand its source below.", "Dieses Diagramm kann nicht angezeigt werden. Quelltext unten öffnen.", "No se puede mostrar el diagrama. Consulta su código abajo.", "Impossible d’afficher le diagramme. Consultez son code ci-dessous.", "図を表示できません。下のソースを確認してください。", "Не удалось показать диаграмму. Откройте исходный код ниже.", "暫時無法顯示此圖表，可展開下方檢視原始碼。", "이 다이어그램을 표시할 수 없습니다. 아래에서 소스를 펼쳐 확인하세요."],
     "a2ui.diagramLoading": ["正在绘制图形…", "Drawing diagram…", "Diagramm wird gezeichnet…", "Dibujando diagrama…", "Dessin du diagramme…", "図を描画中…", "Построение диаграммы…", "正在繪製圖表…", "다이어그램을 그리는 중…"],
+    "a2ui.diagramZoomOut": ["缩小", "Zoom out", "Verkleinern", "Alejar", "Dézoomer", "縮小", "Уменьшить", "縮小", "축소"],
+    "a2ui.diagramZoomIn": ["放大", "Zoom in", "Vergrößern", "Acercar", "Zoomer", "拡大", "Увеличить", "放大", "확대"],
+    "a2ui.diagramToggleTheme": ["切换画布主题", "Toggle canvas theme", "Leinwand-Design umschalten", "Cambiar tema del lienzo", "Changer le thème du canevas", "キャンバスのテーマを切り替え", "Переключить тему холста", "切換畫布主題", "캔버스 테마 전환"],
     "a2ui.previewUnavailable": ["表单已更新或暂时无法校验，请重新读取后编辑。", "The form changed or validation is unavailable. Reload it before editing.", "Das Formular wurde geändert oder kann nicht geprüft werden. Lade es erneut.", "El formulario cambió o no se puede validar. Vuelve a cargarlo.", "Le formulaire a changé ou ne peut pas être validé. Rechargez-le.", "フォームが変更されたか検証できません。再読み込みしてください。", "Форма изменилась или проверка недоступна. Загрузите её снова.", "表單已更新或暫時無法驗證，請重新載入後再編輯。", "양식이 변경되었거나 검증할 수 없습니다. 편집하기 전에 다시 불러오세요."],
     "a2ui.previewMismatch": ["表单校验结果已过期或归属不匹配，请重新编辑后重试。", "The validation result is stale or belongs to another form. Review your edits and retry.", "Das Prüfergebnis ist veraltet oder gehört zu einem anderen Formular. Prüfe deine Änderungen erneut.", "El resultado está desactualizado o pertenece a otro formulario. Revisa los cambios y reintenta.", "Le résultat est périmé ou appartient à un autre formulaire. Vérifiez vos modifications et réessayez.", "検証結果が古いか別のフォームのものです。編集を確認して再試行してください。", "Результат проверки устарел или относится к другой форме. Проверьте правки и повторите.", "驗證結果已過期或屬於其他表單，請檢視編輯內容後重試。", "검증 결과가 만료되었거나 다른 양식에 속합니다. 편집 내용을 확인한 후 다시 시도하세요."],
     'shell.back': ['返回', 'Back', 'Zurück', 'Volver', 'Retour', '戻る', 'Назад', '返回', '뒤로'],
@@ -136,6 +139,8 @@ const entries: Record<string, Translations> = {
     'a2ui.details': ['详情', 'Details', 'Details', 'Detalles', 'Détails', '詳細', 'Подробности', '詳情', '세부 정보'],
     'a2ui.close': ['关闭', 'Close', 'Schließen', 'Cerrar', 'Fermer', '閉じる', 'Закрыть', '關閉', '닫기'],
     'a2ui.unsupportedComponent': ['不支持的组件：{component}', 'Unsupported component: {component}', 'Nicht unterstützte Komponente: {component}', 'Componente no compatible: {component}', 'Composant non pris en charge : {component}', '未対応のコンポーネント：{component}', 'Неподдерживаемый компонент: {component}', '不支援的元件：{component}', '지원되지 않는 구성 요소: {component}'],
+    'shell.error.unknown': ['未知错误', 'Unknown error', 'Unbekannter Fehler', 'Error desconocido', 'Erreur inconnue', '不明なエラー', 'Неизвестная ошибка', '未知錯誤', '알 수 없는 오류'],
+    'shell.error.requestFailed': ['请求失败', 'Request failed', 'Anfrage fehlgeschlagen', 'Error en la solicitud', 'Échec de la requête', 'リクエストに失敗しました', 'Ошибка запроса', '請求失敗', '요청에 실패했습니다'],
 };
 
 export const languageNames: Record<Locale, string> = {

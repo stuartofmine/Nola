@@ -1587,7 +1587,11 @@ struct MacSegmentedTabBar<Option: Hashable>: View {
         } label: {
             Text(title(option))
                 .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .foregroundStyle(
+                    colorScheme == .dark
+                        ? (isSelected ? Color.white : Color.white.opacity(0.62))
+                        : (isSelected ? Color.black.opacity(0.88) : Color.black.opacity(0.55))
+                )
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
                 .background {
