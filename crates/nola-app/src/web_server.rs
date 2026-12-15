@@ -227,7 +227,6 @@ struct WebServerState {
     handoffs: Arc<Mutex<HashMap<String, HandoffGrant>>>,
     nonces: Arc<Mutex<BoundedNonceCache>>,
     conversation_runtime: Arc<nola_engine::ConversationRuntime>,
-    pending_interactions: Arc<PendingInteractions>,
     native_browser: Arc<NativeBrowserBridge>,
     browser_manager: Arc<BrowserManager>,
     tool_plans: Arc<Mutex<BTreeMap<String, Value>>>,
@@ -602,9 +601,6 @@ pub fn run_web_server(
     let handoffs: Arc<Mutex<HashMap<String, HandoffGrant>>> = Arc::new(Mutex::new(HashMap::new()));
     let nonces = Arc::new(Mutex::new(BoundedNonceCache::default()));
     let conversation_runtime = crate::shared_conversation_runtime();
-    let pending_interactions = Arc::new(PendingInteractions::with_runtime(Arc::clone(
-        &conversation_runtime,
-    )));
     let native_browser = Arc::new(NativeBrowserBridge::default());
     let browser_manager = Arc::new(BrowserManager::with_native_bridge(Arc::clone(
         &native_browser,
@@ -715,7 +711,6 @@ pub fn run_web_server(
         handoffs,
         nonces,
         conversation_runtime,
-        pending_interactions,
         native_browser,
         browser_manager,
         tool_plans,
@@ -802,7 +797,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let handoffs = &state.handoffs;
     let nonces = &state.nonces;
     let conversation_runtime = &state.conversation_runtime;
-    let pending_interactions = &state.pending_interactions;
+    let pending_interactions = conversation_runtime.interactions();
     let native_browser = &state.native_browser;
     let browser_manager = &state.browser_manager;
     let tool_plans = &state.tool_plans;
@@ -1457,8 +1452,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .active_conversation_ids()
                 .into_iter()
                 .collect();
+            let waiting = pending_interactions.waiting_conversation_ids();
             let to_fact = |s: &Session| {
-                let needs_resp = pending_interactions.conversation_needs_response(&s.id);
+                let needs_resp = waiting.contains(&s.id);
                 let active_run = if active_ids.contains(&s.id) {
                     json!({
                         "run_id": format!("run-{}", s.id),
@@ -1490,7 +1486,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 Value::Null
             };
-            let needs_attention = pending_interactions.any_needs_response();
+            let needs_attention = !waiting.is_empty();
             reply(req, 200, &json!({
                 "source_host_id": host_id,
                 "snapshot": {
@@ -1506,14 +1502,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }));
         }
         (Method::Post, "/api/activity") => {
-            let page = build_activity_page(&store, &suite, pending_interactions, &body);
+            let page = build_activity_page(&store, &suite, conversation_runtime, &body);
             reply_ok(req, &page, crypto_tok);
         }
         (Method::Post, "/api/activity/detail") => {
             let detail = build_activity_detail(
                 &store,
                 &suite,
-                pending_interactions,
+                conversation_runtime,
                 host_id,
                 &body,
             );
@@ -2416,7 +2412,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             "selectedModelId": sess.model_id, "modelSelectionId": sel_id,
                         });
                         match crate::runtime_state::configure_session(
-                            &store, &pending_interactions.runtime, &id, &patch, Some(sess),
+                            &store, conversation_runtime, &id, &patch, Some(sess),
                         ) {
                             Ok((_, revision)) => json!({"status":"created","configuration_revision":revision,"model_selection_id":sel_id}),
                             Err((code, _)) => json!({"status":"rejected","error":code}),
@@ -2435,7 +2431,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 patch["expectedRevision"] = json!(expected);
                             }
                             match crate::runtime_state::configure_session(
-                                &store, &pending_interactions.runtime, &id, &patch, None,
+                                &store, conversation_runtime, &id, &patch, None,
                             ) {
                                 Ok((_, revision)) => json!({"status":"committed","configuration_revision":revision,"model_selection_id":sel_id}),
                                 Err(("revision_conflict", detail)) => serde_json::from_str(&detail).unwrap_or_else(|_| json!({"status":"conflict"})),
@@ -2607,7 +2603,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 fields.remove("modelSelectionId");
             }
             match crate::runtime_state::configure_session(
-                &store, &pending_interactions.runtime, &id, &config, create,
+                &store, conversation_runtime, &id, &config, create,
             ) {
                 Ok((sess, next_cfg_rev)) => {
                     let snapshot = conversation_configuration_json(&store, &sess);
@@ -2845,7 +2841,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let (status, receipt) = handle_paired_task_cancellation(
                     &store,
                     &suite,
-                    pending_interactions,
+                    conversation_runtime,
                     Some(subagent_manager),
                     host_id,
                     &id,
@@ -3169,7 +3165,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let snap = crate::runtime_state::hydrated_conversation_snapshot(
                 &store,
-                &pending_interactions.runtime,
+                conversation_runtime,
                 &id,
             );
             let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
@@ -3195,7 +3191,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match crate::runtime_state::patch_conversation_control_state(
                 &store,
-                &pending_interactions.runtime,
+                conversation_runtime,
                 &id,
                 &body,
             ) {
@@ -3242,7 +3238,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 None
             };
             let resolved =
-                pending_interactions.resolve_approval(&conversation_id, req_id, allow, scope);
+                pending_interactions.resolve_approval(
+                    &conversation_id, req_id, nola_engine::ApprovalResolution::from_allow_and_scope(allow, scope),
+                );
             if resolved {
                 if let Some((tool_name, args, reason, true)) = pending_info {
                     let ws = store
@@ -3287,7 +3285,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let answer = body.str_any(&["answer", "text"])
                 .map(ToString::to_string);
             let resolved =
-                pending_interactions.resolve_question(&conversation_id, req_id, answer);
+                pending_interactions.resolve_question(Some(&conversation_id), req_id, answer);
             reply(req, if resolved { 200 } else { 409 },
             &json!({"ok": resolved, "resolved": resolved}));
         }
@@ -3684,7 +3682,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let resolved = if req_id.is_empty() {
                 false
             } else {
-                pending_interactions.resolve_device_tool(&conv_id, &req_id, body.clone())
+                pending_interactions.resolve_device_tool(Some(&conv_id), &req_id, body.clone())
             };
             let _ = store.append_event(
                     &conv_id,
@@ -3755,7 +3753,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let (status, receipt) = handle_paired_task_cancellation(
                     &store,
                     &suite,
-                    pending_interactions,
+                    conversation_runtime,
                     Some(subagent_manager),
                     host_id,
                     &conv_id,
@@ -3784,7 +3782,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/progress"),
             );
             let active = conversation_runtime.is_conversation_active(&conv_id);
-            let needs_resp = pending_interactions.conversation_needs_response(&conv_id);
             let todos = load_session_todos(&store, &conv_id);
             let plan = load_session_plan(&store, &conv_id);
             let plan_mode = is_plan_mode(&store, &conv_id);
@@ -3822,8 +3819,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 let usage = session_usage_json(&store, &conv_id);
                 let (_, raw_events) = reconstruct_v2_messages(&store, &conv_id);
-                let pending_perm = pending_interactions.pending_permission_for(&conv_id);
-                let pending_q = pending_interactions.pending_question_for(&conv_id);
+                let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
                 reply(req, 200, &json!({
                     "ok": true,
                     "conversationId": conv_id,
@@ -3850,7 +3846,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/observe"),
             );
             let active = conversation_runtime.is_conversation_active(&conv_id);
-            let needs_resp = pending_interactions.conversation_needs_response(&conv_id);
             let expected_host_q = parse_query_str(query, "expected_host_id")
                 .or_else(|| {
                     body.str_any(&["expected_host_id"])
@@ -3880,7 +3875,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if expected_host_q.as_deref().is_some_and(|h| h != host_id) {
                     reply_err(req, 409, "host_mismatch", crypto_tok);
                 } else {
-                    match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),pending_interactions) {
+                    match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),conversation_runtime) {
                         Ok(observation) => { reply_ok(req, &observation, crypto_tok); }
                         Err(error) => { reply(req, 409,&json!({"error":error})); }
                     }
@@ -3902,8 +3897,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let plan = load_session_plan(&store, &conv_id);
                 let plan_mode = is_plan_mode(&store, &conv_id);
                 let goal = current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null);
-                let pending_perm = pending_interactions.pending_permission_for(&conv_id);
-                let pending_q = pending_interactions.pending_question_for(&conv_id);
+                let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
                 let inner = json!({
                     "ok": true,
                     "conversationId": conv_id,
@@ -4310,7 +4304,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             let store_c = store.clone();
             let suite_c = Arc::clone(&suite);
-            let pending_c = Arc::clone(pending_interactions);
+            let runtime_c = Arc::clone(conversation_runtime);
             let browser_c = Arc::clone(browser_manager);
             let mcp_c = Arc::clone(mcp_manager);
             let pty_c = Arc::clone(pty_manager);
@@ -4325,7 +4319,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 req,
                 store_c,
                 suite_c,
-                pending_c,
+                runtime_c,
                 browser_c,
                 mcp_c,
                 pty_c,
@@ -4422,7 +4416,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
             match crate::runtime_state::configure_session(
-                &store, &pending_interactions.runtime, &id, &patch, None,
+                &store, conversation_runtime, &id, &patch, None,
             ) {
                 Ok((sess, _)) => {
                     let conv = session_to_conversation_json(&store, &sess);
@@ -4448,7 +4442,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = percent_decode_path(p.trim_start_matches("/api/chat/conversations/"));
             match crate::runtime_state::delete_conversation_control_state(
                 &store,
-                &pending_interactions.runtime,
+                conversation_runtime,
                 &id,
             ) {
                 Ok(()) => {

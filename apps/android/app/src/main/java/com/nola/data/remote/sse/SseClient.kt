@@ -93,13 +93,27 @@ sealed class SseEvent {
         val protocolVersion: Int
     ) : SseEvent()
     data class ExternalSessionStarted(val backendId: String, val sessionId: String) : SseEvent()
-    data class V2SessionStarted(val sessionId: String, val model: String = "") : SseEvent()
-    data class V2TextDelta(val delta: String) : SseEvent()
-    data class V2ReasoningDelta(val delta: String) : SseEvent()
-    data class V2ToolStarted(val callId: String, val name: String) : SseEvent()
-    data class V2ToolFinished(val callId: String, val name: String, val isError: Boolean, val summary: String) : SseEvent()
-    data class V2Compacted(val summary: String) : SseEvent()
-    data class V2UiSurface(val snapshot: JsonObject) : SseEvent()
+    // Direct V2 streams can start before a journal submission receipt.
+    sealed class V2 : SseEvent()
+    data class V2SessionStarted(val sessionId: String, val model: String = "") : V2()
+    data class V2TextDelta(val delta: String) : V2()
+    data class V2ReasoningDelta(val delta: String) : V2()
+    sealed class V2Tool : V2() {
+        abstract val callId: String
+        abstract val name: String
+    }
+    data class V2ToolStarted(
+        override val callId: String,
+        override val name: String,
+    ) : V2Tool()
+    data class V2ToolFinished(
+        override val callId: String,
+        override val name: String,
+        val isError: Boolean,
+        val summary: String,
+    ) : V2Tool()
+    data class V2Compacted(val summary: String) : V2()
+    data class V2UiSurface(val snapshot: JsonObject) : V2()
     data class V2PermissionRequested(
         val requestId: String,
         val tool: String,
@@ -109,32 +123,32 @@ sealed class SseEvent {
         val supportsIntervention: Boolean = false,
         val allowSessionGrant: Boolean = false,
         val suggestedPrefix: String? = null,
-    ) : SseEvent()
+    ) : V2()
     data class V2UserQuestion(
         val requestId: String,
         val question: String,
         val options: List<String> = emptyList(),
-    ) : SseEvent()
+    ) : V2()
     data class V2ExpertReply(
         val roomId: String = "",
         val expertId: String = "",
         val expertName: String = "",
         val role: String = "",
         val content: String = "",
-    ) : SseEvent()
-    data object V2StreamReset : SseEvent()
+    ) : V2()
+    data object V2StreamReset : V2()
     data class V2TaskSnapshot(
         val conversationId: String,
         val cursor: Long = 0L,
         val payload: JsonObject = JsonObject(emptyMap()),
-    ) : SseEvent()
+    ) : V2()
     data class V2TaskEvent(
         val conversationId: String,
         val seq: Long = 0L,
         val kind: String = "",
         val payload: JsonObject = JsonObject(emptyMap()),
-    ) : SseEvent()
-    data class V2TurnCompleted(val sessionId: String, val finalText: String) : SseEvent()
+    ) : V2()
+    data class V2TurnCompleted(val sessionId: String, val finalText: String) : V2()
     data class Error(val message: String, val code: String? = null) : SseEvent()
 }
 

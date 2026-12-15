@@ -38,7 +38,7 @@ use super::helpers::{
     apply_conversation_model_selection, collect_conversation_context_blocks,
     dispatch_selected_experts_parallel, extract_hybrid_device_tool_specs,
 };
-use super::interactions::{ChannelReader, DeviceToolProxy, PendingInteractions};
+use super::interactions::{ChannelReader, DeviceToolProxy};
 use super::paired::PairedTurnJournal;
 
 pub(super) struct TurnSlotGuard {
@@ -188,7 +188,7 @@ pub(super) fn handle_sse_chat_turn(
     req: Request,
     store: Store,
     suite: Arc<ModulesSuite>,
-    pending: Arc<PendingInteractions>,
+    runtime: Arc<ConversationRuntime>,
     browser_manager: Arc<BrowserManager>,
     mcp_manager: Arc<McpManager>,
     pty_manager: Arc<PtyManager>,
@@ -203,8 +203,7 @@ pub(super) fn handle_sse_chat_turn(
 ) {
     // P1: Reject concurrent chat turns on the same conversation with HTTP 409 `conversation_busy`!
     let cancel = Arc::new(AtomicBool::new(false));
-    if !pending
-        .runtime
+    if !runtime
         .try_reserve_turn(&conversation_id, Arc::clone(&cancel))
     {
         let _ = respond_api_json(
@@ -216,7 +215,7 @@ pub(super) fn handle_sse_chat_turn(
         return;
     }
     let cancel_guard = TurnSlotGuard::new(
-        Arc::clone(&pending.runtime),
+        Arc::clone(&runtime),
         conversation_id.clone(),
         Arc::clone(&cancel),
     );
@@ -607,7 +606,7 @@ pub(super) fn handle_sse_chat_turn(
         let conv_id_room = conversation_id.clone();
         let cancel_for_reader = Arc::clone(&cancel);
         let store_room = store.clone();
-        let pending_room = Arc::clone(&pending);
+        let runtime_room = Arc::clone(&runtime);
         let crypto_for_room = crypto_tok;
         let requested_room_id = body.str_non_empty(&["roomId", "room_id"])
             .map(ToString::to_string);
@@ -619,7 +618,7 @@ pub(super) fn handle_sse_chat_turn(
         std::thread::spawn(move || {
             let turn_guard = cancel_guard;
             let room_run_id = new_id();
-            pending_room.runtime.begin_turn(
+            runtime_room.begin_turn(
                 &conv_id_room,
                 room_run_id,
                 route.model.clone(),
@@ -642,8 +641,7 @@ pub(super) fn handle_sse_chat_turn(
                 Ok((room_id, replies)) => {
                     let mut combined_sections: Vec<String> = Vec::new();
                     for reply in &replies {
-                        pending_room
-                            .runtime
+                        runtime_room
                             .record_expert_reply(&conv_id_room, reply.clone());
                         let expert_name = reply.str_or(&["expert_name", "name"], "Expert");
                         let content = reply.str_or(&["content"], "");
@@ -673,7 +671,7 @@ pub(super) fn handle_sse_chat_turn(
                     }
                     let final_content = combined_sections.join("\n\n");
                     let was_cancelled = cancel.load(Ordering::Acquire);
-                    let _ = pending_room.runtime.finish_turn_ok(
+                    let _ = runtime_room.finish_turn_ok(
                         &conv_id_room,
                         &final_content,
                         nola_types::TokenUsage::default(),
@@ -722,7 +720,7 @@ pub(super) fn handle_sse_chat_turn(
                     ));
                 }
                 Err(e) => {
-                    let _ = pending_room.runtime.finish_turn_error(&conv_id_room, e.clone());
+                    let _ = runtime_room.finish_turn_error(&conv_id_room, e.clone());
                     if !session_accepts_turn_result(&store_room, &conv_id_room, &tx_room, crypto_for_room.as_deref()) {
                         drop(turn_guard);
                         let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
@@ -780,7 +778,7 @@ pub(super) fn handle_sse_chat_turn(
 
     // Live interactive approval callback with narrow session-scoped grant check `(conv_id, tool_name, target_key)`
     let tx_approval = tx.clone();
-    let pending_approval = Arc::clone(&pending);
+    let pending_approval = runtime.interactions();
     let cancel_approval = Arc::clone(&cancel);
     let conv_id_for_approval = conversation_id.clone();
     let run_id_for_approval = runtime_run_id.clone();
@@ -926,19 +924,20 @@ pub(super) fn handle_sse_chat_turn(
 
     // Live interactive user-input callback (`request_user_input`) -> emits SSE `user_question`
     let tx_question = tx.clone();
-    let pending_question = Arc::clone(&pending);
+    let pending_question = runtime.interactions();
     let cancel_question = Arc::clone(&cancel);
     let conv_id_for_question = conversation_id.clone();
     let run_id_for_question = runtime_run_id.clone();
     let crypto_for_question = crypto_tok.clone();
     let user_input_cb: UserInputCallback = Arc::new(move |question, options| {
         let req_id = new_id();
-        let resp_rx = pending_question.register_question(
+        let resp_rx = pending_question.register_question_for_run(
             req_id.clone(),
             conv_id_for_question.clone(),
             Some(run_id_for_question.clone()),
             question.to_string(),
             options.to_vec(),
+            None,
         );
         let frame = json!({
             "type": "user_question",
@@ -1026,7 +1025,7 @@ pub(super) fn handle_sse_chat_turn(
                     .map(ToString::to_string)
             })
             .unwrap_or_else(|| runtime_run_id.clone());
-        pending.runtime.begin_turn(
+        runtime.begin_turn(
             &conv_id_c,
             runtime_run_id.clone(),
             route.model.clone(),
@@ -1067,8 +1066,7 @@ pub(super) fn handle_sse_chat_turn(
                 }
                 let ce = nola_types::CanonicalError::from(&e);
                 let msg = e.user_friendly_message();
-                let _ = pending
-                    .runtime
+                let _ = runtime
                     .finish_turn_error_canonical(&conv_id_c, ce.clone());
                 let _ = store_persist.append_event(
                     &conv_id_c,
@@ -1149,7 +1147,7 @@ pub(super) fn handle_sse_chat_turn(
                 client_id: client_id_for_device_tools.clone(),
                 capability,
                 tx: tx.clone(),
-                pending: Arc::clone(&pending),
+                pending: runtime.interactions(),
                 cancel: Arc::clone(&cancel),
                 crypto_tok: crypto_tok.clone(),
             }));
@@ -1251,7 +1249,7 @@ pub(super) fn handle_sse_chat_turn(
         let mut ui_tool_args: std::collections::HashMap<String, Value> =
             std::collections::HashMap::new();
         let mut on_sse_event = |ev: AgentEvent| {
-            pending.runtime.apply_event(&conv_id_c, &ev);
+            runtime.apply_event(&conv_id_c, &ev);
             if let Some(ref mut pt) = paired_turn {
                 for j_frame in pt.on_agent_event(&store_persist, &ev) {
                     let _ = tx.send(encode_sse_frame(&j_frame, crypto_for_stream.as_deref()));
@@ -1294,7 +1292,7 @@ pub(super) fn handle_sse_chat_turn(
                     };
                     for snap in matched {
                         if let Ok(val) = serde_json::to_value(&snap) {
-                            pending.runtime.record_ui_surface(&conv_id_c, val.clone());
+                            runtime.record_ui_surface(&conv_id_c, val.clone());
                             let ui_frame = json!({ "type": "ui_surface", "snapshot": val });
                             let _ = tx.send(encode_sse_frame(
                                 &ui_frame,
@@ -1424,7 +1422,7 @@ pub(super) fn handle_sse_chat_turn(
         let _commit_guard = crate::runtime_state::conversation_commit_guard();
         match run_res {
             Ok(res) => {
-                let artifact = pending.runtime.finish_turn_ok(
+                let artifact = runtime.finish_turn_ok(
                     &conv_id_c,
                     &res.final_text,
                     res.usage.clone(),
@@ -1500,8 +1498,7 @@ pub(super) fn handle_sse_chat_turn(
             Err(e) => {
                 let ce = nola_types::CanonicalError::from(&e);
                 let friendly_msg = e.user_friendly_message();
-                let artifact = pending
-                    .runtime
+                let artifact = runtime
                     .finish_turn_error_canonical(&conv_id_c, ce.clone());
                 let partial_text = artifact
                     .as_ref()

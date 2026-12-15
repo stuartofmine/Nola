@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Harness & desktop plugin scanning, merging, and CLI subcommand handlers.
 
+use crate::json_args::JsonValueExt;
 use super::*;
 
 pub(super) const MAX_HARNESS_PLUGIN_HTML_BYTES: usize = 2 * 1024 * 1024;
@@ -74,9 +75,7 @@ pub(super) fn scan_harness_desktop_plugins(
                 let Ok(pkg_json) = serde_json::from_str::<Value>(&pkg_raw) else {
                     continue;
                 };
-                let pkg_name = pkg_json
-                    .get("name")
-                    .and_then(|v| v.as_str())
+                let pkg_name = pkg_json.str_any(&["name"])
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(&dep)
                     .to_string();
@@ -100,27 +99,19 @@ pub(super) fn scan_harness_desktop_plugins(
                     .unwrap_or_default();
                 let mut pkg_page_refs = Vec::new();
                 for item in raw_pages.into_iter().filter(|_| enabled) {
-                    let Some(raw_id) = item
-                        .get("id")
-                        .and_then(|v| v.as_str())
+                    let Some(raw_id) = item.str_any(&["id"])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     else {
                         continue;
                     };
-                    let title = item
-                        .get("title")
-                        .and_then(|v| v.as_str())
+                    let title = item.str_any(&["title"])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .unwrap_or(raw_id);
-                    let html = if let Some(inline) = item.get("html").and_then(|v| v.as_str()) {
+                    let html = if let Some(inline) = item.str_any(&["html"]) {
                         inline.to_string()
-                    } else if let Some(rel_file) = item
-                        .get("entry")
-                        .or_else(|| item.get("html_path"))
-                        .or_else(|| item.get("file"))
-                        .and_then(|v| v.as_str())
+                    } else if let Some(rel_file) = item.str_any(&["entry", "html_path", "file"])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
@@ -168,9 +159,8 @@ pub(super) fn scan_harness_desktop_plugins(
     }
 
     pages.sort_by(|a, b| {
-        a.get("id")
-            .and_then(|v| v.as_str())
-            .cmp(&b.get("id").and_then(|v| v.as_str()))
+        a.str_any(&["id"])
+            .cmp(&b.str_any(&["id"]))
     });
     (pages, profiles)
 }
@@ -186,18 +176,17 @@ pub(super) fn collect_desktop_plugin_pages(
     let mut pages = active_desktop_plugin_pages(workspace_root, &records);
     let (harness_pages, harness_profiles) = scan_harness_desktop_plugins(db_path, &records);
     for page in harness_pages {
-        let id = page.get("id").and_then(|v| v.as_str());
+        let id = page.str_any(&["id"]);
         if !pages
             .iter()
-            .any(|p| p.get("id").and_then(|v| v.as_str()) == id)
+            .any(|p| p.str_any(&["id"]) == id)
         {
             pages.push(page);
         }
     }
     pages.sort_by(|a, b| {
-        a.get("id")
-            .and_then(|v| v.as_str())
-            .cmp(&b.get("id").and_then(|v| v.as_str()))
+        a.str_any(&["id"])
+            .cmp(&b.str_any(&["id"]))
     });
     Ok((pages, harness_profiles))
 }
@@ -206,15 +195,15 @@ pub(super) fn merge_harness_profiles(catalog_profiles: Value, scanned: Vec<Scann
     let mut profiles = catalog_profiles.as_array().cloned().unwrap_or_default();
     for sp in scanned {
         if let Some(existing) = profiles.iter_mut().find(|p| {
-            p.get("runtime").and_then(|v| v.as_str()) == Some(sp.runtime.as_str())
-                && p.get("profile").and_then(|v| v.as_str()) == Some(sp.profile.as_str())
+            p.str_any(&["runtime"]) == Some(sp.runtime.as_str())
+                && p.str_any(&["profile"]) == Some(sp.profile.as_str())
         }) {
             if let Some(pkgs) = existing.get_mut("packages").and_then(|v| v.as_array_mut()) {
                 for pkg in sp.packages {
-                    let src = pkg.get("source").and_then(|v| v.as_str());
+                    let src = pkg.str_any(&["source"]);
                     if !pkgs
                         .iter()
-                        .any(|e| e.get("source").and_then(|v| v.as_str()) == src)
+                        .any(|e| e.str_any(&["source"]) == src)
                     {
                         pkgs.push(pkg);
                     }
@@ -249,7 +238,7 @@ pub(super) fn handle_plugin_cmd(
             if let Some(page_id) = args.get(1) {
                 let page = pages
                     .into_iter()
-                    .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(page_id.as_str()))
+                    .find(|p| p.str_any(&["id"]) == Some(page_id.as_str()))
                     .ok_or_else(|| format!("desktop plugin page '{page_id}' not found"))?;
                 println!(
                     "{}",
@@ -388,29 +377,26 @@ pub(super) fn handle_plugin_cmd(
             let (pages, _) = collect_desktop_plugin_pages(store, &suite.workspace_root, db_path)?;
             let installed: Vec<PluginRecord> = suite.list_records(KIND_PLUGIN).unwrap_or_default();
 
-            let matched_profile = catalog
-                .get("profiles")
-                .and_then(|v| v.as_array())
+            let matched_profile = catalog.arr_any(&["profiles"])
                 .and_then(|arr| {
                     arr.iter().find(|p| {
-                        p.get("runtime").and_then(|r| r.as_str()) == Some(runtime.as_str())
-                            && p.get("profile").and_then(|pr| pr.as_str()) == Some(profile.as_str())
+                        p.str_any(&["runtime"]) == Some(runtime.as_str())
+                            && p.str_any(&["profile"]) == Some(profile.as_str())
                     })
                 });
             let packages: Vec<String> = matched_profile
-                .and_then(|p| p.get("packages").and_then(|v| v.as_array()))
+                .and_then(|p| p.arr_any(&["packages"]))
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|pkg| {
-                            pkg.get("source")
-                                .and_then(|v| v.as_str())
+                            pkg.str_any(&["source"])
                                 .map(ToString::to_string)
                         })
                         .collect()
                 })
                 .unwrap_or_default();
             let available = matched_profile
-                .and_then(|p| p.get("available").and_then(|v| v.as_bool()))
+                .and_then(|p| p.bool_any(&["available"]))
                 .unwrap_or(false)
                 || !packages.is_empty();
 
@@ -453,12 +439,10 @@ pub(super) fn handle_plugin_cmd(
         Some("pi") | Some("dsh") => {
             let runtime = args[0].as_str();
             let catalog = list_harness_plugins(Some(store), &suite.workspace_root);
-            let profiles: Vec<Value> = catalog
-                .get("profiles")
-                .and_then(|v| v.as_array())
+            let profiles: Vec<Value> = catalog.arr_any(&["profiles"])
                 .map(|arr| {
                     arr.iter()
-                        .filter(|p| p.get("runtime").and_then(|r| r.as_str()) == Some(runtime))
+                        .filter(|p| p.str_any(&["runtime"]) == Some(runtime))
                         .cloned()
                         .collect()
                 })

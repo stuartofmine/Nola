@@ -868,24 +868,6 @@ export function inlineText(nodes: InlineNode[]): string {
         return node.text;
     }).join('');
 }
-function blockText(blocks: MarkdownBlock[]): string {
-    return blocks.map(block => {
-        switch (block.kind) {
-            case 'paragraph': case 'heading': return inlineText(block.children);
-            case 'code': case 'math': return block.text;
-            case 'quote': return blockText(block.children);
-            case 'list': return block.items.map((item, index) =>
-                `${block.ordered ? `${block.start + index}.` : '•'} ${item.checked === undefined ? '' : item.checked ? '[x] ' : '[ ] '}${blockText(item.children)}`).join('\n');
-            case 'table': return [block.header, ...block.rows].map(row => row.map(inlineText).join('\t')).join('\n');
-            case 'hr': return '—';
-        }
-    }).join('\n\n');
-}
-
-/** Plain reading text shared by copy and conversation previews. */
-export function markdownPlainText(source: string): string {
-    return blockText(parseMarkdown(source));
-}
 
 const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
     '&': '&amp;',

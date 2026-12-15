@@ -137,8 +137,7 @@ data class ChatUiState(
     val thinking: String = "",
     val thinkingFinished: Boolean = false,
     val toolEvents: List<HostAgentToolEvent> = emptyList(),
-    val permissionRequest: HostAgentPermissionRequest? = null,
-    val pendingPermissionRequests: List<HostAgentPermissionRequest> = emptyList(),
+    val hostPermissionQueue: List<HostAgentPermissionRequest> = emptyList(),
     val contextUsage: Float = 0f,
     val contextTokens: Int = 0,
     val contextMaxTokens: Int = 32000,
@@ -187,7 +186,6 @@ data class ChatUiState(
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,
     val agentCoreSnapshot: AgentCoreSnapshot? = null,
-    val runtimeSnapshot: com.nola.data.local.ConversationRuntimeSnapshot? = null,
     val agentPermissionRequest: AndroidAgentPermissionRequest? = null,
     val agentPermissionAction: AndroidAgentPermissionAction? = null,
     val answerSources: List<AnswerSource> = emptyList(),
@@ -201,8 +199,7 @@ data class ChatUiState(
     val pendingExpertHostAdmission: com.nola.data.local.AndroidPendingExpertAdmission? = null,
     val expertHostConfirmationStatus: String? = null,
     val checkingExpertHostAdmission: Boolean = false,
-    val pendingUserQuestion: V2UserQuestionPrompt? = null,
-    val pendingUserQuestions: List<V2UserQuestionPrompt> = emptyList(),
+    val userQuestionQueue: List<V2UserQuestionPrompt> = emptyList(),
     val submittingUserQuestionId: String? = null,
     val v2UiSurfaces: List<JsonObject> = emptyList(),
     val v2SessionId: String? = null,
@@ -249,23 +246,11 @@ data class ChatUiState(
     }
     val responseStyle: String get() = responseStyleOverride ?: currentParameters.responseStyle
     val effectiveGenerationParameters: ModelParameters get() = generationOverride.applyingTo(currentParameters)
-    val hostPermissionQueue: List<HostAgentPermissionRequest>
-        get() = when {
-            pendingPermissionRequests.isNotEmpty() -> pendingPermissionRequests
-            permissionRequest != null -> listOf(permissionRequest)
-            else -> emptyList()
-        }
-    /** True when the conversation is blocked on a host/local approval or a V2 user question. */
+    val permissionRequest: HostAgentPermissionRequest?
+        get() = hostPermissionQueue.firstOrNull()
+
     val isWaitingForUser: Boolean
-        get() = permissionRequest != null || agentPermissionRequest != null ||
-            pendingUserQuestion != null || pendingPermissionRequests.isNotEmpty() ||
-            pendingUserQuestions.isNotEmpty()
-    val userQuestionQueue: List<V2UserQuestionPrompt>
-        get() = when {
-            pendingUserQuestions.isNotEmpty() -> pendingUserQuestions
-            pendingUserQuestion != null -> listOf(pendingUserQuestion)
-            else -> emptyList()
-        }
+        get() = agentPermissionRequest != null || hostPermissionQueue.isNotEmpty() || userQuestionQueue.isNotEmpty()
 }
 
 enum class CompactionSourceStatus { Idle, Loading, Unavailable, Failed }
@@ -322,10 +307,8 @@ internal fun ChatUiState.beginAssistantTurn(
     thinking = "",
     thinkingFinished = false,
     toolEvents = emptyList(),
-    permissionRequest = null,
-    pendingPermissionRequests = emptyList(),
-    pendingUserQuestion = null,
-    pendingUserQuestions = emptyList(),
+    hostPermissionQueue = emptyList(),
+    userQuestionQueue = emptyList(),
     submittingUserQuestionId = null,
     v2CompactionSummary = null,
     answerSources = emptyList(),
@@ -394,8 +377,7 @@ internal fun ChatUiState.completeAssistantTurn(message: ConversationMessage): Ch
         thinking = "",
         thinkingFinished = false,
         toolEvents = emptyList(),
-        permissionRequest = null,
-        pendingPermissionRequests = emptyList(),
+        hostPermissionQueue = emptyList(),
     )
 }
 
@@ -441,7 +423,7 @@ internal fun ChatUiState.applyCanonicalContextUsage(
 /** Absence of a Run does not erase a committed rejection of its submission. */
 internal fun ChatUiState.withRemoteOwnerAbsent(preserveSubmissionOutcome: Boolean): ChatUiState = copy(
     processingState = ProcessingState.Idle, hostGoalInProgress = false,
-    permissionRequest = null, pendingPermissionRequests = emptyList(),
+    hostPermissionQueue = emptyList(),
     activeResponseId = null, activeResponseStartedAt = null,
     error = if (preserveSubmissionOutcome) error else null,
     permissionConfigurationOwner = com.nola.data.local.PermissionConfigurationOwner.Inactive,

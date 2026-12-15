@@ -26,49 +26,25 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal class CoreTurnInteractionBridge {
     private val lock = Any()
-    private val pendingApprovals = LinkedHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
-    private val pendingQuestions = LinkedHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
+    private val pending = LinkedHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
 
-    fun registerApproval(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
+    fun register(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
         synchronized(lock) {
-            CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingApprovals[requestId] = it }
+            CompletableDeferred<AndroidAgentPermissionDecision>().also { pending[requestId] = it }
         }
 
-    fun registerQuestion(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
-        synchronized(lock) {
-            CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingQuestions[requestId] = it }
-        }
-
-    fun removeApproval(requestId: String) {
-        synchronized(lock) {
-            pendingApprovals.remove(requestId)
-        }
-    }
-
-    fun removeQuestion(requestId: String) {
-        synchronized(lock) {
-            pendingQuestions.remove(requestId)
-        }
+    fun remove(requestId: String) {
+        synchronized(lock) { pending.remove(requestId) }
     }
 
     fun resolve(decision: AndroidAgentPermissionDecision): Boolean {
-        val deferred = synchronized(lock) {
-            pendingApprovals.remove(decision.requestId) ?: pendingQuestions.remove(decision.requestId)
-        } ?: return false
-        deferred.complete(decision)
-        return true
+        val deferred = synchronized(lock) { pending.remove(decision.requestId) } ?: return false
+        return deferred.complete(decision)
     }
 
     fun cancelAll() {
         val drained = synchronized(lock) {
-            val items = ArrayList<Pair<String, CompletableDeferred<AndroidAgentPermissionDecision>>>(
-                pendingApprovals.size + pendingQuestions.size,
-            )
-            pendingApprovals.forEach { (id, deferred) -> items.add(id to deferred) }
-            pendingApprovals.clear()
-            pendingQuestions.forEach { (id, deferred) -> items.add(id to deferred) }
-            pendingQuestions.clear()
-            items
+            pending.toList().also { pending.clear() }
         }
         drained.forEach { (id, deferred) ->
             deferred.complete(
@@ -347,7 +323,7 @@ internal object AndroidCoreAgentTurnRunner {
                                 targetPreview = ev.targetPreview,
                                 allowsInstruction = false,
                             )
-                            val deferred = interactionBridge.registerApproval(ev.requestId)
+                            val deferred = interactionBridge.register(ev.requestId)
                             val decision = try {
                                 permissionBroker.bindCoreConfirmation(permReq)
                                 emit(DeviceAgentCoordinatorEvent.PermissionRequested(permReq))
@@ -357,14 +333,14 @@ internal object AndroidCoreAgentTurnRunner {
                                 }
                             } finally {
                                 permissionBroker.clearPermissionRequest(ev.requestId)
-                                interactionBridge.removeApproval(ev.requestId)
+                                interactionBridge.remove(ev.requestId)
                             }
                             val accepted = session.respondApproval(ev.requestId, descriptor.conversationId,
                                 decision?.decision ?: AndroidAgentPermissionUserDecision.Deny)
                             check(accepted || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.UserQuestion -> {
-                            val deferred = interactionBridge.registerQuestion(ev.requestId)
+                            val deferred = interactionBridge.register(ev.requestId)
                             val permReq = AndroidAgentPermissionRequest(
                                 allowConversation = false,
                                 requestId = ev.requestId,
@@ -381,7 +357,7 @@ internal object AndroidCoreAgentTurnRunner {
                             val decision = try {
                                 deferred.await()
                             } finally {
-                                interactionBridge.removeQuestion(ev.requestId)
+                                interactionBridge.remove(ev.requestId)
                             }
                             when {
                                 decision.decision == AndroidAgentPermissionUserDecision.ProvideInstruction &&

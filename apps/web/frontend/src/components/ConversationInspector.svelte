@@ -13,6 +13,7 @@
         getV2ConversationPlan,
         getV2WorkspaceDiff,
         indexV2DataSource,
+        isActiveBackgroundTask,
         listV2ConversationDataSources,
         listV2WorkspaceCheckpoints,
         patchV2ConversationConfiguration,
@@ -76,7 +77,8 @@
         width,
         overlay = false,
         initialTab = 'tasks',
-        plan = null,
+        plan: effectivePlan,
+        historySequence,
         runtimeSnapshot = null,
         contextBreakdown = null,
         executionEngineLabel = '',
@@ -95,7 +97,8 @@
         width?: number;
         overlay?: boolean;
         initialTab?: LegacyInspectorTab;
-        plan?: V2ConversationPlan | null;
+        plan: V2ConversationPlan;
+        historySequence: number | null;
         runtimeSnapshot?: V2ConversationRuntimeSnapshot | null;
         contextBreakdown?: V2ContextBreakdown | null;
         executionEngineLabel?: string;
@@ -105,7 +108,7 @@
         ontabchange?: (tab: InspectorRegion) => void;
         onopenPage?: (path: string) => void;
         oncompacted?: (summary: string) => void;
-        onplanchange?: (next: V2ConversationPlan) => void;
+        onplanchange: (next: V2ConversationPlan) => void;
     } = $props();
 
     let activeTab = $state<InspectorRegion>('tasks');
@@ -324,7 +327,6 @@
     }
 
     // Tab 1: Plan Mode, Goal & Live Subagent Tasks
-    let localPlan = $state<V2ConversationPlan>({ enabled: false, status: 'idle', steps: [] });
     let planBusy = $state(false);
     let planError = $state('');
     let goal = $state<V2ConversationGoal | null>(null);
@@ -333,27 +335,18 @@
     let goalLoading = $state(false);
     let goalSaving = $state(false);
     let goalError = $state('');
-    let subagentTasks = $state<V2SubagentTask[]>([]);
+    let displayedTasks = $state<V2SubagentTask[]>([]);
     let stoppingTaskIds = $state<Set<string>>(new Set());
     let taskError = $state('');
 
-    const effectivePlan = $derived(plan ?? localPlan);
     let selectedFocusTaskId = $state<string | null>(null);
     let showGoalEditor = $state(false);
-
-    function isActiveSubagentStatus(status: string): boolean {
-        return ['running', 'queued', 'waiting', 'in_progress', 'executing'].includes(status.toLowerCase());
-    }
-
-    function isStoppableTask(task: V2SubagentTask): boolean {
-        return (task.kind ?? '').toLowerCase() !== 'todo' && isActiveSubagentStatus(task.status);
-    }
 
     const realSubagentTasks = $derived.by(() =>
         displayedTasks.filter(t => (t.kind ?? '').toLowerCase() !== 'todo'),
     );
     const activeSubagentTasks = $derived.by(() =>
-        realSubagentTasks.filter(t => isActiveSubagentStatus(t.status)),
+        displayedTasks.filter(isActiveBackgroundTask),
     );
     const activePlanStep = $derived.by(
         () =>
@@ -438,7 +431,6 @@
         goalLoad: 0,
         plan: 0,
         goalSave: 0,
-        stopTask: 0,
         diffLoad: 0,
         diffAction: 0,
         compact: 0,
@@ -458,7 +450,6 @@
         actionTokens.goalLoad++;
         actionTokens.plan++;
         actionTokens.goalSave++;
-        actionTokens.stopTask++;
         actionTokens.diffLoad++;
         actionTokens.diffAction++;
         actionTokens.compact++;
@@ -488,9 +479,8 @@
         goalDescDraft = '';
         goalError = '';
         showGoalEditor = false;
-        localPlan = { enabled: false, status: 'idle', steps: [] };
         planError = '';
-        subagentTasks = [];
+        displayedTasks = [];
         selectedFocusTaskId = null;
         taskError = '';
         diffSnapshot = null;
@@ -532,58 +522,6 @@
         dataSourcesSaveController = null;
     });
 
-    // Structural key ignoring streaming content/reasoning deltas so fallbackTodos
-    // and message counts do not rebuild arrays at 60fps during active streaming.
-    const transcriptStructureKey = $derived.by(() => {
-        let userCount = 0;
-        let assistantCount = 0;
-        let completedTodoCalls = 0;
-        let lastTodoCallId = '';
-        for (let i = 0; i < messages.length; i++) {
-            const msg = messages[i];
-            if (msg.role === 'user') userCount++;
-            else if (msg.role === 'assistant') assistantCount++;
-            const tcs = msg.toolCalls;
-            if (tcs) {
-                for (let j = 0; j < tcs.length; j++) {
-                    const tc = tcs[j];
-                    if (tc.name === 'update_agent_todos' && tc.status === 'completed') {
-                        completedTodoCalls++;
-                        lastTodoCallId = tc.callId;
-                    }
-                }
-            }
-        }
-        return `${conversationId}:${messages.length}:${userCount}:${assistantCount}:${completedTodoCalls}:${lastTodoCallId}`;
-    });
-
-    const fallbackTodos = $derived.by(() => {
-        transcriptStructureKey;
-        const currentMessages = untrack(() => messages);
-        let items: V2SubagentTask[] = [];
-        for (const msg of currentMessages) {
-            for (const tc of msg.toolCalls ?? []) {
-                if (tc.name !== 'update_agent_todos' || tc.status !== 'completed') continue;
-                const args = tc.arguments && typeof tc.arguments === 'object' ? tc.arguments as Record<string, unknown> : null;
-                const todos = args?.todos ?? args?.tasks;
-                if (!Array.isArray(todos)) continue;
-                items = todos.flatMap((row, index) => {
-                    if (!row || typeof row !== 'object') return [];
-                    const title = String(row.title ?? row.content ?? '').trim();
-                    if (!title) return [];
-                    const status: V2SubagentTask['status'] =
-                        row.status === 'completed' || row.status === 'done' ? 'completed'
-                        : row.status === 'failed' ? 'failed'
-                        : row.status === 'in_progress' ? 'running' : 'queued';
-                    return [{ id: `${tc.callId}-todo-${index}`, title, status, kind: 'todo' }];
-                });
-            }
-        }
-        return items;
-    });
-
-    const displayedTasks = $derived(subagentTasks.length > 0 ? subagentTasks : fallbackTodos);
-
     const rootTasks = $derived.by(() => {
         const ids = new Set(displayedTasks.map(item => item.id));
         return displayedTasks.filter(item => !item.parentId || !ids.has(item.parentId));
@@ -604,10 +542,8 @@
 
     // Participants (active experts) and read-only Expert Child History derived from transcript
     const conversationParticipants = $derived.by(() => {
-        transcriptStructureKey;
-        const currentMessages = untrack(() => messages);
         const byKey = new Map<string, { id: string; name: string; role?: string; modelId?: string; count: number }>();
-        for (const msg of currentMessages) {
+        for (const msg of messages) {
             for (const mention of msg.expertMentions ?? []) {
                 const key = mention.id || mention.name;
                 if (!key) continue;
@@ -646,8 +582,6 @@
     });
 
     const expertChildHistory = $derived.by(() => {
-        transcriptStructureKey;
-        const currentMessages = untrack(() => messages);
         const items: Array<{
             id: string;
             expertName: string;
@@ -656,7 +590,7 @@
             content: string;
             modelId?: string;
         }> = [];
-        for (const msg of currentMessages) {
+        for (const msg of messages) {
             const replies = msg.expertReplies ?? [];
             for (let idx = 0; idx < replies.length; idx++) {
                 const reply = replies[idx];
@@ -700,8 +634,7 @@
                 goalError = errorMessage(goalRes.reason);
             }
             if (planRes.status === 'fulfilled') {
-                localPlan = planRes.value;
-                onplanchange?.(planRes.value);
+                onplanchange(planRes.value);
             }
         } finally {
             if (!disposed && actionTokens.goalLoad === token) goalLoading = false;
@@ -713,36 +646,25 @@
         const controller = new AbortController();
         tasksSseController = controller;
         const signal = controller.signal;
-        subagentTasks = [];
+        displayedTasks = [];
         selectedFocusTaskId = null;
         taskError = '';
         const MAX_RECONNECT_ATTEMPTS = 8;
         void (async () => {
             let attempt = 0;
+            let cursor = untrack(() => historySequence) ?? 0;
             while (!disposed && !signal.aborted && conversationId === convId) {
                 let receivedEvent = false;
                 try {
                     await subscribeV2ConversationTasks(
                         convId,
-                        {
-                            onTasks: items => {
-                                receivedEvent = true;
-                                attempt = 0;
-                                if (!disposed && !signal.aborted && conversationId === convId) {
-                                    subagentTasks = items;
-                                }
-                            },
-                            onTaskUpdate: item => {
-                                receivedEvent = true;
-                                attempt = 0;
-                                if (disposed || signal.aborted || conversationId !== convId) return;
-                                const idx = subagentTasks.findIndex(t => t.id === item.id);
-                                if (idx >= 0) {
-                                    subagentTasks = subagentTasks.map((t, i) => (i === idx ? item : t));
-                                } else {
-                                    subagentTasks = [item, ...subagentTasks];
-                                }
-                            },
+                        cursor,
+                        (items, nextCursor) => {
+                            if (disposed || signal.aborted || conversationId !== convId) return;
+                            receivedEvent = true;
+                            attempt = 0;
+                            cursor = nextCursor;
+                            displayedTasks = items;
                         },
                         signal,
                     );
@@ -772,7 +694,7 @@
         try {
             await stopV2ConversationTask(convId, task.id);
             if (!disposed && conversationId === convId) {
-                subagentTasks = subagentTasks.map(item =>
+                displayedTasks = displayedTasks.map(item =>
                     item.id === task.id ? { ...item, status: 'cancelled' } : item,
                 );
             }
@@ -798,8 +720,7 @@
         try {
             const updated = await updateV2ConversationPlan(convId, payload);
             if (disposed || conversationId !== convId) return;
-            localPlan = updated;
-            onplanchange?.(updated);
+            onplanchange(updated);
         } catch (cause) {
             if (!disposed && conversationId === convId) planError = errorMessage(cause);
         } finally {
@@ -1181,20 +1102,24 @@
         }
     }
 
+    function loadTab(convId: string, tab: InspectorRegion) {
+        const signal = nextTabSignal();
+        if (tab === 'tasks') {
+            void loadGoalAndPlan(convId, signal);
+            connectTasksEvents(convId);
+        } else if (tab === 'artifacts') {
+            void loadDiffAndCheckpoints(convId, signal);
+        } else if (tab === 'context') {
+            void loadConversationAccess(convId, signal);
+            void loadDataSources(convId, signal);
+            void loadKnowledge(convId, signal);
+        }
+    }
+
     function refreshCurrentTab() {
         if (!conversationId) return;
         refreshToken++;
-        const signal = nextTabSignal();
-        if (activeTab === 'tasks') {
-            void loadGoalAndPlan(conversationId, signal);
-            connectTasksEvents(conversationId);
-        } else if (activeTab === 'artifacts') {
-            void loadDiffAndCheckpoints(conversationId, signal);
-        } else if (activeTab === 'context') {
-            void loadConversationAccess(conversationId, signal);
-            void loadDataSources(conversationId, signal);
-            void loadKnowledge(conversationId, signal);
-        }
+        loadTab(conversationId, activeTab);
     }
 
     $effect(() => {
@@ -1206,45 +1131,8 @@
 
     $effect(() => {
         const convId = conversationId;
-        const tab = activeTab;
-        if (!convId) {
-            tabController?.abort();
-            tabController = null;
-            tasksSseController?.abort();
-            tasksSseController = null;
-            goal = null;
-            goalTitleDraft = '';
-            goalDescDraft = '';
-            subagentTasks = [];
-            localPlan = { enabled: false, status: 'idle', steps: [] };
-            diffSnapshot = null;
-            checkpoints = [];
-            dataSources = [];
-            savedKeyPoints = '';
-            keyPointsDraft = '';
-            savedWiki = '';
-            wikiDraft = '';
-            compactNotice = '';
-            compactError = '';
-            conversationAccess = null;
-            accessError = '';
-            return;
-        }
-        const signal = nextTabSignal();
-        if (tab === 'tasks') {
-            void loadGoalAndPlan(convId, signal);
-            connectTasksEvents(convId);
-        } else {
-            tasksSseController?.abort();
-            tasksSseController = null;
-            if (tab === 'artifacts') {
-                void loadDiffAndCheckpoints(convId, signal);
-            } else if (tab === 'context') {
-                void loadConversationAccess(convId, signal);
-                void loadDataSources(convId, signal);
-                void loadKnowledge(convId, signal);
-            }
-        }
+        if (!convId) return;
+        loadTab(convId, activeTab);
         return () => {
             tabController?.abort();
             tabController = null;
@@ -1638,7 +1526,7 @@
                         <span class="focus-progress-count">{completedPlanSteps} / {effectivePlan.steps.length}</span>
                     </div>
                 {/if}
-                {#if focusedTask && isStoppableTask(focusedTask)}
+                {#if focusedTask && isActiveBackgroundTask(focusedTask)}
                     <div class="inspector-btn-row">
                         <button
                             type="button"
@@ -1749,7 +1637,7 @@
                                                 <small class="inspector-muted">{item.detail.slice(0, 140)}</small>
                                             {/if}
                                         </div>
-                                        {#if isStoppableTask(item)}
+                                        {#if isActiveBackgroundTask(item)}
                                             <button
                                                 type="button"
                                                 class="task-stop-btn danger"
@@ -1804,7 +1692,7 @@
                                                                 <small class="inspector-muted">{child.detail.slice(0, 100)}</small>
                                                             {/if}
                                                         </div>
-                                                        {#if isStoppableTask(child)}
+                                                        {#if isActiveBackgroundTask(child)}
                                                             <button
                                                                 type="button"
                                                                 class="task-stop-btn danger"

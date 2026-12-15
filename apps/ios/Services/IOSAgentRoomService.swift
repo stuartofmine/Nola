@@ -7,149 +7,26 @@ nonisolated enum IOSExpertMentionFailure: LocalizedError {
     var errorDescription: String? { String(localized: "experts.mention.rejoin_message") }
 }
 
-nonisolated struct IOSRoomParticipant: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let agentID: String
-    let agentRevision: Int64?
-    func executionRevision() throws -> Int64 {
+typealias IOSRoomParticipant = AppleRoomParticipant
+typealias IOSAgentRoom = AppleAgentRoom
+typealias IOSAgentRoomSnapshot = AppleAgentRoomSnapshot
+typealias IOSConversationRoomAssociation = AppleConversationRoomAssociation
+typealias IOSPersistentAgent = ApplePersistentAgent<AgentCoreJSONValue>
+typealias IOSAgentDirectory = AppleAgentDirectory<AgentCoreJSONValue>
+typealias IOSRoomSubmissionInput = AppleRoomSubmissionInput
+typealias IOSRoomSubmission = AppleRoomSubmission<AgentCoreJSONValue>
+
+extension AppleRoomParticipant {
+    nonisolated func executionRevision() throws -> Int64 {
         guard let agentRevision, agentRevision >= 0 else { throw IOSExpertMentionFailure.requiresRejoin }
         return agentRevision
-    }
-    let displayName: String
-    let description: String
-    let contextConversationID: String
-    let active: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, active, description
-        case agentID = "agent_id"
-        case agentRevision = "agent_revision"
-        case displayName = "display_name"
-        case contextConversationID = "context_conversation_id"
-    }
-}
-
-nonisolated struct IOSAgentRoom: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let title: String
-    let participants: [IOSRoomParticipant]
-}
-
-nonisolated struct IOSAgentRoomSnapshot: Codable, Equatable, Sendable {
-    let revision: Int64
-    let room: IOSAgentRoom
-}
-
-/// Durable association with an ordinary conversation; reading never creates or executes.
-nonisolated struct IOSConversationRoomAssociation: Codable, Equatable, Sendable {
-    let conversationID: String
-    let roomID: String
-    let revision: Int64
-    let room: IOSAgentRoomSnapshot
-    enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", roomID = "room_id", revision, room
-    }
-}
-
-nonisolated struct IOSPersistentAgent: Codable, Identifiable, Sendable {
-    let id: String
-    let name: String
-    let description: String
-    let revision: Int64
-    let availability: String
-    let defaults: AgentCoreJSONValue
-}
-
-nonisolated struct IOSAgentDirectory: Codable, Sendable {
-    let revision: Int64?
-    let agents: [IOSPersistentAgent]
-}
-
-nonisolated struct IOSRoomSubmissionInput: Codable, Equatable, Sendable {
-    let roomID: String
-    let submissionID: String
-    let expectedRoomRevision: Int64
-    let text: String
-    let participantID: String?
-    let atMs: Int64
-    var parentMessageID: String? = nil
-    var conversationID: String? = nil
-    enum CodingKeys: String, CodingKey {
-        case roomID = "room_id", submissionID = "submission_id"
-        case expectedRoomRevision = "expected_room_revision", text
-        case participantID = "participant_id", atMs = "at_ms"
-        case parentMessageID = "parent_message_id", conversationID = "conversation_id"
-    }
-}
-
-nonisolated struct IOSRoomSubmission: Codable, Identifiable, Sendable {
-    let revision: Int64
-    let input: IOSRoomSubmissionInput
-    let state: String
-    let selectedParticipantID: String?
-    let failureCode: String?
-    let executionID: String?
-    let terminal: AgentCoreJSONValue?
-    let contextConversationID: String?
-    var id: String { input.submissionID }
-    enum CodingKeys: String, CodingKey {
-        case revision, input, state, contextConversationID = "context_conversation_id"
-        case selectedParticipantID = "selected_participant_id"
-        case failureCode = "failure_code"
-        case executionID = "execution_id"
-        case terminal
     }
 }
 
 /// The closure reaches the same receipt-admitted Application runtime used by
 /// ordinary conversation commands, preserving atomic creation and replay.
 nonisolated final class IOSAgentRoomService: Sendable {
-    struct ExecutionIntent: Codable, Equatable, Sendable {
-        let execution_id: String
-        let envelope: Envelope
-        enum Envelope: Codable, Equatable, Sendable {
-            struct Native: Codable, Equatable, Sendable {
-                let kind: String
-                let platform: String
-                let conversation_configuration_revision: Int64
-                let model_profile_id: String
-                let model_profile_revision: Int64
-                let expected_parent_message_id: String?
-                let text: String
-            }
-            struct RemoteHost: Codable, Equatable, Sendable {
-                let kind: String
-                let identity: IOSRemoteSubmissionIdentity
-                let request_digest: String
-            }
-            case native(Native)
-            case remoteHost(RemoteHost)
-            var native: Native? { if case .native(let value) = self { value } else { nil } }
-            init(kind: String, platform: String, conversation_configuration_revision: Int64,
-                 model_profile_id: String, model_profile_revision: Int64, expected_parent_message_id: String?, text: String) {
-                self = .native(.init(kind: kind, platform: platform,
-                    conversation_configuration_revision: conversation_configuration_revision,
-                    model_profile_id: model_profile_id, model_profile_revision: model_profile_revision,
-                    expected_parent_message_id: expected_parent_message_id, text: text))
-            }
-            private enum CodingKeys: String, CodingKey { case kind }
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                switch try container.decode(String.self, forKey: .kind) {
-                case "native": self = .native(try Native(from: decoder))
-                case "remote_host": self = .remoteHost(try RemoteHost(from: decoder))
-                default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container,
-                    debugDescription: "Unsupported Room execution envelope")
-                }
-            }
-            func encode(to encoder: Encoder) throws {
-                switch self {
-                case .native(let value): try value.encode(to: encoder)
-                case .remoteHost(let value): try value.encode(to: encoder)
-                }
-            }
-        }
-    }
+    typealias ExecutionIntent = AppleRoomExecutionIntent
     func executionIntent(_ submission: IOSRoomSubmission) throws -> ExecutionIntent? {
         try command(["type": .string("execution_intent"), "room_id": .string(submission.input.roomID),
             "submission_id": .string(submission.id)])
@@ -172,14 +49,7 @@ nonisolated final class IOSAgentRoomService: Sendable {
         }
         return true
     }
-    struct ExecutionClaim: Decodable, Sendable {
-        let submission: IOSRoomSubmission
-        let dispatchPermitted: Bool
-        enum CodingKeys: String, CodingKey {
-            case submission
-            case dispatchPermitted = "dispatch_permitted"
-        }
-    }
+    typealias ExecutionClaim = AppleRoomExecutionClaim<AgentCoreJSONValue>
 
     func claimExecution(_ submission: IOSRoomSubmission) throws -> ExecutionClaim {
         try command(["type": .string("claim_execution"),
@@ -276,16 +146,7 @@ nonisolated final class IOSAgentRoomService: Sendable {
         return result
     }
 
-    struct UserMessageAdmission: Codable, Equatable, Sendable {
-        let conversationID: String
-        let messageID: String
-        let text: String
-        let createdAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case conversationID = "conversation_id", messageID = "message_id", text
-            case createdAtMs = "created_at_ms"
-        }
-    }
+    typealias UserMessageAdmission = AppleRoomUserMessageAdmission
 
     func expertManifest(conversationID: String, messageID: String) throws -> AppleExpertMessageManifest<AgentCoreJSONValue>? {
         guard let expertHost else { throw IOSApplicationRuntimeError.applicationUnavailable }

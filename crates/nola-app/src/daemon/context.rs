@@ -548,11 +548,15 @@ pub(super) fn load_conversation_settings_str(store: &Store, id: &str) -> Option<
         .get_kv(&format!("conv_settings:{id}"))
         .ok()
         .flatten()
-        .and_then(|v| match v {
-            Value::Null => None,
-            Value::String(s) => Some(s),
-            other => Some(other.to_string()),
-        })
+        .and_then(settings_json_string)
+}
+
+pub(super) fn settings_json_string(value: Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(raw) => Some(raw),
+        other => Some(other.to_string()),
+    }
 }
 
 fn estimate_json_tokens(val: &Value) -> u64 {

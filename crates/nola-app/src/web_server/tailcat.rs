@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tailcat verified helper binary management, ingress process supervision, and ephemeral transport leases.
 
+use crate::json_args::JsonValueExt;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, Read, Write};
@@ -170,18 +171,14 @@ pub(super) fn sanitize_tailcat_helper_detail(raw: &str) -> Option<String> {
 }
 
 pub(super) fn extract_tailcat_helper_error_detail(frame: &Value) -> Option<String> {
-    if frame.get("protocolVersion").and_then(Value::as_u64) != Some(1)
-        || frame.get("event").and_then(Value::as_str) != Some("error")
+    if frame.u64_any(&["protocolVersion"]) != Some(1)
+        || frame.str_any(&["event"]) != Some("error")
     {
         return None;
     }
-    let stage = frame
-        .get("stage")
-        .and_then(Value::as_str)
+    let stage = frame.str_any(&["stage"])
         .and_then(sanitize_tailcat_helper_detail)?;
-    let detail = frame
-        .get("detail")
-        .and_then(Value::as_str)
+    let detail = frame.str_any(&["detail"])
         .and_then(sanitize_tailcat_helper_detail);
     Some(match detail {
         Some(d) => format!("{stage}:{d}"),
@@ -325,14 +322,12 @@ impl TailcatLeaseManager {
                     .read_line(&mut line)
                     .map_err(|_| None)?;
                 let parsed: Value = serde_json::from_str(&line).map_err(|_| None)?;
-                if parsed.get("protocolVersion").and_then(Value::as_u64) != Some(1)
-                    || parsed.get("event").and_then(Value::as_str) != Some("ready")
+                if parsed.u64_any(&["protocolVersion"]) != Some(1)
+                    || parsed.str_any(&["event"]) != Some("ready")
                 {
                     return Err(extract_tailcat_helper_error_detail(&parsed));
                 }
-                parsed
-                    .get("address")
-                    .and_then(Value::as_str)
+                parsed.str_any(&["address"])
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .ok_or(None)

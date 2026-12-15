@@ -71,6 +71,7 @@
         getV2ExecutionBackendsUsage,
         hasConfiguredChatModel,
         isActiveConversationPhase,
+        isActiveBackgroundTask,
         listV2Conversations,
         listV2ModelChoices,
         listV2WorkspaceDirectories,
@@ -270,14 +271,10 @@
         return chosen || 'Nola';
     });
 
-    const activeBackgroundTaskCount = $derived.by(() => {
-        const tasks = runtimeSnapshot?.background_tasks ?? [];
-        return tasks.filter(
-            task =>
-                (task.kind ?? '').toLowerCase() !== 'todo' &&
-                (task.status === 'running' || task.status === 'queued' || task.status === 'waiting'),
-        ).length;
-    });
+    const activeBackgroundTaskCount = $derived(
+        runtimeSnapshot?.background_tasks.filter(isActiveBackgroundTask).length ?? 0,
+    );
+
     function refreshActiveRuntimeSnapshot() {
         const convId = active?.conversationId;
         if (!convId) return;
@@ -4324,6 +4321,7 @@
                             />
                         {/if}
                         <ConversationInspector
+                            {historySequence}
                             conversationId={active?.conversationId ?? null}
                             messages={inspectorPrefix.length ? [...inspectorPrefix, ...messages] : messages}
                             usage={sessionUsage}

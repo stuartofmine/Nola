@@ -20,11 +20,6 @@ internal class ChatPermissionSession {
     fun findHostRequest(requestId: String): HostAgentPermissionRequest? =
         hostRequests.firstOrNull { it.id == requestId }
 
-    fun setHostRequest(request: HostAgentPermissionRequest?) {
-        hostRequests.clear()
-        if (request != null) hostRequests.addLast(request)
-    }
-
     fun setHostRequests(requests: List<HostAgentPermissionRequest>) {
         hostRequests.clear()
         requests.forEach { enqueueHostRequest(it) }
@@ -55,9 +50,6 @@ internal class ChatPermissionSession {
 
     fun hasDeviceToolRequest(requestId: String): Boolean =
         deviceToolRequests.containsKey(requestId)
-
-    fun deviceToolRequests(): List<SseEvent.DeviceToolRequest> =
-        deviceToolRequests.values.toList()
 
     fun putDeviceToolRequest(request: SseEvent.DeviceToolRequest) {
         deviceToolRequests[request.id] = request

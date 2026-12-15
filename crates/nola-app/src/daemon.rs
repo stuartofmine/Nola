@@ -473,8 +473,7 @@ fn build_daemon_task_projection(
         }
         let state_str = task.str_or(&["state", "status"], "queued");
         let title_str = task.str_or(&["title", "expert_name", "role"], "Subagent Task");
-        let current_step = task.str_any(&["current_step", "last_event_summary", "prompt", "summary"])
-            .map(|s| s.chars().take(180).collect::<String>());
+        let current_step = crate::runtime_state::task_detail(&task, state_str, 180);
         let parent_task_id = task
             .get("parent_task_id")
             .or_else(|| task.pointer("/lineage/parent_task_id"))
@@ -1708,16 +1707,13 @@ pub fn dispatch_command(
                 let meta = directory.remove(&crate::web_api::session_meta_key(&session.id))
                     .unwrap_or(Value::Null);
                 let settings = directory.remove(&format!("conv_settings:{}", session.id));
-                let settings_json = match settings {
-                    None | Some(Value::Null) => "{}".to_owned(),
-                    Some(Value::String(raw)) => raw,
-                    Some(value) => value.to_string(),
-                };
+                let settings_json = settings.and_then(context::settings_json_string)
+                    .unwrap_or_else(|| "{}".to_owned());
                 conversations.push(json!({
                     "id": session.id, "title": session.title,
                     "created_at_ms": session.created_at_ms, "updated_at_ms": session.updated_at_ms,
                     "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
-                    "revision": meta.i64_any(&["revision"]).unwrap_or(1).max(1),
+                    "revision": crate::web_api::session_revision(&meta),
                     "configurationRevision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
                     "settings_json": settings_json
                 }));
@@ -1757,7 +1753,7 @@ pub fn dispatch_command(
                 return Ok(json!({
                     "id": sess.id, "title": sess.title,
                     "created_at_ms": sess.created_at_ms, "updated_at_ms": sess.updated_at_ms,
-                    "revision": meta.i64_any(&["revision"]).unwrap_or(1).max(1),
+                    "revision": crate::web_api::session_revision(&meta),
                     "configuration_revision": meta.i64_any(&["configurationRevision"]).unwrap_or(1).max(1),
                     "settings_json": load_conversation_settings_str(store, &sess.id),
                     "isPinned": meta.bool_any(&["isPinned"]).unwrap_or(false),
@@ -2053,9 +2049,7 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"revision": 1}));
-            let rev = meta.i64_any(&["revision"])
-                .unwrap_or(1)
-                .max(1);
+            let rev = crate::web_api::session_revision(&meta);
             if let Some(exp) = args.i64_any(&["expected_revision"]) {
                 if exp != rev {
                     return Err((
@@ -2160,9 +2154,7 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({"revision": 1}));
-            let rev = meta.i64_any(&["revision"])
-                .unwrap_or(1)
-                .max(1);
+            let rev = crate::web_api::session_revision(&meta);
             if let Some(exp) = args.i64_any(&["expected_revision"]) {
                 if exp != rev {
                     return Err((
@@ -2930,47 +2922,38 @@ pub fn dispatch_command(
                 .and_hms_opt(0, 0, 0)
                 .map(|dt| dt.and_utc().timestamp_millis())
                 .unwrap_or(0);
-            let sessions = store.list_sessions(200).unwrap_or_default();
+            let sessions = store.list_sessions(200).storage_err()?;
+            // The directory needs only the metadata revision, never a history/token projection.
+            let keys: Vec<_> = sessions.iter().flat_map(|s| [
+                crate::web_api::session_meta_key(&s.id),
+                format!("open_waits:{}", s.id),
+                format!("owned_task_waits:{}", s.id),
+                format!("owned_task_permissions:{}", s.id),
+                format!("permission_projection:{}", s.id),
+                format!("active_run_owner:{}", s.id),
+            ]).collect();
+            let mut records = store.get_kv_batch(&keys).storage_err()?;
+            let waiting = crate::shared_conversation_runtime().interactions().waiting_conversation_ids();
             let mut conversations: Vec<Value> = Vec::with_capacity(sessions.len());
             let mut attention_list: Vec<Value> = Vec::new();
             for s in &sessions {
-                let conv = crate::web_api::session_to_conversation_json(store, s);
-                let revision = conv.i64_any(&["revision"])
-                    .unwrap_or(1)
-                    .max(1);
-                let open_waits: Vec<Value> = store
-                    .get_kv(&format!("open_waits:{}", s.id))
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
-                let owned_task_waits: Vec<Value> = store
-                    .get_kv(&format!("owned_task_waits:{}", s.id))
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
-                let owned_task_permissions: Vec<Value> = store
-                    .get_kv(&format!("owned_task_permissions:{}", s.id))
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
-                let permission_projection = store
-                    .get_kv(&format!("permission_projection:{}", s.id))
-                    .ok()
-                    .flatten()
-                    .filter(|v| !v.is_null());
-                let active_run = store
-                    .get_kv(&format!("active_run_owner:{}", s.id))
-                    .ok()
-                    .flatten()
+                let revision = records.get(&crate::web_api::session_meta_key(&s.id))
+                    .map(crate::web_api::session_revision).unwrap_or(1);
+                let mut take_list = |prefix: &str| match records.remove(&format!("{prefix}:{}", s.id)) {
+                    Some(Value::Array(items)) => items,
+                    _ => Vec::new(),
+                };
+                let open_waits = take_list("open_waits");
+                let owned_task_waits = take_list("owned_task_waits");
+                let owned_task_permissions = take_list("owned_task_permissions");
+                let permission_projection = records.remove(&format!("permission_projection:{}", s.id));
+                let active_run = records.remove(&format!("active_run_owner:{}", s.id))
                     .filter(|v| {
                         v.str_any(&["run_id"]).is_some()
                             && v.str_any(&["assistant_message_id"])
                                 .is_some()
                     });
-                let needs_response = !open_waits.is_empty()
+                let needs_response = waiting.contains(&s.id) || !open_waits.is_empty()
                     || !owned_task_waits.is_empty()
                     || !owned_task_permissions.is_empty();
                 if needs_response {
@@ -4957,9 +4940,7 @@ pub fn dispatch_command(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!({}));
-            let rev = sess_meta.i64_any(&["revision"])
-                .unwrap_or(1)
-                .max(1);
+            let rev = crate::web_api::session_revision(&sess_meta);
             let config_rev = sess_meta.i64_any(&["configurationRevision", "configuration_revision"])
                 .unwrap_or(1)
                 .max(1);

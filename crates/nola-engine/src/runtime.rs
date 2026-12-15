@@ -759,6 +759,13 @@ impl InteractionHub {
         out
     }
 
+    /// Snapshot the waiting conversations once per directory, without cloning tool payloads.
+    pub fn waiting_conversation_ids(&self) -> HashSet<String> {
+        let mut st = self.state.lock().unwrap();
+        Self::prune_expired_locked(&mut st, now_ms());
+        st.queues.iter().filter(|(_, q)| !q.is_empty()).map(|(id, _)| id.clone()).collect()
+    }
+
     pub fn conversation_needs_response(&self, conversation_id: &str) -> bool {
         let now = now_ms();
         let mut st = self.state.lock().unwrap();

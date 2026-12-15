@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authentication, CSRF same-origin enforcement, mobile HMAC & AES-256-GCM crypto, handoffs, and OAuth PKCE.
 
+use crate::json_args::JsonValueExt;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Read;
@@ -502,8 +503,7 @@ fn load_native_browser_host_file_token() -> Option<String> {
     let path = native_browser_host_config_path();
     let raw = fs::read_to_string(path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
-    val.get("token")
-        .and_then(|v| v.as_str())
+    val.str_any(&["token"])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
@@ -613,14 +613,12 @@ pub(super) fn maybe_decrypt_mobile_body(
 ) -> Result<Value, String> {
     let val: Value = serde_json::from_slice(raw_body)
         .map_err(|e| format!("invalid JSON in encrypted mobile body: {e}"))?;
-    let is_envelope = val.get("v").and_then(|v| v.as_i64()) == Some(1)
-        && val
-            .get("alg")
-            .and_then(|v| v.as_str())
+    let is_envelope = val.i64_any(&["v"]) == Some(1)
+        && val.str_any(&["alg"])
             .is_some_and(|a| a.eq_ignore_ascii_case("AES-256-GCM"))
-        && val.get("nonce").and_then(|v| v.as_str()).is_some()
-        && val.get("ciphertext").and_then(|v| v.as_str()).is_some()
-        && val.get("tag").and_then(|v| v.as_str()).is_some();
+        && val.str_any(&["nonce"]).is_some()
+        && val.str_any(&["ciphertext"]).is_some()
+        && val.str_any(&["tag"]).is_some();
     if !is_envelope {
         return Err("expected AES-256-GCM v1 mobile crypto envelope".into());
     }
@@ -710,15 +708,11 @@ fn derive_canonical_error_from_http(
     status: u16,
     map: &serde_json::Map<String, Value>,
 ) -> CanonicalError {
-    let code_val = map
-        .get("code")
-        .and_then(Value::as_str)
+    let code_val = map.str_any(&["code"])
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let error_obj = map.get("error").and_then(Value::as_object);
-    let error_str = map
-        .get("error")
-        .and_then(Value::as_str)
+    let error_str = map.str_any(&["error"])
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let nested_code = error_obj
@@ -731,9 +725,7 @@ fn derive_canonical_error_from_http(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let message_val = map
-        .get("message")
-        .and_then(Value::as_str)
+    let message_val = map.str_any(&["message"])
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
@@ -1143,24 +1135,18 @@ pub(super) fn encrypt_mobile_json_envelope(value: &Value, token: &str) -> Result
 
 pub(super) fn decrypt_mobile_json_envelope(envelope: &Value, token: &str) -> Result<Value, String> {
     let nonce_bytes = base64_decode(
-        envelope
-            .get("nonce")
-            .and_then(|v| v.as_str())
+        envelope.str_any(&["nonce"])
             .ok_or_else(|| "missing nonce".to_string())?,
     )?;
     if nonce_bytes.len() != 12 {
         return Err("invalid aes-gcm nonce length".into());
     }
     let ct = base64_decode(
-        envelope
-            .get("ciphertext")
-            .and_then(|v| v.as_str())
+        envelope.str_any(&["ciphertext"])
             .ok_or_else(|| "missing ciphertext".to_string())?,
     )?;
     let tag_bytes = base64_decode(
-        envelope
-            .get("tag")
-            .and_then(|v| v.as_str())
+        envelope.str_any(&["tag"])
             .ok_or_else(|| "missing tag".to_string())?,
     )?;
     if tag_bytes.len() != 16 {
