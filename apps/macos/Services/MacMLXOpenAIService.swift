@@ -119,6 +119,12 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
         lock.withLock { endpointValue?.modelID }
     }
 
+    var activeEndpoint: Endpoint? {
+        lock.withLock {
+            process?.isRunning == true ? endpointValue : nil
+        }
+    }
+
     var status: MacLocalModelRuntimeStatus {
         lock.withLock { runtimeStatus }
     }

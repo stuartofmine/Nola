@@ -34,7 +34,10 @@ typed transport/protocol failure coverage remains an open architecture gate.
 
 ## File media observations (2026-10-13)
 
-Design rationale: file reads should support image/PDF media observations while rejecting media on non-visual routes. Nola already had a browser-artifact media bridge; the missing link was
+Reference audit: pi `packages/coding-agent/src/core/tools/read.ts` returns image
+content; OpenCode `packages/opencode/src/tool/read.ts` returns image/PDF
+attachments; Codex `core/src/tools/handlers/view_image.rs` rejects non-visual
+models. Nola already had a browser-artifact media bridge; the missing link was
 ordinary authorized file reads, not absence of all media infrastructure.
 
 `read_file` owns authorized source access and signature detection. PNG/JPEG/GIF/

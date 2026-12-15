@@ -46,31 +46,9 @@ nonisolated enum MacContextTokenEstimator {
 
     static func estimateText(_ text: String) -> Int {
         guard !text.isEmpty else { return 0 }
-
-        var denseScriptScalars = 0
-        var otherUTF8Bytes = 0
-        for scalar in text.unicodeScalars {
-            if isDenseScript(scalar.value) {
-                denseScriptScalars += 1
-            } else {
-                otherUTF8Bytes += String(scalar).utf8.count
-            }
+        if let coreEstimate = appleCoreEstimateTokens(text) {
+            return coreEstimate
         }
-        return denseScriptScalars + Int(ceil(Double(otherUTF8Bytes) / 4.0))
-    }
-
-    private static func isDenseScript(_ value: UInt32) -> Bool {
-        switch value {
-        case 0x3400...0x4DBF,
-             0x4E00...0x9FFF,
-             0xF900...0xFAFF,
-             0x20000...0x2FA1F,
-             0x3040...0x30FF,
-             0x1100...0x11FF,
-             0xAC00...0xD7AF:
-            return true
-        default:
-            return false
-        }
+        return max(1, (text.utf8.count + 3) / 4)
     }
 }

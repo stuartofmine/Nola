@@ -511,7 +511,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                             "text" => {
                                 if let Some(t) = str_field(cb, "text").filter(|t| !t.is_empty()) {
                                     init_buf.push_str(t);
-                                    acc.push_text(t, on_delta);
+                                    acc.push_text(t, on_delta)?;
                                 }
                             }
                             "thinking" => {
@@ -554,7 +554,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                                     if let Some(b) = blocks.get_mut(&idx) {
                                         b.3.push_str(t);
                                     }
-                                    acc.push_text(t, on_delta);
+                                    acc.push_text(t, on_delta)?;
                                 }
                             }
                             "thinking_delta" => {
@@ -620,7 +620,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
         })?;
 
         acc.require_terminal("anthropic SSE stream ended prematurely without message_stop")?;
-        acc.flush_text(on_delta);
+        acc.flush_text(on_delta)?;
 
         let mut tool_calls = Vec::new();
         let mut cont_blocks = Vec::new();

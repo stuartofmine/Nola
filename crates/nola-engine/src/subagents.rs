@@ -439,6 +439,7 @@ impl SubagentManager {
                         network_allowed: ctx.network_allowed,
                         rules: Vec::new(),
                         plan_mode: false,
+                        domain_ask_patterns: Vec::new(),
                     });
                 let hooks = self.base_hooks.lock().unwrap().clone();
                 // Background subagents own an independent cancel token: a foreground Esc/Ctrl+C on the

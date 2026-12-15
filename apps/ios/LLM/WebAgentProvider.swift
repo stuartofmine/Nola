@@ -1002,6 +1002,53 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 }
             }
 
+            public struct UsageQuota: Decodable, Equatable {
+                public let available: Bool
+                public let source: String?
+                public let planType: String?
+                public let allowed: Bool?
+                public let limitReached: Bool?
+                public let usedPercent: Int?
+                public let remainingPercent: Int?
+                public let windowSeconds: Int?
+                public let resetAfterSeconds: Int?
+                public let hasCredits: Bool?
+                public let unlimited: Bool?
+                public let creditsBalance: String?
+                public let summary: String?
+                public let error: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case available, source, allowed, unlimited, summary, error
+                    case planType = "plan_type"
+                    case limitReached = "limit_reached"
+                    case usedPercent = "used_percent"
+                    case remainingPercent = "remaining_percent"
+                    case windowSeconds = "window_seconds"
+                    case resetAfterSeconds = "reset_after_seconds"
+                    case hasCredits = "has_credits"
+                    case creditsBalance = "credits_balance"
+                }
+
+                public init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    self.available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+                    self.source = try? c.decodeIfPresent(String.self, forKey: .source)
+                    self.planType = try? c.decodeIfPresent(String.self, forKey: .planType)
+                    self.allowed = try? c.decodeIfPresent(Bool.self, forKey: .allowed)
+                    self.limitReached = try? c.decodeIfPresent(Bool.self, forKey: .limitReached)
+                    self.usedPercent = try? c.decodeIfPresent(Int.self, forKey: .usedPercent)
+                    self.remainingPercent = try? c.decodeIfPresent(Int.self, forKey: .remainingPercent)
+                    self.windowSeconds = try? c.decodeIfPresent(Int.self, forKey: .windowSeconds)
+                    self.resetAfterSeconds = try? c.decodeIfPresent(Int.self, forKey: .resetAfterSeconds)
+                    self.hasCredits = try? c.decodeIfPresent(Bool.self, forKey: .hasCredits)
+                    self.unlimited = try? c.decodeIfPresent(Bool.self, forKey: .unlimited)
+                    self.creditsBalance = try? c.decodeIfPresent(String.self, forKey: .creditsBalance)
+                    self.summary = try? c.decodeIfPresent(String.self, forKey: .summary)
+                    self.error = try? c.decodeIfPresent(String.self, forKey: .error)
+                }
+            }
+
             public struct Model: Decodable, Equatable, Identifiable {
                 public let id: String
                 public let display_name: String
@@ -1009,17 +1056,63 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 public let reasoning_efforts: [String]?
                 public let default_reasoning_effort: String?
                 public let context_window: Int?
+
+                private enum CodingKeys: String, CodingKey {
+                    case id, display_name, provider_id, reasoning_efforts, default_reasoning_effort, context_window
+                }
+
+                public init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    let id = try c.decode(String.self, forKey: .id)
+                    self.id = id
+                    self.display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? id
+                    self.provider_id = try? c.decodeIfPresent(String.self, forKey: .provider_id)
+                    self.reasoning_efforts = try? c.decodeIfPresent([String].self, forKey: .reasoning_efforts)
+                    self.default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
+                    self.context_window = try? c.decodeIfPresent(Int.self, forKey: .context_window)
+                }
             }
 
             public var models: [Model]? = nil
             public let id: String
             public let display_name: String
             public let availability: String
+            public let available: Bool?
             public let executable_path: String?
             public let version: String?
+            public let diagnostic: String?
+            public let installCommands: [String]?
             public let default_model_id: String?
             public let default_reasoning_effort: String?
             public let capabilities: Capabilities
+            public let usageQuota: UsageQuota?
+
+            private enum CodingKeys: String, CodingKey {
+                case models, id, display_name, availability, available, executable_path, version, diagnostic
+                case installCommands = "install_commands"
+                case default_model_id, default_reasoning_effort, capabilities
+                case usageQuota = "usage_quota"
+            }
+
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                let id = try c.decode(String.self, forKey: .id)
+                self.id = id
+                self.display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? id
+                let available = try? c.decodeIfPresent(Bool.self, forKey: .available)
+                self.available = available
+                self.availability = (try? c.decodeIfPresent(String.self, forKey: .availability))
+                    ?? (available == true ? "available" : "unavailable")
+                self.executable_path = try? c.decodeIfPresent(String.self, forKey: .executable_path)
+                self.version = try? c.decodeIfPresent(String.self, forKey: .version)
+                self.diagnostic = try? c.decodeIfPresent(String.self, forKey: .diagnostic)
+                self.installCommands = try? c.decodeIfPresent([String].self, forKey: .installCommands)
+                self.models = try? c.decodeIfPresent([Model].self, forKey: .models)
+                self.default_model_id = try? c.decodeIfPresent(String.self, forKey: .default_model_id)
+                self.default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
+                self.capabilities = (try? c.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? Capabilities()
+                self.usageQuota = try? c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
+            }
 
             public var availabilityState: AvailabilityState {
                 switch availability {
@@ -1028,7 +1121,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 case "unauthenticated": return .signInRequired
                 case "incompatible": return .incompatible
                 case "unreachable": return .unreachable
-                default: return .unavailable
+                default: return available == true ? .available : .unavailable
                 }
             }
         }
@@ -1521,8 +1614,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
             certificatePin: pinnedCertificateSHA256
         )
-        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmedConversationId
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/workspace")
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(trimmedConversationId)/workspace")
         var request = URLRequest(url: url)
         request.httpMethod = "PATCH"
         request.timeoutInterval = 30
@@ -1607,6 +1699,77 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         )
     }
 
+    func fetchExecutionBackendsUsage(
+        backendID: String? = nil,
+        refresh: Bool = false
+    ) async throws -> [HostAgentSettings.ExecutionBackend] {
+        try await Self.fetchExecutionBackendsUsage(
+            baseURL: config.baseURL,
+            token: config.token,
+            backendID: backendID,
+            refresh: refresh,
+            pinnedCertificateSHA256: config.pinnedCertificateSHA256
+        )
+    }
+
+    static func fetchExecutionBackendsUsage(
+        baseURL: URL,
+        token: String,
+        backendID: String? = nil,
+        refresh: Bool = false,
+        pinnedCertificateSHA256: String? = nil
+    ) async throws -> [HostAgentSettings.ExecutionBackend] {
+        struct UsageResponse: Decodable {
+            let backends: [HostAgentSettings.ExecutionBackend]
+            private enum CodingKeys: String, CodingKey { case backends }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.backends = (try? c.decodeIfPresent([HostAgentSettings.ExecutionBackend].self, forKey: .backends)) ?? []
+            }
+        }
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
+        }
+        NolaTailcatTransport.register(
+            baseURL: baseURL,
+            token: token,
+            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+            certificatePin: pinnedCertificateSHA256
+        )
+        var url = mobileURL(baseURL: baseURL, path: "execution-backends/usage")
+        if var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            var queryItems: [URLQueryItem] = []
+            if let trimmed = backendID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                queryItems.append(URLQueryItem(name: "backend_id", value: trimmed))
+            }
+            if refresh {
+                queryItems.append(URLQueryItem(name: "refresh", value: "true"))
+            }
+            if !queryItems.isEmpty {
+                components.queryItems = queryItems
+                if let composed = components.url {
+                    url = composed
+                }
+            }
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyMobileAuth(to: &request, token: token)
+
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        do {
+            let (data, response) = try await session.data(for: request)
+            try validateMobileHTTP(response: response, data: data, token: token)
+            let decodedData = try unwrapMobileResponseData(data, token: token)
+            return try JSONDecoder().decode(UsageResponse.self, from: decodedData).backends
+        } catch {
+            throw friendlyHostError(error, baseURL: baseURL)
+        }
+    }
+
     static func fetchConversationRuntimeSnapshot(
         baseURL: URL,
         token: String,
@@ -1626,9 +1789,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
             certificatePin: pinnedCertificateSHA256
         )
-        let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? trimmedConversationId
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-snapshot")
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(trimmedConversationId)/runtime-snapshot")
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 30
@@ -1639,7 +1800,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
         do {
             let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
+            try validateMobileHTTP(response: response, data: data, token: token)
             let decodedData = try unwrapMobileResponseData(data, token: token)
             return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
         } catch {
@@ -1667,9 +1828,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
             certificatePin: pinnedCertificateSHA256
         )
-        let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
-        let encodedID = trimmedConversationId.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? trimmedConversationId
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(encodedID)/runtime-state")
+        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(trimmedConversationId)/runtime-state")
         var request = URLRequest(url: url)
         request.httpMethod = "PATCH"
         request.timeoutInterval = 30
@@ -1686,7 +1845,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
         do {
             let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
+            try validateMobileHTTP(response: response, data: data, token: token)
             let decodedData = try unwrapMobileResponseData(data, token: token)
             return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
         } catch {
@@ -1849,7 +2008,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         do {
             let (data, response) = try await session.data(for: request)
             try validateMobileHTTP(response: response, data: data, token: token)
-            guard let decoded = decodeMobileResponseObject(data, token: token) else {
+            guard let decoded = try decodeMobileResponseObject(data, token: token) else {
                 throw NolaError.llm(.invalidResponse(reason: "Invalid host GitHub skill search response"))
             }
             if (decoded["ok"] as? Bool) == false {
@@ -1937,7 +2096,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         do {
             let (data, response) = try await session.data(for: request)
             try validateMobileHTTP(response: response, data: data, token: token)
-            guard let decoded = decodeMobileResponseObject(data, token: token) else {
+            guard let decoded = try decodeMobileResponseObject(data, token: token) else {
                 throw NolaError.llm(.invalidResponse(reason: "Invalid host GitHub skill install response"))
             }
             if (decoded["ok"] as? Bool) == false {
@@ -4390,14 +4549,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return String(data: data.prefix(500), encoding: .utf8)
     }
 
-    private static func decodeMobileResponseObject(_ data: Data, token: String) -> [String: Any]? {
+    private static func decodeMobileResponseObject(_ data: Data, token: String) throws -> [String: Any]? {
         guard !data.isEmpty,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        if object["type"] as? String == "encrypted",
-           let decrypted = try? decryptMobileJSON(object, token: token) {
-            return decrypted
+        if object["type"] as? String == "encrypted" {
+            return try decryptMobileJSON(object, token: token)
         }
         return object
     }
@@ -4407,7 +4565,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             throw NolaError.llm(.network(URLError(.badServerResponse)))
         }
         guard (200...299).contains(http.statusCode) else {
-            let decoded = decodeMobileResponseObject(data, token: token)
+            let decoded = try? decodeMobileResponseObject(data, token: token)
             let errorCode = (decoded?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "http_\(http.statusCode)"
             let message: String = {
                 if let msg = (decoded?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {

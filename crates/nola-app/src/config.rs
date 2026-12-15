@@ -1445,7 +1445,8 @@ pub(crate) fn frozen_system_blocks_with_options(
              {ui_guidance}\
              - Workspace switching: If the user asks you to work on a local repository or folder outside the current workspace root (or asks you to switch/set the workspace), call `set_workspace` with that directory path (it requests user approval in cautious mode and takes effect immediately in this turn) instead of telling the user to manually reconfigure the app.\n\
              - Inspect files before editing; make surgical, verified changes when working on a codebase or files.\n\
-             - Use tool_search when you need specialized deferred tools (spawn_agent, task_control, list_experts, delegate_expert, code_exec, lsp_diagnostics, skills, memory, goals, rooms, MCP).\n\
+             - Use tool_search when you need specialized deferred tools (browser, spawn_agent, task_control, list_experts, delegate_expert, code_exec, lsp_diagnostics, skills, memory, goals, rooms, MCP).\n\
+             - Web & browser tasks: Always use the `browser` tool for web/browser tasks (you can call `navigate` directly without calling `start` first — Nola auto-uses the connected Chrome extension with a 'Nola' Tab Group or auto-launches its dedicated Chromium CDP debugging browser, and both work in the background without window focus). Never fall back to `computer` (Accessibility) for web pages or browsers.\n\
              - Never use bash, grep, or sqlite3 to probe Nola's own internal application data directories (~/.nola, Application Support/Nola/State, nola*.db, or vault files); use Nola's built-in tools instead.\n\
              - Verify your work with real tests/commands before concluding engineering tasks.",
             workspace_root.display()

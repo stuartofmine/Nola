@@ -5,6 +5,60 @@
 
 import Foundation
 
+nonisolated public enum AppleCanonicalJSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([AppleCanonicalJSONValue])
+    case object([String: AppleCanonicalJSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Int64.self) {
+            self = .int(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .double(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([AppleCanonicalJSONValue].self) {
+            self = .array(value)
+        } else if let value = try? container.decode([String: AppleCanonicalJSONValue].self) {
+            self = .object(value)
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported JSON value"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null:
+            try container.encodeNil()
+        case .bool(let value):
+            try container.encode(value)
+        case .int(let value):
+            try container.encode(value)
+        case .double(let value):
+            try container.encode(value)
+        case .string(let value):
+            try container.encode(value)
+        case .array(let value):
+            try container.encode(value)
+        case .object(let value):
+            try container.encode(value)
+        }
+    }
+}
+
 nonisolated public enum AppleErrorCategory: String, Codable, Equatable, Sendable {
     case validation
     case auth
@@ -16,6 +70,13 @@ nonisolated public enum AppleErrorCategory: String, Codable, Equatable, Sendable
     case cancelled
     case storage
     case `internal` = "internal"
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = Self(rawValue: raw) ?? .unknown
+    }
 }
 
 nonisolated public enum AppleRecoveryAction: String, Codable, Equatable, Sendable {
@@ -30,6 +91,13 @@ nonisolated public enum AppleRecoveryAction: String, Codable, Equatable, Sendabl
     case checkNetwork = "check_network"
     case waitAndRetry = "wait_and_retry"
     case cancelActiveTurn = "cancel_active_turn"
+    case unknown
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? ""
+        self = Self(rawValue: raw) ?? .unknown
+    }
 }
 
 nonisolated public struct AppleCanonicalError: Codable, Equatable, Sendable {
@@ -43,6 +111,7 @@ nonisolated public struct AppleCanonicalError: Codable, Equatable, Sendable {
     public let retryAfterMs: UInt64?
     public let httpStatus: UInt16?
     public let requestId: String?
+    public let metadata: [String: AppleCanonicalJSONValue]?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -55,6 +124,7 @@ nonisolated public struct AppleCanonicalError: Codable, Equatable, Sendable {
         case retryAfterMs = "retry_after_ms"
         case httpStatus = "http_status"
         case requestId = "request_id"
+        case metadata
     }
 
     public init(
@@ -67,7 +137,8 @@ nonisolated public struct AppleCanonicalError: Codable, Equatable, Sendable {
         debugDetail: String? = nil,
         retryAfterMs: UInt64? = nil,
         httpStatus: UInt16? = nil,
-        requestId: String? = nil
+        requestId: String? = nil,
+        metadata: [String: AppleCanonicalJSONValue]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.code = code
@@ -79,20 +150,22 @@ nonisolated public struct AppleCanonicalError: Codable, Equatable, Sendable {
         self.retryAfterMs = retryAfterMs
         self.httpStatus = httpStatus
         self.requestId = requestId
+        self.metadata = metadata
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.schemaVersion = try c.decodeIfPresent(UInt8.self, forKey: .schemaVersion) ?? 1
         self.code = try c.decode(String.self, forKey: .code)
-        self.category = try c.decode(AppleErrorCategory.self, forKey: .category)
-        self.retryable = try c.decode(Bool.self, forKey: .retryable)
-        self.recoveryAction = try c.decode(AppleRecoveryAction.self, forKey: .recoveryAction)
+        self.category = try c.decodeIfPresent(AppleErrorCategory.self, forKey: .category) ?? .unknown
+        self.retryable = try c.decodeIfPresent(Bool.self, forKey: .retryable) ?? false
+        self.recoveryAction = try c.decodeIfPresent(AppleRecoveryAction.self, forKey: .recoveryAction) ?? .unknown
         self.userMessage = try c.decode(String.self, forKey: .userMessage)
         self.debugDetail = try c.decodeIfPresent(String.self, forKey: .debugDetail)
         self.retryAfterMs = try c.decodeIfPresent(UInt64.self, forKey: .retryAfterMs)
         self.httpStatus = try c.decodeIfPresent(UInt16.self, forKey: .httpStatus)
         self.requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+        self.metadata = try c.decodeIfPresent([String: AppleCanonicalJSONValue].self, forKey: .metadata)
     }
 
     /// Decode a canonical error from a JSON error response payload.

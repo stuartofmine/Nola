@@ -31,8 +31,17 @@ export function memoryRecords(value: unknown): MemoryRecord[] {
         ids.add(record.id); return record;
     });
 }
+export function normalizeMemoryScope(scope?: string | null): string {
+    const trimmed = (scope ?? '').trim();
+    if (!trimmed) return 'global';
+    const lower = trimmed.toLowerCase();
+    if (lower === 'custom:workspace') return 'workspace';
+    if (lower === 'custom:conversation') return 'conversation';
+    if (lower === 'custom:turn') return 'turn';
+    return trimmed;
+}
 export function memoryDraft(record?: MemoryRecord) {
-    return {scope: record?.scope ?? 'global', kind: record?.kind ?? 'fact', content: record?.content ?? '', summary: record?.summary ?? '',
+    return {scope: normalizeMemoryScope(record?.scope ?? 'global'), kind: record?.kind ?? 'fact', content: record?.content ?? '', summary: record?.summary ?? '',
         tags: [...(record?.tags ?? [])], confidence: record?.confidence ?? 1, importance: record?.importance ?? 0.5,
         sensitivity: record?.sensitivity ?? null, expires_at: record?.expires_at ?? null};
 }
@@ -41,7 +50,7 @@ export function memoryWriteReceipt(value: unknown, draft: ReturnType<typeof memo
     const receipt = value as Record<string, unknown>;
     if (receipt.type !== (previousId ? 'memory_revised' : 'memory_created') || (previousId && receipt.previous_id !== previousId)) throw new Error('Wrong memory operation');
     const [record] = memoryRecords({type: 'memory_records', limit: 2000, records: [receipt.record]});
-    if (record.content !== draft.content.trim() || record.scope !== draft.scope || record.kind !== draft.kind
+    if (record.content !== draft.content.trim() || normalizeMemoryScope(record.scope) !== normalizeMemoryScope(draft.scope) || record.kind !== draft.kind
         || (previousId && (record.id === previousId || !record.supersedes.includes(previousId)))) throw new Error('Unconfirmed memory write');
     return record;
 }

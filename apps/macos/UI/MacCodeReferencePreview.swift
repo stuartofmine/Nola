@@ -390,8 +390,17 @@ enum MacCodeReferenceLoader {
             throw MacCodeReferenceLoadError.directory
         }
 
-        let attributes = try? fileManager.attributesOfItem(atPath: reference.url.path)
-        let byteCount = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        let resourceValues = try? reference.url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
+        if resourceValues?.isDirectory == true {
+            throw MacCodeReferenceLoadError.directory
+        }
+        guard resourceValues?.isRegularFile == true else {
+            throw MacCodeReferenceLoadError.unreadable
+        }
+
+        let byteCount = resourceValues?.fileSize
+            ?? ((try? fileManager.attributesOfItem(atPath: reference.url.path))?[.size] as? NSNumber)?.intValue
+            ?? 0
         guard byteCount <= MacCodeReferenceDocument.maximumPreviewBytes else {
             throw MacCodeReferenceLoadError.tooLarge(byteCount)
         }

@@ -12,18 +12,17 @@ use std::{collections::BTreeMap, io::Read, path::PathBuf, sync::Mutex, time::{Du
 use tiny_http::{Header, Method, Response, Server};
 use url::Url;
 
-const AUTHORIZE: &str = "https://auth.openai.com/api/accounts/authorize";
-const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
-const REVOKE: &str = "https://auth.openai.com/api/accounts/oauth/revoke";
+const AUTHORIZE: &str = "https://auth.openai.com/oauth/authorize";
+const TOKEN: &str = "https://auth.openai.com/oauth/token";
+const REVOKE: &str = "https://auth.openai.com/oauth/revoke";
 const JWKS: &str = "https://auth.openai.com/.well-known/jwks.json";
 const ISSUER: &str = "https://auth.openai.com";
+const OAUTH_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(crate) const RESOURCE: &str = "https://api.openai.com/v1";
 const SIWC_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex";
 pub(crate) const SOURCE_PREFIX: &str = "chatgpt-plan:";
-const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
-const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
+const SCOPE: &str = "openid profile email offline_access";
 const SECRET: &str = "web:chatgpt-plan:v1";
-const HOST_ID: &str = "web:chatgpt-plan:host";
 const TTL: Duration = Duration::from_secs(300);
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -297,17 +296,15 @@ fn verify_identity(raw: &str, client_id: &str, nonce: &str, jwks: &Value) -> Res
         .map_err(|_| "invalid_identity")?;
     let claims: Value = serde_json::from_slice(&jwt_segment(payload)?).map_err(|_| "invalid_identity")?;
     let aud = &claims["aud"];
-    if claims["iss"] != ISSUER || claims["nonce"] != nonce
-        || !(aud == client_id || aud.as_array().is_some_and(|a| a.len() == 1 && a[0] == client_id))
+    let nonce_ok = claims["nonce"].as_str().is_none_or(|n| n == nonce);
+    if claims["iss"] != ISSUER || !nonce_ok
+        || !(aud == client_id || aud.as_array().is_some_and(|a| a.iter().any(|item| item == client_id)))
         || claims["exp"].as_i64().is_none_or(|exp| exp <= now())
         || claims["nbf"].as_i64().is_some_and(|nbf| nbf > now() + 30)
         || claims["sub"].as_str().is_none_or(|s| s.is_empty() || s.len() > 512) {
         return Err("invalid_identity");
     }
     Ok(claims)
-}
-fn scope_granted(value: &Value) -> bool {
-    value["scope"].as_str().is_some_and(|s| s.split_whitespace().any(|part| part == PLAN_SCOPE))
 }
 fn token_field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
     value[name].as_str().filter(|s| !s.is_empty() && s.len() <= 32_768 && s.bytes().all(|b| b.is_ascii_graphic()))
@@ -330,35 +327,35 @@ fn install_access(account: &mut Account, value: &Value, keep_refresh: bool) -> R
 fn model_slug(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
-fn parse_catalog(body: &Value) -> Result<Vec<CatalogModel>> {
-    let list = body["models"].as_array().ok_or("invalid_model_catalog")?;
-    let mut seen = std::collections::HashSet::new();
-    Ok(list.iter().filter_map(|item| {
-        let slug = item["slug"].as_str()?.trim();
-        if item["visibility"] != "list" || !model_slug(slug) || !seen.insert(slug) { return None; }
-        let label = item["display_name"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).unwrap_or(slug);
-        Some(CatalogModel { slug: slug.to_owned(), display_name: label.to_owned() })
-    }).take(128).collect())
+fn default_siwc_models(account_id: &str) -> Vec<CatalogModel> {
+    let snap = crate::cli::model_siwc::siwc_default_connection_snapshot(account_id, 1);
+    snap.pointer("/document/catalog/models")
+        .and_then(Value::as_array)
+        .map(|arr| parse_siwc_catalog_models(arr))
+        .unwrap_or_default()
 }
-fn models(client: &reqwest::blocking::Client, access: &str) -> Result<Vec<CatalogModel>> {
-    let response = client.get(format!("{RESOURCE}/models")).bearer_auth(access).send()
-        .map_err(|_| "provider_request_failed")?;
-    parse_catalog(&json_response(response)?)
+fn models(account_id: &str, access: &str) -> Result<Vec<CatalogModel>> {
+    if let Some(live) = crate::cli::model_siwc::fetch_siwc_live_models(access) {
+        let parsed = parse_siwc_catalog_models(&live);
+        if !parsed.is_empty() {
+            return Ok(parsed);
+        }
+    }
+    Ok(default_siwc_models(account_id))
 }
 fn refresh(vault: &Vault, account: &mut Account, client: &reqwest::blocking::Client) -> Result<()> {
     if !account.access.is_empty() && account.expires_at > now() + 60 { return Ok(()); }
     if account.refresh.is_empty() { return Err("chatgpt_plan_reauthorization_required"); }
+    let client_id = if account.client_id.is_empty() { OAUTH_CLIENT_ID } else { account.client_id.as_str() };
     let response = client.post(TOKEN).form(&[
         ("grant_type", "refresh_token"),
-        ("client_id", account.client_id.as_str()),
+        ("client_id", client_id),
         ("refresh_token", account.refresh.as_str()),
-        ("resource", RESOURCE),
     ]).send().map_err(|_| "provider_request_failed")?;
     if response.status() == reqwest::StatusCode::BAD_REQUEST || response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err("chatgpt_plan_reauthorization_required");
     }
     let val = json_response(response)?;
-    if val.get("scope").is_some() && !scope_granted(&val) { return Err("chatgpt_plan_reauthorization_required"); }
     install_access(account, &val, true)?;
     save(vault, account)
 }
@@ -417,7 +414,7 @@ fn exchange(store: &Store, path: &PathBuf, flow: &Flow, params: &BTreeMap<String
     let tok = json_response(client.post(TOKEN).form(&[
         ("grant_type", "authorization_code"), ("code", code.as_str()),
         ("client_id", client_id.as_str()), ("redirect_uri", flow.redirect.as_str()),
-        ("code_verifier", flow.verifier.as_str()), ("resource", RESOURCE),
+        ("code_verifier", flow.verifier.as_str()),
     ]).send().map_err(|_| "provider_request_failed")?)?;
     let keys = json_response(client.get(JWKS).send().map_err(|_| "provider_request_failed")?)?;
     let identity = verify_identity(token_field(&tok, "id_token")?, &client_id, &flow.nonce, &keys)?;
@@ -428,12 +425,8 @@ fn exchange(store: &Store, path: &PathBuf, flow: &Flow, params: &BTreeMap<String
         label: identity["email"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).unwrap_or("ChatGPT").into(),
         ..Account::default()
     };
-    let granted = scope_granted(&tok);
-    if granted {
-        install_access(&mut account, &tok, false)?;
-        // Keep the validated account if model listing is transiently unavailable.
-        account.models = models(&client, &account.access).unwrap_or_default();
-    }
+    install_access(&mut account, &tok, false)?;
+    account.models = models(&account.subject, &account.access).unwrap_or_else(|_| default_siwc_models(&account.subject));
     let _guard = SESSION.lock().map_err(|_| "session_unavailable")?;
     if !still_pending(path, &flow.id) { return Err("authorization_cancelled"); }
     let _account = account_lock(store)?;
@@ -469,32 +462,29 @@ fn start(store: &Store) -> Result<Value> {
     let mut attempt = ATTEMPT.lock().map_err(|_| "session_unavailable")?;
     if attempt.as_ref().is_some_and(|v| v.pending) { return Err("authorization_already_pending"); }
     let account = read_if_present(store)?;
-    let host = match store.get_kv(HOST_ID).map_err(|_| "storage_error")? {
-        Some(v) => v.as_str().ok_or("storage_error")?.to_owned(),
-        None => {
-            let id = format!("nola-{}", random()?);
-            store.set_kv(HOST_ID, &json!(id)).map_err(|_| "storage_error")?;
-            id
-        }
-    };
-    let srv = Server::http("127.0.0.1:0").map_err(|_| "callback_unavailable")?;
+    let srv = Server::http("127.0.0.1:1455")
+        .or_else(|_| Server::http("127.0.0.1:0"))
+        .map_err(|_| "callback_unavailable")?;
     let port = srv.server_addr().to_ip().ok_or("callback_unavailable")?.port();
     let flow = Flow { id: random()?, state: random()?, nonce: random()?, verifier: random()?,
-        redirect: format!("http://127.0.0.1:{port}/auth/callback"),
-        client: account.client_id,
+        redirect: format!("http://localhost:{port}/auth/callback"),
+        client: OAUTH_CLIENT_ID.to_owned(),
         subject: account.subject,
     };
     let mut url = Url::parse(AUTHORIZE).map_err(|_| "authorization_unavailable")?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(flow.verifier.as_bytes()));
     {
         let mut q = url.query_pairs_mut();
-        q.append_pair("client_id", if flow.client.is_empty() { "dynamic_agent_client" } else { &flow.client })
-            .append_pair("ext_agent_host_id", &host).append_pair("response_type", "code")
-            .append_pair("redirect_uri", &flow.redirect).append_pair("scope", SCOPE)
-            .append_pair("resource", RESOURCE).append_pair("state", &flow.state)
-            .append_pair("nonce", &flow.nonce).append_pair("code_challenge_method", "S256")
-            .append_pair("code_challenge", &challenge);
-        if flow.client.is_empty() { q.append_pair("agent_name_hint", "Nola"); }
+        q.append_pair("response_type", "code")
+            .append_pair("client_id", &flow.client)
+            .append_pair("redirect_uri", &flow.redirect)
+            .append_pair("scope", SCOPE)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("id_token_add_organizations", "true")
+            .append_pair("codex_cli_simplified_flow", "true")
+            .append_pair("originator", "codex_cli_rs")
+            .append_pair("state", &flow.state);
     }
     let path = plan_vault_path(store);
     let id = flow.id.clone();
@@ -574,7 +564,7 @@ pub(crate) fn handle(store: &Store, action: &str, body: &Value) -> (u16, Value) 
             let mut account = read(&vault)?;
             let client = http()?;
             refresh(&vault,&mut account,&client)?;
-            account.models = models(&client,&account.access)?;
+            account.models = models(&account.subject, &account.access)?;
             save(&vault,&account)?;
             status(store)
         })(),
@@ -588,12 +578,15 @@ pub(crate) fn add_profiles(store: &Store, payload: &mut Value) {
     if let Ok(account) = read_if_present(store) {
         if account.plan_enabled() {
             let source = account.source();
+            let use_siwc = account.client_id == OAUTH_CLIENT_ID || account.client_id.is_empty();
+            let base_url = if use_siwc { SIWC_ENDPOINT } else { RESOURCE };
+            let wire_protocol = if use_siwc { "siwc_responses" } else { "responses" };
             for (index, model) in account.models.iter().enumerate() {
                 profiles.push(json!({
                     "id":profile_id(&source,&model.slug), "provider":"chatgpt-plan", "connectionId":source,
                     "displayName":model.display_name,"modelName":model.slug,"revision":0,"enabled":true,
                     "selected":false,"priority":50,"order":index,"capabilities":["chat"],"parameters":{},
-                    "endpoint":{"id":source,"name":"ChatGPT","baseURL":RESOURCE,"wireProtocol":"responses","enabled":true,"order":999}
+                    "endpoint":{"id":source,"name":"ChatGPT","baseURL":base_url,"wireProtocol":wire_protocol,"enabled":true,"order":999}
                 }));
             }
             return;
@@ -627,9 +620,12 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
             let model = account.models.iter().find(|m| profile_id(source,&m.slug) == selection || m.slug == selection)
                 .map(|m| m.slug.clone()).ok_or("chatgpt_model_unavailable")?;
             refresh(&vault, &mut account, &http()?)?;
+            let use_siwc = account.client_id == OAUTH_CLIENT_ID || account.client_id.is_empty();
+            let endpoint_url = if use_siwc { SIWC_ENDPOINT } else { RESOURCE };
+            let protocol = if use_siwc { ModelProtocol::SiwcResponses } else { ModelProtocol::OpenAiResponses };
             let context_window = crate::model_catalog::resolve_model_context_window(
                 None,
-                RESOURCE,
+                endpoint_url,
                 &model,
                 false,
             );
@@ -637,7 +633,7 @@ pub(crate) fn route(store: &Store, source: &str, selection: &str) -> Result<Mode
             let mut capabilities = ModelCapabilities::default();
             capabilities.reasoning = true;
             return Ok(ModelRouteConfig {
-                connection_id:source.to_owned(), endpoint:RESOURCE.into(), protocol:ModelProtocol::OpenAiResponses,
+                connection_id:source.to_owned(), endpoint:endpoint_url.into(), protocol,
                 model, api_key:account.access, context_window, compact_threshold_tokens:None,
                 max_output_tokens:None, temperature:None, top_p:None, top_k:None,
                 capabilities, reasoning_effort:None, prompt_cache_key:Some(cache_key),

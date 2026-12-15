@@ -182,10 +182,82 @@ export function csrfToken(cookie: string): string | undefined {
     return item?.slice('nola_web_csrf='.length);
 }
 
+const SHORT_TTL_CACHE_MS = 3000;
+const HOT_GET_CACHE_PATHS: ReadonlySet<string> = new Set([
+    '/api/local-models',
+    '/api/model-profiles',
+    '/api/execution-backends/usage',
+    '/api/agent/settings',
+    '/api/chat/conversations?header_only=true',
+]);
+
+interface CachedGetEntry {
+    value: unknown;
+    expiresAt: number;
+}
+
+const inFlightGets = new Map<string, Promise<unknown>>();
+const shortTtlGetCache = new Map<string, CachedGetEntry>();
+let cacheGeneration = 0;
+
+export function clearApiCache(): void {
+    cacheGeneration++;
+    shortTtlGetCache.clear();
+    inFlightGets.clear();
+}
+
+function isMutatingMethod(method?: string): boolean {
+    if (!method) return false;
+    const upper = method.toUpperCase();
+    return upper === 'POST' || upper === 'PUT' || upper === 'PATCH' || upper === 'DELETE';
+}
+
+function clonePayload<T>(value: T): T {
+    try {
+        return structuredClone(value);
+    } catch {
+        return value;
+    }
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) {
+        return Promise.reject(
+            signal.reason instanceof Error
+                ? signal.reason
+                : new DOMException('The operation was aborted.', 'AbortError'),
+        );
+    }
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            reject(
+                signal.reason instanceof Error
+                    ? signal.reason
+                    : new DOMException('The operation was aborted.', 'AbortError'),
+            );
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            value => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            error => {
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
 /** Shared same-origin boundary for both JSON requests and streaming responses. */
 export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
     // Credentials and CSRF tokens never leave the same-origin API boundary.
     if (!path.startsWith('/api/') || path.includes('\\')) throw new Error('Invalid API path');
+    if (isMutatingMethod(options.method)) {
+        clearApiCache();
+    }
     const headers = new Headers(options.headers);
     if (!headers.has('Accept-Language')) headers.set('Accept-Language', get(locale));
     if (typeof options.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
@@ -322,6 +394,66 @@ export function formatUserError(cause: unknown, fallback = t(get(locale), 'shell
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+    const method = (options.method ?? 'GET').toUpperCase();
+    const isGet = method === 'GET';
+    const bypassCache = options.cache === 'no-store';
+    const hasCustomHeaders = options.headers !== undefined;
+
+    if (isGet && !bypassCache && !hasCustomHeaders) {
+        if (options.signal?.aborted) {
+            throw options.signal.reason instanceof Error
+                ? options.signal.reason
+                : new DOMException('The operation was aborted.', 'AbortError');
+        }
+        const cacheKey = `${get(locale)}:${path}`;
+        const isHotEndpoint = HOT_GET_CACHE_PATHS.has(path);
+
+        if (isHotEndpoint) {
+            const cached = shortTtlGetCache.get(cacheKey);
+            if (cached && cached.expiresAt > Date.now()) {
+                return clonePayload(cached.value as T);
+            }
+            if (cached) {
+                shortTtlGetCache.delete(cacheKey);
+            }
+        }
+
+        const existing = inFlightGets.get(cacheKey);
+        if (existing) {
+            const shared = await raceWithSignal(existing as Promise<T>, options.signal);
+            return clonePayload(shared);
+        }
+
+        const startGeneration = cacheGeneration;
+        const { signal: callerSignal, ...sharedOptions } = options;
+        const requestPromise = (async () => {
+            const response = await apiResponse(path, sharedOptions);
+            const value = await response.json().catch(() => ({} as Record<string, unknown>));
+            if (!response.ok) {
+                throw apiErrorFromPayload(response.status, value);
+            }
+            if (isHotEndpoint && startGeneration === cacheGeneration) {
+                shortTtlGetCache.set(cacheKey, {
+                    value,
+                    expiresAt: Date.now() + SHORT_TTL_CACHE_MS,
+                });
+            }
+            return value as T;
+        })().finally(() => {
+            if (inFlightGets.get(cacheKey) === requestPromise) {
+                inFlightGets.delete(cacheKey);
+            }
+        });
+
+        inFlightGets.set(cacheKey, requestPromise);
+        const result = await raceWithSignal(requestPromise, callerSignal);
+        return clonePayload(result);
+    }
+
+    if (isGet && bypassCache) {
+        shortTtlGetCache.delete(`${get(locale)}:${path}`);
+    }
+
     const response = await apiResponse(path, options);
     const value = await response.json().catch(() => ({} as Record<string, unknown>));
     if (!response.ok) {

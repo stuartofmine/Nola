@@ -31,6 +31,11 @@ const entries: Record<string, Translations> = {
     'modelTest.shortcutRunHint': ['Cmd/Ctrl+Enter 运行测试', 'Cmd/Ctrl+Enter to run', 'Cmd/Strg+Enter zum Ausführen', 'Cmd/Ctrl+Enter para ejecutar', 'Cmd/Ctrl+Entrée pour exécuter', 'Cmd/Ctrl+Enter で実行', 'Cmd/Ctrl+Enter — запустить', 'Cmd/Ctrl+Enter 執行測試', 'Cmd/Ctrl+Enter로 실행'],
     'modelTest.copyOutput': ['复制输出', 'Copy output', 'Ausgabe kopieren', 'Copiar salida', 'Copier la sortie', '出力をコピー', 'Копировать вывод', '複製輸出', '출력 복사'],
     'modelTest.copied': ['已复制', 'Copied', 'Kopiert', 'Copiado', 'Copié', 'コピー済み', 'Скопировано', '已複製', '복사됨'],
+    'modelTest.runTest': ['运行测试', 'Run Test', 'Test ausführen', 'Ejecutar prueba', 'Lancer le test', 'テストを実行', 'Запустить тест', '執行測試', '테스트 실행'],
+    'modelTest.stopped': ['已停止', 'Stopped', 'Gestoppt', 'Detenido', 'Arrêté', '停止中', 'Остановлена', '已停止', '중지됨'],
+    'modelTest.startAndTest': ['启动并测试', 'Start & Test', 'Starten & testen', 'Iniciar y probar', 'Démarrer et tester', '起動してテスト', 'Запустить и проверить', '啟動並測試', '시작 후 테스트'],
+    'modelTest.startingModel': ['正在启动模型…', 'Starting model…', 'Modell wird gestartet…', 'Iniciando modelo…', 'Démarrage du modèle…', 'モデルを起動中…', 'Запуск модели…', '正在啟動模型…', '모델 시작 중…'],
+    'modelTest.stoppedHint': ['当前本地模型未启动。点击「启动并测试」将自动启动模型并运行测试。', 'This local model is stopped. Click "Start & Test" to start it automatically and run the test.', 'Dieses lokale Modell ist gestoppt. Klicken Sie auf „Starten & testen“, um es automatisch zu starten und den Test auszuführen.', 'Este modelo local está detenido. Haz clic en «Iniciar y probar» para iniciarlo automáticamente y ejecutar la prueba.', 'Ce modèle local est arrêté. Cliquez sur « Démarrer et tester » pour le démarrer automatiquement et lancer le test.', 'このローカルモデルは停止しています。「起動してテスト」をクリックすると自動起動してテストを実行します。', 'Эта локальная модель остановлена. Нажмите «Запустить и проверить», чтобы автоматически запустить её и выполнить тест.', '目前本機模型尚未啟動。點擊「啟動並測試」將自動啟動模型並執行測試。', '이 로컬 모델은 중지되어 있습니다. 「시작 후 테스트」를 클릭하면 자동으로 시작한 뒤 테스트를 실행합니다.'],
 };
 
 export const modelTestMessages = Object.fromEntries(languages.map((language, index) => [language,

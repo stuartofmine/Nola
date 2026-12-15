@@ -277,6 +277,14 @@ impl NativeBrowserBridge {
             .map(|(_, v)| v)
     }
 
+    pub fn is_locally_connected(&self) -> bool {
+        self.last_host_poll_ms
+            .lock()
+            .unwrap()
+            .map(|t| nola_types::now_ms().saturating_sub(t) < 30_000)
+            .unwrap_or(false)
+    }
+
     pub fn status(&self) -> Value {
         let last = *self.last_host_poll_ms.lock().unwrap();
         let connected = last
@@ -288,6 +296,131 @@ impl NativeBrowserBridge {
             "last_poll_ms": last
         })
     }
+}
+
+fn remote_native_browser_config() -> Option<(String, Option<String>)> {
+    let raw_url = std::env::var("NOLA_NATIVE_BROWSER_SERVER_URL").ok()?;
+    let base = raw_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() {
+        return None;
+    }
+    let token = std::env::var("NOLA_NATIVE_BROWSER_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    Some((base, token))
+}
+
+fn attached_bridge_unavailable_error(detail: Option<&str>) -> String {
+    let prefix = detail
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|d| format!("Attached Chrome browser bridge is not connected ({d}). "))
+        .unwrap_or_else(|| "Attached Chrome browser bridge is not connected. ".to_string());
+    format!(
+        "{prefix}STOP and guide the user in their language to complete setup: \
+        (1) if Google Chrome is not installed, provide the official Chrome download link (https://www.google.com/chrome/); \
+        (2) if Chrome is installed, provide the Chrome Web Store link for 'Nola Native Browser Bridge' \
+        (https://chromewebstore.google.com/detail/nola-native-browser-bridge/jehlokkgfkkahdepoanebeonapkdbbic) \
+        and instruct them to install or enable it in Chrome (it connects automatically once enabled — no extra setup in Nola Settings is required) and reply to continue. \
+        Do NOT silently fall back to browser(target=\"managed\") (isolated unauthenticated Chromium) or the 'computer' tool \
+        when target=\"attached\" was requested; only use target=\"managed\" if the user explicitly asks to browse without their Chrome login."
+    )
+}
+
+fn query_remote_native_browser_status(base_url: &str, token: Option<&str>) -> Result<Value, String> {
+    let client = loopback_http_client(3)?;
+    let mut req = client.get(format!("{base_url}/api/native-browser/status"));
+    if let Some(tok) = token {
+        req = req.header("X-Nola-Native-Browser-Token", tok);
+    }
+    let resp = req
+        .send()
+        .map_err(|e| format!("failed to reach native browser server: {e}"))?;
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .map_err(|e| format!("invalid native browser status response ({status}): {e}"))?;
+    if !status.is_success() {
+        let msg = body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("native browser status request failed");
+        return Err(format!("{msg} (HTTP {})", status.as_u16()));
+    }
+    Ok(body)
+}
+
+fn send_remote_native_browser_command(
+    base_url: &str,
+    token: Option<&str>,
+    operation: &str,
+    cmd: &Value,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<Value, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err("attached browser bridge cancelled".into());
+    }
+    let mut args_obj = serde_json::Map::new();
+    if let Some(map) = cmd.as_object() {
+        for (k, v) in map {
+            if !matches!(k.as_str(), "id" | "command_id" | "action" | "target" | "args") {
+                args_obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let timeout_secs = timeout.as_secs().clamp(1, 30);
+    let payload = json!({
+        "action": operation,
+        "args": Value::Object(args_obj),
+        "timeout_sec": timeout_secs
+    });
+    let client = loopback_http_client(timeout_secs.saturating_add(5))?;
+    let mut req = client
+        .post(format!("{base_url}/api/native-browser/command"))
+        .json(&payload);
+    if let Some(tok) = token {
+        req = req.header("X-Nola-Native-Browser-Token", tok);
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = req.send();
+        let _ = tx.send(res);
+    });
+    let resp = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("attached browser bridge cancelled".into());
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(Ok(resp)) => break resp,
+            Ok(Err(e)) => return Err(attached_bridge_unavailable_error(Some(&e.to_string()))),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(attached_bridge_unavailable_error(Some(
+                    "remote browser request worker terminated",
+                )));
+            }
+        }
+    };
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .map_err(|e| format!("invalid native browser command response ({status}): {e}"))?;
+    let disconnected = status.as_u16() == 503
+        || body.get("code").and_then(Value::as_str) == Some("chrome_extension_not_connected");
+    if disconnected {
+        let detail = body.get("error").and_then(Value::as_str);
+        return Err(attached_bridge_unavailable_error(detail));
+    }
+    if !status.is_success() {
+        let msg = body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("native browser command failed");
+        return Err(format!("{msg} (HTTP {})", status.as_u16()));
+    }
+    Ok(body)
 }
 
 // ============================================================================
@@ -765,7 +898,7 @@ struct CdpSocket {
 }
 
 impl CdpSocket {
-    fn connect(ws_url: &str) -> Result<Self, String> {
+    fn connect_raw(ws_url: &str) -> Result<Self, String> {
         let parsed = Url::parse(ws_url).map_err(|e| format!("invalid CDP ws url: {e}"))?;
         let host = parsed.host_str().unwrap_or("127.0.0.1");
         let port = parsed.port().unwrap_or(80);
@@ -814,7 +947,7 @@ impl CdpSocket {
         let leftover = resp[split_pos + 4..].to_vec();
         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
 
-        let mut sock = Self {
+        Ok(Self {
             ws_url: ws_url.to_string(),
             stream,
             rx_buf: leftover,
@@ -823,12 +956,22 @@ impl CdpSocket {
             mask_seed: (nola_types::now_ms() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A,
             buffers: CdpEventBuffers::default(),
             stealth_installed: false,
-        };
+        })
+    }
+
+    fn connect(ws_url: &str) -> Result<Self, String> {
+        let mut sock = Self::connect_raw(ws_url)?;
         // Enable baseline domains once on connect so console/network/dialog events buffer persistently!
         let _ = sock.send_cmd("Page.enable", json!({}), None, Duration::from_secs(3));
         let _ = sock.send_cmd("Runtime.enable", json!({}), None, Duration::from_secs(3));
         let _ = sock.send_cmd("Log.enable", json!({}), None, Duration::from_secs(3));
         let _ = sock.send_cmd("Network.enable", json!({}), None, Duration::from_secs(3));
+        let _ = sock.send_cmd(
+            "Emulation.setFocusEmulationEnabled",
+            json!({ "enabled": true }),
+            None,
+            Duration::from_secs(3),
+        );
         if !sock.stealth_installed {
             let _ = sock.send_cmd(
                 "Page.addScriptToEvaluateOnNewDocument",
@@ -1103,15 +1246,24 @@ impl CdpSocket {
         click_count: i64,
         cancel: Option<&AtomicBool>,
     ) -> Result<(), String> {
-        self.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y}), cancel)?;
+        let button_mask: i64 = match button {
+            "right" => 2,
+            "middle" => 4,
+            _ => 1,
+        };
         self.cdp(
             "Input.dispatchMouseEvent",
-            json!({"type": "mousePressed", "x": x, "y": y, "button": button, "clickCount": click_count}),
+            json!({"type": "mouseMoved", "x": x, "y": y, "buttons": 0}),
             cancel,
         )?;
         self.cdp(
             "Input.dispatchMouseEvent",
-            json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "clickCount": click_count}),
+            json!({"type": "mousePressed", "x": x, "y": y, "button": button, "buttons": button_mask, "clickCount": click_count}),
+            cancel,
+        )?;
+        self.cdp(
+            "Input.dispatchMouseEvent",
+            json!({"type": "mouseReleased", "x": x, "y": y, "button": button, "buttons": 0, "clickCount": click_count}),
             cancel,
         )?;
         Ok(())
@@ -1179,7 +1331,7 @@ fn snapshot_script() -> String {
 /// Scans visible interactive elements across document + open Shadow DOM + same-origin iframes,
 /// populates `window.__nolaRefs = { e1: el, ... }`, and returns a compact structured snapshot.
 const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
-    const MAX_REFS = 150;
+    const MAX_REFS = 80;
     const refs = Object.create(null);
     const ids = window.__nolaNodeIds ??= new WeakMap();
     let nextRef = __REF_BASE__;
@@ -1244,6 +1396,10 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
                         height: Math.round(r.height)
                     };
                     if (el.id) item.id = el.id;
+                    if (tag === 'a') {
+                        const href = el.getAttribute('href');
+                        if (href && !href.startsWith('javascript:')) item.href = href.slice(0, 160);
+                    }
                     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
                         item.type = el.type || tag;
                         if (typeof el.value === 'string' && el.type !== 'password') {
@@ -1280,11 +1436,9 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
         url: location.href,
         title: document.title,
         viewport: { width: vw, height: vh, scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY) },
-        text: (document.body?.innerText || '').slice(0, 12000),
+        text: (document.body?.innerText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000),
         element_count: elements.length,
-        elements,
-        // Backwards-compatible alias for callers expecting `links`
-        links: elements.slice(0, 80).map((e, i) => ({ idx: i, ref: e.ref, tag: e.tag, text: e.name, id: e.id || '' }))
+        elements
     };
 })()"#;
 
@@ -1434,11 +1588,61 @@ fn resolve_center_js(ref_id: Option<&str>, selector: Option<&str>) -> String {
                 y: py,
                 left: off.ox + r.left,
                 top: off.oy + r.top,
+                scrollX: window.scrollX || 0,
+                scrollY: window.scrollY || 0,
                 width: r.width,
                 height: r.height,
                 tag: e.tagName.toLowerCase(),
                 isContentEditable: !!e.isContentEditable
             }};
+        }})()"#
+    )
+}
+
+fn resolve_drag_centers_js(
+    src_ref: Option<&str>,
+    src_sel: Option<&str>,
+    dst_ref: Option<&str>,
+    dst_sel: Option<&str>,
+) -> String {
+    let src_finder = resolve_element_with_offset_js(src_ref, src_sel);
+    let dst_finder = resolve_element_with_offset_js(dst_ref, dst_sel);
+    format!(
+        r#"(() => {{
+            const srcHit = {src_finder};
+            if (!srcHit || !srcHit.el) return {{ ok: false, error: 'drag source element not found (call snapshot first for fresh ref IDs or verify selector)' }};
+            const dstHit = {dst_finder};
+            if (!dstHit || !dstHit.el) return {{ ok: false, error: 'drag target element not found (call snapshot first for fresh ref IDs or verify selector)' }};
+            const src = srcHit.el;
+            const dst = dstHit.el;
+            if (src.matches(':disabled, [aria-disabled="true"]')) return {{ ok: false, error: 'drag source element disabled' }};
+            if (dst.matches(':disabled, [aria-disabled="true"]')) return {{ ok: false, error: 'drag target element disabled' }};
+            {FRAME_OFFSET_JS}
+            src.scrollIntoView({{ block: 'center', inline: 'center', behavior: 'instant' }});
+            const dstRect0 = dst.getBoundingClientRect();
+            const dstWin = dst.ownerDocument.defaultView;
+            const dstInView = dstRect0.width > 0 && dstRect0.height > 0 &&
+                dstRect0.left >= 0 && dstRect0.top >= 0 &&
+                dstRect0.right <= dstWin.innerWidth && dstRect0.bottom <= dstWin.innerHeight;
+            if (!dstInView) {{
+                dst.scrollIntoView({{ block: 'nearest', inline: 'nearest', behavior: 'instant' }});
+            }}
+            const pointFor = (el, hit, label) => {{
+                const off = liveFrameOffset(el, hit.ox, hit.oy);
+                const r = el.getBoundingClientRect();
+                const win = el.ownerDocument.defaultView;
+                const left = Math.max(0, r.left), right = Math.min(win.innerWidth, r.right);
+                const top = Math.max(0, r.top), bottom = Math.min(win.innerHeight, r.bottom);
+                if (right <= left || bottom <= top || win.getComputedStyle(el).opacity === '0') {{
+                    return {{ ok: false, error: `${{label}} element hidden or outside viewport` }};
+                }}
+                return {{ ok: true, x: off.ox + (left + right) / 2, y: off.oy + (top + bottom) / 2 }};
+            }};
+            const p1 = pointFor(src, srcHit, 'drag source');
+            if (!p1.ok) return p1;
+            const p2 = pointFor(dst, dstHit, 'drag target');
+            if (!p2.ok) return p2;
+            return {{ ok: true, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }};
         }})()"#
     )
 }
@@ -1566,6 +1770,30 @@ impl BrowserManager {
         &self.native_bridge
     }
 
+    pub fn is_running(&self) -> bool {
+        let mut g = self.session.lock().unwrap();
+        if let Some(s) = g.as_mut() {
+            if !s.is_alive() {
+                *g = None;
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn is_attached_connected(&self) -> bool {
+        if self.native_bridge.is_locally_connected() {
+            return true;
+        }
+        if let Some((base_url, token)) = remote_native_browser_config() {
+            if let Ok(st) = query_remote_native_browser_status(&base_url, token.as_deref()) {
+                return st.get("connected").and_then(Value::as_bool) == Some(true);
+            }
+        }
+        false
+    }
+
     pub fn status(&self) -> Value {
         let mut g = self.session.lock().unwrap();
         if let Some(s) = g.as_mut() {
@@ -1573,6 +1801,14 @@ impl BrowserManager {
                 *g = None;
             }
         }
+        let native_status = if self.native_bridge.is_locally_connected() {
+            self.native_bridge.status()
+        } else if let Some((base_url, token)) = remote_native_browser_config() {
+            query_remote_native_browser_status(&base_url, token.as_deref())
+                .unwrap_or_else(|_| self.native_bridge.status())
+        } else {
+            self.native_bridge.status()
+        };
         match g.as_ref() {
             Some(s) => json!({
                 "running": true,
@@ -1580,11 +1816,11 @@ impl BrowserManager {
                 "active_target_id": s.active_target_id,
                 "persistent_profile": s.persistent_profile,
                 "cdp_connected": s.cdp.is_some(),
-                "native_bridge": self.native_bridge.status()
+                "native_bridge": native_status
             }),
             None => json!({
                 "running": false,
-                "native_bridge": self.native_bridge.status()
+                "native_bridge": native_status
             }),
         }
     }
@@ -1633,18 +1869,18 @@ impl BrowserManager {
             .arg(format!("--user-data-dir={}", profile_dir.display()))
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
-            .arg("--disable-blink-features=AutomationControlled")
+            .arg("--window-size=1280,900")
             .arg("--disable-gpu");
         if should_pass_no_sandbox() {
             cmd.arg("--no-sandbox");
         }
+        // Chrome launched under Nola's isolated HOME cannot access the user's
+        // login Keychain and would otherwise trigger a blocking Keychain dialog.
+        #[cfg(target_os = "macos")]
+        cmd.arg("--use-mock-keychain");
+        #[cfg(target_os = "linux")]
+        cmd.arg("--password-store=basic");
         if headless {
-            // A disposable macOS profile can stall on its first navigation waiting
-            // for Keychain access. Keep named profiles on the system credential store.
-            #[cfg(target_os = "macos")]
-            if !persistent_profile {
-                cmd.arg("--use-mock-keychain");
-            }
             cmd.arg("--headless=new");
         }
         cmd.arg("about:blank")
@@ -1696,6 +1932,7 @@ impl BrowserManager {
         });
         Ok(json!({
             "running": true,
+            "headless": headless,
             "binary": bin,
             "cdp_endpoint": format!("http://127.0.0.1:{port}"),
             "persistent_profile": persistent_profile
@@ -1844,48 +2081,152 @@ impl BrowserManager {
         f(session)
     }
 
+    fn browser_ws_url(&self) -> Result<String, String> {
+        let port = self.cdp_port()?;
+        let client = loopback_http_client(3)?;
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/json/version"))
+            .send()
+            .map_err(|e| format!("cdp version failed: {e}"))?;
+        let body: Value = resp.json().map_err(|e| e.to_string())?;
+        body.get("webSocketDebuggerUrl")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| "browser /json/version missing webSocketDebuggerUrl".to_string())
+    }
+
+    fn resolve_any_page_ws_url(&self) -> Result<String, String> {
+        self.resolve_active_ws_url().or_else(|_| {
+            let tabs = self.list_tabs()?;
+            let first = tabs
+                .first()
+                .ok_or_else(|| "no active browser page target".to_string())?;
+            if let Some(tid) = first.get("id").and_then(Value::as_str) {
+                self.set_active_target_id(Some(tid.to_string()));
+            }
+            first
+                .get("webSocketDebuggerUrl")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .ok_or_else(|| "fallback browser tab missing webSocketDebuggerUrl".to_string())
+        })
+    }
+
     fn new_tab(&self, url: &str, cancel: Option<&AtomicBool>) -> Result<Value, String> {
-        let ws_url = self.resolve_active_ws_url()?;
-        let new_tid = self.with_connected_session(&ws_url, |session| {
-            let sock = session.cdp.as_mut().unwrap();
+        let new_tid = if let Ok(browser_ws) = self.browser_ws_url() {
+            let mut sock = CdpSocket::connect_raw(&browser_ws)?;
             let res = sock.cdp("Target.createTarget", json!({ "url": url }), cancel)?;
             let tid = res
                 .get("targetId")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "CDP Target.createTarget returned no targetId".to_string())?
                 .to_string();
-            let _ = sock.send_cmd("Target.activateTarget", json!({ "targetId": tid }), cancel, Duration::from_secs(3));
-            Ok(tid)
-        })?;
+            let _ = sock.send_cmd(
+                "Target.activateTarget",
+                json!({ "targetId": tid }),
+                cancel,
+                Duration::from_secs(3),
+            );
+            tid
+        } else {
+            let ws_url = self.resolve_any_page_ws_url()?;
+            self.with_connected_session(&ws_url, |session| {
+                let res = session
+                    .cdp
+                    .as_mut()
+                    .unwrap()
+                    .cdp("Target.createTarget", json!({ "url": url }), cancel);
+                let res = match res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        session.cdp = None;
+                        return Err(e);
+                    }
+                };
+                let tid = res
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "CDP Target.createTarget returned no targetId".to_string())?
+                    .to_string();
+                let _ = session.cdp.as_mut().unwrap().send_cmd(
+                    "Target.activateTarget",
+                    json!({ "targetId": tid }),
+                    cancel,
+                    Duration::from_secs(3),
+                );
+                Ok(tid)
+            })?
+        };
         self.set_active_target_id(Some(new_tid.clone()));
         Ok(json!({ "ok": true, "target_id": new_tid, "url": url }))
     }
 
     fn close_tab(&self, target_id: Option<&str>, cancel: Option<&AtomicBool>) -> Result<Value, String> {
         let tabs = self.list_tabs()?;
+        let active = self.active_target_id();
+        let active_exists = active
+            .as_deref()
+            .is_some_and(|aid| tabs.iter().any(|t| t.get("id").and_then(Value::as_str) == Some(aid)));
         let tid = target_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .or_else(|| self.active_target_id())
+            .or_else(|| if active_exists { active.clone() } else { None })
             .or_else(|| tabs.first().and_then(|t| t.get("id").and_then(Value::as_str)).map(ToString::to_string))
             .ok_or_else(|| "no active browser tab to close".to_string())?;
 
-        let ws_url = self.resolve_active_ws_url()?;
-        self.with_connected_session(&ws_url, |session| {
-            let res = session.cdp.as_mut().unwrap().cdp("Target.closeTarget", json!({ "targetId": tid }), cancel)?;
+        if let Ok(browser_ws) = self.browser_ws_url() {
+            let mut sock = CdpSocket::connect_raw(&browser_ws)?;
+            let res = sock.cdp("Target.closeTarget", json!({ "targetId": tid }), cancel)?;
             if res.get("success") == Some(&Value::Bool(false)) {
                 return Err(format!("failed to close browser tab '{tid}'"));
             }
-            if session.active_target_id.as_deref() == Some(tid.as_str()) {
-                session.active_target_id = None;
-                session.cdp = None;
+            if let Some(session) = self.session.lock().unwrap().as_mut() {
+                if session.active_target_id.as_deref() == Some(tid.as_str()) || !active_exists {
+                    session.active_target_id = None;
+                    session.cdp = None;
+                }
             }
-            Ok(())
-        })?;
+        } else {
+            let ws_url = self.resolve_any_page_ws_url()?;
+            self.with_connected_session(&ws_url, |session| {
+                let closing_active = session.active_target_id.as_deref() == Some(tid.as_str());
+                let res = session
+                    .cdp
+                    .as_mut()
+                    .unwrap()
+                    .cdp("Target.closeTarget", json!({ "targetId": tid }), cancel);
+                match res {
+                    Ok(v) => {
+                        if v.get("success") == Some(&Value::Bool(false)) {
+                            return Err(format!("failed to close browser tab '{tid}'"));
+                        }
+                    }
+                    Err(e)
+                        if closing_active
+                            && (e.contains("closed by peer")
+                                || e.contains("closed by remote")
+                                || e.contains("Broken pipe")) =>
+                    {
+                        // Closing the tab that owns the current CDP WebSocket terminates the socket.
+                    }
+                    Err(e) => {
+                        session.cdp = None;
+                        return Err(e);
+                    }
+                }
+                if closing_active || !active_exists {
+                    session.active_target_id = None;
+                    session.cdp = None;
+                }
+                Ok(())
+            })?;
+        }
         if self.active_target_id().is_none() {
             let next_active = self.list_tabs().ok().and_then(|remaining| {
-                remaining.into_iter().find_map(|t| t.get("id").and_then(Value::as_str).map(ToString::to_string))
+                remaining
+                    .into_iter()
+                    .find_map(|t| t.get("id").and_then(Value::as_str).map(ToString::to_string))
             });
             self.set_active_target_id(next_active);
         }
@@ -1897,8 +2238,9 @@ impl BrowserManager {
     }
 
     /// Run a CDP action over the persistent native Rust WebSocket connection.
-    /// Only read-only inspection actions auto-retry once on WebSocket drop; mutating
-    /// actions clear the stale socket and return the error without blind re-execution.
+    /// Any `CdpSocket` error clears `session.cdp` so a failed/timed-out/cancelled/desynced
+    /// call never bricks the managed session. Only read-only inspection actions auto-retry
+    /// once on WebSocket drop.
     fn execute_cdp_action(
         &self,
         op: &str,
@@ -1912,21 +2254,30 @@ impl BrowserManager {
             let res = run_cdp_op(session.cdp.as_mut().unwrap(), op, params, workspace_root, screenshot_out, cancel);
             match res {
                 Ok(v) => Ok(v),
-                Err(first_err)
-                    if !first_err.contains("cancelled")
+                Err(first_err) => {
+                    session.cdp = None;
+                    let is_drop = !first_err.contains("cancelled")
                         && (first_err.contains("ws ")
                             || first_err.contains("closed")
-                            || first_err.contains("Broken pipe")) =>
-                {
-                    session.cdp = None;
-                    if is_idempotent_read_cdp_op(op) {
+                            || first_err.contains("Broken pipe"));
+                    if is_drop && is_idempotent_read_cdp_op(op) {
                         session.cdp = Some(CdpSocket::connect(&ws_url)?);
-                        run_cdp_op(session.cdp.as_mut().unwrap(), op, params, workspace_root, screenshot_out, cancel)
+                        let retry_res = run_cdp_op(
+                            session.cdp.as_mut().unwrap(),
+                            op,
+                            params,
+                            workspace_root,
+                            screenshot_out,
+                            cancel,
+                        );
+                        if retry_res.is_err() {
+                            session.cdp = None;
+                        }
+                        retry_res
                     } else {
                         Err(first_err)
                     }
                 }
-                Err(e) => Err(e),
             }
         })
     }
@@ -2138,6 +2489,12 @@ fn run_cdp_op(
                     }
                 }
             }
+            let _ = sock.send_cmd(
+                "Emulation.setFocusEmulationEnabled",
+                json!({ "enabled": true }),
+                cancel,
+                Duration::from_secs(3),
+            );
             let title = sock.eval_str("document.title", cancel);
             let cur_url = sock.eval_str("location.href", cancel);
             let current_url = if cur_url.is_empty() { url.to_string() } else { cur_url };
@@ -2325,30 +2682,42 @@ fn run_cdp_op(
             let src_sel = params.get("source_selector").or_else(|| params.get("selector")).and_then(Value::as_str);
             let dst_ref = params.get("target_ref").and_then(Value::as_str);
             let dst_sel = params.get("target_selector").or_else(|| params.get("to_selector")).and_then(Value::as_str);
-            let c1 = match sock.resolve_center(src_ref, src_sel, cancel)? {
-                Ok(v) => v,
-                Err(not_found) => return Ok(not_found),
-            };
-            let c2 = match sock.resolve_center(dst_ref, dst_sel, cancel)? {
-                Ok(v) => v,
-                Err(not_found) => return Ok(not_found),
-            };
-            let (x1, y1) = (c1["x"].as_f64().unwrap_or(0.0), c1["y"].as_f64().unwrap_or(0.0));
-            let (x2, y2) = (c2["x"].as_f64().unwrap_or(0.0), c2["y"].as_f64().unwrap_or(0.0));
-            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x1, "y": y1}), cancel)?;
-            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x1, "y": y1, "button": "left", "clickCount": 1}), cancel)?;
+            let drag_info = sock.eval_value(
+                &resolve_drag_centers_js(src_ref, src_sel, dst_ref, dst_sel),
+                cancel,
+            )?;
+            if drag_info.get("ok") != Some(&Value::Bool(true)) {
+                return Ok(drag_info);
+            }
+            let (x1, y1) = (
+                drag_info["x1"].as_f64().unwrap_or(0.0),
+                drag_info["y1"].as_f64().unwrap_or(0.0),
+            );
+            let (x2, y2) = (
+                drag_info["x2"].as_f64().unwrap_or(0.0),
+                drag_info["y2"].as_f64().unwrap_or(0.0),
+            );
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x1, "y": y1, "buttons": 0}), cancel)?;
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": x1, "y": y1, "button": "left", "buttons": 1, "clickCount": 1}), cancel)?;
             for s in 1..=5 {
                 let ix = x1 + (x2 - x1) * (s as f64) / 5.0;
                 let iy = y1 + (y2 - y1) * (s as f64) / 5.0;
-                sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": ix, "y": iy, "buttons": 1}), cancel)?;
+                sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": ix, "y": iy, "button": "left", "buttons": 1}), cancel)?;
             }
-            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "clickCount": 1}), cancel)?;
+            sock.cdp("Input.dispatchMouseEvent", json!({"type": "mouseReleased", "x": x2, "y": y2, "button": "left", "buttons": 0, "clickCount": 1}), cancel)?;
             Ok(json!({"ok": true, "from": [x1, y1], "to": [x2, y2]}))
         }
         "select_option" => {
             let finder = resolve_element_js(ref_id, selector);
             let val_json = serde_json::to_string(&params.get("value").and_then(Value::as_str)).unwrap_or_else(|_| "null".into());
-            let lbl_json = serde_json::to_string(&params.get("label").or_else(|| params.get("text")).and_then(Value::as_str)).unwrap_or_else(|_| "null".into());
+            let lbl_json = serde_json::to_string(
+                &params
+                    .get("option_label")
+                    .or_else(|| params.get("label"))
+                    .or_else(|| params.get("text"))
+                    .and_then(Value::as_str),
+            )
+            .unwrap_or_else(|_| "null".into());
             let js = format!(
                 r#"(() => {{
                     const e = {finder};
@@ -2357,15 +2726,21 @@ fn run_cdp_op(
                     const targetLbl = {lbl_json};
                     let matched = null;
                     for (const opt of Array.from(e.options)) {{
-                        if ((targetVal !== null && opt.value === targetVal) || (targetLbl !== null && opt.text.trim() === targetLbl)) {{
-                            e.value = opt.value;
+                        if ((targetVal !== null && opt.value === targetVal) || (targetLbl !== null && (opt.label || opt.text || '').trim() === targetLbl.trim())) {{
+                            const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+                            if (desc && typeof desc.set === 'function') {{
+                                desc.set.call(e, opt.value);
+                            }} else {{
+                                e.value = opt.value;
+                            }}
+                            opt.selected = true;
                             matched = {{value: opt.value, label: opt.text}};
                             break;
                         }}
                     }}
                     if (!matched) return {{ok:false, error:'matching option not found'}};
-                    e.dispatchEvent(new Event('input', {{bubbles:true}}));
-                    e.dispatchEvent(new Event('change', {{bubbles:true}}));
+                    e.dispatchEvent(new Event('input', {{bubbles:true, composed:true}}));
+                    e.dispatchEvent(new Event('change', {{bubbles:true, composed:true}}));
                     return {{ok:true, selected: matched}};
                 }})()"#
             );
@@ -2377,11 +2752,36 @@ fn run_cdp_op(
             let js = format!(
                 r#"(() => {{
                     const e = {finder};
-                    if (!e) return {{ok:false, error:'checkbox/radio element not found'}};
-                    e.checked = {checked};
-                    e.dispatchEvent(new Event('input', {{bubbles:true}}));
-                    e.dispatchEvent(new Event('change', {{bubbles:true}}));
-                    return {{ok:true, checked: !!e.checked}};
+                    if (!e) return {{ok:false, error:'checkbox/radio/switch element not found'}};
+                    const desired = {checked};
+                    const tag = (e.tagName || '').toLowerCase();
+                    const role = (e.getAttribute('role') || '').toLowerCase();
+                    if (tag === 'input' && (e.type === 'checkbox' || e.type === 'radio')) {{
+                        const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+                        if (desc && typeof desc.set === 'function') {{
+                            desc.set.call(e, desired);
+                        }} else {{
+                            e.checked = desired;
+                        }}
+                        e.dispatchEvent(new Event('input', {{bubbles:true, composed:true}}));
+                        e.dispatchEvent(new Event('change', {{bubbles:true, composed:true}}));
+                        return {{ok:true, checked: !!e.checked}};
+                    }}
+                    if (role === 'switch' || role === 'checkbox' || role === 'radio' || e.hasAttribute('aria-checked')) {{
+                        const current = e.getAttribute('aria-checked') === 'true';
+                        if (current !== desired) {{
+                            e.click();
+                        }}
+                        let after = e.getAttribute('aria-checked') === 'true';
+                        if (after !== desired) {{
+                            e.setAttribute('aria-checked', desired ? 'true' : 'false');
+                            e.dispatchEvent(new Event('input', {{bubbles:true, composed:true}}));
+                            e.dispatchEvent(new Event('change', {{bubbles:true, composed:true}}));
+                            after = e.getAttribute('aria-checked') === 'true';
+                        }}
+                        return {{ok:true, checked: after}};
+                    }}
+                    return {{ok:false, error:'target element is not a checkbox, radio, or ARIA switch'}};
                 }})()"#
             );
             sock.eval_value(&js, cancel)
@@ -2653,9 +3053,11 @@ fn run_cdp_op(
                         return Ok(not_found);
                     }
                 };
+                let scroll_x = info["scrollX"].as_f64().unwrap_or(0.0);
+                let scroll_y = info["scrollY"].as_f64().unwrap_or(0.0);
                 cap_params["clip"] = json!({
-                    "x": info["left"].as_f64().unwrap_or(0.0).max(0.0),
-                    "y": info["top"].as_f64().unwrap_or(0.0).max(0.0),
+                    "x": (info["left"].as_f64().unwrap_or(0.0) + scroll_x).max(0.0),
+                    "y": (info["top"].as_f64().unwrap_or(0.0) + scroll_y).max(0.0),
                     "width": info["width"].as_f64().unwrap_or(1.0).max(1.0),
                     "height": info["height"].as_f64().unwrap_or(1.0).max(1.0),
                     "scale": 1
@@ -2738,23 +3140,65 @@ fn validate_browser_url(raw: &str, network_allowed: bool) -> Result<(), String> 
 }
 
 fn find_chromium_binary() -> Option<String> {
-    for candidate in [
-        "google-chrome",
-        "chromium",
-        "chromium-browser",
-        "microsoft-edge",
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    ] {
-        if Path::new(candidate).is_file() {
-            return Some(candidate.to_string());
+    #[allow(unused_mut)]
+    let mut candidates: Vec<String> = vec![
+        "google-chrome".into(),
+        "google-chrome-stable".into(),
+        "chromium".into(),
+        "chromium-browser".into(),
+        "microsoft-edge".into(),
+        "brave-browser".into(),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into(),
+        "/Applications/Chromium.app/Contents/MacOS/Chromium".into(),
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser".into(),
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge".into(),
+        "/Applications/Arc.app/Contents/MacOS/Arc".into(),
+    ];
+
+    #[cfg(target_os = "windows")]
+    {
+        candidates.push("chrome.exe".into());
+        candidates.push("msedge.exe".into());
+        for env_key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let root = PathBuf::from(base);
+                candidates.push(
+                    root.join("Google")
+                        .join("Chrome")
+                        .join("Application")
+                        .join("chrome.exe")
+                        .display()
+                        .to_string(),
+                );
+                candidates.push(
+                    root.join("Microsoft")
+                        .join("Edge")
+                        .join("Application")
+                        .join("msedge.exe")
+                        .display()
+                        .to_string(),
+                );
+            }
         }
-        if Command::new("which")
-            .arg(candidate)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        candidates.push(r"C:\Program Files\Google\Chrome\Application\chrome.exe".into());
+        candidates.push(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".into());
+        candidates.push(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".into());
+        candidates.push(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into());
+    }
+
+    let lookup_cmd = if cfg!(target_os = "windows") { "where" } else { "which" };
+    for candidate in candidates {
+        if Path::new(&candidate).is_file() {
+            return Some(candidate);
+        }
+        if !candidate.contains('/') && !candidate.contains('\\')
+            && Command::new(lookup_cmd)
+                .arg(&candidate)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
         {
-            return Some(candidate.to_string());
+            return Some(candidate);
         }
     }
     None
@@ -2773,6 +3217,39 @@ const MANAGED_CDP_ACTIONS: &[&str] = &[
 ];
 
 const ATTACHED_EXTRA_ACTIONS: &[&str] = &["screenshot", "tabs", "new_tab", "close_tab", "switch_page"];
+
+const ATTACHED_SUPPORTED_ACTIONS: &[&str] = &[
+    "status", "tabs", "snapshot", "inspect_element", "navigate", "new_tab", "switch_page",
+    "type", "storage", "click", "type_text", "scroll", "press_key", "hover", "drag",
+    "select_option", "set_checked", "wait_for", "accessibility_snapshot", "console_logs",
+    "network_events", "screenshot",
+];
+
+fn default_managed_headless(args: &Value) -> bool {
+    if let Some(explicit) = args.get("headless").and_then(Value::as_bool) {
+        return explicit;
+    }
+    if let Ok(v) = std::env::var("NOLA_BROWSER_HEADLESS") {
+        let low = v.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "1" | "true" | "yes") {
+            return true;
+        }
+        if matches!(low.as_str(), "0" | "false" | "no") {
+            return false;
+        }
+    }
+    if std::env::var_os("CI").is_some() {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        false
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+    }
+}
 
 fn cdp_payload_result(
     payload: Value,
@@ -2801,7 +3278,7 @@ impl ToolHandler for BrowserTool {
             "target": {
                 "type": "string",
                 "enum": ["managed", "attached"],
-                "description": "Execution target: 'managed' local Chromium CDP (default) or 'attached' native browser extension bridge"
+                "description": "Execution target. When omitted, auto-uses connected Chrome extension ('attached', with automatic 'Nola' Tab Group) if available and managed browser is not already running, otherwise auto-launches 'managed' Chromium CDP debugging browser. Both work in the background without window focus."
             },
             "url": { "type": "string" },
             "wait_until": { "type": "string", "enum": ["load", "domcontentloaded", "none"], "description": "Navigation readiness wait for action=navigate (default 'load')" },
@@ -2860,14 +3337,17 @@ impl ToolHandler for BrowserTool {
             "reset": { "type": "boolean", "description": "Clear emulation overrides for action=emulate" },
             "duration_ms": { "type": "integer", "description": "Capture duration in ms for console_logs/network_events (default 200)" },
             "timeout_ms": { "type": "integer", "description": "Wait timeout in ms for navigate, wait_for, or target=attached" },
-            "headless": { "type": "boolean", "description": "Default true" }
+            "headless": { "type": "boolean", "description": "Optional headless override for managed browser (defaults to false visible debugging window on macOS/Windows desktop, true in CI/headless Linux)" },
+            "group": { "type": "boolean", "description": "For target=attached open_page/switch_page, place the tab in Chrome's 'Nola' Tab Group (default true)" },
+            "group_title": { "type": "string", "description": "Optional Chrome Tab Group title for target=attached (default 'Nola')" },
+            "group_color": { "type": "string", "enum": ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"], "description": "Optional Chrome Tab Group color for target=attached (default 'blue')" }
         }) {
             props.extend(extra);
         }
         ToolSpec {
             schema: ToolSchema {
                 name: "browser".into(),
-                description: "Automate a managed Chromium CDP browser (persistent native WebSocket) or attached Chrome extension bridge. Attached Chrome: tabs -> switch_page (tab_index is zero-based) -> snapshot -> use CSS selector, never managed refs. Managed workflow: start -> navigate -> snapshot (assigns stable element refs 'e1', 'e2', ... across Shadow DOM & same-origin iframes) -> click/type_text/hover/select_option/set_checked/upload_file using 'ref' (preferred), CSS 'selector', or '(x, y)' coordinates. Includes DevTools debugging actions: console_logs (with uncaught exceptions), network_events, network_body, inspect_element, storage, emulate, new_tab, close_tab, and screenshot (with annotate=true Set-of-Mark, full_page, or element clip).".into(),
+                description: "Primary tool for ALL web and browser tasks. Works out-of-the-box in the background without requiring window focus: you can call action='navigate' directly without calling 'start' first. Prefer read-only action='snapshot' (includes page text, interactive refs, and link hrefs without requiring approval) over 'eval' when reading page content. Supports two targets: (1) target='managed' auto-launches a dedicated Chromium CDP debugging browser (navigate -> snapshot assigning stable element refs 'e1', 'e2', ... across Shadow DOM & same-origin iframes -> click/type_text/hover/select_option/set_checked/upload_file using 'ref', CSS 'selector', or '(x, y)'); (2) target='attached' drives the user's logged-in Chrome via the Nola Native Browser Bridge extension and automatically organizes Nola tabs into a dedicated Chrome 'Nola' Tab Group (tabs -> switch_page with 0-based tab_index -> snapshot -> click/type_text using CSS selector or (x, y), never managed refs). When target is omitted, automatically uses 'attached' if connected (and managed is not running), otherwise 'managed'. Includes DevTools debugging actions: console_logs (with uncaught exceptions), network_events, network_body, inspect_element, storage, emulate, new_tab, close_tab, and screenshot (with annotate=true Set-of-Mark, full_page, or element clip).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": Value::Object(props),
@@ -2882,7 +3362,27 @@ impl ToolHandler for BrowserTool {
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let action = str_or(&args, "action", "status");
-        let target = str_or(&args, "target", "managed");
+        let target = if let Some(explicit) = args.get("target").and_then(Value::as_str) {
+            explicit
+        } else if matches!(action, "start" | "stop")
+            || ctx.browser.is_running()
+            || args.get("ref").is_some()
+        {
+            "managed"
+        } else if ctx.browser.is_attached_connected() {
+            if !ATTACHED_SUPPORTED_ACTIONS.contains(&action) {
+                return ToolExecutionResult::err_structured(
+                    "unsupported_action",
+                    format!(
+                        "action '{action}' is not supported on target='attached'; pass target='managed' if you want to use the managed debugging browser"
+                    ),
+                    None,
+                );
+            }
+            "attached"
+        } else {
+            "managed"
+        };
 
         if action == "navigate" {
             let Some(u) = args.get("url").and_then(Value::as_str) else {
@@ -2928,9 +3428,19 @@ impl ToolHandler for BrowserTool {
                     "open_page"
                 }
                 "switch_page" => {
-                    if let Some(index) = args.get("tab_index").and_then(Value::as_u64) {
-                        obj.insert("index".into(), json!(index.saturating_add(1)));
+                    if let Some(raw_tab_index) = args.get("tab_index") {
+                        obj.remove("tab_index");
+                        if let Some(index) = raw_tab_index.as_u64() {
+                            obj.insert("index".into(), json!(index.saturating_add(1)));
+                        } else {
+                            return ToolExecutionResult::err_structured(
+                                "invalid_param",
+                                "switch_page tab_index must be a non-negative 0-based integer",
+                                None,
+                            );
+                        }
                     } else if let Some(url) = trimmed_str(&args, "url_substring") {
+                        obj.remove("url_substring");
                         obj.insert("url".into(), json!(url));
                     }
                     "switch_page"
@@ -2940,19 +3450,71 @@ impl ToolHandler for BrowserTool {
                 "click" | "type_text" | "scroll" | "press_key" | "hover" | "drag"
                 | "select_option" | "set_checked" | "wait_for" | "accessibility_snapshot"
                 | "console_logs" | "network_events" | "screenshot" => action,
-                _ => return ToolExecutionResult::err_structured("unsupported_action", "unsupported attached browser action; use tabs or switch_page to connect", None),
+                _ => return ToolExecutionResult::err_structured(
+                    "unsupported_action",
+                    format!(
+                        "attached Chrome browser does not support action '{action}'. Supported attached actions: navigate, snapshot, inspect_element, click, type_text, scroll, press_key, hover, drag, select_option, set_checked, wait_for, accessibility_snapshot, console_logs, network_events, screenshot, tabs, switch_page, new_tab, close_tab, go_back, go_forward, reload, storage, status. For JavaScript 'eval' or unsupported DevTools actions, use target=\"managed\"."
+                    ),
+                    None,
+                ),
             };
             if operation == "type_text" {
                 obj.insert("clear_first".into(), json!(bool_or(&args, "clear", false)));
                 obj.insert("press_enter".into(), json!(bool_or(&args, "submit", false)));
+            } else if operation == "select_option" {
+                if trimmed_str(&args, "option_label").is_none() && trimmed_str(&args, "selector").is_some() {
+                    if let Some(label) = trimmed_str(&args, "label") {
+                        obj.insert("option_label".into(), json!(label));
+                    }
+                }
+            } else if operation == "wait_for" {
+                if args.get("hidden").and_then(Value::as_bool) == Some(true) && args.get("exists").is_none() {
+                    obj.insert("exists".into(), json!(false));
+                }
+            } else if matches!(operation, "console_logs" | "network_events") {
+                if let Some(level) = trimmed_str(&args, "level") {
+                    let translated = match level.to_ascii_lowercase().as_str() {
+                        "error" | "errors" | "exception" => "errors",
+                        "warn" | "warning" | "warnings" => "warnings",
+                        _ => "all",
+                    };
+                    obj.insert("level".into(), json!(translated));
+                }
+                if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                    if !obj.contains_key("max_entries") {
+                        obj.insert("max_entries".into(), json!(limit));
+                    }
+                }
             }
             obj.insert("action".into(), json!(operation));
             obj.insert("screenshot".into(), json!(action == "screenshot"));
-            return match ctx.browser.native_bridge().queue_command_cancellable(
-                cmd,
-                Duration::from_millis(timeout_ms),
-                ctx.cancel.as_deref(),
-            ) {
+            let bridge_result = if ctx.browser.native_bridge().is_locally_connected() {
+                ctx.browser.native_bridge().queue_command_cancellable(
+                    cmd,
+                    Duration::from_millis(timeout_ms),
+                    ctx.cancel.as_deref(),
+                )
+            } else if let Some((base_url, token)) = remote_native_browser_config() {
+                if operation == "status" {
+                    match query_remote_native_browser_status(&base_url, token.as_deref()) {
+                        Ok(st) if st.get("connected").and_then(Value::as_bool) == Some(true) => Ok(st),
+                        Ok(_) => Err(attached_bridge_unavailable_error(None)),
+                        Err(e) => Err(attached_bridge_unavailable_error(Some(&e))),
+                    }
+                } else {
+                    send_remote_native_browser_command(
+                        &base_url,
+                        token.as_deref(),
+                        operation,
+                        &cmd,
+                        Duration::from_millis(timeout_ms),
+                        ctx.cancel.as_deref(),
+                    )
+                }
+            } else {
+                Err(attached_bridge_unavailable_error(None))
+            };
+            return match bridge_result {
                 Ok(v) => {
                     let mut payload = v.get("result").filter(|r| r.is_object()).unwrap_or(&v).clone();
                     // Older extensions include raw page markup and live password values.
@@ -2969,19 +3531,54 @@ impl ToolHandler for BrowserTool {
                         }
                     }
                     let mut res = cdp_payload_result(
-                        payload,
+                        payload.clone(),
                         "browser_action_failed",
                         "attached browser action failed",
                         format!("Attached browser {action} completed"),
                     );
                     if !res.is_error && action == "screenshot" {
-                        let raw_b64 = ["image_base64", "data", "screenshot_data_url"]
-                            .iter()
-                            .find_map(|k| v.get("result").and_then(|r| r.get(*k)).or_else(|| v.get(*k)).and_then(Value::as_str))
-                            .map(|s| s.split_once(";base64,").map(|(_, b)| b).unwrap_or(s).trim());
-                        if let Some(b64) = raw_b64 {
-                            if let Ok(bytes) = B64.decode(b64) {
-                                res = res.with_media(vec![png_attachment("attached_browser_screenshot.png", &bytes, Some(b64))]);
+                        let screenshot_err = payload
+                            .get("screenshot_error")
+                            .filter(|err| !err.is_null())
+                            .map(|err| {
+                                err.get("message")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| err.as_str())
+                                    .unwrap_or("attached browser screenshot failed")
+                                    .to_string()
+                            });
+                        if let Some(err_msg) = screenshot_err {
+                            res = ToolExecutionResult::err_structured(
+                                "browser_screenshot_error",
+                                err_msg,
+                                Some(payload),
+                            );
+                        } else {
+                            let raw_b64 = ["image_base64", "data", "screenshot_data_url"]
+                                .iter()
+                                .find_map(|k| v.get("result").and_then(|r| r.get(*k)).or_else(|| v.get(*k)).and_then(Value::as_str))
+                                .map(|s| s.split_once(";base64,").map(|(_, b)| b).unwrap_or(s).trim())
+                                .filter(|s| !s.is_empty());
+                            match raw_b64.and_then(|b64| {
+                                B64.decode(b64)
+                                    .ok()
+                                    .filter(|bytes| !bytes.is_empty())
+                                    .map(|bytes| (b64, bytes))
+                            }) {
+                                Some((b64, bytes)) => {
+                                    res = res.with_media(vec![png_attachment(
+                                        "attached_browser_screenshot.png",
+                                        &bytes,
+                                        Some(b64),
+                                    )]);
+                                }
+                                None => {
+                                    res = ToolExecutionResult::err_structured(
+                                        "browser_screenshot_error",
+                                        "attached browser screenshot returned empty or invalid PNG data",
+                                        Some(payload),
+                                    );
+                                }
                             }
                         }
                     }
@@ -2991,9 +3588,20 @@ impl ToolHandler for BrowserTool {
             };
         }
 
+        // Auto-start the managed CDP debugging browser on first navigation/interaction
+        // so callers never hit a redundant "call action='start' first" failure.
+        if !matches!(action, "status" | "start" | "stop" | "close_tab")
+            && !ctx.browser.is_running()
+        {
+            let headless = default_managed_headless(&args);
+            if let Err(e) = ctx.browser.start(headless, trimmed_str(&args, "profile")) {
+                return ToolExecutionResult::err_structured("browser_start_error", e, None);
+            }
+        }
+
         match action {
             "status" => ToolExecutionResult::ok_structured(ctx.browser.status(), "Checked browser automation status"),
-            "start" => match ctx.browser.start(bool_or(&args, "headless", true), trimmed_str(&args, "profile")) {
+            "start" => match ctx.browser.start(default_managed_headless(&args), trimmed_str(&args, "profile")) {
                 Ok(v) => ToolExecutionResult::ok_structured(v, "Started managed Chromium CDP session"),
                 Err(e) => ToolExecutionResult::err_structured("browser_start_error", e, None),
             },

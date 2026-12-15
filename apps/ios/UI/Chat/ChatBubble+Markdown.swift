@@ -261,6 +261,7 @@ struct ChatMarkdownView: View {
                 blockView(rendered.block)
             }
         }
+        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -691,23 +692,61 @@ private struct ChatMarkdownMermaidBlock: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var parseError: Error?
     @State private var diagramBounds: CGRect = .zero
+    @State private var copied = false
+
+    private func copySource() {
+        UIPasteboard.general.string = source
+        copied = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
 
     var body: some View {
         Group {
             if AppleMermaidV11Support.isAvailable {
                 AppleMermaidV11DiagramView(source: source)
             } else if parseError == nil {
-                ScrollView(.horizontal, showsIndicators: true) {
-                    MermaidDiagramView(
-                        source: source,
-                        theme: mermaidTheme,
-                        parseError: $parseError,
-                        diagramBounds: $diagramBounds
-                    )
-                    .frame(width: renderedDiagramSize.width, height: renderedDiagramSize.height)
-                    .padding(12)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Label {
+                            Text(verbatim: "Mermaid")
+                        } icon: {
+                            Image(systemName: "point.3.connected.trianglepath.dotted")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button {
+                            copySource()
+                        } label: {
+                            Label(
+                                copied ? String(localized: "Copied") : String(localized: "Copy"),
+                                systemImage: copied ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(.system(size: 11, weight: .medium))
+                            .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(copied ? Color.green : Color.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.038))
+                    Divider().opacity(0.5)
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        MermaidDiagramView(
+                            source: source,
+                            theme: mermaidTheme,
+                            parseError: $parseError,
+                            diagramBounds: $diagramBounds
+                        )
+                        .frame(width: renderedDiagramSize.width, height: renderedDiagramSize.height)
+                        .padding(12)
+                    }
+                    .frame(height: containerHeight)
                 }
-                .frame(height: containerHeight)
             } else {
                 ChatMarkdownCodeBlock(language: "mermaid", text: source)
             }

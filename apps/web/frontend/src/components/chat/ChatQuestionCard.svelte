@@ -72,7 +72,6 @@
             onkeydown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                     if (isImeComposingKeyEvent(e, questionCompositionEndMs)) {
-                        e.preventDefault();
                         return;
                     }
                     e.preventDefault();

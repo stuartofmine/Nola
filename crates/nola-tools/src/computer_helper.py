@@ -4250,7 +4250,11 @@ def open_item_target(args):
             raise RuntimeError("target URL credentials are not allowed")
         _parse_url_field(parsed, "port", "target URL", "port")
         return {"input": target, "value": target, "kind": "url", "scheme": scheme}
+    if target.startswith("-"):
+        raise RuntimeError("target cannot start with '-'")
     path = Path(target).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
     return {"input": target, "value": str(path), "kind": "path", "scheme": "", "exists": path.exists()}
 
 
@@ -4281,7 +4285,10 @@ def open_item(args, state_dir):
         raise RuntimeError("reveal requires a file or directory path")
     if reveal and app_name:
         raise RuntimeError("reveal cannot be combined with app")
-    command = ["open", *(["-R"] if reveal else open_app_args(app_name)), str(target["value"])]
+    target_value = str(target["value"])
+    if target_value.startswith("-"):
+        raise RuntimeError("target cannot start with '-'")
+    command = ["open", *(["-R"] if reveal else open_app_args(app_name)), "--", target_value]
     completed = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
     if completed.returncode != 0:
         raise RuntimeError((completed.stderr or completed.stdout or "open failed").strip())

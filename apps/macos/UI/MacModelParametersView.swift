@@ -940,7 +940,11 @@ struct MacModelParametersView: View {
     private func reset() {
         numericText = [:]
         invalidNumericFields = []
-        parameters = ModelParameters.defaults(isLocal: route.isLocal)
+        if route.isLocal, let profile = MacLocalModelProfile.resolve(route.modelName) {
+            parameters = profile.defaultParameters
+        } else {
+            parameters = ModelParameters.defaults(isLocal: route.isLocal)
+        }
         seedText = ""
         saved = false
         selectedPreset = MacModelParameterPreset.matching(parameters)
@@ -965,7 +969,7 @@ struct MacModelParametersView: View {
 
     private var contextRange: ClosedRange<Int> {
         if route.isLocal, let profile = MacLocalModelProfile.resolve(route.modelName) { return profile.configurableContext }
-        return route.isLocal ? 65_536...2_000_000 : 512...ModelParameterLimits.remoteContextTokens.upperBound
+        return route.isLocal ? ModelParameterLimits.localContextTokens : 512...ModelParameterLimits.remoteContextTokens.upperBound
     }
 
     private var validationMessage: String? {

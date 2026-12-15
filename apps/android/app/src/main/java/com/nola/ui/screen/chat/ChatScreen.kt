@@ -3564,9 +3564,77 @@ internal fun ChatComposerBar(
                     color = NolaColors.hairlineBorder,
                 )
             }
+            BasicTextField(
+                value = currentEditor,
+                onValueChange = { value -> if (draftWritable) {
+                    if (onEditorChange != null) onEditorChange(value) else { editorValue = value; onInputChange(value.text) }
+                } },
+                visualTransformation = expertMentionStyle(inlineMentions),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(editorFocus)
+                    .testTag("chat.composer.input")
+                    .onFocusChanged { inputFocused = it.isFocused; onFocusChange(it.isFocused) }
+                    .heightIn(min = 44.dp, max = 180.dp)
+                    .contentReceiver(attachmentContentReceiver)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Z && (event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && currentEditor.composition == null && undoMention()) true
+                        else if (event.type == KeyEventType.KeyDown && event.key in setOf(Key.DirectionLeft, Key.DirectionRight) &&
+                            !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && !event.isShiftPressed &&
+                            currentEditor.selection.collapsed && currentEditor.composition == null && onEditorChange != null &&
+                            inlineMentions.any { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }) {
+                            val ref = inlineMentions.first { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }
+                            onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
+                        } else if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !event.isAltPressed && currentEditor.composition == null && onMentionKey(event.key)) true
+                        else if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                            !event.isShiftPressed &&
+                            !event.isAltPressed &&
+                            currentEditor.composition == null &&
+                            event.nativeKeyEvent.repeatCount == 0
+                        ) {
+                            if (canKeyboardSend) {
+                                haptics.send()
+                                onSendOrStop()
+                                true
+                            } else {
+                                false
+                            }
+                        } else event.type == KeyEventType.KeyDown &&
+                            event.key == Key.V &&
+                            (event.isCtrlPressed || event.isMetaPressed) &&
+                            !event.isAltPressed && !event.isShiftPressed &&
+                            currentEditor.composition == null &&
+                            event.nativeKeyEvent.repeatCount == 0 &&
+                            onPasteAttachments(null)
+                    },
+                enabled = draftWritable,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                maxLines = 6,
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (inputText.isEmpty()) {
+                            Text(
+                                placeholderText ?: stringResource(R.string.chat_ask_placeholder),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        innerTextField()
+                    }
+                }
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
+                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val attachEnabled = enabled && !isImportingAttachments
@@ -3582,77 +3650,8 @@ internal fun ChatComposerBar(
                         Icon(painterResource(R.drawable.nola_plus), contentDescription = stringResource(R.string.chat_attach), modifier = Modifier.size(20.dp))
                     }
                 }
-
-                BasicTextField(
-                    value = currentEditor,
-                    onValueChange = { value -> if (draftWritable) {
-                        if (onEditorChange != null) onEditorChange(value) else { editorValue = value; onInputChange(value.text) }
-                    } },
-                    visualTransformation = expertMentionStyle(inlineMentions),
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(editorFocus)
-                        .testTag("chat.composer.input")
-                        .onFocusChanged { inputFocused = it.isFocused; onFocusChange(it.isFocused) }
-                        .heightIn(min = 48.dp, max = 180.dp)
-                        .contentReceiver(attachmentContentReceiver)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.Z && (event.isCtrlPressed || event.isMetaPressed) && !event.isShiftPressed && currentEditor.composition == null && undoMention()) true
-                            else if (event.type == KeyEventType.KeyDown && event.key in setOf(Key.DirectionLeft, Key.DirectionRight) &&
-                                !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && !event.isShiftPressed &&
-                                currentEditor.selection.collapsed && currentEditor.composition == null && onEditorChange != null &&
-                                inlineMentions.any { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }) {
-                                val ref = inlineMentions.first { if (event.key == Key.DirectionLeft) it.end == currentEditor.selection.start else it.start == currentEditor.selection.start }
-                                onEditorChange(currentEditor.copy(selection = TextRange(if (event.key == Key.DirectionLeft) ref.start else ref.end))); true
-                            } else if (event.type == KeyEventType.KeyDown && !event.isCtrlPressed && !event.isMetaPressed && !event.isShiftPressed && !event.isAltPressed && currentEditor.composition == null && onMentionKey(event.key)) true
-                            else if (event.type == KeyEventType.KeyDown &&
-                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                !event.isShiftPressed &&
-                                !event.isAltPressed &&
-                                currentEditor.composition == null &&
-                                event.nativeKeyEvent.repeatCount == 0
-                            ) {
-                                if (canKeyboardSend) {
-                                    haptics.send()
-                                    onSendOrStop()
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else event.type == KeyEventType.KeyDown &&
-                                event.key == Key.V &&
-                                (event.isCtrlPressed || event.isMetaPressed) &&
-                                !event.isAltPressed && !event.isShiftPressed &&
-                                currentEditor.composition == null &&
-                                event.nativeKeyEvent.repeatCount == 0 &&
-                                onPasteAttachments(null)
-                        },
-                    enabled = draftWritable,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    maxLines = 6,
-                    decorationBox = { innerTextField ->
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (inputText.isEmpty()) {
-                                Text(
-                                    placeholderText ?: stringResource(R.string.chat_ask_placeholder),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            innerTextField()
-                        }
-                    }
-                )
-
                 permissionControl?.invoke()
+                Spacer(Modifier.weight(1f))
                 val sendEnabled = isGenerating || (draftWritable && (hasValidSlashCommand || (enabled && !isImportingAttachments && canSend)))
                 val sendBackground = when {
                     isGenerating -> MaterialTheme.colorScheme.error
@@ -4733,6 +4732,9 @@ fun MessageBubble(
         ) {
             if (copyText.isNotBlank()) {
                 MessageCopyAction(copyText, compact = isUser)
+                if (!isUser && !isStreaming) {
+                    MessageRawOutputAction(copyText, messageId = message.id)
+                }
                 if (!readOnlyHistory && onQuote != null && !isStreaming) {
                     TextButton(
                         onClick = { onQuote(copyText) },

@@ -12,6 +12,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Whole-snapshot TTL for `query_usage` responses (avoids repeated CLI/binary/catalog probes on page mounts).
+const QUERY_USAGE_SNAPSHOT_TTL: Duration = Duration::from_secs(30);
 /// Antigravity `agy usage` makes upstream quota calls; cache for 10 minutes
 /// (matching Magpie's `agyAutoReadEvery`) to avoid excessive polling.
 const AGY_USAGE_CACHE_TTL: Duration = Duration::from_secs(600);
@@ -30,6 +32,43 @@ fn version_cache() -> &'static Mutex<HashMap<BinaryStamp, Option<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn terminate_child_process_group(pid: u32, child: &mut std::process::Child, wait_for_exit: bool) {
+    #[cfg(unix)]
+    {
+        let pgid = pid as libc::pid_t;
+        if pgid > 0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+            for _ in 0..10 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = pid;
+
+    let _ = child.kill();
+    if wait_for_exit {
+        let _ = child.wait();
+    }
+}
+
 fn run_command_with_timeout(
     bin: &Path,
     args: &[&str],
@@ -40,6 +79,11 @@ fn run_command_with_timeout(
 
     let mut cmd = Command::new(bin);
     apply_real_user_env(&mut cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .args(args)
         .stdin(Stdio::null())
@@ -47,6 +91,7 @@ fn run_command_with_timeout(
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
+    let child_pid = child.id();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let stdout_handle = std::thread::spawn(move || {
@@ -70,8 +115,7 @@ fn run_command_with_timeout(
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
                 if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    terminate_child_process_group(child_pid, &mut child, true);
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -889,16 +933,47 @@ fn cached_usage(
     fresh
 }
 
+fn query_usage_snapshot_cache(
+) -> &'static Mutex<HashMap<Option<ExternalAgentId>, (Instant, Vec<Value>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<Option<ExternalAgentId>, (Instant, Vec<Value>)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<Value> {
     let filter_agent = backend_id.and_then(ExternalAgentId::parse);
     if backend_id.is_some() && filter_agent.is_none() {
         return Vec::new();
     }
+    if !force_refresh {
+        if let Ok(guard) = query_usage_snapshot_cache().lock() {
+            if let Some((ts, cached)) = guard.get(&filter_agent) {
+                if ts.elapsed() < QUERY_USAGE_SNAPSHOT_TTL {
+                    return cached.clone();
+                }
+            }
+            if let Some(target) = filter_agent {
+                if let Some((ts, all_cached)) = guard.get(&None) {
+                    if ts.elapsed() < QUERY_USAGE_SNAPSHOT_TTL {
+                        let target_id = target.as_str();
+                        let matched: Vec<Value> = all_cached
+                            .iter()
+                            .filter(|v| v.get("id").and_then(|id| id.as_str()) == Some(target_id))
+                            .cloned()
+                            .collect();
+                        if !matched.is_empty() {
+                            return matched;
+                        }
+                    }
+                }
+            }
+        }
+    }
     let targets: Vec<&ExternalAgentSpec> = SUPPORTED_EXTERNAL_AGENTS
         .iter()
         .filter(|spec| filter_agent.is_none_or(|target| spec.id == target))
         .collect();
-    std::thread::scope(|s| {
+    let results: Vec<Value> = std::thread::scope(|s| {
         let handles: Vec<_> = targets
             .into_iter()
             .map(|spec| {
@@ -907,7 +982,8 @@ pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<
                     let available = bin.is_some();
                     let version = bin.as_deref().and_then(probe_binary_version);
                     let catalog = catalog_info_for(spec.id, bin.as_deref());
-                    let usage = cached_usage(spec.id, bin.as_deref(), version.as_deref(), force_refresh);
+                    let usage =
+                        cached_usage(spec.id, bin.as_deref(), version.as_deref(), force_refresh);
                     json!({
                         "id": spec.canonical_id,
                         "display_name": spec.display_name,
@@ -926,7 +1002,16 @@ pub(crate) fn query_usage(backend_id: Option<&str>, force_refresh: bool) -> Vec<
             .into_iter()
             .filter_map(|h| h.join().ok())
             .collect()
-    })
+    });
+    if let Ok(mut guard) = query_usage_snapshot_cache().lock() {
+        if filter_agent.is_none() {
+            guard.clear();
+        } else {
+            guard.remove(&None);
+        }
+        guard.insert(filter_agent, (Instant::now(), results.clone()));
+    }
+    results
 }
 
 pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
@@ -1249,18 +1334,8 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
                             }
                         }
                     }
-                    if let Some(u_val) = v.pointer("/message/usage").or_else(|| v.get("usage")) {
-                        if let Some(usage) = parse_usage_object(
-                            u_val,
-                            &["input_tokens"],
-                            &["output_tokens"],
-                            &["cache_read_input_tokens", "cache_read_tokens"],
-                            &["cache_creation_input_tokens", "cache_write_tokens"],
-                            &["reasoning_tokens"],
-                        ) {
-                            events.push(ExternalAgentStreamEvent::Usage(usage));
-                        }
-                    }
+                    // Per-message `assistant` usage is superseded by the cumulative `result` event;
+                    // emit usage only from `result` so turn totals are never double-counted.
                 }
                 "result" => {
                     if let Some(u_val) = v.get("usage").or_else(|| v.pointer("/message/usage")) {
@@ -1344,16 +1419,33 @@ pub(crate) fn parse_external_stream_line(backend: &str, line: &str) -> Vec<Exter
             {
                 events.push(ExternalAgentStreamEvent::SessionStarted(sid.to_string()));
             }
-            if let Some(t) = v
+            let ev_type = v["type"].as_str().unwrap_or("");
+            let part_type = v.pointer("/part/type").and_then(Value::as_str).unwrap_or("");
+            if ev_type == "error" || part_type == "error" {
+                let msg = v
+                    .pointer("/error/data/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| v.pointer("/error/message").and_then(Value::as_str))
+                    .or_else(|| v["message"].as_str())
+                    .or_else(|| v.pointer("/part/error").and_then(Value::as_str))
+                    .or_else(|| v.pointer("/part/text").and_then(Value::as_str))
+                    .or_else(|| v["text"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("OpenCode execution failed");
+                events.push(ExternalAgentStreamEvent::Error(msg.to_string()));
+            } else if let Some(t) = v
                 .pointer("/part/text")
                 .and_then(Value::as_str)
                 .or_else(|| v["text"].as_str())
                 .or_else(|| v["delta"].as_str())
                 .filter(|s| !s.is_empty())
             {
-                events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+                if ev_type == "reasoning" || part_type == "reasoning" {
+                    events.push(ExternalAgentStreamEvent::ReasoningDelta(t.to_string()));
+                } else {
+                    events.push(ExternalAgentStreamEvent::TextDelta(t.to_string()));
+                }
             }
-            let ev_type = v["type"].as_str().unwrap_or("");
             if matches!(ev_type, "step_finish" | "result")
                 || v.pointer("/part/tokens").is_some()
                 || v.get("tokens").is_some()
@@ -1408,6 +1500,7 @@ pub(crate) fn build_external_agent_args(
             !s.is_empty()
                 && !s.eq_ignore_ascii_case("default")
                 && !s.eq_ignore_ascii_case("auto")
+                && !s.eq_ignore_ascii_case("automatic")
                 && !s.eq_ignore_ascii_case("none")
         });
     let clean_session = external_session_id.map(str::trim).filter(|s| !s.is_empty());
@@ -1522,6 +1615,11 @@ where
     let clean_model = external_model.map(str::trim).filter(|s| !s.is_empty());
     let mut cmd = Command::new(&bin_path);
     apply_real_user_env(&mut cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.current_dir(workspace)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1537,7 +1635,6 @@ where
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start {normalized} ({}): {e}", bin_path.display()))?;
-    #[cfg(unix)]
     let child_pid = child.id();
     let stdout = child
         .stdout
@@ -1546,15 +1643,62 @@ where
     let stderr = child.stderr.take();
 
     let finished = Arc::new(AtomicBool::new(false));
+    let reaped = Arc::new(Mutex::new(false));
     let cancel_watcher = Arc::clone(cancel);
     let finished_watcher = Arc::clone(&finished);
+    let reaped_watcher = Arc::clone(&reaped);
     let watcher = std::thread::spawn(move || {
         while !finished_watcher.load(Ordering::Acquire) {
             if cancel_watcher.load(Ordering::Acquire) {
                 #[cfg(unix)]
-                unsafe {
-                    libc::kill(child_pid as libc::pid_t, libc::SIGTERM);
+                {
+                    let pgid = child_pid as libc::pid_t;
+                    if pgid > 0 {
+                        {
+                            let guard = reaped_watcher
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if *guard {
+                                break;
+                            }
+                            unsafe {
+                                libc::kill(-pgid, libc::SIGTERM);
+                            }
+                        }
+                        for _ in 0..10 {
+                            if finished_watcher.load(Ordering::Acquire) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        if !finished_watcher.load(Ordering::Acquire) {
+                            let guard = reaped_watcher
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if !*guard && !finished_watcher.load(Ordering::Acquire) {
+                                unsafe {
+                                    libc::kill(-pgid, libc::SIGKILL);
+                                }
+                            }
+                        }
+                    }
                 }
+                #[cfg(windows)]
+                {
+                    let guard = reaped_watcher
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !*guard {
+                        let _ = std::process::Command::new("taskkill")
+                            .args(["/T", "/F", "/PID", &child_pid.to_string()])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
+                }
+                #[cfg(not(any(unix, windows)))]
+                let _ = (&reaped_watcher, child_pid);
                 break;
             }
             std::thread::sleep(Duration::from_millis(80));
@@ -1570,6 +1714,28 @@ where
         })
     });
 
+    struct ExternalChildThreadsGuard {
+        finished: Arc<AtomicBool>,
+        watcher: Option<std::thread::JoinHandle<()>>,
+        stderr_handle: Option<std::thread::JoinHandle<String>>,
+    }
+    impl Drop for ExternalChildThreadsGuard {
+        fn drop(&mut self) {
+            self.finished.store(true, Ordering::Release);
+            if let Some(h) = self.watcher.take() {
+                let _ = h.join();
+            }
+            if let Some(h) = self.stderr_handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+    let mut threads_guard = ExternalChildThreadsGuard {
+        finished: Arc::clone(&finished),
+        watcher: Some(watcher),
+        stderr_handle,
+    };
+
     let mut acc_text = String::new();
     let mut fallback_text: Option<String> = None;
     let mut reported_model: Option<String> = clean_model.map(ToString::to_string);
@@ -1583,7 +1749,30 @@ where
     let reader = BufReader::new(stdout);
     for line_res in reader.lines() {
         if cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
+            #[cfg(unix)]
+            {
+                let pgid = child_pid as libc::pid_t;
+                if pgid > 0 {
+                    let guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
+                    if !*guard {
+                        unsafe {
+                            libc::kill(-pgid, libc::SIGTERM);
+                        }
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                let guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
+                if !*guard {
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &child_pid.to_string()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
             break;
         }
         let Ok(line) = line_res else { break };
@@ -1625,10 +1814,34 @@ where
         }
     }
 
-    let status = child.wait().map_err(|e| format!("Failed waiting for {normalized}: {e}"))?;
+    let status = loop {
+        let waited = {
+            let mut reaped_guard = reaped.lock().unwrap_or_else(|e| e.into_inner());
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    *reaped_guard = true;
+                    Ok(Some(st))
+                }
+                Ok(None) => Ok(None),
+                Err(e) => {
+                    *reaped_guard = true;
+                    Err(e)
+                }
+            }
+        };
+        match waited {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("Failed waiting for {normalized}: {e}")),
+        }
+    };
     finished.store(true, Ordering::Release);
-    let _ = watcher.join();
-    let stderr_text = stderr_handle
+    if let Some(h) = threads_guard.watcher.take() {
+        let _ = h.join();
+    }
+    let stderr_text = threads_guard
+        .stderr_handle
+        .take()
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
@@ -1636,6 +1849,9 @@ where
     let final_text = if !acc_text.trim().is_empty() {
         acc_text
     } else if let Some(fb) = fallback_text {
+        if !fb.trim().is_empty() && (stream_error.is_some() || (!was_cancelled && !status.success())) {
+            on_event(ExternalAgentStreamEvent::TextDelta(fb.clone()));
+        }
         fb
     } else {
         acc_text
@@ -1643,16 +1859,17 @@ where
 
     if !was_cancelled {
         if let Some(err) = stream_error {
-            if final_text.trim().is_empty() {
-                return Err(err);
-            }
+            return Err(err);
         }
-        if !status.success() && final_text.trim().is_empty() {
+        if !status.success() {
             let detail = stderr_text.trim();
             return Err(if detail.is_empty() {
                 format!("{normalized} exited with status {status}")
             } else {
-                format!("{normalized} failed: {}", detail.chars().take(400).collect::<String>())
+                format!(
+                    "{normalized} failed: {}",
+                    detail.chars().take(400).collect::<String>()
+                )
             });
         }
     }

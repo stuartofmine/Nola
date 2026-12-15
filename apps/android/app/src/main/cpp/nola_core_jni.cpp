@@ -70,6 +70,15 @@ Java_com_nola_core_AgentCoreNative_nativeApplicationOpen(
     return static_cast<jlong>(reinterpret_cast<std::intptr_t>(store));
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_nola_core_AgentCoreNative_nativeApplicationLastOpenError(JNIEnv* env, jobject) {
+    const char* error = nola_core_application_last_open_error();
+    if (error == nullptr) {
+        return nullptr;
+    }
+    return env->NewStringUTF(error);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_nola_core_AgentCoreNative_nativeApplicationProtocolVersion(JNIEnv*, jobject) {
     return static_cast<jint>(nola_core_application_service_protocol_version());

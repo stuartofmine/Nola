@@ -35,6 +35,8 @@ enum class ConversationPhase(val wireValue: String) {
 data class ConversationControlState(
     val activeToolsetIds: List<String> = emptyList(),
     val draftText: String = "",
+    val draftAttachments: List<JsonElement> = emptyList(),
+    val draftExperts: List<JsonElement> = emptyList(),
     val permissionProfile: String = "workspace_auto",
     val planMode: Boolean = false,
     val projectionCursor: Long = 0L,
@@ -77,11 +79,48 @@ data class RuntimePendingInteraction(
     val kind: String,
     val requestId: String,
     val conversationId: String,
+    val runId: String? = null,
     val toolName: String? = null,
+    val targetKey: String? = null,
     val reason: String? = null,
+    val arguments: JsonElement? = null,
+    val riskLevel: String? = null,
+    val allowSessionGrant: Boolean? = null,
+    val targetPreview: String? = null,
+    val suggestedPrefix: String? = null,
+    val capability: String? = null,
+    val clientId: String? = null,
     val question: String? = null,
     val options: List<String> = emptyList(),
+    val createdAtMs: Long? = null,
     val expiresAtMs: Long? = null,
+)
+
+data class RuntimeToolCallRecord(
+    val callId: String,
+    val name: String,
+    val arguments: JsonElement? = null,
+    val status: String = "running",
+    val isError: Boolean = false,
+    val summary: String = "",
+    val startedAtMs: Long = 0L,
+    val finishedAtMs: Long? = null,
+)
+
+data class RuntimeTokenUsage(
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cacheReadTokens: Long = 0L,
+    val cacheWriteTokens: Long = 0L,
+    val reasoningTokens: Long = 0L,
+    val usageReported: Boolean = false,
+)
+
+data class RuntimeStageSummary(
+    val stage: String,
+    val count: Int = 1,
+    val startedAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
 )
 
 data class LiveTurnSnapshot(
@@ -89,6 +128,12 @@ data class LiveTurnSnapshot(
     val model: String,
     val text: String,
     val reasoning: String,
+    val toolCalls: List<RuntimeToolCallRecord> = emptyList(),
+    val usage: RuntimeTokenUsage? = null,
+    val stage: String? = null,
+    val stageTimeline: List<RuntimeStageSummary> = emptyList(),
+    val stageDetail: String? = null,
+    val compactionNotice: String? = null,
     val startedAtMs: Long,
     val updatedAtMs: Long,
     val replyAttribution: ReplyAttribution? = null,
@@ -139,6 +184,8 @@ internal object ConversationRuntimeSnapshotDecoder {
         val controlObj = obj["control"] as? JsonObject ?: JsonObject(emptyMap())
         val control = ConversationControlState(
             draftText = controlObj.str("draft_text").orEmpty(),
+            draftAttachments = (controlObj["draft_attachments"] as? JsonArray).orEmpty().toList(),
+            draftExperts = (controlObj["draft_experts"] as? JsonArray).orEmpty().toList(),
             activeToolsetIds = (controlObj["active_toolset_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
             permissionProfile = controlObj.str("permission_profile") ?: "workspace_auto",
             planMode = controlObj.bool("plan_mode") ?: false,
@@ -149,11 +196,55 @@ internal object ConversationRuntimeSnapshotDecoder {
         )
         val liveObj = obj["live_turn"] as? JsonObject
         val liveTurn = liveObj?.let {
+            val toolCalls = (it["tool_calls"] as? JsonArray)
+                .orEmpty()
+                .mapNotNull { item ->
+                    val tc = item as? JsonObject ?: return@mapNotNull null
+                    val callId = tc.str("call_id")?.takeIf { id -> id.isNotBlank() } ?: return@mapNotNull null
+                    RuntimeToolCallRecord(
+                        callId = callId,
+                        name = tc.str("name").orEmpty(),
+                        arguments = tc["arguments"]?.takeUnless { arg -> arg is JsonNull },
+                        status = tc.str("status") ?: "running",
+                        isError = tc.bool("is_error") ?: false,
+                        summary = tc.str("summary").orEmpty(),
+                        startedAtMs = tc.long("started_at_ms") ?: 0L,
+                        finishedAtMs = tc.long("finished_at_ms"),
+                    )
+                }
+            val usage = (it["usage"] as? JsonObject)?.let { u ->
+                RuntimeTokenUsage(
+                    inputTokens = u.long("input_tokens") ?: 0L,
+                    outputTokens = u.long("output_tokens") ?: 0L,
+                    cacheReadTokens = u.long("cache_read_tokens") ?: 0L,
+                    cacheWriteTokens = u.long("cache_write_tokens") ?: 0L,
+                    reasoningTokens = u.long("reasoning_tokens") ?: 0L,
+                    usageReported = u.bool("usage_reported") ?: false,
+                )
+            }
+            val stageTimeline = (it["stage_timeline"] as? JsonArray)
+                .orEmpty()
+                .mapNotNull { item ->
+                    val st = item as? JsonObject ?: return@mapNotNull null
+                    val stageName = st.str("stage")?.takeIf { s -> s.isNotBlank() } ?: return@mapNotNull null
+                    RuntimeStageSummary(
+                        stage = stageName,
+                        count = st.int("count") ?: 1,
+                        startedAtMs = st.long("started_at_ms") ?: 0L,
+                        updatedAtMs = st.long("updated_at_ms") ?: 0L,
+                    )
+                }
             LiveTurnSnapshot(
                 runId = it.str("run_id").orEmpty(),
                 model = it.str("model").orEmpty(),
                 text = it.str("text").orEmpty(),
                 reasoning = it.str("reasoning").orEmpty(),
+                toolCalls = toolCalls,
+                usage = usage,
+                stage = it.str("stage"),
+                stageTimeline = stageTimeline,
+                stageDetail = it.str("stage_detail"),
+                compactionNotice = it.str("compaction_notice"),
                 startedAtMs = it.long("started_at_ms") ?: 0L,
                 updatedAtMs = it.long("updated_at_ms") ?: 0L,
                 replyAttribution = ReplyAttribution.parseOptionalFromMessageJson(
@@ -175,10 +266,20 @@ internal object ConversationRuntimeSnapshotDecoder {
                     kind = kind,
                     requestId = requestId,
                     conversationId = p.str("conversation_id") ?: fallbackConversationId,
+                    runId = p.str("run_id"),
                     toolName = p.str("tool_name"),
+                    targetKey = p.str("target_key"),
                     reason = p.str("reason"),
+                    arguments = p["arguments"]?.takeUnless { it is JsonNull },
+                    riskLevel = p.str("risk_level"),
+                    allowSessionGrant = p.bool("allow_session_grant"),
+                    targetPreview = p.str("target_preview"),
+                    suggestedPrefix = p.str("suggested_prefix"),
+                    capability = p.str("capability"),
+                    clientId = p.str("client_id"),
                     question = p.str("question"),
                     options = options,
+                    createdAtMs = p.long("created_at_ms"),
                     expiresAtMs = p.long("expires_at_ms"),
                 )
             }

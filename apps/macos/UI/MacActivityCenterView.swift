@@ -11,6 +11,7 @@ struct MacActivityCenterView: View {
     let automationOnly: Bool
     @Environment(\.openWindow) private var openWindow
     @Environment(\.macActivityApplicationClient) private var activityClient
+    @State private var actionErrorMessage: String?
     init(navigationAction: (() -> Void)? = nil, navigationLabel: String? = nil, automationOnly: Bool = false) {
         self.navigationAction = navigationAction
         self.navigationLabel = navigationLabel
@@ -25,6 +26,17 @@ struct MacActivityCenterView: View {
                 EmptyView()
             } actions: {
                 EmptyView()
+            }
+            if let actionErrorMessage {
+                MacInlineNotice(
+                    title: String(localized: "Activity Could Not Be Updated"),
+                    message: actionErrorMessage,
+                    kind: .failure,
+                    dismiss: { self.actionErrorMessage = nil }
+                )
+                .padding(.horizontal, MacDesignTokens.Layout.pageGutter)
+                .padding(.vertical, MacDesignTokens.Spacing.sm)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
             NavigationStack {
                 AppleActivityView(source: automationOnly ? "background" : "all", load: { query in
@@ -46,10 +58,16 @@ struct MacActivityCenterView: View {
                     default:
                         payload = nil
                     }
-                    guard let payload, let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
-                    await Task.detached {
-                        _ = try? client.executeRawCommand(data)
-                    }.value
+                    guard let payload else { return }
+                    do {
+                        let data = try JSONSerialization.data(withJSONObject: payload)
+                        _ = try await Task.detached {
+                            try client.executeRawCommand(data)
+                        }.value
+                        actionErrorMessage = nil
+                    } catch {
+                        actionErrorMessage = error.localizedDescription
+                    }
                 })
             }
         }

@@ -21,12 +21,16 @@ pub fn session_draft_key(conversation_id: &str) -> String {
 }
 
 /// Canonical reasoning-effort normalizer shared across Web, Daemon, CLI, and TUI.
-/// `"automatic"` or empty strings clear the override (`None`); recognized levels normalize to lowercase.
+/// `"automatic"` or empty strings clear the override (`None`); recognized levels normalize to lowercase,
+/// and Android legacy tier aliases (`concise`/`balanced`/`detailed`) map to canonical effort levels.
 pub fn normalize_reasoning_effort(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim().to_ascii_lowercase();
     match trimmed.as_str() {
         "" | "automatic" | "auto" | "default" => None,
-        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => Some(trimmed),
+        "concise" => Some("low".into()),
+        "balanced" => Some("medium".into()),
+        "detailed" => Some("high".into()),
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => Some(trimmed),
         _ => None,
     }
 }

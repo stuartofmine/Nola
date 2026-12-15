@@ -24,6 +24,8 @@ use nola_types::{
 use serde_json::{json, Value};
 
 use crate::file_pipeline::{path_within_workspace, resolve_path};
+#[cfg(unix)]
+use crate::process_util::child_exited_without_reap;
 use crate::process_util::{
     configure_process_group, finish_pipe_readers, kill_process_group,
     prune_exited_entries,
@@ -496,12 +498,15 @@ impl ShellExecutionPipeline {
         let jobs: Vec<_> = self.jobs.lock().unwrap().extract_if(.., |_, job| job.owner == owner)
             .map(|(_, job)| job).collect();
         for job in jobs {
-            let mut child = job.child.lock().unwrap();
-            kill_shell_group(&mut child);
+            {
+                let mut child = job.child.lock().unwrap();
+                kill_shell_group(&mut child);
+            }
             let mut exit = job.exit_code.lock().unwrap();
             if exit.is_none() {
                 *exit = Some(-1);
             }
+            drop(exit);
             let (lock, cvar) = &*job.done_signal;
             *lock.lock().unwrap() = true;
             cvar.notify_all();
@@ -654,17 +659,19 @@ impl ShellExecutionPipeline {
             for r in readers {
                 let _ = r.join();
             }
-            let code = {
+            let code = if let Some(existing) = *exit_code.lock().unwrap() {
+                existing
+            } else {
+                let waited = child_arc
+                    .lock()
+                    .ok()
+                    .and_then(|mut ch| ch.wait().ok())
+                    .map(|s| s.code().unwrap_or(-1))
+                    .unwrap_or(-1);
                 let mut ex = exit_code.lock().unwrap();
                 if let Some(existing) = *ex {
                     existing
                 } else {
-                    let waited = child_arc
-                        .lock()
-                        .ok()
-                        .and_then(|mut ch| ch.wait().ok())
-                        .map(|s| s.code().unwrap_or(-1))
-                        .unwrap_or(-1);
                     *ex = Some(waited);
                     waited
                 }
@@ -725,8 +732,10 @@ impl ShellExecutionPipeline {
 
         let mut cancelled = false;
         if stop {
-            let mut ch = job.child.lock().unwrap();
-            kill_shell_group(&mut ch);
+            {
+                let mut ch = job.child.lock().unwrap();
+                kill_shell_group(&mut ch);
+            }
             *job.exit_code.lock().unwrap() = Some(-1);
             let (lock, cvar) = &*job.done_signal;
             *lock.lock().unwrap() = true;
@@ -1144,34 +1153,49 @@ impl ToolHandler for BashTool {
         let mut timed_out = false;
         let mut cancelled = false;
         let mut reaped = false;
-        let mut exit_code = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => {
-                    reaped = true;
-                    break st.code().unwrap_or(-1);
+        let mut exit_code: Option<i32> = None;
+        loop {
+            #[cfg(unix)]
+            {
+                if child_exited_without_reap(&child) {
+                    break;
                 }
-                Ok(None) => {
-                    if ctx
-                        .cancel
-                        .as_ref()
-                        .is_some_and(|c| c.load(Ordering::Relaxed))
-                    {
-                        cancelled = true;
-                        kill_shell_group(&mut child);
-                        reaped = true;
-                        break 130;
-                    }
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        kill_shell_group(&mut child);
-                        reaped = true;
-                        break 124;
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(_) => break -1,
             }
-        };
+            #[cfg(not(unix))]
+            {
+                match child.try_wait() {
+                    Ok(Some(st)) => {
+                        reaped = true;
+                        exit_code = Some(st.code().unwrap_or(-1));
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        exit_code = Some(-1);
+                        break;
+                    }
+                }
+            }
+            if ctx
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                cancelled = true;
+                kill_shell_group(&mut child);
+                reaped = true;
+                exit_code = Some(130);
+                break;
+            }
+            if Instant::now() >= deadline {
+                timed_out = true;
+                kill_shell_group(&mut child);
+                reaped = true;
+                exit_code = Some(124);
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         let grace_deadline = (Instant::now() + Duration::from_millis(250)).min(deadline);
         if finish_pipe_readers(
             &mut child,
@@ -1184,8 +1208,20 @@ impl ToolHandler for BashTool {
             ctx.cancel.as_ref(),
         ) {
             cancelled = true;
-            exit_code = 130;
+            exit_code = Some(130);
         }
+        let reaped_status = if !reaped {
+            match child.try_wait() {
+                Ok(Some(st)) => Some(st),
+                Ok(None) => child.wait().ok(),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let exit_code = exit_code.unwrap_or_else(|| {
+            reaped_status.and_then(|st| st.code()).unwrap_or(-1)
+        });
         let duration_ms = started.elapsed().as_millis() as u64;
 
         let (stdout, stdout_omitted, stdout_full) =

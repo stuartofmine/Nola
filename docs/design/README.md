@@ -15,10 +15,10 @@
 当前各端界面与交互契约见[共享交互](shared/CONVERSATION_UI_DESIGN.md)、[工具调用详情](shared/CONVERSATION_UI_DESIGN.md#工具调用)、[视觉系统](shared/DESIGN_SYSTEM.md)及[平台目录](../platforms/README.md)。
 
 
-[插件工作区交互设计](shared/PLUGIN_WORKSPACE.md)覆盖能力库、安装、首次打开、侧栏切换和移除。
+[独立交互页面插件与桌面侧栏槽位设计](shared/PLUGIN_WORKSPACE.md)覆盖桌面左侧边栏顶部「对话」位替换为插件页面专属槽位、**零改造直接兼容 DeepSeek Harness（`dsh`/Cordis）插件**、`html`/`dsh_cordis`/`a2ui`/`local_service` 四种渲染模式、`window.nola` 双向安全通信桥、沙盒隔离与四通道契约。
 
 
-更新：2026-12-10。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
+更新：2026-12-15。现行行为按下列契约维护；最新桌面与移动端视觉原型图统一存放在 `docs/design/shared/figures/`，与生产代码同步演进。
 
 ## 原型图总览（`docs/design/shared/figures/`）
 
@@ -45,12 +45,14 @@
 5. [数据源连接器与自动化调度跨平台设计规范](shared/DATA_SOURCES_AND_AUTOMATIONS.md)：7 大数据源（含 Gmail/IMAP 只读连接器 + Muse 风格 OTP/重置链接硬过滤、SQLite、Git、RSS、HTTP 全类型 FTS5 索引）、10 种自动化调度频率（含自定义 5 字段 Cron 与仅手动/Webhook 触发）、`data_source`/`webhook` 执行形态与消息通道推送。
 6. [长期记忆 v3 架构设计规范](shared/LONG_TERM_MEMORY_V3.md)：四层记忆模型（L0 Core Profile 常驻画像 + Semantic + Episodic + Procedural）、SQLite `memory_embeddings` + FTS5 混合 RRF 检索、双时间轴 `SUPERSEDE` 冲突消解、凭证硬过滤与 Sleep-Time 后台整理。
 7. [自定义工具与工具集整体架构设计规范](shared/CUSTOM_TOOLS_AND_TOOLSETS.md)：4 种安全驱动（HTTP/REST、Shell 沙箱、QuickJS、SQLite 只读）、跨来源 Toolset 编排、常驻/按需 KV-Cache 保护、统一权限与 Vault 隔离、导入导出与一键试跑。
-4. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、图标归属与平台映射。
-4. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：右侧原地展开、三区扁平滚动、草稿与观察生命周期。
-5. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：动态在线推荐与缓存、UTC+8 默认 ModelScope、链接直达解析与一键下载启用。
-6. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。
-7. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、统一 `ConversationSnapshot`、精确参数调用链与源码映射。
-8. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗与真实模型证据。
+8. [独立交互页面插件与桌面侧栏槽位设计规范](shared/PLUGIN_WORKSPACE.md)：桌面左侧边栏原顶部「对话」位替换为插件页面专属槽位（零插件自动折叠、≤4 平铺 / >4 收纳、LRU 保活）、**零改造直接兼容 DeepSeek Harness（`dsh`/Cordis `./client` 与 `ctx.slots`）插件**、`html`/`dsh_cordis`/`a2ui`/`local_service` 四种安全渲染模式、`window.nola` 双向通信桥与 Rust Core 四通道契约。
+9. [视觉系统](shared/DESIGN_SYSTEM.md)：Liquid Glass 光学材质（Obsidian & Porcelain）、Fresnel 边缘光、macOS 15 TextKit 1 规范、统一桌面 48px 顶栏（含运行中本地模型状态图标与三区检查器）与平台映射。
+10. [会话检查器](shared/CONVERSATION_INSPECTOR.md)、[Apple 适配](../platforms/apple/CONVERSATION_INSPECTOR.md)：macOS 与 Web/Windows 完全统一的右侧三区（任务/产物/上下文）扁平滚动、统一上下文色板/分段知识/长期记忆开关与按需计算性能约束。
+11. [本地模型体验](shared/LOCAL_MODEL_EXPERIENCE.md)：默认 `256K` / 最低 `64K` 上下文、多模型并发下载、`llama.cpp` 异步进度与错误透传、桌面顶栏运行态图标一键停止、可退出/一键启测的模型测试页与 UTC+8 默认 ModelScope。
+12. [流式输出与 Web 性能规范](shared/PROMPT_UI_STREAMING_SOP.md)：流式状态机、Markdown 稳定前缀分离、合成层单时钟动画与 Web 对话页零卡顿状态隔离约束。
+13. [统一对话与可保存 Agent](shared/MULTI_AGENT_NAVIGATION.md)：领域对象目标与执行归属。
+14. [客户端交互与配置架构](../architecture/模块/13-客户端投影/CLIENT_INTERACTION_AND_CONFIGURATION.md)：状态所有者、统一 `ConversationSnapshot`、精确参数调用链与源码映射。
+15. [视觉验收](shared/VISUAL_ACCEPTANCE_CONTRACT.md)、[跨端对齐门槛](shared/CROSS_PLATFORM_UI_PARITY.md)：原型、组件、隔离存储、整窗与真实模型证据。
 
 手机当前以会话列表进入聊天，主导航为对话、活动、资料、设置；Today 不再是现行默认入口。桌面保留单顶栏、内容标签、独立左栏和可关闭右栏。检查器原地展开，预设提示词归入模型设置，聊天推理选择按模型实际档位显示，不并列固定三档。
 
@@ -104,7 +106,7 @@ python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
 - 连接保留名称、地址、启用状态和账户归属；模型测试及高级能力覆盖按需展开。停用连接不删除凭据。
 - 使用现有水墨主题的 `MacDesignColor.canvas`、系统前景色及分组表单，不新增色板。正文使用系统字体，辅助说明使用 callout/caption；不加入页面切换动画。
 - 窄窗口保留相同搜索与添加入口，名称和地址单行截断并保留完整提示。授权、导入、测试各自保留明确的取消和费用提示。
-- 连接列表采用摘要行与独立 editor/import modal 分离的布局。Nola 使用现有青山品牌色、40pt 图标容器、14pt 行内间距、24pt 页边距、正文/辅助字体层级；仅悬停背景反馈，无列表入场动画。
+- 参考 `参考资料/magpie/internal/gui/assets/app.js` 的 `renderProviders`：摘要行与独立 editor/import modal 分离；不照搬其网关功能或品牌色。Nola 使用现有青山品牌色、40pt 图标容器、14pt 行内间距、24pt 页边距、正文/辅助字体层级；仅悬停背景反馈，无列表入场动画。
 - 常规与紧凑布局均为「搜索 / 刷新 / 添加 → 连接摘要行 → 点击打开详情」；不再使用上一版五分区菜单加大块表单作为主页。
 - 详情中以模型为操作边界：启用开关与模型选项同组，选项内提供测试及能力覆盖；列表支持名称和模型 ID 搜索。没有目录时显示获取列表的下一步说明。保存模型选择为主要操作。
 - 新增连接输入 HTTP(S) 地址，禁止内嵌凭据与片段；保存后直接定位新连接详情。此处仅做输入格式校验，不代表服务连通性已验证。
@@ -191,7 +193,7 @@ python3 -m http.server 8071 --bind 127.0.0.1 --directory docs/design/prototype
 - 显式 `model_providers.openai` 优先于内置默认，保留其地址、协议及认证配置。导入、目录发现、启用配置与一次真实推理验证分别报告；连接 `enabled` 只展示“已启用”，不冒充网络“已连接”或推理已验证。
 - 本机只读核查：Codex 自身识别既有 ChatGPT 登录；已检查的日常 Nola 模型库没有 `nola_chatgpt` 账户。完成独立授权需要用户经官方登录同意新的 Nola 授权；本轮不发起注册、登录或保存凭据。旧的错误导入不自动迁移、删除或借用其他账户，需用户明确重新配置。
 
-依据：OpenAI 官方 SIWC 文档要求独立区分 SIWC 与外部 CLI 后端，并绑定 client、用户/workspace 与 host；禁止跨 client 复制 token，也不替代实际账号资格与授权确认。
+依据：Magpie `internal/provider/chatgpt_api.go` 将独立 SIWC 和 Codex backend 分开；OpenAI 官方 SIWC 文档要求 client、用户/workspace 与 host 绑定。参考源码并不使跨 client 复制 token 合法，也不替代实际账号资格与授权确认。
 
 应用更新入口、状态、下载与平台安装交接见[软件更新交互](shared/SOFTWARE_UPDATE_EXPERIENCE.md)。
 

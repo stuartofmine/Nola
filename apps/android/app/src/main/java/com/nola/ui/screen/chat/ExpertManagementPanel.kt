@@ -602,7 +602,7 @@ internal fun ExpertManagementPanel(
                         FilterChip(
                             selected = selectedRole,
                             enabled = !busy,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = CircleShape,
                             colors = com.nola.ui.components.nolaChoiceChipColors(),
                             border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = selectedRole),
                             onClick = {
@@ -768,7 +768,7 @@ internal fun ExpertManagementPanel(
                                 FilterChip(
                                     selected = checked,
                                     enabled = !busy,
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = CircleShape,
                                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                                     border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = checked),
                                     onClick = {

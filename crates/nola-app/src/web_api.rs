@@ -226,6 +226,163 @@ pub fn persist_always_allow_rule_with_context(
     });
 }
 
+/// Validate an incoming `POST /api/agent/permission_rules` payload before persisting to KV
+/// `"permission_rules"`. Rejects invalid schemas, empty tool patterns, unknown actions,
+/// unscoped/wildcard allow rules, sensitive paths, protected workspace metadata, and
+/// sensitive/dangerous shell commands (matching `persist_always_allow_rule_with_context`).
+pub fn validate_permission_rules_payload(
+    body: &Value,
+    workspace: &Path,
+) -> Result<(), (&'static str, String)> {
+    let items = body
+        .as_array()
+        .or_else(|| body.get("rules").and_then(Value::as_array))
+        .ok_or_else(|| {
+            (
+                "invalid_argument",
+                "permission_rules payload must be a JSON array or an object with a 'rules' array"
+                    .to_string(),
+            )
+        })?;
+
+    for (idx, item) in items.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err((
+                "invalid_argument",
+                format!("permission_rules[{idx}] must be a JSON object"),
+            ));
+        };
+        let Some(tool_pattern) = item.str_non_empty(&[
+            "tool_pattern",
+            "tool",
+            "tool_name",
+            "capability_pattern",
+            "capability_id",
+            "matcher",
+        ]) else {
+            return Err((
+                "invalid_argument",
+                format!("permission_rules[{idx}] missing non-empty tool_pattern"),
+            ));
+        };
+        let raw_action = if let Some(val) = obj.get("action").or_else(|| obj.get("decision")) {
+            val.as_str().ok_or_else(|| {
+                (
+                    "invalid_argument",
+                    format!("permission_rules[{idx}] action must be a string"),
+                )
+            })?
+        } else {
+            "allow"
+        };
+        let action = raw_action.trim().to_ascii_lowercase();
+        if !matches!(action.as_str(), "allow" | "ask" | "deny") {
+            return Err((
+                "invalid_argument",
+                format!(
+                    "permission_rules[{idx}] invalid action '{raw_action}': expected allow, ask, or deny"
+                ),
+            ));
+        }
+
+        let mut resource_pattern: Option<&str> = None;
+        for key in ["resource_pattern", "resource", "pattern"] {
+            if let Some(val) = obj.get(key) {
+                if !val.is_null() {
+                    let s = val.as_str().ok_or_else(|| {
+                        (
+                            "invalid_argument",
+                            format!("permission_rules[{idx}].{key} must be a string"),
+                        )
+                    })?;
+                    resource_pattern = Some(s.trim());
+                    break;
+                }
+            }
+        }
+
+        if action == "allow" && item.bool_any(&["enabled"]) != Some(false) {
+            let trimmed_res = resource_pattern.filter(|s| !s.is_empty());
+            if tool_pattern == "*" && trimmed_res.is_none_or(|r| r == "*") {
+                return Err((
+                    "invalid_argument",
+                    format!("permission_rules[{idx}] wildcard allow rule is not permitted"),
+                ));
+            }
+            let is_shell = matches!(tool_pattern, "bash" | "pty_exec" | "bash_control")
+                || tool_pattern.starts_with("pty_");
+            if let Some(res) = trimmed_res {
+                if is_shell || res.starts_with("bash_prefix:") {
+                    if !res.starts_with("sandbox_escalate:") {
+                        let cmd = res
+                            .strip_prefix("bash_prefix:")
+                            .or_else(|| res.strip_prefix("exact:"))
+                            .unwrap_or(res)
+                            .trim();
+                        if cmd.is_empty() || cmd == "*" {
+                            return Err((
+                                "invalid_argument",
+                                format!(
+                                    "permission_rules[{idx}] shell allow rule requires a concrete command or prefix"
+                                ),
+                            ));
+                        }
+                        if let Some(reason) = nola_engine::policy::bash_command_sensitive_reason(cmd)
+                        {
+                            return Err((
+                                "invalid_argument",
+                                format!(
+                                    "permission_rules[{idx}] sensitive shell command not permitted: {reason}"
+                                ),
+                            ));
+                        }
+                        if let Some(reason) =
+                            nola_engine::policy::dangerous_shell_command_reason(cmd)
+                        {
+                            return Err((
+                                "invalid_argument",
+                                format!(
+                                    "permission_rules[{idx}] dangerous shell command not permitted: {reason}"
+                                ),
+                            ));
+                        }
+                    }
+                } else {
+                    let raw_target = res.strip_prefix("exact:").unwrap_or(res);
+                    if let Some(reason) = nola_engine::is_sensitive_path(raw_target) {
+                        return Err((
+                            "invalid_argument",
+                            format!(
+                                "permission_rules[{idx}] sensitive path not permitted: {reason}"
+                            ),
+                        ));
+                    }
+                    if let Some(reason) = nola_engine::is_protected_workspace_meta_path(
+                        Path::new(raw_target),
+                        workspace,
+                    ) {
+                        return Err((
+                            "invalid_argument",
+                            format!(
+                                "permission_rules[{idx}] protected workspace metadata path not permitted: {reason}"
+                            ),
+                        ));
+                    }
+                }
+            } else if is_shell {
+                return Err((
+                    "invalid_argument",
+                    format!(
+                        "permission_rules[{idx}] unscoped shell allow rule is not permitted"
+                    ),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Hydrate user-level permission rules from SQLite KV (`"agent_settings".bash_prefixes` and
 /// `"permission_rules"`) into `policy` at `RuleScope::User`.
 pub(crate) fn apply_store_user_permission_rules(
@@ -844,6 +1001,24 @@ fn project_events(
                     if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) {
                         entry["parts"] = parts.clone();
                     }
+                    let persisted_expert_id = ev.payload.str_any(&["expert_id", "expertId"]);
+                    let persisted_expert_name = ev.payload.str_any(&["expert_name", "expertName"]);
+                    let persisted_execution_backend = ev
+                        .payload
+                        .str_any(&["execution_backend", "executionBackend", "backend_id", "backendId"]);
+                    let persisted_model_id = ev.payload.str_any(&["model_id", "modelId", "model"]);
+                    if let Some(m) = persisted_model_id.filter(|s| !s.trim().is_empty()) {
+                        entry["model_id"] = json!(m);
+                    }
+                    if let Some(b) = persisted_execution_backend.filter(|s| !s.trim().is_empty()) {
+                        entry["execution_backend"] = json!(b);
+                    }
+                    if let Some(eid) = persisted_expert_id.filter(|s| !s.trim().is_empty()) {
+                        entry["expert_id"] = json!(eid);
+                    }
+                    if let Some(ename) = persisted_expert_name.filter(|s| !s.trim().is_empty()) {
+                        entry["expert_name"] = json!(ename);
+                    }
                     let attribution = ev
                         .payload
                         .get("reply_attribution")
@@ -852,10 +1027,10 @@ fn project_events(
                         .cloned()
                         .unwrap_or_else(|| {
                             let attr = nola_types::ReplyAttribution::resolve(
-                                ev.payload.str_any(&["expert_id", "expertId"]),
-                                ev.payload.str_any(&["expert_name", "expertName"]),
-                                ev.payload.str_any(&["execution_backend", "executionBackend", "backend_id", "backendId"]),
-                                ev.payload.str_any(&["model_id", "modelId", "model"]),
+                                persisted_expert_id,
+                                persisted_expert_name,
+                                persisted_execution_backend,
+                                persisted_model_id,
                             );
                             serde_json::to_value(attr).unwrap_or(Value::Null)
                         });
@@ -1116,6 +1291,21 @@ pub fn persist_memory_v2_metadata(
     }
     v2.provenance.supersedes.retain(|other| other != id);
     let _ = store.put_module_record(nola_modules::memory::KIND_MEMORY_META, id, &v2);
+    if !v2.provenance.supersedes.is_empty() {
+        let now_ts = now_ms();
+        for old_id in &v2.provenance.supersedes {
+            let mut old_meta = nola_modules::load_memory_metadata(store, old_id);
+            old_meta.superseded_by = Some(id.to_string());
+            if old_meta.valid_until_ms.is_none() {
+                old_meta.valid_until_ms = Some(now_ts);
+            }
+            let _ = store.put_module_record(
+                nola_modules::memory::KIND_MEMORY_META,
+                old_id,
+                &old_meta,
+            );
+        }
+    }
 }
 
 pub fn memory_item_to_record_with_store(store: &Store, item: &MemoryItem) -> Value {
@@ -1150,7 +1340,17 @@ fn memory_item_to_record_with_meta_v2(
         },
     ));
     let scope = v2_meta
-        .map(|v2| v2.scope.as_string())
+        .map(|v2| match &v2.scope {
+            nola_modules::MemoryScope::Custom(name)
+                if matches!(
+                    name.trim().to_ascii_lowercase().as_str(),
+                    "workspace" | "conversation" | "turn"
+                ) =>
+            {
+                name.trim().to_ascii_lowercase()
+            }
+            other => other.as_string(),
+        })
         .unwrap_or_else(|| ns_scope.to_string());
     // Preserve custom editor categories even when an older v2 sidecar
     // defaulted an unrecognized kind to Fact.
@@ -2461,6 +2661,131 @@ pub fn normalize_data_source_record(raw: &Value) -> Value {
     Value::Object(out)
 }
 
+pub fn canonical_automation_capability_domain(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "files" | "file" => Some("files"),
+        "shell" | "bash" => Some("shell"),
+        "network" | "web" => Some("network"),
+        "mcp" => Some("mcp"),
+        "browser_desktop" | "browser-desktop" | "browser" | "desktop" => Some("browser_desktop"),
+        _ => None,
+    }
+}
+
+pub fn default_automation_capabilities(format: &str) -> Vec<&'static str> {
+    match format {
+        "script" => vec!["shell", "files"],
+        "webhook" => vec!["network"],
+        "data_source" => vec!["files", "network"],
+        _ => vec!["files"],
+    }
+}
+
+/// Compute a deterministic SHA-256 hex fingerprint over ONLY the security-sensitive
+/// execution fields of a scheduled automation.
+///
+/// Harmless metadata and schedule fields (`name`, `enabled`, `frequency`, `time`,
+/// `weekday`, `cron`, `timezone`, `revision`, `updatedAt`, `lastRunAt`) are
+/// intentionally excluded so editing them never requires re-authorization.
+pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
+    let format = canonical_automation_format(record.str_any(&["format"]));
+    let url = if format == "agent" || format == "script" {
+        ""
+    } else {
+        record.str_or(&["url", "sourceId", "path", "query"], "").trim()
+    };
+
+    let raw_prompt = record.str_or(&["userPrompt", "prompt"], "");
+    let (prompt_val, script_val, cwd_val): (String, String, String) = if format == "script" {
+        let parsed_script_json = serde_json::from_str::<Value>(raw_prompt).ok();
+        let script = record
+            .str_any(&["script"])
+            .or_else(|| {
+                parsed_script_json
+                    .as_ref()
+                    .and_then(|v| v.get("script").and_then(Value::as_str))
+            })
+            .unwrap_or("")
+            .to_string();
+        let cwd = record
+            .str_any(&["cwd", "scriptCwd", "script_cwd"])
+            .or_else(|| {
+                parsed_script_json
+                    .as_ref()
+                    .and_then(|v| v.get("cwd").and_then(Value::as_str))
+            })
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let residual_prompt = if !script.is_empty()
+            || parsed_script_json
+                .as_ref()
+                .and_then(|v| v.get("kind").and_then(Value::as_str))
+                == Some("script_automation")
+        {
+            String::new()
+        } else {
+            raw_prompt.trim().to_string()
+        };
+        (residual_prompt, script, cwd)
+    } else {
+        (raw_prompt.trim().to_string(), String::new(), String::new())
+    };
+
+    let workspace_root = record
+        .pointer("/executionSpec/spec/execution_scope/root")
+        .or_else(|| record.pointer("/execution_spec/spec/execution_scope/root"))
+        .and_then(Value::as_str)
+        .or_else(|| record.str_any(&["workspaceRoot", "workspace_root"]))
+        .map(str::trim)
+        .unwrap_or("");
+
+    let permission_profile = record
+        .pointer("/executionSpec/spec/permission_profile")
+        .or_else(|| record.pointer("/execution_spec/spec/permission_profile"))
+        .or_else(|| record.pointer("/executionSpec/spec/permissionProfile"))
+        .or_else(|| record.pointer("/execution_spec/spec/permissionProfile"))
+        .and_then(Value::as_str)
+        .or_else(|| record.str_any(&["permissionProfile", "permission_profile"]))
+        .map(str::trim)
+        .unwrap_or("");
+
+    let mut cap_set = std::collections::BTreeSet::new();
+    match record
+        .get("approvedCapabilities")
+        .or_else(|| record.get("approved_capabilities"))
+        .and_then(Value::as_array)
+    {
+        Some(arr) => {
+            for item in arr {
+                if let Some(raw_dom) = item.as_str() {
+                    if let Some(canon) = canonical_automation_capability_domain(raw_dom) {
+                        cap_set.insert(canon);
+                    }
+                }
+            }
+        }
+        None => {
+            for dom in default_automation_capabilities(&format) {
+                cap_set.insert(dom);
+            }
+        }
+    }
+    let approved_capabilities: Vec<&'static str> = cap_set.into_iter().collect();
+
+    let canonical = json!({
+        "format": format,
+        "prompt": prompt_val,
+        "script": script_val,
+        "cwd": cwd_val,
+        "url": url,
+        "workspaceRoot": workspace_root,
+        "permissionProfile": permission_profile,
+        "approvedCapabilities": approved_capabilities,
+    });
+    nola_types::sha256_hex(canonical.to_string().as_bytes())
+}
+
 pub fn normalize_automation_record(raw: &Value) -> Value {
     let id = raw.str_non_empty(&["id"])
         .map(ToString::to_string)
@@ -2475,7 +2800,9 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     };
     let mut prompt = raw.str_or(&["userPrompt", "prompt"], "")
         .to_string();
-    let (script_approved, script_cwd) = if format == "script" {
+    let explicit_auth = raw.bool_any(&["authorizationApproved", "authorization_approved"]);
+    let explicit_script = raw.bool_any(&["scriptApproved", "script_approved"]);
+    let (script_approved, script_cwd, authorization_approved) = if format == "script" {
         let cwd_opt = raw.str_any(&["cwd", "scriptCwd"]);
         let cwd = cwd_opt.unwrap_or("");
         if let Some(script) = raw.str_any(&["script"]) {
@@ -2487,14 +2814,49 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
             }))
             .unwrap_or(prompt);
         }
-        let approved = raw.bool_any(&["scriptApproved"])
-            .unwrap_or(false);
+        let approved = match explicit_auth {
+            Some(v) => v,
+            None => explicit_script == Some(true),
+        };
         let cwd_val = cwd_opt
             .map(|c| json!(c))
             .unwrap_or_else(|| raw.get("scriptCwd").cloned().unwrap_or(Value::Null));
-        (json!(approved), cwd_val)
+        (json!(approved), cwd_val, approved)
     } else {
-        (Value::Null, Value::Null)
+        (Value::Null, Value::Null, explicit_auth.unwrap_or(true))
+    };
+    let approved_capabilities: Vec<String> = match raw
+        .get("approvedCapabilities")
+        .or_else(|| raw.get("approved_capabilities"))
+        .and_then(Value::as_array)
+    {
+        Some(arr) => {
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for item in arr {
+                if let Some(raw_dom) = item.as_str() {
+                    if let Some(canon) = canonical_automation_capability_domain(raw_dom) {
+                        if seen.insert(canon) {
+                            out.push(canon.to_string());
+                        }
+                    }
+                }
+            }
+            out
+        }
+        None => default_automation_capabilities(&format)
+            .into_iter()
+            .map(ToString::to_string)
+            .collect(),
+    };
+    let authorized_at_ms = if authorization_approved {
+        let ts = raw
+            .i64_any(&["authorizedAtMs", "authorized_at_ms"])
+            .filter(|v| *v > 0)
+            .unwrap_or_else(now_ms);
+        json!(ts)
+    } else {
+        Value::Null
     };
     let frequency = raw.str_non_empty(&["frequency"])
         .unwrap_or("daily");
@@ -2536,9 +2898,20 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
         "updatedAt": updated_at,
         "scriptApproved": script_approved,
         "scriptCwd": script_cwd,
+        "approvedCapabilities": approved_capabilities,
+        "authorizationApproved": authorization_approved,
+        "authorizedAtMs": authorized_at_ms,
         "latestResult": raw.get("latestResult").cloned().unwrap_or(Value::Null),
         "executionSpec": raw.get("executionSpec").cloned().unwrap_or(Value::Null)
     });
+    let authorization_fingerprint = match raw
+        .str_non_empty(&["authorizationFingerprint", "authorization_fingerprint"])
+    {
+        Some(fp) => json!(fp),
+        None if authorization_approved => json!(compute_automation_authorization_fingerprint(&obj)),
+        None => Value::Null,
+    };
+    obj["authorizationFingerprint"] = authorization_fingerprint;
     if let Some(c) = cron {
         obj["cron"] = json!(c);
     }

@@ -336,16 +336,47 @@ impl ProviderWireAdapter for GeminiAdapter {
             } else if let Some(effort) =
                 normalized_wire_reasoning_effort(route.reasoning_effort.as_deref())
             {
-                if effort.eq_ignore_ascii_case("none") {
-                    gen_cfg.insert("thinkingConfig".into(), json!({ "thinkingBudget": 0 }));
-                } else {
+                let effort_lower = effort.to_ascii_lowercase();
+                if let Some(budget) = effort_lower
+                    .strip_prefix("budget:")
+                    .and_then(|n| n.trim().parse::<usize>().ok())
+                {
                     gen_cfg.insert(
                         "thinkingConfig".into(),
-                        json!({
-                            "thinkingLevel": effort.to_ascii_uppercase(),
-                            "includeThoughts": true
-                        }),
+                        json!({ "thinkingBudget": budget, "includeThoughts": budget > 0 }),
                     );
+                } else {
+                    match effort_lower.as_str() {
+                        "none" => {
+                            gen_cfg
+                                .insert("thinkingConfig".into(), json!({ "thinkingBudget": 0 }));
+                        }
+                        "minimal" => {
+                            gen_cfg.insert(
+                                "thinkingConfig".into(),
+                                json!({ "thinkingLevel": "MINIMAL", "includeThoughts": true }),
+                            );
+                        }
+                        "low" => {
+                            gen_cfg.insert(
+                                "thinkingConfig".into(),
+                                json!({ "thinkingLevel": "LOW", "includeThoughts": true }),
+                            );
+                        }
+                        "medium" => {
+                            gen_cfg.insert(
+                                "thinkingConfig".into(),
+                                json!({ "thinkingLevel": "MEDIUM", "includeThoughts": true }),
+                            );
+                        }
+                        "high" | "xhigh" | "max" | "ultra" => {
+                            gen_cfg.insert(
+                                "thinkingConfig".into(),
+                                json!({ "thinkingLevel": "HIGH", "includeThoughts": true }),
+                            );
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -485,7 +516,7 @@ impl ProviderWireAdapter for GeminiAdapter {
                         if part.get("thought").and_then(Value::as_bool).unwrap_or(false) {
                             acc.push_reasoning(text, on_delta)?;
                         } else {
-                            acc.push_text(text, on_delta);
+                            acc.push_text(text, on_delta)?;
                         }
                     } else if let Some(fc) = part
                         .get("functionCall")
@@ -520,7 +551,7 @@ impl ProviderWireAdapter for GeminiAdapter {
             acc.stop_reason,
         );
         acc.set_model_if_none(Some(&route.model));
-        acc.flush_text(on_delta);
+        acc.flush_text(on_delta)?;
         Ok(acc.finalize(tool_calls, continuation))
     }
 }

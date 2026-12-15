@@ -7,6 +7,7 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     const pageLocation = workspacePageLocation();
+    const hostedInWorkspace = Boolean(pageLocation.key);
     $effect(() => { if (pageLocation.active()) untrack(() => { void resume(); }); });
     import { onMount, tick } from 'svelte';
     import { locale, t } from '../lib/i18n';
@@ -19,9 +20,11 @@
     import LocalEngineSetup from '../components/LocalEngineSetup.svelte';
     import LocalModelSearch from '../components/LocalModelSearch.svelte';
     import {
-        downloadActive, engineName, modelByteSize, modelMemorySize,
-        defaultModelSource, friendlyRuntimeLabel, formatUnifiedGb, cleanModelName,
-        type EngineStatus, type LocalEngine, type ModelDownload, type ModelSource
+        downloadActive, downloadSucceeded, engineName, sourceName, modelByteSize, modelMemorySize,
+        defaultModelSource, friendlyRuntimeLabel, formatUnifiedGb, cleanModelName, formatEta,
+        minLocalContextTokens,
+        type EngineSetupState, type EngineStatus, type LocalEngine, type ModelCandidate,
+        type ModelDownload, type ModelPlan, type ModelSource
     } from '../lib/modelAcquisition';
     import { localModelEditorSnapshot } from '../lib/localModelEditor';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -29,6 +32,7 @@
     let confirmation: ConfirmationHandle;
     let externalAgentUsage = $state<V2ExecutionBackendUsageItem[]>([]);
     let externalAgentUsageLoading = $state(false);
+    let externalAgentError = $state('');
     let copiedInstallId = $state<string | null>(null);
     let expandedExternalAgentIds = $state<Record<string, boolean>>({});
     function toggleExternalAgentModels(agentId: string) {
@@ -47,47 +51,97 @@
         if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
         return `${Math.round(tokens / 1000)}k`;
     }
+    function externalAgentSummary(item: { available?: boolean; usage_quota?: { summary?: string | null } | null }): string {
+        const raw = item.usage_quota?.summary?.trim();
+        if (!raw) return item.available ? t($locale, 'chatInspector.localCli') : '—';
+        if (raw.toLowerCase() === 'local cli') return t($locale, 'chatInspector.localCli');
+        return raw;
+    }
     async function copyInstallCommand(agentId: string, command: string) {
+        externalAgentError = '';
         if (await copyTextToClipboard(command)) {
             copiedInstallId = agentId;
             setTimeout(() => { if (copiedInstallId === agentId) copiedInstallId = null; }, 1600);
+        } else if (!disposed) {
+            externalAgentError = t($locale, 'diagnostics.copyFailed');
         }
     }
     let modelChoices = $state<V2ModelChoice[]>([]);
     let defaultModelSaving = $state(false);
+    let defaultModelError = $state('');
     const activeDefaultModel = $derived(modelChoices.find(m => m.selected));
     async function loadModelChoices() {
         try {
             modelChoices = await listV2ModelChoices();
         } catch { /* Non-fatal when offline. */ }
     }
-    async function selectDefaultChatModel(modelId: string) {
+    async function selectDefaultChatModel(modelId: string, selectEl?: HTMLSelectElement) {
         if (!modelId || defaultModelSaving) return;
+        const choice = modelChoices.find(m => m.id === modelId);
+        if (!choice) return;
         defaultModelSaving = true;
+        defaultModelError = '';
         try {
-            await api('/api/chat/default-model', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }).catch(async () => {
-                await api('/api/v2/models/select', { method: 'POST', body: JSON.stringify({ model_id: modelId }) });
-            });
+            if (choice.source === 'local') {
+                let localRunning = catalog?.models.find(m => m.id === choice.id)?.running ?? false;
+                if (!catalog) {
+                    try {
+                        const fresh = await api<{ models?: Array<{ id: string; running?: boolean }> }>('/api/local-models');
+                        localRunning = fresh.models?.find(m => m.id === choice.id)?.running ?? false;
+                    } catch {
+                        // Fall through to start if status cannot be determined.
+                    }
+                }
+                if (!localRunning) {
+                    await api(`/api/local-models/${encodeURIComponent(choice.id)}/start`, {
+                        method: 'POST',
+                        body: JSON.stringify({ stopOthers: true }),
+                    });
+                }
+                await api(`/api/local-models/${encodeURIComponent(choice.id)}/select`, {
+                    method: 'POST',
+                    body: JSON.stringify({ waitReady: true }),
+                });
+                window.dispatchEvent(new CustomEvent('nola:local-model-changed'));
+            } else {
+                await api('/api/models/config', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        connection_id: choice.endpointId || 'default',
+                        model: choice.modelName || choice.id,
+                    }),
+                });
+            }
             await loadModelChoices();
+            if (tab === 'local') void refresh();
             window.dispatchEvent(new CustomEvent('nola:models-updated'));
-        } catch { /* Keep current selection on failure. */ }
-        finally { defaultModelSaving = false; }
+        } catch (cause) {
+            if (selectEl) selectEl.value = activeDefaultModel?.id ?? '';
+            if (!disposed) {
+                defaultModelError = errorMessage(cause) || t($locale, 'models.reloadFailed');
+            }
+        } finally {
+            defaultModelSaving = false;
+        }
     }
     async function loadExternalAgentUsage(force = false) {
         if (externalAgentUsageLoading) return;
         externalAgentUsageLoading = true;
+        externalAgentError = '';
         try {
             externalAgentUsage = await getV2ExecutionBackendsUsage(force);
-        } catch {
-            // Keep prior snapshot on transient network failures.
+        } catch (cause) {
+            if (!disposed) {
+                externalAgentError = errorMessage(cause) || t($locale, 'models.reloadFailed');
+            }
         } finally {
             externalAgentUsageLoading = false;
         }
     }
 
     type Parameters = { contextTokens: number; compactThresholdTokens?: number | null; temperature: number; topP: number; topK: number; minP: number; batchSize: number; threads: number; gpuLayers: number | null; flashAttention: boolean };
-    type Model = { id: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: { status: string; downloadedBytes: number; totalBytes: number; error?: string } };
-    type Catalog = { acquisition?: ModelDownload | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
+    type Model = { id: string; repository?: string; runtime?: string; format?: string; minimumContextWindowTokens?: number; nativeContextTokens?: number; binaryAvailable?: boolean; installHint?: string; name?: string; displayName?: string; subtitle?: string; description?: string; tier?: string; quantization?: string; downloadBytes?: number; estimatedRuntimeBytes?: number; recommendedMemoryBytes?: number; contextWindowTokens?: number; installed: boolean; running: boolean; selected: boolean; deviceCompatible: boolean; configurationRevision: number; parameters: Parameters; download?: ModelDownload };
+    type Catalog = { acquisition?: ModelDownload | null; downloads?: ModelDownload[]; engineSetup?: EngineSetupState | null; runtimes?: { id: LocalEngine; binaryAvailable: boolean; installHint?: string }[]; binaryAvailable: boolean; installHint?: string; physicalMemoryBytes?: number; recommendedModelId?: string; diskUsageBytes?: number; configurationError?: string; models: Model[] };
     const initialParameters = untrack(() => pageLocation.read().searchParams);
     let tab = $state<'local' | 'api' | 'external'>(
         initialParameters.get('tab') === 'local' || (!initialParameters.has('tab') && initialParameters.has('configure'))
@@ -129,6 +183,84 @@
     function isModelDownloadActive(status?: string) {
         return status === 'queued' || status === 'downloading' || status === 'verifying' || status === 'cancelling';
     }
+    const allDownloads = $derived.by<ModelDownload[]>(() => {
+        const list = catalog?.downloads;
+        if (Array.isArray(list) && list.length > 0) return list;
+        if (catalog?.acquisition) return [catalog.acquisition];
+        return [];
+    });
+    const visibleDownloads = $derived(
+        allDownloads.filter(dl => !downloadSucceeded(dl)),
+    );
+    const savedDownloadPlans = new Map<string, { engine: LocalEngine; source: ModelSource; repository: string; plan: ModelPlan }>();
+    const downloadSpeedSamples = new Map<string, { bytes: number; time: number; speed: number }>();
+    let downloadActionBusy = $state<Record<string, boolean>>({});
+    let downloadActionError = $state('');
+
+    function downloadTaskKey(dl: ModelDownload): string {
+        return dl.id || dl.downloadId || `${dl.engine}:${dl.repository}`;
+    }
+
+    function downloadPhaseText(status: ModelDownload['status']): string {
+        switch (status) {
+            case 'queued':
+                return t($locale, 'local.queued');
+            case 'verifying':
+                return t($locale, 'local.verifying');
+            case 'cancelling':
+                return t($locale, 'local.cancelling');
+            default:
+                return t($locale, 'local.downloading');
+        }
+    }
+
+    function downloadPercent(dl: ModelDownload): number {
+        const total = dl.totalBytes ?? 0;
+        if (total > 0) return Math.min(100, Math.round((dl.downloadedBytes / total) * 100));
+        if (typeof dl.percent === 'number' && Number.isFinite(dl.percent) && dl.percent > 0) {
+            return Math.min(100, Math.round(dl.percent));
+        }
+        return 0;
+    }
+
+    function downloadSpeed(dl: ModelDownload): number {
+        if (typeof dl.speedBytesPerSec === 'number' && dl.speedBytesPerSec > 0) {
+            return dl.speedBytesPerSec;
+        }
+        const key = downloadTaskKey(dl);
+        return downloadSpeedSamples.get(key)?.speed ?? 0;
+    }
+
+    function downloadEtaText(dl: ModelDownload): string {
+        const total = dl.totalBytes ?? 0;
+        const speed = downloadSpeed(dl);
+        if (!downloadActive(dl) || total <= 0 || speed <= 1024) return '';
+        const remaining = (total - dl.downloadedBytes) / speed;
+        return formatEta(remaining, $locale);
+    }
+
+    function recordDownloadSpeeds(list: ModelDownload[]) {
+        const now = Date.now();
+        const activeKeys = new Set<string>();
+        for (const dl of list) {
+            if (!downloadActive(dl)) continue;
+            const key = downloadTaskKey(dl);
+            activeKeys.add(key);
+            const prev = downloadSpeedSamples.get(key);
+            if (!prev) {
+                downloadSpeedSamples.set(key, { bytes: dl.downloadedBytes, time: now, speed: dl.speedBytesPerSec ?? 0 });
+            } else if (now - prev.time >= 500 && dl.downloadedBytes >= prev.bytes) {
+                const deltaSec = (now - prev.time) / 1000;
+                const instant = deltaSec > 0 ? (dl.downloadedBytes - prev.bytes) / deltaSec : 0;
+                const blended = prev.speed > 0 ? prev.speed * 0.65 + instant * 0.35 : instant;
+                downloadSpeedSamples.set(key, { bytes: dl.downloadedBytes, time: now, speed: blended });
+            }
+        }
+        for (const key of downloadSpeedSamples.keys()) {
+            if (!activeKeys.has(key)) downloadSpeedSamples.delete(key);
+        }
+    }
+
     const visibleModels = $derived(
         (catalog?.models.filter(model => model.installed || isModelDownloadActive(model.download?.status)) ?? [])
             .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.selected) - Number(a.selected))
@@ -143,7 +275,11 @@
         engineSetup?.reveal();
     }
     function hasActiveDownload(value?: Catalog) {
-        return downloadActive(value?.acquisition) || value?.models.some(model => isModelDownloadActive(model.download?.status));
+        return (
+            Boolean(value?.downloads?.some(dl => downloadActive(dl))) ||
+            downloadActive(value?.acquisition) ||
+            Boolean(value?.models.some(model => isModelDownloadActive(model.download?.status)))
+        );
     }
     let engineSetup = $state<{reveal(): void}>();
     let readiness = $state<Partial<Record<LocalEngine, boolean>>>({});
@@ -162,7 +298,7 @@
         return value >= 1024 && value % 1024 === 0 ? `${value / 1024}K` : new Intl.NumberFormat($locale).format(value);
     }
     const numericFields: { key: Exclude<keyof Parameters, 'flashAttention' | 'compactThresholdTokens'>; label: string; min: number; max: number; step: number }[] = [
-        { key: 'contextTokens', label: 'models.context', min: 2048, max: 4000000, step: 1 },
+        { key: 'contextTokens', label: 'models.context', min: minLocalContextTokens, max: 4000000, step: 1 },
         { key: 'temperature', label: 'models.temperature', min: 0, max: 2, step: 0.05 },
         { key: 'topP', label: 'modelDisplay.topP', min: 0, max: 1, step: 0.01 },
         { key: 'topK', label: 'modelDisplay.topK', min: 1, max: 200, step: 1 },
@@ -178,6 +314,7 @@
             const result = await catalogReads.run(signal => api<Catalog>('/api/local-models', { signal }));
             if (disposed || !result) return;
             catalog = result;
+            recordDownloadSpeeds(result.downloads ?? (result.acquisition ? [result.acquisition] : []));
             error = '';
             if (tab === 'local' && linkedModelId) {
                 const linked = result.models.find(model => model.id === linkedModelId && model.installed);
@@ -195,9 +332,101 @@
             }
         }
     }
-    function trackDownload(next: ModelDownload) {
-        if (catalog) catalog = { ...catalog, acquisition: next };
+    function trackDownload(next: ModelDownload, request?: { engine: LocalEngine; source: ModelSource; repository: string; plan: ModelPlan }) {
+        if (request) {
+            savedDownloadPlans.set(request.repository.toLowerCase(), request);
+            if (next.id) savedDownloadPlans.set(next.id, request);
+            if (next.downloadId) savedDownloadPlans.set(next.downloadId, request);
+        }
+        if (catalog) {
+            const currentList = catalog.downloads ? [...catalog.downloads] : [];
+            const nextKey = downloadTaskKey(next);
+            const idx = currentList.findIndex(item => downloadTaskKey(item) === nextKey);
+            if (idx >= 0) currentList[idx] = next;
+            else currentList.unshift(next);
+            catalog = { ...catalog, acquisition: next, downloads: currentList };
+        }
         void refresh();
+    }
+
+    async function cancelDownload(downloadId: string) {
+        if (!downloadId || downloadActionBusy[downloadId]) return;
+        downloadActionBusy = { ...downloadActionBusy, [downloadId]: true };
+        downloadActionError = '';
+        try {
+            const res = await api<{ job?: ModelDownload }>('/api/local-models/cancel', {
+                method: 'POST',
+                body: JSON.stringify({ id: downloadId }),
+            });
+            if (!disposed && res?.job) trackDownload(res.job);
+            else if (!disposed) void refresh();
+        } catch (cause) {
+            if (!disposed) downloadActionError = errorMessage(cause);
+        } finally {
+            if (!disposed) {
+                const next = { ...downloadActionBusy };
+                delete next[downloadId];
+                downloadActionBusy = next;
+            }
+        }
+    }
+
+    async function retryFailedDownload(dl: ModelDownload) {
+        const key = downloadTaskKey(dl);
+        if (downloadActionBusy[key]) return;
+        downloadActionBusy = { ...downloadActionBusy, [key]: true };
+        downloadActionError = '';
+        try {
+            let planReq =
+                savedDownloadPlans.get(dl.id) ??
+                (dl.downloadId ? savedDownloadPlans.get(dl.downloadId) : undefined) ??
+                savedDownloadPlans.get(dl.repository.toLowerCase()) ??
+                (dl.plan ? { engine: dl.engine, source: dl.source, repository: dl.repository, plan: dl.plan } : undefined);
+
+            if (!planReq) {
+                const searchRes = await api<{ candidates?: ModelCandidate[] }>('/api/local-models/search', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        engine: dl.engine || engine,
+                        source: dl.source || source,
+                        query: dl.repository,
+                    }),
+                });
+                const candidates = searchRes?.candidates ?? [];
+                const matched =
+                    candidates.find(c => c.repository.toLowerCase() === dl.repository.toLowerCase()) ?? candidates[0];
+                if (!matched?.plan) {
+                    throw new Error(t($locale, 'local.noMatches', { engine: engineName(dl.engine || engine) }));
+                }
+                planReq = {
+                    engine: dl.engine || engine,
+                    source: dl.source || source,
+                    repository: matched.repository,
+                    plan: matched.plan,
+                };
+            }
+
+            const result = await api<{ job: ModelDownload }>('/api/local-models/install-plan', {
+                method: 'POST',
+                body: JSON.stringify(planReq),
+            });
+            if (!disposed && result?.job) {
+                trackDownload(result.job, planReq);
+            }
+        } catch (cause) {
+            if (!disposed) downloadActionError = errorMessage(cause);
+        } finally {
+            if (!disposed) {
+                const next = { ...downloadActionBusy };
+                delete next[key];
+                downloadActionBusy = next;
+            }
+        }
+    }
+
+    async function useModelById(modelId: string) {
+        const targetModel = catalog?.models.find(m => m.id === modelId);
+        if (targetModel) await switchAndUse(targetModel);
     }
     function resume() { if (!disposed && pageLocation.active() && !document.hidden && tab === 'local' && !busy) void refresh(); }
     function selectTab(value: 'local' | 'api' | 'external') {
@@ -257,6 +486,7 @@
             // Refresh both process state and the saved model selection.
             if (!disposed) {
                 await refresh();
+                window.dispatchEvent(new CustomEvent('nola:local-model-changed'));
                 window.dispatchEvent(new CustomEvent('nola:models-updated'));
                 busy = '';
             }
@@ -270,9 +500,27 @@
     }
     async function action(model: Model, name: string) {
         if (busy) return;
-        if (name === 'installation' && !await confirmation.ask({ title: t($locale, 'models.deleteTitle'), description: t($locale, 'models.deleteBody', { name: model.displayName || model.name || model.id }), confirmLabel: t($locale, 'models.deleteConfirm'), destructive: true })) return;
+        if (name === 'installation') {
+            const displayName = model.displayName || model.name || model.id;
+            const confirmed = await confirmation.ask({
+                title: t($locale, 'models.deleteTitle'),
+                description: t($locale, model.running ? 'local.deleteRunningBody' : 'models.deleteBody', { name: displayName }),
+                confirmLabel: t($locale, 'models.deleteConfirm'),
+                destructive: true,
+            });
+            if (!confirmed) return;
+            await changeModel(model, async () => {
+                if (model.running) {
+                    await api(`/api/local-models/${encodeURIComponent(model.id)}/stop`, { method: 'POST' });
+                }
+                if (!disposed) {
+                    await api(`/api/local-models/${encodeURIComponent(model.id)}/installation`, { method: 'DELETE' });
+                }
+            });
+            return;
+        }
         await changeModel(model, async () => {
-            await api(`/api/local-models/${encodeURIComponent(model.id)}/${name}`, { method: name === 'installation' ? 'DELETE' : 'POST' });
+            await api(`/api/local-models/${encodeURIComponent(model.id)}/${name}`, { method: 'POST' });
         });
     }
     async function configure(model: Model) {
@@ -320,7 +568,7 @@
         } catch (cause) { if (!disposed) editorError = cause instanceof ModelValidationError ? cause.issue : errorMessage(cause); }
         finally { if (!disposed) busy = ''; }
     }
-    const modelTabs = ['api', 'local', 'external'] as const;
+    const modelTabs = ['local', 'api', 'external'] as const;
     function tabKey(event: KeyboardEvent) {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
@@ -339,30 +587,19 @@
 <svelte:document onvisibilitychange={visibilityChanged} />
 <ConfirmationDialog bind:this={confirmation} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, 'models.title')} — Nola</title>{/if}</svelte:head>
+{#if !hostedInWorkspace}
 <header class="page-header models-header">
     <div>
         <h1>{t($locale, 'models.title')}</h1>
         <p class="muted">{t($locale, 'models.subtitle')}</p>
     </div>
     <div class="models-header-actions">
-        {#if modelChoices.length}
-            <label class="default-model-picker">
-                <span class="muted">{t($locale, 'settings.providers.selected')}</span>
-                <select
-                    value={activeDefaultModel?.id ?? ''}
-                    disabled={defaultModelSaving}
-                    onchange={e => void selectDefaultChatModel(e.currentTarget.value)}
-                >
-                    {#each modelChoices as choice (choice.id)}
-                        <option value={choice.id}>{choice.displayName}</option>
-                    {/each}
-                </select>
-            </label>
-        {/if}
-        <a class="button" href="/model-test">{t($locale, 'modelTest.title')}…</a>
+        <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
     </div>
 </header>
-<div class="content models-content">
+{/if}
+<div class="content models-content" class:hosted-in-workspace={hostedInWorkspace}>
+    {#if defaultModelError}<div class="notice error" role="alert">{defaultModelError}</div>{/if}
     <div class="models-toolbar">
         <div class="tabs" role="tablist" aria-label={t($locale, 'models.type')}>
             {#each modelTabs as value}
@@ -380,13 +617,32 @@
                 </button>
             {/each}
         </div>
-        {#if tab === 'api'}
-            <button type="button" class="primary" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
-        {:else if tab === 'external'}
-            <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
-                {t($locale, 'models.reload')}
-            </button>
-        {/if}
+        <div class="models-toolbar-actions">
+            {#if modelChoices.length}
+                <label class="default-model-picker">
+                    <span class="muted">{t($locale, 'settings.providers.selected')}</span>
+                    <select
+                        value={activeDefaultModel?.id ?? ''}
+                        disabled={defaultModelSaving}
+                        onchange={e => void selectDefaultChatModel(e.currentTarget.value, e.currentTarget)}
+                    >
+                        {#each modelChoices as choice (choice.id)}
+                            <option value={choice.id}>{choice.displayName}</option>
+                        {/each}
+                    </select>
+                </label>
+            {/if}
+            {#if hostedInWorkspace}
+                <a class="button" href={tab === 'local' ? '/model-test?target=local' : '/model-test'}>{t($locale, 'modelTest.title')}…</a>
+            {/if}
+            {#if tab === 'api'}
+                <button type="button" class="primary" onclick={() => { requestedEndpointName = '__new__'; }}>{t($locale, 'remote.add_endpoint_model')}</button>
+            {:else if tab === 'external'}
+                <button type="button" class="secondary" disabled={externalAgentUsageLoading} onclick={() => void loadExternalAgentUsage(true)}>
+                    {t($locale, 'models.reload')}
+                </button>
+            {/if}
+        </div>
     </div>
     <div id="panel-local" role="tabpanel" aria-labelledby="tab-local" hidden={tab !== 'local'}>
         {#if error}<div class="notice error" role="alert">{error}{catalog ? t($locale, 'models.stale') : ''} <button type="button" onclick={refresh} disabled={!!busy}>{t($locale, 'models.retry')}</button></div>{/if}
@@ -394,6 +650,69 @@
         {#if !catalog}{#if !error}<p role="status">{t($locale, 'models.loading')}</p>{/if}
         {:else}
             {#if catalog.configurationError}<p class="notice error" role="alert">{t($locale, 'local.configuration_error', { detail: catalog.configurationError })}</p>{/if}
+            {#if downloadActionError}<div class="notice error" role="alert">{downloadActionError}</div>{/if}
+            {#if visibleDownloads.length}
+                <section class="active-downloads-strip" aria-label={t($locale, 'local.activeDownloads')} aria-live="polite" data-testid="active-downloads-strip">
+                    <div class="section-heading">
+                        <h2>{t($locale, 'local.activeDownloads')} ({visibleDownloads.length})</h2>
+                    </div>
+                    <div class="downloads-list">
+                        {#each visibleDownloads as dl (downloadTaskKey(dl))}
+                            {@const key = downloadTaskKey(dl)}
+                            {@const active = downloadActive(dl)}
+                            {@const pct = downloadPercent(dl)}
+                            {@const speed = downloadSpeed(dl)}
+                            {@const eta = downloadEtaText(dl)}
+                            {@const dlId = dl.id || dl.downloadId || ''}
+                            <article class="download-task-card" data-status={dl.status}>
+                                <div class="download-task-head">
+                                    <div class="download-task-title">
+                                        <strong>{cleanModelName(dl.repository || dl.name)}</strong>
+                                        <span class="muted">{sourceName(dl.source)} · {engineName(dl.engine)}</span>
+                                    </div>
+                                    <div class="download-task-actions">
+                                        {#if active}
+                                            <button
+                                                type="button"
+                                                disabled={dl.status === 'cancelling' || Boolean(downloadActionBusy[dlId])}
+                                                onclick={() => void cancelDownload(dlId)}
+                                            >
+                                                {t($locale, 'models.cancel')}
+                                            </button>
+                                        {:else if dl.status === 'failed' || dl.status === 'cancelled'}
+                                            <button
+                                                type="button"
+                                                class="primary"
+                                                disabled={Boolean(downloadActionBusy[key])}
+                                                onclick={() => void retryFailedDownload(dl)}
+                                            >
+                                                {t($locale, 'local.retryDownload')}
+                                            </button>
+                                        {/if}
+                                    </div>
+                                </div>
+                                {#if active}
+                                    <div class="download-task-metrics tabular">
+                                        <span role="status">
+                                            {downloadPhaseText(dl.status)}{#if (dl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}
+                                        </span>
+                                        <span class="muted">
+                                            {#if (dl.totalBytes ?? 0) > 0}
+                                                {formatUnifiedGb(dl.downloadedBytes, $locale)} / {formatUnifiedGb(dl.totalBytes ?? 0, $locale)}
+                                            {/if}
+                                            {#if speed > 1024}{' · '}{modelByteSize(speed, $locale)}/s{/if}
+                                            {#if eta}{' · '}{eta}{/if}
+                                        </span>
+                                    </div>
+                                    <progress aria-label={t($locale, 'models.downloadProgress')} max={dl.totalBytes || 1} value={(dl.totalBytes ?? 0) > 0 ? dl.downloadedBytes : undefined}></progress>
+                                {:else if dl.status === 'failed' || dl.status === 'cancelled'}
+                                    <p class="error" role="status">{dl.error || t($locale, 'local.cancelled')}</p>
+                                {/if}
+                            </article>
+                        {/each}
+                    </div>
+                </section>
+            {/if}
             {#if visibleModels.length}
                 <section class="installed-section" aria-label={t($locale, 'local.myModels')}>
                     <div class="section-heading">
@@ -410,7 +729,7 @@
                                     <div class="row between">
                                         <div class="model-title">
                                             <h3>{modelTitle}</h3>
-                                            <span class="status-pill" data-running={model.running || undefined}>{t($locale, model.running ? 'models.running' : model.download?.status === 'downloading' ? 'local.downloading' : model.selected ? 'models.selected' : model.installed ? 'models.installed' : 'models.notDownloaded')}</span>
+                                            <span class="status-pill" data-running={model.running || undefined}>{t($locale, model.running ? 'models.running' : model.download?.status === 'queued' ? 'local.queued' : model.download?.status === 'verifying' ? 'local.verifying' : model.download?.status === 'cancelling' ? 'local.cancelling' : model.download?.status === 'downloading' ? 'local.downloading' : model.selected ? 'models.selected' : model.installed ? 'models.installed' : 'models.notDownloaded')}</span>
                                         </div>
                                         <span class="muted tabular">{model.downloadBytes != null ? formatUnifiedGb(model.downloadBytes, $locale) : ''}</span>
                                     </div>
@@ -422,8 +741,8 @@
                                         {#if model.estimatedRuntimeBytes}<span>{t($locale, 'local.runtime')} · {formatUnifiedGb(model.estimatedRuntimeBytes, $locale)}</span>{/if}
                                         <span>{engineName(modelEngine)}</span>
                                     </p>
-                                    {#if model.download?.status === 'downloading'}
-                                        <progress aria-label={t($locale, 'models.downloadProgress')} value={model.download.totalBytes > 0 ? model.download.downloadedBytes : undefined} max={model.download.totalBytes || undefined}></progress>
+                                    {#if isModelDownloadActive(model.download?.status)}
+                                        <progress aria-label={t($locale, 'models.downloadProgress')} value={(model.download?.totalBytes ?? 0) > 0 ? model.download?.downloadedBytes : undefined} max={model.download?.totalBytes || undefined}></progress>
                                     {/if}
                                     {#if model.download?.error}<p class="error">{model.download.error}</p>{/if}
                                 </div>
@@ -439,8 +758,9 @@
                                         {:else}
                                             <button type="button" onclick={() => showEngineSetup(modelEngine)}>{t($locale, 'local.setup.openSetup')}</button>
                                         {/if}
+                                        <a class="button" href={`/model-test?target=local&model=${encodeURIComponent(model.id)}`}>{t($locale, 'modelTest.title')}</a>
                                         <button type="button" onclick={() => configure(model)} disabled={!!busy}>{t($locale, 'models.configure')}</button>
-                                        <button type="button" class="danger" onclick={() => action(model, 'installation')} disabled={!!busy || model.running}>{t($locale, 'models.delete')}</button>
+                                        <button type="button" class="danger" onclick={() => action(model, 'installation')} disabled={!!busy}>{t($locale, 'models.delete')}</button>
                                     {/if}
                                 </div>
                             </article>
@@ -448,10 +768,27 @@
                     </div>
                 </section>
             {/if}
-            {#if localPageOpened}<LocalModelSearch bind:engine bind:source job={catalog.acquisition} onJob={trackDownload} nativeRuntime={desktopRuntime}>
+            {#if localPageOpened}<LocalModelSearch
+                bind:engine
+                bind:source
+                downloads={allDownloads}
+                installedModels={catalog.models}
+                onJob={trackDownload}
+                onCancelDownload={cancelDownload}
+                onUseModel={useModelById}
+                nativeRuntime={desktopRuntime}
+            >
                 {#snippet engineControls()}
-                    <LocalEngineSetup bind:this={engineSetup} bind:engine {alternative} runningName={runningModel?.displayName || runningModel?.name || runningModel?.id}
-                        nativeRuntime={desktopRuntime} onStatus={updateEngine} openConnections={() => { selectTab('api'); requestedEndpointName = 'vLLM'; }} />
+                    <LocalEngineSetup
+                        bind:this={engineSetup}
+                        bind:engine
+                        {alternative}
+                        runningName={runningModel?.displayName || runningModel?.name || runningModel?.id}
+                        nativeRuntime={desktopRuntime}
+                        initialEngineSetup={catalog?.engineSetup ?? null}
+                        onStatus={updateEngine}
+                        openConnections={() => { selectTab('api'); requestedEndpointName = 'vLLM'; }}
+                    />
                 {/snippet}
             </LocalModelSearch>{/if}
             {#if !visibleModels.length && catalog.diskUsageBytes}
@@ -465,6 +802,7 @@
         {/if}
     </div>
     <div id="panel-external" role="tabpanel" aria-labelledby="tab-external" hidden={tab !== 'external'}>
+        {#if externalAgentError}<div class="notice error" role="alert">{externalAgentError}</div>{/if}
         <section class="external-agents-grid" aria-label={t($locale, 'chatInspector.attributionExternalAgent')}>
             {#each (externalAgentUsage.length > 0 ? externalAgentUsage : [
                 { id: 'codex', display_name: 'Codex', available: false, models: [], usage_quota: null },
@@ -491,7 +829,7 @@
                                         <span class="version-pill">v{item.version}</span>
                                     {/if}
                                 </div>
-                                <span class="muted">{item.usage_quota?.summary ?? (item.available ? t($locale, 'chatInspector.localCli') : '—')}</span>
+                                <span class="muted">{externalAgentSummary(item)}</span>
                             </div>
                             <span class="status-pill agent-status-pill" data-running={item.available || undefined}>
                                 {#if item.available}<span class="live-dot" aria-hidden="true"></span>{/if}
@@ -529,7 +867,7 @@
                                     data-copied={copiedInstallId === item.id || undefined}
                                     onclick={() => void copyInstallCommand(item.id, primaryInstall.command)}
                                 >
-                                    {t($locale, copiedInstallId === item.id ? 'chat.copied' : 'chat.copy')}
+                                    {t($locale, copiedInstallId === item.id ? 'shell.login.copied' : 'shell.markdown.copy')}
                                 </button>
                             </div>
                         {/if}
@@ -616,14 +954,38 @@
     {/if}
 </dialog>
 <style>
-    .models-header { max-width: 1320px; margin-inline: auto; border-bottom: 0; padding: 32px 32px 20px; align-items: start; }
+    .models-header { max-width: 1180px; margin-inline: auto; border-bottom: 0; padding: 24px 24px 16px; align-items: start; }
     .models-header h1 { font-size: 1.75rem; letter-spacing: -.025em; }
     .models-header p { margin-top: 8px; }
-    .models-content { max-width: 1320px; padding: 0 32px 48px; gap: 20px; }
+    .models-content { max-width: 1180px; padding: 0 24px 40px; gap: 20px; }
+    .models-content.hosted-in-workspace { padding-top: 20px; }
     .models-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .models-toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
     .tabs button { padding-inline: 16px; }
-    #panel-api :global(.profile-settings) { margin-block: 0 24px; }
+    #panel-api :global(.profile-settings) { margin-block: 0 20px; }
+    #panel-api :global(.empty-catalog-card) {
+        background: var(--surface);
+        border: 1px solid var(--hairline);
+        border-radius: var(--radius-card);
+        padding: 36px 24px;
+        text-align: center;
+    }
+    #panel-api :global(.empty-catalog) {
+        max-width: 52ch;
+        margin: 0 auto;
+        font-size: 0.9375rem;
+        color: var(--muted);
+    }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+    .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
+    .downloads-list { display: grid; gap: 10px; }
+    .download-task-card { display: grid; gap: 8px; padding: 14px 18px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
+    .download-task-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .download-task-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .download-task-title strong { font-size: .9375rem; }
+    .download-task-actions { display: flex; align-items: center; gap: 8px; }
+    .download-task-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: .8125rem; }
+    .download-task-card progress { width: 100%; height: 6px; }
     .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     .section-heading h2 { font-size: 1rem; font-weight: 600; margin: 0; }
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -681,6 +1043,10 @@
         --agent-tone: #0d9488;
         display: grid;
         gap: 14px;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        box-sizing: border-box;
         padding: 18px 20px;
         border: 1px solid var(--glass-rim);
         border-top-color: var(--glass-border-top);
@@ -717,7 +1083,7 @@
         border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, var(--glass-rim));
         box-shadow: var(--glass-inset-highlight), 0 10px 26px -16px color-mix(in srgb, var(--agent-tone, #0d9488) 38%, transparent);
     }
-    .external-agent-card-head { display: flex; align-items: center; gap: 12px; }
+    .external-agent-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
     .agent-monogram {
         width: 40px;
         height: 40px;
@@ -785,6 +1151,10 @@
         display: flex;
         align-items: center;
         gap: 8px;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+        box-sizing: border-box;
         padding: 7px 10px;
         border-radius: 10px;
         border: 1px dashed var(--border);
@@ -793,6 +1163,7 @@
     .external-agent-install code {
         flex: 1;
         min-width: 0;
+        max-width: 100%;
         font-size: .75rem;
         overflow: hidden;
         text-overflow: ellipsis;

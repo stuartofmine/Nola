@@ -2153,6 +2153,7 @@ struct TuiApp {
     sidebar_user_dismissed: bool,
     focused_task_id: Option<String>,
     should_exit: bool,
+    last_ctrl_c_while_running: Option<Instant>,
     editing_turn: Option<(i64, i64, String)>,
     interactive: bool,
     mouse_capture_enabled: bool,
@@ -3227,6 +3228,7 @@ impl TuiApp {
         self.streaming_text.clear();
         self.streaming_reasoning.clear();
         self.running = true;
+        self.last_ctrl_c_while_running = None;
         self.turn_started_at = Some(Instant::now());
         self.active_tools.clear();
 
@@ -3319,34 +3321,50 @@ impl TuiApp {
             let rt_model = run_cfg.route.model.clone();
             let rt_cancel = Arc::clone(&self.cancel);
             thread::spawn(move || {
-                rt.begin_turn(&rt_conv_id, nola_types::new_id(), rt_model, rt_cancel);
-                let tx_ev = tx.clone();
-                let rt_ev = Arc::clone(&rt);
-                let conv_ev = rt_conv_id.clone();
-                let res = engine.run_with_media(
-                    &ctx,
-                    &final_prompt,
-                    media_attachments,
-                    run_cfg,
-                    move |ev| {
-                        rt_ev.apply_event(&conv_ev, &ev);
-                        let _ = tx_ev.send(WorkerMsg::AgentEvent(ev));
-                    },
-                );
-                let mapped = match res {
-                    Ok(ok) => {
-                        let _ = rt.finish_turn_ok(
-                            &rt_conv_id,
-                            &ok.final_text,
-                            ok.usage.clone(),
-                            ok.cancelled,
-                        );
-                        Ok(ok)
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rt.begin_turn(&rt_conv_id, nola_types::new_id(), rt_model, rt_cancel);
+                    let tx_ev = tx.clone();
+                    let rt_ev = Arc::clone(&rt);
+                    let conv_ev = rt_conv_id.clone();
+                    let res = engine.run_with_media(
+                        &ctx,
+                        &final_prompt,
+                        media_attachments,
+                        run_cfg,
+                        move |ev| {
+                            rt_ev.apply_event(&conv_ev, &ev);
+                            let _ = tx_ev.send(WorkerMsg::AgentEvent(ev));
+                        },
+                    );
+                    match res {
+                        Ok(ok) => {
+                            let _ = rt.finish_turn_ok(
+                                &rt_conv_id,
+                                &ok.final_text,
+                                ok.usage.clone(),
+                                ok.cancelled,
+                            );
+                            Ok(ok)
+                        }
+                        Err(e) => {
+                            let msg = e.user_friendly_message();
+                            let _ = rt.finish_turn_error(&rt_conv_id, msg.clone());
+                            Err(msg)
+                        }
                     }
-                    Err(e) => {
-                        let msg = e.user_friendly_message();
-                        let _ = rt.finish_turn_error(&rt_conv_id, msg.clone());
-                        Err(msg)
+                }));
+                let mapped = match outcome {
+                    Ok(res) => res,
+                    Err(panic_payload) => {
+                        let panic_msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                            format!("Turn worker panicked: {s}")
+                        } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                            format!("Turn worker panicked: {s}")
+                        } else {
+                            "Turn worker panicked unexpectedly".to_string()
+                        };
+                        let _ = rt.finish_turn_error(&rt_conv_id, panic_msg.clone());
+                        Err(panic_msg)
                     }
                 };
                 let _ = tx.send(WorkerMsg::TurnFinished {
@@ -8671,15 +8689,27 @@ impl TuiApp {
             match key.code {
                 KeyCode::Char('c') | KeyCode::Char('C') => {
                     if self.running {
+                        let now = Instant::now();
+                        let force_exit = self
+                            .last_ctrl_c_while_running
+                            .is_some_and(|prev| now.duration_since(prev) <= Duration::from_secs(2));
                         self.cancel.store(true, Ordering::SeqCst);
-                        self.push_system(
-                            self.locale
-                                .t("Cancelling active turn...", "正在中断当前执行轮次..."),
-                        );
-                    } else if !self.composer.buffer.is_empty() {
-                        self.composer.clear();
+                        if force_exit {
+                            self.should_exit = true;
+                        } else {
+                            self.last_ctrl_c_while_running = Some(now);
+                            self.push_system(self.locale.t(
+                                "Cancelling active turn... (press Ctrl+C again within 2s to force exit)",
+                                "正在中断当前执行轮次...（2 秒内再次按 Ctrl+C 强制退出）",
+                            ));
+                        }
                     } else {
-                        self.should_exit = true;
+                        self.last_ctrl_c_while_running = None;
+                        if !self.composer.buffer.is_empty() {
+                            self.composer.clear();
+                        } else {
+                            self.should_exit = true;
+                        }
                     }
                     return;
                 }
@@ -9256,6 +9286,7 @@ pub fn run_tui(
         sidebar_user_dismissed: false,
         focused_task_id: None,
         should_exit: false,
+        last_ctrl_c_while_running: None,
         editing_turn: None,
         interactive,
         mouse_capture_enabled: true,

@@ -8,6 +8,7 @@ struct MacLocalEngineSetupView: View {
     let modelDownloaded: Bool
     var useMLX: (() -> Void)?
     @State private var selectedVariant = ""
+    @State private var showsRemoveRuntimeConfirmation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -17,11 +18,8 @@ struct MacLocalEngineSetupView: View {
                     ProgressView().controlSize(.small)
                     Text(String(localized: "Checking engine…", table: "ModelCenter"))
                 }
-            case .installing:
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text(String(format: String(localized: "Downloading %@ runtime…", table: "ModelCenter"), engine.title))
-                }
+            case .installing(let progress):
+                installingContent(progress)
             case .removing:
                 HStack {
                     ProgressView().controlSize(.small)
@@ -30,8 +28,15 @@ struct MacLocalEngineSetupView: View {
             case .detected(let status):
                 statusContent(status)
             case .failed(let status, let message):
-                Text(verbatim: message).foregroundStyle(MacDesignColor.danger).textSelection(.enabled)
-                    .accessibilityIdentifier("local-engine-error")
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(MacDesignColor.danger)
+                        .padding(.top, 2)
+                    Text(verbatim: message)
+                        .foregroundStyle(MacDesignColor.danger)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("local-engine-error")
+                }
                 if let status { statusContent(status) } else { refresh }
             }
         }
@@ -54,6 +59,72 @@ struct MacLocalEngineSetupView: View {
         }
         .onChange(of: currentDetectedStatus, initial: true) { oldStatus, newStatus in
             syncSelectedVariant(from: newStatus, previousInstalled: oldStatus?.installedVariant)
+        }
+        .alert(
+            String(format: String(localized: "local.engine.remove_confirm.title"), engine.title),
+            isPresented: $showsRemoveRuntimeConfirmation
+        ) {
+            Button(String(localized: "Cancel", table: "ModelCenter"), role: .cancel) {}
+            Button(String(localized: "Remove", table: "ModelCenter"), role: .destructive) {
+                acquisition.removeEngineRuntime(engine)
+            }
+        } message: {
+            Text(String(format: String(localized: "local.engine.remove_confirm.message"), engine.title))
+        }
+    }
+
+    @ViewBuilder
+    private func installingContent(_ progress: MacLocalModelAcquisition.EngineInstallProgress) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if progress.fraction == nil {
+                    ProgressView().controlSize(.small)
+                }
+                Text(installPhaseLabel(progress.phase))
+                    .font(.callout.weight(.medium))
+                Spacer()
+                if let fraction = progress.fraction {
+                    Text("\(Int((fraction * 100).rounded()))%")
+                        .font(.callout.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(MacDesignColor.brand)
+                }
+                Button(String(localized: "Cancel", table: "ModelCenter"), role: .destructive) {
+                    acquisition.cancelEngineSetup(engine)
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier("local-engine-install-cancel")
+            }
+            if let fraction = progress.fraction {
+                ProgressView(value: fraction)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+            }
+            if let done = progress.downloadedBytes, let total = progress.totalBytes, total > 0 {
+                HStack(spacing: 8) {
+                    Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(done)) / \(MacLocalModelAcquisition.formatGigabytes(total))")
+                    if let speed = progress.speedBytesPerSec, speed > 0 {
+                        Text("·")
+                        Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(Int64(speed)))/s")
+                    }
+                    Spacer()
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func installPhaseLabel(_ rawPhase: String?) -> String {
+        switch rawPhase?.lowercased() {
+        case "verifying":
+            return String(format: String(localized: "local.engine.phase.verifying"), engine.title)
+        case "extracting", "unpacking":
+            return String(format: String(localized: "local.engine.phase.extracting"), engine.title)
+        case "installing":
+            return String(format: String(localized: "local.engine.phase.installing"), engine.title)
+        default:
+            return String(format: String(localized: "Downloading %@ runtime…", table: "ModelCenter"), engine.title)
         }
     }
 
@@ -155,7 +226,7 @@ struct MacLocalEngineSetupView: View {
 
             if status.managed == true {
                 Button(String(localized: "Remove", table: "ModelCenter"), role: .destructive) {
-                    acquisition.removeEngineRuntime(engine)
+                    showsRemoveRuntimeConfirmation = true
                 }
                 .disabled(isBusy)
                 .accessibilityIdentifier("local-engine-remove")

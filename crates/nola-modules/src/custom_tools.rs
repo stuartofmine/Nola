@@ -8,6 +8,7 @@
 //!   read-only tightening, and secret-free JSON export/import.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -465,15 +466,61 @@ fn render_template(template: &str, args: &Value, escape: impl Fn(&str) -> String
     let Some(obj) = args.as_object() else {
         return template.to_string();
     };
-    let mut rendered = template.to_string();
-    for (k, v) in obj {
-        let placeholder = format!("{{{{{k}}}}}");
-        if rendered.contains(&placeholder) {
-            let val = escape(&value_as_template_string(v));
-            rendered = rendered.replace(&placeholder, &val);
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        if let Some(end) = after_open.find("}}") {
+            let key = &after_open[..end];
+            if let Some(val) = obj.get(key) {
+                out.push_str(&escape(&value_as_template_string(val)));
+            } else {
+                out.push_str("{{");
+                out.push_str(key);
+                out.push_str("}}");
+            }
+            rest = &after_open[end + 2..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
         }
     }
-    rendered
+    out.push_str(rest);
+    out
+}
+
+fn redact_secret_in_str(s: &str, sec: &str, json_escaped_sec: Option<&str>) -> String {
+    let mut out = s.replace(sec, "[REDACTED_SECRET]");
+    if let Some(esc) = json_escaped_sec {
+        if !esc.is_empty() && esc != sec {
+            out = out.replace(esc, "[REDACTED_SECRET]");
+        }
+    }
+    out
+}
+
+fn redact_secret_in_value(val: &mut Value, sec: &str, json_escaped_sec: Option<&str>) {
+    match val {
+        Value::String(s) => {
+            *s = redact_secret_in_str(s, sec, json_escaped_sec);
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                redact_secret_in_value(item, sec, json_escaped_sec);
+            }
+        }
+        Value::Object(map) => {
+            let old_map = std::mem::take(map);
+            for (k, mut v) in old_map {
+                let rk = redact_secret_in_str(&k, sec, json_escaped_sec);
+                redact_secret_in_value(&mut v, sec, json_escaped_sec);
+                map.insert(rk, v);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Execute a `CustomToolDef` directly (used both by LLM `ToolHandler` and by `POST /api/tools/custom/{id}/test`).
@@ -496,6 +543,7 @@ pub fn execute_custom_tool(
             auth_prefix,
             timeout_secs,
         } => execute_http_driver(
+            ctx.network_allowed,
             method,
             url_template,
             headers,
@@ -521,10 +569,50 @@ pub fn execute_custom_tool(
             }
             nola_tools::shell_pipeline::BashTool.execute(ctx, bash_args)
         }
-        CustomToolDriver::QuickJs { script, .. } => {
+        CustomToolDriver::QuickJs {
+            script,
+            timeout_secs,
+        } => {
+            let effective_timeout = (*timeout_secs).clamp(1, 30);
             let args_json = serde_json::to_string(&args).unwrap_or_else(|_| "{}".into());
             let wrapped = format!("const ARGS = {args_json};\n{script}");
-            nola_tools::code_mode::CodeExecTool.execute(ctx, json!({ "code": wrapped }))
+            let local_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let parent_cancel = ctx.cancel.clone();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+            let cancel_for_timer = Arc::clone(&local_cancel);
+            let timer_handle = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(effective_timeout);
+                loop {
+                    if parent_cancel
+                        .as_ref()
+                        .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                    {
+                        cancel_for_timer.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    let now = Instant::now();
+                    if now >= deadline {
+                        cancel_for_timer.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    let step = (deadline - now).min(Duration::from_millis(50));
+                    match done_rx.recv_timeout(step) {
+                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    }
+                }
+            });
+            let mut js_ctx = ctx.clone();
+            js_ctx.cancel = Some(Arc::clone(&local_cancel));
+            js_ctx.code_mode_dispatcher = None;
+            js_ctx.available_tool_names.clear();
+            let res = nola_tools::code_mode::CodeExecTool.execute(
+                &js_ctx,
+                json!({ "code": wrapped, "timeout_secs": effective_timeout }),
+            );
+            let _ = done_tx.send(());
+            let _ = timer_handle.join();
+            res
         }
         CustomToolDriver::Sqlite {
             db_path,
@@ -541,13 +629,26 @@ pub fn execute_custom_tool(
         ),
     };
 
-    // Never allow a Vault secret to leak back into tool output
+    // Never allow a Vault secret to leak back into tool output (Text or Structured, raw or JSON-escaped)
     if let Some(sec) = secret.as_deref() {
         if sec.len() >= 6 {
-            let redacted = result.payload.to_model_string().replace(sec, "[REDACTED_SECRET]");
-            if let Ok(val) = serde_json::from_str::<Value>(&redacted) {
-                let summary = result.payload.ui_summary().replace(sec, "[REDACTED_SECRET]");
-                result.payload = nola_types::ToolModelPayload::structured(val, summary);
+            let json_escaped = serde_json::to_string(sec).ok().and_then(|s| {
+                s.strip_prefix('"')
+                    .and_then(|x| x.strip_suffix('"'))
+                    .map(ToString::to_string)
+            });
+            let esc_ref = json_escaped.as_deref();
+            match &mut result.payload {
+                nola_types::ToolModelPayload::Text(text) => {
+                    *text = redact_secret_in_str(text, sec, esc_ref);
+                }
+                nola_types::ToolModelPayload::Structured {
+                    model_data,
+                    ui_summary,
+                } => {
+                    redact_secret_in_value(model_data, sec, esc_ref);
+                    *ui_summary = redact_secret_in_str(ui_summary, sec, esc_ref);
+                }
             }
         }
     }
@@ -563,6 +664,7 @@ pub fn execute_custom_tool(
 
 #[allow(clippy::too_many_arguments)]
 fn execute_http_driver(
+    network_allowed: bool,
     method: &str,
     url_template: &str,
     headers: &BTreeMap<String, String>,
@@ -573,32 +675,42 @@ fn execute_http_driver(
     secret: Option<&str>,
     args: &Value,
 ) -> ToolExecutionResult {
+    if !network_allowed {
+        return ToolExecutionResult::err_structured(
+            "network_disabled",
+            "Network access is disabled by policy",
+            None,
+        );
+    }
     let url = render_template(url_template, args, percent_encode_uri_component);
     let allow_test_loopback = std::env::var("NOLA_ALLOW_TEST_CUSTOM_TOOL_LOOPBACK")
         .ok()
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    if allow_test_loopback {
-        if !(url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")) {
-            if let Err(e) = nola_tools::web::resolve_and_validate_public_url(&url) {
-                return ToolExecutionResult::err_structured("ssrf_blocked", e, None);
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(timeout_secs.clamp(2, 120)))
+        .redirect(reqwest::redirect::Policy::none());
+    let target_url: String = if allow_test_loopback
+        && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:"))
+    {
+        url
+    } else {
+        match nola_tools::web::resolve_and_validate_public_url(&url) {
+            Ok((parsed, host, addrs)) => {
+                builder = builder.resolve_to_addrs(&host, &addrs);
+                parsed.into()
             }
+            Err(e) => return ToolExecutionResult::err_structured("ssrf_blocked", e, None),
         }
-    } else if let Err(e) = nola_tools::web::resolve_and_validate_public_url(&url) {
-        return ToolExecutionResult::err_structured("ssrf_blocked", e, None);
-    }
+    };
 
     let verb = reqwest::Method::from_bytes(method.trim().to_ascii_uppercase().as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs.clamp(2, 120)))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return ToolExecutionResult::err_structured("http_init_error", e.to_string(), None),
     };
 
-    let mut req = client.request(verb.clone(), &url);
+    let mut req = client.request(verb.clone(), &target_url);
     for (k, v) in headers {
         let rendered_val = render_template(v, args, |s| s.replace(['\r', '\n'], " "));
         req = req.header(k, rendered_val);
@@ -620,9 +732,14 @@ fn execute_http_driver(
     match req.send() {
         Ok(resp) => {
             let status = resp.status().as_u16();
-            let raw = resp.text().unwrap_or_default();
-            let truncated = raw.len() > MAX_HTTP_RESPONSE_BYTES;
-            let clipped: String = raw.chars().take(MAX_HTTP_RESPONSE_BYTES).collect();
+            let mut buf = Vec::new();
+            let _ = std::io::Read::take(resp, (MAX_HTTP_RESPONSE_BYTES + 1) as u64)
+                .read_to_end(&mut buf);
+            let truncated = buf.len() > MAX_HTTP_RESPONSE_BYTES;
+            if truncated {
+                buf.truncate(MAX_HTTP_RESPONSE_BYTES);
+            }
+            let clipped = String::from_utf8_lossy(&buf).into_owned();
             let body_json: Value = serde_json::from_str(&clipped).unwrap_or(Value::String(clipped));
             let ok = (200..300).contains(&status);
             let data = json!({
@@ -668,6 +785,36 @@ fn execute_sqlite_driver(
     } else {
         workspace_root.join(db_path)
     };
+    if !nola_tools::path_within_workspace(workspace_root, &resolved) {
+        return ToolExecutionResult::err_structured(
+            "sqlite_workspace_escape",
+            format!(
+                "SQLite database path '{}' escapes workspace root",
+                resolved.display()
+            ),
+            None,
+        );
+    }
+    if crate::data_sources::is_sensitive_local_path(&resolved) {
+        return ToolExecutionResult::err_structured(
+            "sqlite_sensitive_path",
+            format!(
+                "SQLite database path '{}' points to a protected/sensitive location",
+                resolved.display()
+            ),
+            None,
+        );
+    }
+    if let Err(err) = nola_tools::file_pipeline::ensure_regular_file(&resolved) {
+        return ToolExecutionResult::err_structured(
+            "sqlite_not_regular_file",
+            format!(
+                "SQLite database path '{}' is not a regular file: {err}",
+                resolved.display()
+            ),
+            None,
+        );
+    }
     let conn = match rusqlite::Connection::open_with_flags(
         &resolved,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,

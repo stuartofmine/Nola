@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { defineConfig, type Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { localeBundlesPlugin } from './src/lib/localeBundlesPlugin.ts';
 
 // Tesseract resolves language files by their exact names under langPath.
 function localOCRLanguages(): Plugin {
@@ -31,7 +32,7 @@ function localOCRLanguages(): Plugin {
 }
 
 export default defineConfig({
-    plugins: [svelte(), localOCRLanguages()],
+    plugins: [svelte(), localOCRLanguages(), localeBundlesPlugin()],
     base: '/ui/',
     build: { outDir: '../app/static/ui', emptyOutDir: true },
     server: { proxy: { '/api': 'http://127.0.0.1:5001' } },

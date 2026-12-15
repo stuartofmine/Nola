@@ -19,12 +19,22 @@
 5. 未知模型能力曾被固化为false；改成工具默认true只能修正产品默认值，不能替代能力来源、显式覆盖和provider声明的完整设计。
 6. 模型目录、UI显示参数、请求参数混在parametersJSON。Rust/Swift/Kotlin/TS各自解码、补默认和过滤，缺少同一份跨语言契约样本。
 
-## 设计原则与所有权边界
+## Magpie源码依据
 
-- 连接、协议路由与模型选择相互独立，不由单一 `base_url` 隐式推导所有协议；凭据统一保留在 Nola 私有凭据库。
-- 外部配置导入分为预览和提交两阶段并输出逐条结果，禁止覆盖订阅账户或跨 origin 转移凭据。
-- API Key 与 OAuth 订阅登录严格分流，导入器仅输出类型化候选，不把订阅 token 当作 API Key，也不回写外部登录存储。
-- 目录发现（有界 GET）与显式推理探测分离；目录刷新只更新快照，不覆盖用户显式模型参数或会话状态。
+本地参考：参考资料/magpie；审查版本dd70c5e6ae58cc3623571e62661718c6ce8a3a51。未运行Magpie、未读取第三方真实账户、未执行其安装脚本。
+
+| 源文件 | 核对到的实现 | Nola采用与边界 |
+| --- | --- | --- |
+| internal/provider/provider.go | Provider分别持有各协议base、账户、模型选择；配置读取失败与空目录区分 | 连接、协议路由与模型选择独立；不要一个baseURL推导所有协议；保留Nola私有凭据库而非照搬明文key |
+| internal/provider/importapps.go | AppImport标识new/same/taken、KeyOf、Skip；提交时重新检查来源与冲突；同地址不同key可归入账户 | 导入分预览和提交，给出逐条结果；不得覆盖订阅账户或向不同origin转移凭据 |
+| internal/provider/import_opencode.go | API key和OAuth/wellknown分流；无可信端点的key不导入；鉴权数据读取有显式入口 | 来源适配器输出类型化候选，不把订阅token当API key |
+| internal/provider/import_codex.go | 按provider收集顶层及profile模型；按wire_api选择协议，保留header信息 | 不只导入当前一个模型；配置来源、账户来源、模型目录分别处理 |
+| internal/provider/codex_store.go | 按来源指定的存储位置读取登录；缺失、不可读、ephemeral区别；刷新回写原存储 | 借鉴来源身份与错误分类；Nola不因参考代码而获得回写外部登录授权 |
+| internal/provider/detect.go | 模型列表GET与最小推理探测区分；context取消；有界等待；支持草稿模型探测 | 发现不是能力验证；用户主动测试才发推理请求；普通编辑或启动不自动计费探测 |
+| internal/catalog/live.go | live目录与选择分离，保留抓取时间、base和协议侧；窗口/输出/模态/effort为独立元数据 | 刷新只更新发现快照，不覆盖显式模型参数与会话 |
+| internal/catalog/fresh.go | 后台单飞刷新、TTL及超时；CLI和测试不隐式联网 | 缓存可刷新但不阻塞发送；失效缓存不能覆盖有效配置 |
+
+不照搬：历史ID别名、迁移恢复逻辑、订阅私有接口、按模型名猜测、默认无限路由重试。Magpie是网关；Nola还有会话与任务执行所有权，不能把全局路由切换直接套到运行中的会话。
 
 ## 对象与所有权
 
@@ -112,11 +122,11 @@ ConfigurationError包含stage、connectionID、modelID、fieldPath、code、reco
 - 已确认缺陷：推理 dispatch 已会更新近过期 access token，但目录读取只拒绝过期 token，导致已登录账户闲置后不能发现模型。目录现在在相同账户锁内复用现有刷新实现；原生提交绑定刷新后的精确私有 session revision，且保留 client/subject 身份检查。未知刷新结果仍拒绝重复使用旧 refresh token，不换账号或退回 API key。
 - 当前 OpenAI OSS SIWC 文档确实规定 `dynamic_agent_client` 注册、公开 `/v1/models` 的 `models/visibility/slug` 和 `/v1/responses`；这与 Nola 现有独立注册路线一致。此前对其是否为无效私有协议的疑问经官方文档核实消除。Magpie 的 API 配置导入与来源订阅登录也分别实现，不能因用户称“GPT 账户导入”就混成一种密钥。
 
-参考：[OpenAI Sign in with ChatGPT 文档](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) 与相关公开协议规范。
+参考： [Magpie API 配置导入](https://github.com/yetone/magpie/blob/main/internal/provider/import_codex.go)、[来源登录存储](https://github.com/yetone/magpie/blob/main/internal/provider/codex_store.go)、[OpenAI 注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[目录与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[会话续期](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)。
 
 验证边界：合成 issuer / 目录 fixture 验证目录续期、身份与请求数量，不等于用户真实 ChatGPT 账户已登录可用。真实浏览器登录、账户资格及服务返回仍需要正常用户授权流程；本次不读取来源 token，不代替用户登录，不写入日常配置。
 
-补充目录能力接线：当前官方 Codex `ModelInfo` 的 `supported_reasoning_levels[].effort` 是真实字段，而不是按模型名推断。SIWC 目录只在响应实际包含该字段时保留它。共享 Application 在用户显式启用模型时把这些 level 解析成既有 `reasoning.control=effort`，新建和重新启用 profile 共用此路径；已有显式 reasoning 与用户能力覆盖仍优先。目录更新不隐式覆盖 profile，Mac 允许再次应用同一启用集合以明确采用新目录能力，不要求先取消勾选。缺字段保持未知，不照搬 Codex 打包目录冒充当前账户证据。订阅模型也开放原有显式能力设置，禁止 API-key 探测路由。
+补充目录能力接线：当前官方 Codex `ModelInfo` 的 `supported_reasoning_levels[].effort` 是真实字段，而不是按模型名推断；参见 [openai_models.rs](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs)。SIWC 目录只在响应实际包含该字段时保留它。共享 Application 在用户显式启用模型时把这些 level 解析成既有 `reasoning.control=effort`，新建和重新启用 profile 共用此路径；已有显式 reasoning 与用户能力覆盖仍优先。目录更新不隐式覆盖 profile，Mac 允许再次应用同一启用集合以明确采用新目录能力，不要求先取消勾选。缺字段保持未知，不照搬 Codex 打包目录冒充当前账户证据。订阅模型也开放原有显式能力设置，禁止 API-key 探测路由。
 
 发行资格边界：仓库当前为私有，源文件上的 Apache-2.0 标识本身不证明满足 OpenAI OSS plan-sharing 的分发资格。公开发行/商业托管条件仍待确认；此处只修公开协议接线与本地交互，不能据此声称真实订阅获准使用，也不会代用户完成登录或创建持久授权。
 

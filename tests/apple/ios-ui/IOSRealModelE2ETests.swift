@@ -1295,4 +1295,79 @@ final class IOSRealModelE2ETests: XCTestCase {
             allowPaste.tap()
         }
     }
+
+    /// Real-app visual walkthrough across all iOS root tabs + Chat composer geometry assertion.
+    @MainActor
+    func testAllPagesVisualWalkthroughAndComposerGeometry() throws {
+        let env = ProcessInfo.processInfo.environment
+        let outDir = env["NOLA_IOS_VISUAL_AUDIT_DIR"] ?? ""
+        let mode = env["NOLA_IOS_VISUAL_APPEARANCE"] ?? "light"
+
+        func saveShot(_ name: String) {
+            guard !outDir.isEmpty else { return }
+            let dirURL = URL(fileURLWithPath: outDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+            let data = XCUIScreen.main.screenshot().pngRepresentation
+            try? data.write(to: dirURL.appendingPathComponent("ios_\(name)_\(mode).png"), options: .atomic)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments += [
+            "-hasCompletedOnboarding", "YES",
+            "-onboarding.guide.version", "3",
+        ]
+        app.launch()
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+
+        // 1. Conversations list
+        saveShot("conversations")
+
+        // 2. Activity tab
+        tapRootTab("activity", in: app, timeout: 8)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        saveShot("activity")
+
+        // 3. Library / Information tab
+        tapRootTab("information", in: app, timeout: 8)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        saveShot("library")
+
+        // 4. Settings tab
+        tapRootTab("settings", in: app, timeout: 8)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        saveShot("settings")
+
+        // 5. Return to Chat tab and enter real Chat screen via New Conversation button
+        tapRootTab("chat", in: app, timeout: 8)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        let newChatCandidates: [XCUIElement] = [
+            app.buttons["新建对话"].firstMatch,
+            app.buttons["New Conversation"].firstMatch,
+            app.buttons["New Chat"].firstMatch,
+            app.navigationBars.buttons.element(boundBy: max(0, app.navigationBars.buttons.count - 1)),
+        ]
+        var enteredChat = false
+        for btn in newChatCandidates where btn.exists && btn.isHittable {
+            btn.tap()
+            enteredChat = true
+            break
+        }
+        XCTAssertTrue(enteredChat, "Could not find New Conversation button on iOS Conversations screen")
+
+        let composerInput = app.textViews.firstMatch
+        XCTAssertTrue(composerInput.waitForExistence(timeout: 8), "iOS Chat composer UITextView must exist")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+
+        // Verify real rendered composer width >= 75% of screen width (catches squeezed mobile input bar)
+        let screenWidth = app.windows.firstMatch.frame.width
+        let inputWidth = composerInput.frame.width
+        let ratio = screenWidth > 0 ? inputWidth / screenWidth : 0
+        XCTAssertGreaterThanOrEqual(
+            ratio,
+            0.75,
+            "iOS mobile chat composer width too narrow: \(Int(inputWidth))/\(Int(screenWidth))pt (\(Int(ratio * 100))% < 75%)"
+        )
+
+        saveShot("chat")
+    }
 }

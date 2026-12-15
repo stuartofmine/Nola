@@ -1658,4 +1658,5 @@
     <string name="chat_error_device_tool_failed">デバイスツールの実行に失敗しました</string>
     <string name="chat_error_unable_load_member">このメンバーを読み込めません</string>
     <string name="chat_error_unable_load_earlier_messages">以前のメッセージを読み込めません</string>
+    <string name="chat_message_action_raw">元の出力</string>
 </resources>

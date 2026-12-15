@@ -27,7 +27,7 @@ enum MacLocalModelDeletionPolicy {
 
 struct MacLocalModelManagerView: View {
     @StateObject private var downloader: ModelDownloader
-    @ObservedObject private var preference: MacDefaultChatModelPresentation
+    @StateObject private var preference: MacDefaultChatModelPresentation
     @StateObject private var editing: MacLocalModelEditingState
     @State private var deletionTarget: ModelDownloader.ModelType?
     @State private var errorMessage: String?
@@ -67,7 +67,7 @@ struct MacLocalModelManagerView: View {
         self.navigationAction = navigationAction
         self.showsHeader = showsHeader
         _downloader = StateObject(wrappedValue: downloader ?? ModelDownloader(logger: Logger.shared))
-        self.preference = preference ?? MacDefaultChatModelPresentation()
+        _preference = StateObject(wrappedValue: preference ?? MacDefaultChatModelPresentation())
         self.acquisition = acquisition ?? .shared
         self.openConversation = openConversation
         _editing = StateObject(wrappedValue: editingState ?? MacLocalModelEditingState())
@@ -129,13 +129,15 @@ struct MacLocalModelManagerView: View {
         .sheet(isPresented: $showsAcquisition) {
             MacModelAcquisitionSheet(acquisition: acquisition, source: $hubSource)
         }
-        .onChange(of: acquisition.phase) { _, phase in
-            guard case .installed(let id) = phase else { return }
+        .onChange(of: acquisition.lastInstalledModelID) { _, id in
+            guard let id else { return }
             Task { installedProfiles = await MacLocalModelProfile.loadInstalledAsync() }
             inspectedModelID = id
             showsCompactDetail = true
             editing.searchText = ""
-            showsAcquisition = false
+            if !acquisition.hasActiveDownloads {
+                showsAcquisition = false
+            }
             runtimeRefreshID = UUID()
             preference.scheduleReload()
         }
@@ -182,7 +184,7 @@ struct MacLocalModelManagerView: View {
                         }.value
                     }
                     do {
-                        try downloader.deleteModel(model)
+                        try await downloader.deleteModelAsync(model)
                         if selectedModelID == model.rawValue {
                             let fallback = MacLocalModelProfile.recommended
                             try MacLocalModelConfigurationStore.shared.select(fallback)
@@ -227,8 +229,11 @@ struct MacLocalModelManagerView: View {
                             }.value
                         }
                         try await MacModelAcquisitionClient().remove(profile.id)
-                        _ = try preference.store.application.deleteModelProfile(profile.id,
-                            deletedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
+                        let application = preference.store.application
+                        let deletedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+                        _ = try await Task.detached(priority: .userInitiated) {
+                            try application.deleteModelProfile(profile.id, deletedAtMs: deletedAtMs)
+                        }.value
                         if selectedModelID == profile.id {
                             let fallback = MacLocalModelProfile.recommended
                             try MacLocalModelConfigurationStore.shared.select(fallback)
@@ -291,7 +296,7 @@ struct MacLocalModelManagerView: View {
                     let downloadedBuiltIns = visibleBuiltInModels.filter { downloader.isModelDownloaded($0) }
                     let availableBuiltIns = visibleBuiltInModels.filter { !downloader.isModelDownloaded($0) }
                     if !downloadedBuiltIns.isEmpty || !visibleInstalledModels.isEmpty {
-                        Text(String(localized: "我的本地模型", table: "ModelCenter"))
+                        Text(String(localized: "local.models.section.my_models"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
@@ -306,7 +311,7 @@ struct MacLocalModelManagerView: View {
                         }
                     }
                     if !availableBuiltIns.isEmpty {
-                        Text(String(localized: "推荐预设模型", table: "ModelCenter"))
+                        Text(String(localized: "local.models.section.recommended_presets"))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
@@ -415,10 +420,12 @@ struct MacLocalModelManagerView: View {
     private var modelDetail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if case .downloading(let repository) = acquisition.phase {
-                    persistentAcquisitionProgressCard(repository: repository)
-                } else if case .failed(let detail) = acquisition.phase {
-                    persistentAcquisitionFailureCard(detail: detail)
+                ForEach(acquisition.activeDownloadList) { task in
+                    if task.status.isActive {
+                        persistentAcquisitionProgressCard(task: task)
+                    } else if case .failed(let detail) = task.status {
+                        persistentAcquisitionFailureCard(task: task, detail: detail)
+                    }
                 }
                 MacDefaultChatModelButton(preference: preference, profileID: detailModelID)
                 if let running = runningModelProfile, running.id != detailModelID {
@@ -457,37 +464,41 @@ struct MacLocalModelManagerView: View {
         }
     }
 
-    private func persistentAcquisitionProgressCard(repository: String) -> some View {
-        let fraction = acquisition.total > 0 ? min(1, max(0, Double(acquisition.received) / Double(acquisition.total))) : 0
-        return VStack(alignment: .leading, spacing: 8) {
+    private func persistentAcquisitionProgressCard(task: MacLocalModelAcquisition.DownloadTaskState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(MacDesignColor.brand)
-                Text(verbatim: repository)
+                Text(verbatim: task.candidate.displayTitle)
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
+                if task.status == .verifying {
+                    Text(String(localized: "local.acquire.status.verifying"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MacDesignColor.brand)
+                }
                 Spacer()
-                if acquisition.total > 0 {
-                    Text("\(Int((fraction * 100).rounded()))%")
+                if task.totalBytes > 0 {
+                    Text("\(Int((task.fraction * 100).rounded()))%")
                         .font(.callout.weight(.semibold).monospacedDigit())
                         .foregroundStyle(MacDesignColor.brand)
                 }
                 Button(String(localized: "Cancel", table: "ModelCenter"), role: .destructive) {
-                    acquisition.reset()
+                    acquisition.cancelDownload(id: task.id)
                 }
                 .controlSize(.small)
             }
-            if acquisition.total > 0 {
-                ProgressView(value: fraction)
+            if task.totalBytes > 0 {
+                ProgressView(value: task.fraction)
                 HStack(spacing: 8) {
-                    Text(verbatim: "\(bytes(acquisition.received)) / \(bytes(acquisition.total))")
-                    if acquisition.downloadSpeedBytesPerSecond > 0 {
+                    Text(verbatim: "\(bytes(task.receivedBytes)) / \(bytes(task.totalBytes))")
+                    if task.speedBytesPerSecond > 0 {
                         Text("·")
-                        Text(verbatim: "\(bytes(Int64(acquisition.downloadSpeedBytesPerSecond)))/s")
+                        Text(verbatim: "\(bytes(Int64(task.speedBytesPerSecond)))/s")
                     }
-                    if let eta = MacLocalModelAcquisition.formatETA(acquisition.estimatedRemainingSeconds) {
+                    if let eta = MacLocalModelAcquisition.formatETA(task.estimatedRemainingSeconds) {
                         Text("·")
-                        Text(String(localized: "剩余", table: "ModelCenter") + " " + eta)
+                        Text(String(localized: "local.acquire.remaining") + " " + eta)
                     }
                     Spacer()
                 }
@@ -501,13 +512,16 @@ struct MacLocalModelManagerView: View {
         .macPanel()
     }
 
-    private func persistentAcquisitionFailureCard(detail: String) -> some View {
+    private func persistentAcquisitionFailureCard(
+        task: MacLocalModelAcquisition.DownloadTaskState,
+        detail: String
+    ) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(MacDesignColor.danger)
             VStack(alignment: .leading, spacing: 4) {
-                Text(String(localized: "Download failed", table: "ModelCenter"))
+                Text(verbatim: "\(task.candidate.displayTitle) · \(String(localized: "Download failed", table: "ModelCenter"))")
                     .font(.system(size: 12.5, weight: .semibold))
                 Text(verbatim: detail)
                     .font(.caption)
@@ -515,17 +529,15 @@ struct MacLocalModelManagerView: View {
                     .textSelection(.enabled)
             }
             Spacer(minLength: 8)
-            if acquisition.lastAttemptedCandidate != nil {
-                Button {
-                    acquisition.retryLastDownload()
-                } label: {
-                    Label(String(localized: "Retry", table: "ModelCenter"), systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.nolaProminent)
-                .controlSize(.small)
+            Button {
+                acquisition.retryDownload(id: task.id)
+            } label: {
+                Label(String(localized: "Retry", table: "ModelCenter"), systemImage: "arrow.clockwise")
             }
+            .buttonStyle(.nolaProminent)
+            .controlSize(.small)
             Button(String(localized: "Dismiss", table: "ModelCenter")) {
-                acquisition.reset()
+                acquisition.dismissDownload(id: task.id)
             }
             .controlSize(.small)
         }
@@ -705,14 +717,14 @@ struct MacLocalModelManagerView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 7) {
-                            Label("64K", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            Label("256K", systemImage: "text.line.first.and.arrowtriangle.forward")
                             Text("·")
                             Text(String(localized: "Runtime", table: "ModelCenter") + " ~" + bytes(model.estimatedRuntimeBytesAt64K))
                             Text("·")
                             Text(String(localized: "Recommended memory", table: "ModelCenter") + " " + bytes(Int64(model.recommendedUnifiedMemoryBytes)))
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Label("64K", systemImage: "text.line.first.and.arrowtriangle.forward")
+                            Label("256K", systemImage: "text.line.first.and.arrowtriangle.forward")
                             Text(String(localized: "Runtime", table: "ModelCenter") + " ~" + bytes(model.estimatedRuntimeBytesAt64K))
                             Text(String(localized: "Recommended memory", table: "ModelCenter") + " " + bytes(Int64(model.recommendedUnifiedMemoryBytes)))
                         }
@@ -823,7 +835,7 @@ struct MacLocalModelManagerView: View {
     ) -> some View {
                 if running {
                     Button(action: stopLocalModel) {
-                        Label(String(localized: "停止", table: "ModelCenter"), systemImage: "stop.fill")
+                        Label(String(localized: "local.models.action.stop"), systemImage: "stop.fill")
                     }
                     .buttonStyle(MacActionButtonStyle())
                 } else {
@@ -834,7 +846,7 @@ struct MacLocalModelManagerView: View {
                                 Text(String(localized: "Starting", table: "ModelCenter") + "…")
                             }
                         } else {
-                            Label(String(localized: "切换并使用", table: "ModelCenter"), systemImage: "play.fill")
+                            Label(String(localized: "local.models.action.switch_and_use"), systemImage: "play.fill")
                         }
                     }
                     .buttonStyle(.nolaProminent)
@@ -860,7 +872,7 @@ struct MacLocalModelManagerView: View {
         if downloaded {
             if running {
                 Button(action: stopLocalModel) {
-                    Label(String(localized: "停止", table: "ModelCenter"), systemImage: "stop.fill")
+                    Label(String(localized: "local.models.action.stop"), systemImage: "stop.fill")
                 }
                 .buttonStyle(MacActionButtonStyle())
             } else {
@@ -871,7 +883,7 @@ struct MacLocalModelManagerView: View {
                         if startingModel == model {
                             ProgressView().controlSize(.small)
                         }
-                        Label(String(localized: "切换并使用", table: "ModelCenter"), systemImage: "play.fill")
+                        Label(String(localized: "local.models.action.switch_and_use"), systemImage: "play.fill")
                     }
                 }
                 .buttonStyle(.nolaProminent)

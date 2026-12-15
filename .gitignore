@@ -60,7 +60,9 @@ build
 .DS_Store
 **/.DS_Store
 *.installed.sha256
+apps/web/opencode-dev
 apps/web/app/static/agent_artifacts
+apps/web/claude-code
 apps/web/native_browser/extension.pem
 instance/nola.db.schema-backup-20260512173936
 logsnola-cli
@@ -72,6 +74,7 @@ apps/android/.idea/
 markstream-vue-main/
 markstream-angular/
 apps/android/app/.cxx/
+参考资料
 .artifacts/real-e2e-cache/
 .artifacts/real-e2e/android-product-ui-final/android-real-chat-product-ui.evidence.observations/android-main-activity-real-chat--database.db-shm
 .artifacts/real-e2e

@@ -43,6 +43,7 @@ nonisolated struct MacLocalModelProfile: Identifiable, Hashable, Sendable {
     }
 
     static let minimumContextTokens = 65_536
+    static let defaultContextTokens = 262_144
 
     let id: String
     let displayName: String
@@ -66,13 +67,14 @@ nonisolated struct MacLocalModelProfile: Identifiable, Hashable, Sendable {
     var contextTokens: Int { nativeContextTokens }
 
     var configurableContext: ClosedRange<Int> {
-        let minimum = installedDirectory == nil ? Self.minimumContextTokens : 512
-        return min(minimum, nativeContextTokens)...nativeContextTokens
+        let minimum = min(Self.minimumContextTokens, nativeContextTokens)
+        return minimum...nativeContextTokens
     }
 
     var defaultParameters: ModelParameters {
         var value = ModelParameters.localDefaults
-        value.maxContextLength = min(max(configurableContext.lowerBound, recommendedContextTokens ?? value.maxContextLength), nativeContextTokens)
+        let preferred = recommendedContextTokens ?? Self.defaultContextTokens
+        value.maxContextLength = min(max(configurableContext.lowerBound, preferred), nativeContextTokens)
         value.maxOutputTokens = min(value.maxOutputTokens, max(1, value.maxContextLength / 4))
         return value
     }
@@ -142,7 +144,7 @@ nonisolated struct MacLocalModelProfile: Identifiable, Hashable, Sendable {
         guard let data = try? Data(contentsOf: catalogURL),
               let document = try? JSONDecoder().decode(InstalledCatalog.self, from: data) else { return [] }
         return document.models.compactMap { record in
-            let context = record.contextWindowTokens ?? 4096
+            let context = record.contextWindowTokens ?? Self.defaultContextTokens
             guard record.enabled != false,
                   record.state == "configured",
                   let engine = MacLocalInferenceEngine(rawValue: record.runtime),

@@ -1200,9 +1200,11 @@ extension ChatManager {
                     return content.text
                 }
             }
-            // Ensure retrieval flag and pending questions are cleared on error
+            // Ensure retrieval flag, running tool events, and pending interactions are cleared on error
             self.retrievalInProgress = false
             if myGeneration == activeGenerationId {
+                self.finalizeRunningHostToolEventsAsFailed()
+                self.cancelHostPermissionInteraction()
                 self.clearPendingV2UserQuestions()
             }
             // CancellationError from generation supersession is silent — newer

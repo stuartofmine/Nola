@@ -257,14 +257,27 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         if !params.stop.is_empty() {
             body.insert("stop".into(), json!(params.stop));
         }
-        let effort = normalized_wire_reasoning_effort(route.reasoning_effort.as_deref());
-        if official_openai && (route.model == "gpt-6" || route.model.starts_with("gpt-6-") || route.model.starts_with("gpt-6.")) && effort.is_none()
-            && route.capabilities.tool_calls && !req.prefix_stable_tools.is_empty()
+        let raw_effort = normalized_wire_reasoning_effort(route.reasoning_effort.as_deref());
+        let wire_effort = raw_effort.and_then(|raw| match raw.to_ascii_lowercase().as_str() {
+            "none" => Some("none"),
+            "minimal" => Some("minimal"),
+            "low" => Some("low"),
+            "medium" => Some("medium"),
+            "high" | "xhigh" | "max" | "ultra" => Some("high"),
+            _ => None,
+        });
+        if official_openai
+            && (route.model == "gpt-6"
+                || route.model.starts_with("gpt-6-")
+                || route.model.starts_with("gpt-6."))
+            && wire_effort.is_none()
+            && route.capabilities.tool_calls
+            && !req.prefix_stable_tools.is_empty()
         {
             // This Chat route rejects function tools under the provider's default reasoning level.
             body.insert("reasoning_effort".into(), json!("none"));
         }
-        if let Some(effort) = effort {
+        if let Some(effort) = raw_effort {
             if is_official_deepseek_host(route) {
                 if effort.eq_ignore_ascii_case("none") {
                     body.insert("thinking".into(), json!({"type": "disabled"}));
@@ -272,7 +285,9 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                     body.insert("thinking".into(), json!({"type": "enabled"}));
                 }
             } else if route.capabilities.reasoning {
-                body.insert("reasoning_effort".into(), Value::String(effort.to_string()));
+                if let Some(mapped) = wire_effort {
+                    body.insert("reasoning_effort".into(), Value::String(mapped.to_string()));
+                }
             }
         }
         if let Some(cache_key) = route.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
@@ -408,7 +423,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 return Ok(());
             };
             if let Some(text) = str_field(delta, "content") {
-                acc.push_text(text, on_delta);
+                acc.push_text(text, on_delta)?;
             }
             if let Some(r) = str_field(delta, "reasoning_content")
                 .or_else(|| str_field(delta, "reasoning"))
@@ -459,7 +474,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         )?;
         let tool_calls =
             finalize_partial_tool_calls(acc.stop_reason, partial_calls.into_values())?;
-        acc.flush_text(on_delta);
+        acc.flush_text(on_delta)?;
         Ok(acc.finalize(tool_calls, None))
     }
 }

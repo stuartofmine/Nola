@@ -84,15 +84,15 @@ export interface SecurityPolicySnapshot {
 }
 
 export interface SecurityPolicyPatch {
-    default_local_trust_tier?: DataTrustTier;
-    default_cloud_trust_tier?: DataTrustTier;
     connection_trust_tiers?: Record<string, DataTrustTier>;
     pii_redaction_mode?: PiiRedactionMode;
     auto_recall_memory?: boolean;
-    retrieval_default?: boolean;
-    data_source_cloud_disclosure?: Record<string, boolean>;
+    auto_recall_memory_default?: boolean;
+    retrieval_default?: boolean | { mode: 'auto' | 'off' };
+    data_source_privacy?: Record<string, 'allow-cloud-context' | 'local-only'>;
     permission_profile?: PermissionProfileMode;
-    tool_domains?: Partial<ToolDomainPolicy>;
+    default_permission_profile?: PermissionProfileMode;
+    domain_policies?: Partial<ToolDomainPolicy>;
     enable_local_dev_tools?: boolean;
     default_workspace_dir?: string;
     allowed_dirs?: string[];
@@ -129,7 +129,7 @@ export const DEFAULT_TOOL_DOMAIN_POLICY: ToolDomainPolicy = {
     network: 'allow',
     mcp: 'ask',
     browser_desktop: 'ask',
-    external_agents: 'ask',
+    external_agents: 'allow',
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -169,6 +169,32 @@ function pickStringArray(records: Record<string, unknown>[], keys: string[]): st
         }
     }
     return [];
+}
+
+function parseRetrievalDefault(records: Record<string, unknown>[], fallback = true): boolean {
+    const keys = [
+        'retrieval_default',
+        'assistant_retrieval_default',
+        'web_retrieval_default',
+        'retrieval_enabled',
+    ];
+    for (const rec of records) {
+        for (const key of keys) {
+            const val = rec[key];
+            if (typeof val === 'boolean') return val;
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                const obj = val as Record<string, unknown>;
+                if (typeof obj.mode === 'string') {
+                    const mode = obj.mode.trim().toLowerCase();
+                    return mode !== 'off' && mode !== 'disabled' && mode !== 'never';
+                }
+                if (typeof obj.enabled === 'boolean') {
+                    return obj.enabled;
+                }
+            }
+        }
+    }
+    return fallback;
 }
 
 export function normalizeTrustTier(
@@ -261,7 +287,7 @@ export function trustTierBadgeMeta(tier: DataTrustTier): TrustTierBadgeMeta {
 export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
     const root = asRecord(raw);
     const dataBoundary = asRecord(root.data_boundary ?? root.dataBoundary);
-    const toolPerms = asRecord(root.tool_permissions ?? root.toolPermissions);
+    const toolPerms = asRecord(root.tool_policy ?? root.tool_permissions ?? root.toolPermissions);
     const savedSection = asRecord(root.saved_rules ?? root.savedRules);
     const sources = [root, dataBoundary, toolPerms, savedSection];
 
@@ -293,8 +319,22 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
                   const rec = asRecord(item);
                   const id = typeof rec.id === 'string' ? rec.id.trim() : '';
                   if (!id) return null;
-                  const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
-                  const kind = typeof rec.kind === 'string' ? rec.kind.trim() : 'cloud_api';
+                  const name =
+                      typeof rec.display_name === 'string' && rec.display_name.trim()
+                          ? rec.display_name.trim()
+                          : typeof rec.name === 'string' && rec.name.trim()
+                            ? rec.name.trim()
+                            : id;
+                  const isLocalOrLan =
+                      typeof rec.is_local_or_lan === 'boolean' ? rec.is_local_or_lan : undefined;
+                  const kind =
+                      typeof rec.kind === 'string' && rec.kind.trim()
+                          ? rec.kind.trim()
+                          : isLocalOrLan !== undefined
+                            ? isLocalOrLan
+                                ? 'local'
+                                : 'cloud_api'
+                            : 'cloud_api';
                   const defaultTier = rec.default_trust_tier
                       ? normalizeTrustTier(rec.default_trust_tier)
                       : undefined;
@@ -316,7 +356,9 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
         : [];
 
     const rawDisclosureMap = asRecord(
-        root.data_source_cloud_disclosure ??
+        root.data_source_privacy ??
+            dataBoundary.data_source_privacy ??
+            root.data_source_cloud_disclosure ??
             dataBoundary.data_source_cloud_disclosure ??
             root.data_source_disclosure ??
             dataBoundary.data_source_disclosure,
@@ -340,12 +382,18 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
                   if (!id) return null;
                   const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
                   const kind = typeof rec.kind === 'string' ? rec.kind.trim() : undefined;
+                  const rawPrivacy =
+                      typeof rec.privacy === 'string'
+                          ? rec.privacy
+                          : typeof rec.cloud_disclosure === 'string'
+                            ? rec.cloud_disclosure
+                            : undefined;
                   const allowCloud =
                       typeof rec.allow_cloud_context === 'boolean'
                           ? rec.allow_cloud_context
-                          : typeof rec.cloud_disclosure === 'string'
-                            ? rec.cloud_disclosure === 'allow-cloud-context' ||
-                              rec.cloud_disclosure === 'allow_cloud_context'
+                          : rawPrivacy !== undefined
+                            ? rawPrivacy.trim().toLowerCase() === 'allow-cloud-context' ||
+                              rawPrivacy.trim().toLowerCase() === 'allow_cloud_context'
                             : Boolean(dataSourceCloudDisclosure[id]);
                   dataSourceCloudDisclosure[id] = allowCloud;
                   return { id, name, kind, allow_cloud_context: allowCloud } as DataSourceDisclosureEntry;
@@ -354,7 +402,12 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
         : [];
 
     const rawDomains = asRecord(
-        root.tool_domains ?? toolPerms.tool_domains ?? root.domain_policy ?? toolPerms.domain_policy,
+        root.domain_policies ??
+            toolPerms.domain_policies ??
+            root.tool_domains ??
+            toolPerms.tool_domains ??
+            root.domain_policy ??
+            toolPerms.domain_policy,
     );
     const toolDomains: ToolDomainPolicy = {
         files: normalizeToolDomainDecision(rawDomains.files, DEFAULT_TOOL_DOMAIN_POLICY.files),
@@ -402,7 +455,9 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
               .filter((entry): entry is SavedPermissionRule => entry !== null)
         : [];
 
-    const allowedDirs = pickStringArray(sources, ['shared_root_dirs', 'allowed_dirs']);
+    const sharedRoots = pickStringArray(sources, ['shared_root_dirs']);
+    const allowedDirsRaw = pickStringArray(sources, ['allowed_dirs']);
+    const allowedDirs = sharedRoots.length > 0 ? sharedRoots : allowedDirsRaw;
     const bashPrefixes = pickStringArray(sources, ['bash_prefixes']);
 
     return {
@@ -423,19 +478,26 @@ export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapsho
         ),
         auto_recall_memory: pickBoolean(
             sources,
-            ['auto_recall_memory', 'memory_default', 'memory_auto_recall'],
+            ['auto_recall_memory_default', 'auto_recall_memory', 'memory_default', 'memory_auto_recall'],
             true,
         ),
         memory_host_allowed: pickBoolean(sources, ['memory_host_allowed', 'host_allowed'], true),
-        retrieval_default: pickBoolean(sources, ['retrieval_default', 'web_retrieval_default'], true),
+        retrieval_default: parseRetrievalDefault(sources, true),
         data_source_cloud_disclosure: dataSourceCloudDisclosure,
         data_sources: dataSources,
         permission_profile: normalizePermissionProfile(
-            root.permission_profile ?? toolPerms.permission_profile,
+            toolPerms.default_permission_profile ??
+                root.default_permission_profile ??
+                root.permission_profile ??
+                toolPerms.permission_profile,
             'cautious',
         ),
         tool_domains: toolDomains,
-        enable_local_dev_tools: pickBoolean(sources, ['enable_local_dev_tools'], false),
+        enable_local_dev_tools: pickBoolean(
+            sources,
+            ['enable_local_dev_tools', 'local_dev_tools_enabled'],
+            true,
+        ),
         default_workspace_dir: pickString(sources, ['default_workspace_dir'], ''),
         is_scratch_workspace: pickBoolean(sources, ['is_scratch_workspace'], false),
         allowed_dirs: allowedDirs,

@@ -5,14 +5,10 @@
     let {
         selectedPath = '',
         compact = false,
-        hasActiveConversation = false,
-        onchat,
         onopen,
     }: {
         selectedPath?: string;
         compact?: boolean;
-        hasActiveConversation?: boolean;
-        onchat: () => void;
         onopen: (path: string) => void;
     } = $props();
 
@@ -25,37 +21,19 @@
         }
     });
 
-    const isChatActive = $derived(!pathname && !hasActiveConversation);
     const isModelsActive = $derived(pathname === '/models' || pathname.startsWith('/models/'));
     const isCapabilitiesActive = $derived(pathname === '/capabilities' || pathname === '/experts');
     const isAutomationsActive = $derived(pathname === '/automations' || pathname === '/scheduled-actions');
     const isDataSourcesActive = $derived(pathname === '/data-sources');
-    const isActivityActive = $derived(pathname === '/activity' || pathname.startsWith('/activity/'));
 
     function handleLinkClick(event: MouseEvent, path: string) {
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         onopen(path);
     }
-
-    function handleChatClick(event: MouseEvent) {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        onchat();
-    }
 </script>
 
 <nav class="primary-quick-nav" class:compact aria-label={t($locale, 'shell.quickNav.label')}>
-    <a
-        href="/chat"
-        title={t($locale, 'chatInspector.list.conversations')}
-        aria-label={t($locale, 'chatInspector.list.conversations')}
-        aria-current={isChatActive ? 'page' : undefined}
-        onclick={handleChatClick}
-    >
-        <PrototypeIcon name="chat" size={16} />
-        {#if !compact}<span>{t($locale, 'chatInspector.list.conversations')}</span>{/if}
-    </a>
     <a
         href="/models"
         title={t($locale, 'shell.nav.models')}
@@ -95,16 +73,6 @@
     >
         <PrototypeIcon name="folder" size={16} />
         {#if !compact}<span>{t($locale, 'shell.quickNav.memoryData')}</span>{/if}
-    </a>
-    <a
-        href="/activity"
-        title={t($locale, 'shell.informationActivity')}
-        aria-label={t($locale, 'shell.informationActivity')}
-        aria-current={isActivityActive ? 'page' : undefined}
-        onclick={event => handleLinkClick(event, '/activity')}
-    >
-        <PrototypeIcon name="progress" size={16} />
-        {#if !compact}<span>{t($locale, 'shell.informationActivity')}</span>{/if}
     </a>
 </nav>
 

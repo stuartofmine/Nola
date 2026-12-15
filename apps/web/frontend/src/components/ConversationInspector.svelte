@@ -79,9 +79,11 @@
         plan = null,
         runtimeSnapshot = null,
         contextBreakdown = null,
+        executionEngineLabel = '',
         previewItem = null,
         onclearpreview,
         onclose,
+        ontabchange,
         onopenPage,
         oncompacted,
         onplanchange,
@@ -96,27 +98,37 @@
         plan?: V2ConversationPlan | null;
         runtimeSnapshot?: V2ConversationRuntimeSnapshot | null;
         contextBreakdown?: V2ContextBreakdown | null;
+        executionEngineLabel?: string;
         previewItem?: InspectorPreviewItem | null;
         onclearpreview?: () => void;
         onclose: () => void;
+        ontabchange?: (tab: InspectorRegion) => void;
         onopenPage?: (path: string) => void;
         oncompacted?: (summary: string) => void;
         onplanchange?: (next: V2ConversationPlan) => void;
     } = $props();
 
     let activeTab = $state<InspectorRegion>('tasks');
-    let diffSectionOpen = $state(false);
-    let recallSectionOpen = $state(false);
+    let knowledgeSubTab = $state<'points' | 'wiki' | 'recall'>('points');
     let dataSourcesSectionOpen = $state(true);
-    let knowledgeSectionOpen = $state(false);
     let accessSectionOpen = $state(true);
+    let memoryEnabledOverride = $state<boolean | null>(null);
+    let useRetrieval = $state<boolean>(true);
+    let workingContextSaving = $state(false);
+    let workingContextError = $state('');
+
+    function setActiveTab(next: InspectorRegion) {
+        if (activeTab === next) return;
+        activeTab = next;
+        ontabchange?.(next);
+    }
+
     $effect(() => {
         if (!initialTab) return;
         activeTab = normalizeInspectorTab(initialTab);
-        if (initialTab === 'diff') diffSectionOpen = true;
-        if (initialTab === 'recall') recallSectionOpen = true;
+        if (initialTab === 'recall') knowledgeSubTab = 'recall';
+        if (initialTab === 'knowledge') knowledgeSubTab = 'points';
         if (initialTab === 'data-sources') dataSourcesSectionOpen = true;
-        if (initialTab === 'knowledge') knowledgeSectionOpen = true;
     });
     let refreshToken = $state(0);
     let localPreview = $state<InspectorPreviewItem | null>(null);
@@ -142,15 +154,72 @@
     const cacheHitTier = $derived(
         classifyCacheHitRate(effectiveCacheHitRate, effectiveCacheUsage.input_tokens),
     );
-    const resolvedBreakdown = $derived(
-        resolveContextBreakdown(
+
+    const EMPTY_BREAKDOWN: V2ContextBreakdown = {
+        system_tokens: 0,
+        tools_tokens: 0,
+        memory_tokens: 0,
+        history_tokens: 0,
+        output_reserved_tokens: 0,
+        remaining_tokens: 128_000,
+        context_window_tokens: 128_000,
+        estimated: true,
+    };
+    let resolvedBreakdown = $state<V2ContextBreakdown>(EMPTY_BREAKDOWN);
+    let lastBreakdownComputedAt = 0;
+    let breakdownThrottleTimer: ReturnType<typeof setTimeout> | undefined;
+
+    $effect(() => {
+        if (activeTab !== 'context') {
+            if (breakdownThrottleTimer !== undefined) {
+                clearTimeout(breakdownThrottleTimer);
+                breakdownThrottleTimer = undefined;
+            }
+            return;
+        }
+        const backendBreakdown =
             runtimeSnapshot?.context_breakdown ??
-                runtimeSnapshot?.live_turn?.context_breakdown ??
-                contextBreakdown,
-            effectiveCacheUsage,
-            messages,
-        ),
-    );
+            runtimeSnapshot?.live_turn?.context_breakdown ??
+            contextBreakdown;
+        const currentUsage = effectiveCacheUsage;
+        const currentMessages = messages;
+        const isStreamingNow = streaming;
+
+        const compute = () => {
+            lastBreakdownComputedAt = Date.now();
+            resolvedBreakdown = resolveContextBreakdown(
+                backendBreakdown,
+                currentUsage,
+                currentMessages,
+            );
+        };
+
+        if (!isStreamingNow) {
+            if (breakdownThrottleTimer !== undefined) {
+                clearTimeout(breakdownThrottleTimer);
+                breakdownThrottleTimer = undefined;
+            }
+            compute();
+            return;
+        }
+
+        const elapsed = Date.now() - lastBreakdownComputedAt;
+        if (elapsed >= 500) {
+            if (breakdownThrottleTimer !== undefined) {
+                clearTimeout(breakdownThrottleTimer);
+                breakdownThrottleTimer = undefined;
+            }
+            compute();
+        } else if (breakdownThrottleTimer === undefined) {
+            breakdownThrottleTimer = setTimeout(() => {
+                breakdownThrottleTimer = undefined;
+                if (!disposed && activeTab === 'context') {
+                    compute();
+                }
+            }, 500 - elapsed);
+        }
+    });
+
     const donutModel = $derived(buildDonutModel(resolvedBreakdown, 40));
     const legendItems = $derived<Array<{ key: ContextSegmentKey; labelKey: string; tokens: number; color: string }>>([
         { key: 'system', labelKey: 'chatInspector.contextSegmentSystem', tokens: donutModel.breakdown.system_tokens, color: CONTEXT_SEGMENT_COLORS.system },
@@ -204,6 +273,8 @@
     async function closeInlinePreview() {
         clearTimeout(previewCopyTimer);
         previewCopyTimer = undefined;
+        clearTimeout(breakdownThrottleTimer);
+        breakdownThrottleTimer = undefined;
         localPreview = null;
         previewCopied = false;
         onclearpreview?.();
@@ -230,6 +301,9 @@
     }
 
     const inspectorTabs = INSPECTOR_REGIONS;
+    const activeTabMeta = $derived(
+        inspectorTabs.find(tab => tab.id === activeTab) ?? inspectorTabs[0],
+    );
 
     function handleTabKeydown(event: KeyboardEvent & { currentTarget: HTMLButtonElement }, index: number) {
         const nextIndex =
@@ -244,7 +318,7 @@
                       : null;
         if (nextIndex === null) return;
         event.preventDefault();
-        activeTab = inspectorTabs[nextIndex].id;
+        setActiveTab(inspectorTabs[nextIndex].id);
         const buttons = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
         const target = buttons?.[nextIndex];
         target?.focus();
@@ -448,6 +522,8 @@
         disposed = true;
         clearTimeout(previewCopyTimer);
         previewCopyTimer = undefined;
+        clearTimeout(breakdownThrottleTimer);
+        breakdownThrottleTimer = undefined;
         tabController?.abort();
         tabController = null;
         tasksSseController?.abort();
@@ -532,6 +608,86 @@
     });
     const userMsgCount = $derived(messageRoleCounts.user);
     const assistantMsgCount = $derived(messageRoleCounts.assistant);
+    const knowledgePointCount = $derived.by(() => {
+        const text = keyPointsDraft.trim();
+        if (!text) return 0;
+        return text
+            .split('\n')
+            .map(line => line.trim())
+            .filter(line => line.length > 0 && !line.startsWith('#')).length;
+    });
+
+    // Participants (active experts) and read-only Expert Child History derived from transcript
+    const conversationParticipants = $derived.by(() => {
+        transcriptStructureKey;
+        const currentMessages = untrack(() => messages);
+        const byKey = new Map<string, { id: string; name: string; role?: string; modelId?: string; count: number }>();
+        for (const msg of currentMessages) {
+            for (const mention of msg.expertMentions ?? []) {
+                const key = mention.id || mention.name;
+                if (!key) continue;
+                const existing = byKey.get(key);
+                if (existing) existing.count++;
+                else byKey.set(key, { id: key, name: mention.name || mention.id, count: 1 });
+            }
+            if (msg.expertName || msg.expertId) {
+                const key = msg.expertId || msg.expertName || '';
+                if (key) {
+                    const existing = byKey.get(key);
+                    if (existing) existing.count++;
+                    else byKey.set(key, { id: key, name: msg.expertName || key, modelId: msg.modelId, count: 1 });
+                }
+            }
+            for (const reply of msg.expertReplies ?? []) {
+                const key = reply.expertId || reply.expertName;
+                if (!key) continue;
+                const existing = byKey.get(key);
+                if (existing) {
+                    existing.count++;
+                    if (!existing.role && reply.role) existing.role = reply.role;
+                    if (!existing.modelId && reply.modelId) existing.modelId = reply.modelId;
+                } else {
+                    byKey.set(key, {
+                        id: key,
+                        name: reply.expertName || key,
+                        role: reply.role,
+                        modelId: reply.modelId,
+                        count: 1,
+                    });
+                }
+            }
+        }
+        return Array.from(byKey.values());
+    });
+
+    const expertChildHistory = $derived.by(() => {
+        transcriptStructureKey;
+        const currentMessages = untrack(() => messages);
+        const items: Array<{
+            id: string;
+            expertName: string;
+            role?: string;
+            status?: string;
+            content: string;
+            modelId?: string;
+        }> = [];
+        for (const msg of currentMessages) {
+            const replies = msg.expertReplies ?? [];
+            for (let idx = 0; idx < replies.length; idx++) {
+                const reply = replies[idx];
+                items.push({
+                    id: `${msg.id}:exp:${reply.expertId ?? reply.expertName}:${idx}`,
+                    expertName: reply.expertName || reply.expertId || 'Expert',
+                    role: reply.role,
+                    status: reply.status,
+                    content: reply.content || reply.error || '',
+                    modelId: reply.modelId,
+                });
+            }
+        }
+        return items;
+    });
+
     const knowledgeDirty = $derived(keyPointsDraft !== savedKeyPoints || wikiDraft !== savedWiki);
     const goalDirty = $derived(
         goalTitleDraft !== (goal?.title ?? '') || goalDescDraft !== (goal?.description ?? ''),
@@ -884,6 +1040,8 @@
             const wasKnowledgeDirty = knowledgeDirty;
             savedKeyPoints = cfg.keyPointsMarkdown;
             savedWiki = cfg.wikiMarkdown;
+            memoryEnabledOverride = cfg.memoryEnabledOverride ?? null;
+            useRetrieval = cfg.useRetrieval ?? true;
             if (!wasKnowledgeDirty) {
                 keyPointsDraft = cfg.keyPointsMarkdown;
                 wikiDraft = cfg.wikiMarkdown;
@@ -929,6 +1087,44 @@
             }
         } finally {
             if (!disposed && actionTokens.knowledgeSave === token) knowledgeSaving = false;
+        }
+    }
+
+    async function handleMemoryOverrideChange(next: boolean | null) {
+        if (!conversationId || workingContextSaving) return;
+        const convId = conversationId;
+        const prev = memoryEnabledOverride;
+        memoryEnabledOverride = next;
+        workingContextSaving = true;
+        workingContextError = '';
+        try {
+            await patchV2ConversationConfiguration(convId, { memoryEnabledOverride: next });
+        } catch (cause) {
+            if (!disposed && conversationId === convId) {
+                memoryEnabledOverride = prev;
+                workingContextError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed && conversationId === convId) workingContextSaving = false;
+        }
+    }
+
+    async function handleUseRetrievalToggle(next: boolean) {
+        if (!conversationId || workingContextSaving) return;
+        const convId = conversationId;
+        const prev = useRetrieval;
+        useRetrieval = next;
+        workingContextSaving = true;
+        workingContextError = '';
+        try {
+            await patchV2ConversationConfiguration(convId, { useRetrieval: next });
+        } catch (cause) {
+            if (!disposed && conversationId === convId) {
+                useRetrieval = prev;
+                workingContextError = errorMessage(cause);
+            }
+        } finally {
+            if (!disposed && conversationId === convId) workingContextSaving = false;
         }
     }
 
@@ -1205,57 +1401,87 @@
             {/if}
         </div>
     {:else}
-    <header class="inspector-header">
-        <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
-        <div class="inspector-header-actions">
-            {#if conversationId}
+    {#if overlay}
+        <header class="inspector-header">
+            <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
+            <div class="inspector-header-actions">
+                {#if conversationId}
+                    <button
+                        type="button"
+                        class="inspector-icon-btn"
+                        title={t($locale, 'chatConversations.refresh')}
+                        aria-label={t($locale, 'chatConversations.refresh')}
+                        onclick={refreshCurrentTab}
+                    >
+                        <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
+                            <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
+                        </svg>
+                    </button>
+                {/if}
                 <button
                     type="button"
                     class="inspector-icon-btn"
-                    title={t($locale, 'chatConversations.refresh')}
-                    aria-label={t($locale, 'chatConversations.refresh')}
-                    onclick={refreshCurrentTab}
+                    title={t($locale, 'chatInspector.close')}
+                    aria-label={t($locale, 'chatInspector.close')}
+                    onclick={onclose}
                 >
-                    <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
-                        <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
-                    </svg>
+                    <PrototypeIcon name="close" size={16} />
                 </button>
-            {/if}
-            <button
-                type="button"
-                class="inspector-icon-btn"
-                title={t($locale, 'chatInspector.close')}
-                aria-label={t($locale, 'chatInspector.close')}
-                onclick={onclose}
-            >
-                <PrototypeIcon name="close" size={16} />
-            </button>
-        </div>
-    </header>
+            </div>
+        </header>
 
-    <div class="inspector-tabs-wrap">
-        <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
-            {#each inspectorTabs as tab, idx (tab.id)}
-                {@const fullLabel = t($locale, tab.labelKey)}
+        <div class="inspector-tabs-wrap">
+            <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
+                {#each inspectorTabs as tab, idx (tab.id)}
+                    {@const fullLabel = t($locale, tab.labelKey)}
+                    <button
+                        type="button"
+                        role="tab"
+                        id={`inspector-tab-${tab.id}`}
+                        aria-controls={`inspector-panel-${tab.id}`}
+                        class="inspector-tab"
+                        class:active={activeTab === tab.id}
+                        title={fullLabel}
+                        aria-label={fullLabel}
+                        aria-selected={activeTab === tab.id}
+                        tabindex={activeTab === tab.id ? 0 : -1}
+                        onclick={() => setActiveTab(tab.id)}
+                        onkeydown={event => handleTabKeydown(event, idx)}
+                    >
+                        {t($locale, tab.shortLabelKey)}
+                    </button>
+                {/each}
+            </div>
+        </div>
+    {:else}
+        <header class="inspector-header inspector-docked-header">
+            <h2 class="inspector-title">{t($locale, activeTabMeta.labelKey)}</h2>
+            <div class="inspector-header-actions">
+                {#if conversationId}
+                    <button
+                        type="button"
+                        class="inspector-icon-btn"
+                        title={t($locale, 'chatConversations.refresh')}
+                        aria-label={t($locale, 'chatConversations.refresh')}
+                        onclick={refreshCurrentTab}
+                    >
+                        <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
+                            <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
+                        </svg>
+                    </button>
+                {/if}
                 <button
                     type="button"
-                    role="tab"
-                    id={`inspector-tab-${tab.id}`}
-                    aria-controls={`inspector-panel-${tab.id}`}
-                    class="inspector-tab"
-                    class:active={activeTab === tab.id}
-                    title={fullLabel}
-                    aria-label={fullLabel}
-                    aria-selected={activeTab === tab.id}
-                    tabindex={activeTab === tab.id ? 0 : -1}
-                    onclick={() => (activeTab = tab.id)}
-                    onkeydown={event => handleTabKeydown(event, idx)}
+                    class="inspector-icon-btn"
+                    title={t($locale, 'chatInspector.close')}
+                    aria-label={t($locale, 'chatInspector.close')}
+                    onclick={onclose}
                 >
-                    {t($locale, tab.shortLabelKey)}
+                    <PrototypeIcon name="close" size={15} />
                 </button>
-            {/each}
-        </div>
-    </div>
+            </div>
+        </header>
+    {/if}
 
     <div
         class="inspector-body"
@@ -1264,7 +1490,108 @@
         aria-labelledby={`inspector-tab-${activeTab}`}
     >
         {#if !conversationId}
-            <p class="inspector-muted">{t($locale, 'chatInspector.noConversationSelected')}</p>
+            {#if activeTab === 'tasks'}
+                <section class="focus-spotlight" data-status="idle" data-testid="inspector-focus-card">
+                    <div class="focus-eyebrow-row">
+                        <span class="focus-dot"></span>
+                        <span class="focus-eyebrow">{t($locale, 'chatInspector.focusMainSession')}</span>
+                        <span class="status-pill" data-status="idle">{t($locale, 'chatInspector.statusIdle')}</span>
+                    </div>
+                    <strong class="focus-title">{t($locale, 'chatInspector.noLiveTasks')}</strong>
+                    <p class="focus-sub">{t($locale, 'chatInspector.noConversationSelected')}</p>
+                </section>
+                <section class="inspector-section" data-testid="inspector-delegation-tree">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.delegationTitle')}</h3>
+                    </div>
+                    <div class="delegation-graph">
+                        <div class="main-session-root">
+                            <span class="root-monogram" aria-hidden="true">n</span>
+                            <div class="root-copy">
+                                <strong>{t($locale, 'chatInspector.mainSessionNola')}</strong>
+                                <small class="inspector-muted">{t($locale, 'chatInspector.mainReadyHint')}</small>
+                            </div>
+                            <span class="status-pill" data-status="completed">{t($locale, 'chatInspector.statusReady')}</span>
+                        </div>
+                        <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
+                    </div>
+                </section>
+                <section class="inspector-section">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.goal')}</h3>
+                    </div>
+                    <div class="inspector-empty-card">
+                        <p class="inspector-muted">{t($locale, 'chatInspector.noGoal')}</p>
+                    </div>
+                </section>
+            {:else if activeTab === 'artifacts'}
+                <section class="inspector-section">
+                    <h3>{t($locale, 'chatInspector.tabArtifacts')}</h3>
+                    <div class="inspector-empty-card">
+                        <p class="inspector-muted">{t($locale, 'chatInspector.noConversationSelected')}</p>
+                    </div>
+                </section>
+                <section class="inspector-section">
+                    <h3>{t($locale, 'chatInspector.review')}</h3>
+                    <div class="inspector-empty-card">
+                        <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
+                    </div>
+                </section>
+                <section class="inspector-section">
+                    <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
+                    <div class="inspector-empty-card">
+                        <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
+                    </div>
+                </section>
+            {:else}
+                <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
+                    <div class="section-row">
+                        <h3>{t($locale, 'chatInspector.contextStructure')}</h3>
+                    </div>
+                    <div class="context-visual-card">
+                        <div class="context-visual-row">
+                            <div
+                                class="context-donut-wrap"
+                                role="img"
+                                aria-label={t($locale, 'chatInspector.contextStructure')}
+                            >
+                                <svg class="context-donut-svg" viewBox="0 0 104 104" width="104" height="104" aria-hidden="true">
+                                    <circle
+                                        class="context-donut-track"
+                                        cx="52"
+                                        cy="52"
+                                        r="40"
+                                        fill="none"
+                                        stroke-width="11"
+                                    />
+                                </svg>
+                                <div class="context-donut-center">
+                                    <strong class="context-donut-pct">0%</strong>
+                                    <span class="context-donut-ratio">-- / --</span>
+                                </div>
+                            </div>
+                            <div class="cache-hit-card" data-tier="neutral">
+                                <div class="cache-hit-head">
+                                    <span class="cache-hit-dot" aria-hidden="true"></span>
+                                    <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
+                                </div>
+                                <strong class="cache-hit-value">--</strong>
+                                <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
+                            </div>
+                        </div>
+                        <div class="context-engine-row">
+                            <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
+                            <strong class="context-engine-val">{executionEngineLabel || 'Nola'} · --</strong>
+                        </div>
+                    </div>
+                </section>
+                <section class="inspector-section">
+                    <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
+                    <div class="inspector-empty-card">
+                        <p class="inspector-muted">{t($locale, 'chatInspector.noConversationSelected')}</p>
+                    </div>
+                </section>
+            {/if}
         {:else if activeTab === 'tasks'}
             <!-- 1. Current Focus Spotlight Card -->
             <section class="focus-spotlight" data-status={currentFocusStatus} data-testid="inspector-focus-card">
@@ -1647,243 +1974,189 @@
                 {/if}
             </section>
 
+            <!-- 5. Participants (active experts in the conversation) -->
+            <section class="inspector-section" data-testid="inspector-participants-section">
+                <div class="section-row">
+                    <h3>{t($locale, 'chatInspector.participants')}</h3>
+                    {#if conversationParticipants.length > 0}
+                        <span class="status-pill">{conversationParticipants.length}</span>
+                    {/if}
+                </div>
+                {#if conversationParticipants.length === 0}
+                    <p class="inspector-muted">{t($locale, 'chatInspector.noParticipants')}</p>
+                {:else}
+                    <ul class="participant-list">
+                        {#each conversationParticipants as participant (participant.id)}
+                            <li class="participant-item">
+                                <span class="participant-avatar" aria-hidden="true">
+                                    {participant.name.slice(0, 1).toUpperCase()}
+                                </span>
+                                <div class="participant-copy">
+                                    <strong>@{participant.name}</strong>
+                                    {#if participant.role || participant.modelId}
+                                        <small class="inspector-muted">
+                                            {[participant.role, participant.modelId].filter(Boolean).join(' · ')}
+                                        </small>
+                                    {/if}
+                                </div>
+                                <span class="status-pill">{participant.count}</span>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            </section>
+
+            <!-- 6. Expert Child History (read-only) -->
+            <section class="inspector-section" data-testid="inspector-expert-history-section">
+                <div class="section-row">
+                    <h3>{t($locale, 'chatInspector.expertChildHistory')}</h3>
+                    {#if expertChildHistory.length > 0}
+                        <span class="status-pill">{expertChildHistory.length}</span>
+                    {/if}
+                </div>
+                {#if expertChildHistory.length === 0}
+                    <p class="inspector-muted">{t($locale, 'chatInspector.noExpertChildHistory')}</p>
+                {:else}
+                    <ul class="expert-history-list">
+                        {#each expertChildHistory as item (item.id)}
+                            <li class="expert-history-item">
+                                <div class="section-row">
+                                    <strong>@{item.expertName}</strong>
+                                    {#if item.status}
+                                        <span class="status-pill" data-status={item.status}>
+                                            {localizeTaskStatus(item.status, $locale)}
+                                        </span>
+                                    {/if}
+                                </div>
+                                {#if item.content}
+                                    <p class="expert-history-excerpt">{item.content.slice(0, 200)}</p>
+                                {/if}
+                                {#if item.content.length > 200}
+                                    <button
+                                        type="button"
+                                        class="link-mini"
+                                        onclick={() =>
+                                            openInlinePreview({
+                                                title: `@${item.expertName}`,
+                                                subtitle: [item.role, item.modelId].filter(Boolean).join(' · '),
+                                                kind: 'text',
+                                                text: item.content,
+                                            })}
+                                    >
+                                        {t($locale, 'chatPage.openTextReader')}
+                                    </button>
+                                {/if}
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            </section>
+
         {:else if activeTab === 'artifacts'}
             <InspectorArtifactsPanel {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
 
             <InspectorBrowserPdfPanel section="documents" {conversationId} {messages} {refreshToken} onpreview={openInlinePreview} />
 
-            <!-- Workspace Git Diff, Checkpoints & Worktrees (collapsible) -->
-            <details class="inspector-collapsible" bind:open={diffSectionOpen} data-testid="inspector-diff-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatInspector.review')}</span>
-                    {#if diffSnapshot?.entries.length}
-                        <span class="status-pill">{diffSnapshot.entries.length}</span>
-                    {/if}
-                </summary>
-                <div class="inspector-collapsible-body">
-                    <section class="inspector-section">
-                        <div class="section-row">
-                            <h3>{t($locale, 'chatInspector.tabDiff')}</h3>
-                            <div class="inspector-btn-row">
-                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>
-                                    {t($locale, 'chatInspector.undo')}
-                                </button>
-                                <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>
-                                    {t($locale, 'chatInspector.redo')}
-                                </button>
-                            </div>
-                        </div>
-                        {#if diffNotice}
-                            <p class="inspector-notice" role="status">{diffNotice}</p>
+            <!-- Workspace Git Changes & File Review (flat, directly visible) -->
+            <section class="inspector-section" data-testid="inspector-diff-section">
+                <div class="section-row">
+                    <h3>{t($locale, 'chatInspector.review')}</h3>
+                    <div class="inspector-btn-row">
+                        {#if onopenPage && conversationId}
+                            <button
+                                type="button"
+                                class="compact-btn"
+                                onclick={() => onopenPage?.(`/workspace-review?conversation=${encodeURIComponent(conversationId)}`)}
+                            >
+                                {t($locale, 'chatInspector.openReview')}
+                            </button>
                         {/if}
-                        {#if diffError}
-                            <p class="inspector-error" role="alert">{diffError}</p>
-                        {/if}
-                        {#if diffLoading}
-                            <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
-                        {:else if diffSnapshot}
-                            {#if diffSnapshot.isGitRepository}
-                                {#if diffSnapshot.entries.length === 0 && !diffSnapshot.stagedText && !diffSnapshot.unstagedText && !diffSnapshot.rawDiffText}
-                                    <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
-                                {:else}
-                                    {#if diffSnapshot.entries.length > 0}
-                                        <ul class="diff-file-list">
-                                            {#each diffSnapshot.entries as entry (entry.path)}
-                                                <li class="diff-file-item">
-                                                    <code class="diff-status">{(entry.index + entry.worktree).trim() || 'M'}</code>
-                                                    <span class="diff-path">{entry.path}</span>
-                                                </li>
-                                            {/each}
-                                        </ul>
-                                    {/if}
-                                    {#if diffSnapshot.unstagedText}
-                                        <details class="diff-details" open>
-                                            <summary>{t($locale, 'chatInspector.unstaged')}</summary>
-                                            <pre class="diff-pre">{diffSnapshot.unstagedText}</pre>
-                                        </details>
-                                    {/if}
-                                    {#if diffSnapshot.stagedText}
-                                        <details class="diff-details">
-                                            <summary>{t($locale, 'chatInspector.staged')}</summary>
-                                            <pre class="diff-pre">{diffSnapshot.stagedText}</pre>
-                                        </details>
-                                    {/if}
-                                    {#if !diffSnapshot.unstagedText && !diffSnapshot.stagedText && diffSnapshot.rawDiffText}
-                                        <pre class="diff-pre">{diffSnapshot.rawDiffText}</pre>
-                                    {/if}
-                                {/if}
-                            {:else if diffSnapshot.files.length > 0}
+                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('undo')}>
+                            {t($locale, 'chatInspector.undo')}
+                        </button>
+                        <button type="button" class="compact-btn" disabled={diffBusy || diffLoading} onclick={() => void handleWorkspaceAction('redo')}>
+                            {t($locale, 'chatInspector.redo')}
+                        </button>
+                    </div>
+                </div>
+                {#if diffNotice}
+                    <p class="inspector-notice" role="status">{diffNotice}</p>
+                {/if}
+                {#if diffError}
+                    <p class="inspector-error" role="alert">{diffError}</p>
+                {/if}
+                {#if diffLoading}
+                    <p class="inspector-muted">{t($locale, 'rooms.loading')}</p>
+                {:else if diffSnapshot}
+                    {#if diffSnapshot.isGitRepository}
+                        {#if diffSnapshot.entries.length === 0 && !diffSnapshot.stagedText && !diffSnapshot.unstagedText && !diffSnapshot.rawDiffText}
+                            <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
+                        {:else}
+                            {#if diffSnapshot.entries.length > 0}
                                 <ul class="diff-file-list">
-                                    {#each diffSnapshot.files.slice(0, 40) as file (file.path)}
+                                    {#each diffSnapshot.entries as entry (entry.path)}
                                         <li class="diff-file-item">
-                                            <span class="diff-path">{file.isDir ? `${file.path}/` : file.path}</span>
+                                            <code class="diff-status">{(entry.index + entry.worktree).trim() || 'M'}</code>
+                                            <span class="diff-path">{entry.path}</span>
                                         </li>
                                     {/each}
                                 </ul>
-                            {:else}
-                                <p class="inspector-muted">{t($locale, 'chatInspector.emptyWorkspace')}</p>
+                            {/if}
+                            {#if diffSnapshot.unstagedText}
+                                <details class="diff-details" open>
+                                    <summary>{t($locale, 'chatInspector.unstaged')}</summary>
+                                    <pre class="diff-pre">{diffSnapshot.unstagedText}</pre>
+                                </details>
+                            {/if}
+                            {#if diffSnapshot.stagedText}
+                                <details class="diff-details">
+                                    <summary>{t($locale, 'chatInspector.staged')}</summary>
+                                    <pre class="diff-pre">{diffSnapshot.stagedText}</pre>
+                                </details>
+                            {/if}
+                            {#if !diffSnapshot.unstagedText && !diffSnapshot.stagedText && diffSnapshot.rawDiffText}
+                                <pre class="diff-pre">{diffSnapshot.rawDiffText}</pre>
                             {/if}
                         {/if}
-                    </section>
-
-                    <section class="inspector-section">
-                        <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
-                        {#if checkpoints.length === 0}
-                            <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
-                        {:else}
-                            <ul class="checkpoint-list">
-                                {#each checkpoints as cp (cp.id)}
-                                    <li class="checkpoint-item">
-                                        <strong>{cp.label}</strong>
-                                        {#if cp.createdAt}<small class="inspector-muted">{cp.createdAt}</small>{/if}
-                                        {#if cp.summary}<small class="inspector-muted">{cp.summary}</small>{/if}
-                                    </li>
-                                {/each}
-                            </ul>
-                        {/if}
-                    </section>
-
-                    {#if diffSectionOpen}
-                        <WorkspaceWorktreesPanel
-                            compact={true}
-                            {refreshToken}
-                            onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
-                        />
+                    {:else if diffSnapshot.files.length > 0}
+                        <ul class="diff-file-list">
+                            {#each diffSnapshot.files.slice(0, 40) as file (file.path)}
+                                <li class="diff-file-item">
+                                    <span class="diff-path">{file.isDir ? `${file.path}/` : file.path}</span>
+                                </li>
+                            {/each}
+                        </ul>
+                    {:else}
+                        <p class="inspector-muted">{t($locale, 'chatInspector.emptyWorkspace')}</p>
                     {/if}
-                </div>
-            </details>
+                {/if}
+            </section>
+
+            <section class="inspector-section">
+                <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
+                {#if checkpoints.length === 0}
+                    <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
+                {:else}
+                    <ul class="checkpoint-list">
+                        {#each checkpoints as cp (cp.id)}
+                            <li class="checkpoint-item">
+                                <strong>{cp.label}</strong>
+                                {#if cp.createdAt}<small class="inspector-muted">{cp.createdAt}</small>{/if}
+                                {#if cp.summary}<small class="inspector-muted">{cp.summary}</small>{/if}
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            </section>
+
+            <WorkspaceWorktreesPanel
+                compact={true}
+                {refreshToken}
+                onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
+            />
         {:else if activeTab === 'context'}
-            <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'conversationAccess.title')}</span>
-                    <span class="status-pill" hidden={!conversationAccess} class:access-pill-overridden={accessOverridden}>
-                        {t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}
-                    </span>
-                </summary>
-                <div class="inspector-collapsible-body">
-                    <section class="inspector-section session-access-card" aria-busy={accessLoading || accessSaving}>
-                        <div class="section-row">
-                            <p class="inspector-muted">{t($locale, 'conversationAccess.hint')}</p>
-                            {#if accessOverridden}
-                                <button
-                                    type="button"
-                                    class="compact-btn"
-                                    disabled={accessSaving || accessLoading}
-                                    onclick={handleResetConversationAccess}
-                                >
-                                    {t($locale, 'conversationAccess.reset')}
-                                </button>
-                            {/if}
-                        </div>
-                        {#if conversationAccess}
-                            <div class="access-options" role="group" aria-label={t($locale, 'conversationAccess.title')}>
-                                {#each CONVERSATION_CAPABILITY_GROUPS as group (group)}
-                                    {@const allowed = isCapabilityAllowed(conversationAccess, group)}
-                                    {@const groupLabel = t($locale, `conversationAccess.group.${group}`)}
-                                    {@const inherited = conversationAccess.inherited_blocked?.includes(group)}
-                                    <label class="access-option">
-                                        <span>{groupLabel}{#if inherited} <small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
-                                        <input
-                                            type="checkbox"
-                                            role="switch"
-                                            checked={allowed}
-                                            disabled={accessLoading || inherited}
-                                            aria-disabled={accessSaving || inherited}
-                                            onchange={event => {
-                                                event.currentTarget.checked = allowed;
-                                                void handleToggleCapabilityAccess(group);
-                                            }}
-                                        />
-                                    </label>
-                                {/each}
-                            </div>
-                        {/if}
-                        {#if accessError}
-                            <p class="inspector-error" role="alert">{accessError}</p>
-                        {/if}
-                    </section>
-                </div>
-            </details>
-
-            <!-- Data Sources Toggles -->
-            <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatDataSources.title')}</span>
-                    {#if dataSources.length}
-                        <span class="status-pill">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
-                    {/if}
-                </summary>
-                <div class="inspector-collapsible-body">
-                    <section class="inspector-section source-settings">
-                        <div class="section-row">
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
-                            {#if onopenPage}
-                                <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
-                                    {t($locale, 'chatDataSources.manage')}
-                                </button>
-                            {/if}
-                        </div>
-                        {#if dataSourcesNotice}
-                            <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
-                        {/if}
-                        {#if dataSourcesLoading}
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
-                        {:else if dataSources.length === 0}
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
-                        {:else}
-                            <ul class="source-list">
-                                {#each dataSources as src (src.id)}
-                                    {@const isBlocked = src.blocked}
-                                    <li class="source-item" class:blocked={isBlocked}>
-                                        <label class="source-toggle">
-                                            <strong>{src.name}</strong>
-                                            {#if isBlocked}
-                                                <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
-                                            {/if}
-                                            <input
-                                                type="checkbox"
-                                                role="switch"
-                                                checked={!isBlocked && src.enabled}
-                                                disabled={dataSourcesSaving || isBlocked}
-                                                onchange={() => void toggleDataSource(src.id)}
-                                            />
-                                        </label>
-                                        <div class="source-row">
-                                            {#if src.location}
-                                                <details class="source-location inspector-muted">
-                                                    <summary>{sourceKindLabel(src.kind, $locale)}</summary>
-                                                    <bdi>{src.location}</bdi>
-                                                </details>
-                                            {:else}
-                                                <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
-                                            {/if}
-                                            {#if !isBlocked}
-                                                <button
-                                                    type="button"
-                                                    class="index-btn"
-                                                    disabled={Boolean(indexingSourceIds[src.id])}
-                                                    onclick={() => void handleIndexDataSource(src)}
-                                                >
-                                                    {indexingSourceIds[src.id]
-                                                        ? t($locale, 'chatInspector.indexing')
-                                                        : t($locale, 'chatInspector.indexNow')}
-                                                </button>
-                                            {/if}
-                                        </div>
-                                    </li>
-                                {/each}
-                            </ul>
-                        {/if}
-                        {#if dataSourcesError}
-                            <p class="inspector-error" role="alert">{dataSourcesError}</p>
-                        {/if}
-                    </section>
-                </div>
-            </details>
-
-            <InspectorBrowserPdfPanel section="browser" {conversationId} {messages} {refreshToken} />
-
-            <section class="inspector-section context-overview-section">
+            <!-- 1. Context Usage Ring Chart + Engine/Window + Expandable Cache Diagnostics (TOP) -->
+            <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
                 <div class="section-row">
                     <h3>{t($locale, 'chatInspector.contextStructure')}</h3>
                     {#if resolvedBreakdown.estimated}
@@ -1965,22 +2238,38 @@
                             </li>
                         {/each}
                     </ul>
+
+                    <div class="context-engine-row">
+                        <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
+                        <strong class="context-engine-val">
+                            {executionEngineLabel || 'Nola'} · {formatCompactTokens(donutModel.windowTokens)}
+                        </strong>
+                    </div>
                 </div>
 
-                <div class="metrics-grid compact-counters">
-                    <div class="metric-card">
-                        <span class="metric-label">{t($locale, 'chatInspector.inputTokens')}</span>
-                        <strong class="metric-value">{effectiveCacheUsage.input_tokens.toLocaleString()}</strong>
+                <details class="cache-diag-details">
+                    <summary class="cache-diag-summary">
+                        <span>{t($locale, 'chatInspector.cacheDiagnostics')}</span>
+                        <span class="inspector-muted">{messages.length} ({userMsgCount}/{assistantMsgCount})</span>
+                    </summary>
+                    <div class="cache-diag-body">
+                        <div class="metrics-grid compact-counters">
+                            <div class="metric-card">
+                                <span class="metric-label">{t($locale, 'chatInspector.inputTokens')}</span>
+                                <strong class="metric-value">{effectiveCacheUsage.input_tokens.toLocaleString()}</strong>
+                            </div>
+                            <div class="metric-card">
+                                <span class="metric-label">{t($locale, 'chatInspector.outputTokens')}</span>
+                                <strong class="metric-value">{effectiveCacheUsage.output_tokens.toLocaleString()}</strong>
+                            </div>
+                        </div>
+                        <div class="metric-card full-row">
+                            <span class="metric-label">{t($locale, 'chatInspector.messageCount')}</span>
+                            <strong class="metric-value">{messages.length} ({userMsgCount} / {assistantMsgCount})</strong>
+                        </div>
                     </div>
-                    <div class="metric-card">
-                        <span class="metric-label">{t($locale, 'chatInspector.outputTokens')}</span>
-                        <strong class="metric-value">{effectiveCacheUsage.output_tokens.toLocaleString()}</strong>
-                    </div>
-                </div>
-                <div class="metric-card full-row">
-                    <span class="metric-label">{t($locale, 'chatInspector.messageCount')}</span>
-                    <strong class="metric-value">{messages.length} ({userMsgCount} / {assistantMsgCount})</strong>
-                </div>
+                </details>
+
                 <div class="inspector-btn-row">
                     <button
                         type="button"
@@ -1999,79 +2288,286 @@
                 {/if}
             </section>
 
-            <!-- Session Recall & Document Search -->
-            <details class="inspector-collapsible" bind:open={recallSectionOpen} data-testid="inspector-recall-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatInspector.tabRecall')}</span>
-                </summary>
-                <div class="inspector-collapsible-body">
-                    {#if recallSectionOpen}
+            <!-- 2. Conversation Knowledge: Compact 3-Tab Segmented Switcher (Points | Wiki | Recall) -->
+            <section class="inspector-section knowledge-segmented-section" data-testid="inspector-knowledge-section">
+                <div class="section-row">
+                    <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
+                    <div class="knowledge-count-pills">
+                        <span class="status-pill" title={t($locale, 'chatInspector.messageCount')}>{messages.length}</span>
+                        <span class="status-pill" title={t($locale, 'chatKnowledge.knowledgePoints')}>{knowledgePointCount}</span>
+                    </div>
+                </div>
+                <div class="knowledge-segmented-bar" role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="knowledge-seg-btn"
+                        class:active={knowledgeSubTab === 'points'}
+                        aria-selected={knowledgeSubTab === 'points'}
+                        onclick={() => (knowledgeSubTab = 'points')}
+                    >
+                        {t($locale, 'chatInspector.knowledgeSegmentPoints')}
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="knowledge-seg-btn"
+                        class:active={knowledgeSubTab === 'wiki'}
+                        aria-selected={knowledgeSubTab === 'wiki'}
+                        onclick={() => (knowledgeSubTab = 'wiki')}
+                    >
+                        {t($locale, 'chatInspector.knowledgeSegmentWiki')}
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="knowledge-seg-btn"
+                        class:active={knowledgeSubTab === 'recall'}
+                        aria-selected={knowledgeSubTab === 'recall'}
+                        onclick={() => (knowledgeSubTab = 'recall')}
+                    >
+                        {t($locale, 'chatInspector.knowledgeSegmentRecall')}
+                    </button>
+                </div>
+
+                {#if knowledgeSubTab === 'recall'}
+                    <div data-testid="inspector-recall-section">
                         <InspectorRecallPanel {conversationId} onjump={() => { if (overlay) onclose(); }} />
+                    </div>
+                {:else if knowledgeLoading}
+                    <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
+                {:else}
+                    {#if knowledgeSubTab === 'points'}
+                        <textarea
+                            class="knowledge-textarea compact"
+                            rows="4"
+                            bind:value={keyPointsDraft}
+                            placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')}
+                            aria-label={t($locale, 'chatKnowledge.knowledgePoints')}
+                            disabled={knowledgeSaving}
+                        ></textarea>
+                    {:else}
+                        <textarea
+                            class="knowledge-textarea compact"
+                            rows="4"
+                            bind:value={wikiDraft}
+                            placeholder={t($locale, 'chatKnowledge.wiki')}
+                            aria-label={t($locale, 'chatKnowledge.wiki')}
+                            disabled={knowledgeSaving}
+                        ></textarea>
+                    {/if}
+                    <div class="inspector-btn-row">
+                        <button
+                            type="button"
+                            class="primary compact-btn"
+                            disabled={knowledgeSaving || !knowledgeDirty}
+                            onclick={saveKnowledge}
+                        >
+                            {knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}
+                        </button>
+                        <button
+                            type="button"
+                            class="compact-btn"
+                            disabled={knowledgeSaving}
+                            onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}
+                        >
+                            {t($locale, 'chatKnowledge.reload')}
+                        </button>
+                    </div>
+                    {#if knowledgeNotice}
+                        <p class="inspector-notice" role="status">{knowledgeNotice}</p>
+                    {/if}
+                    {#if knowledgeError}
+                        <p class="inspector-error" role="alert">{knowledgeError}</p>
+                    {/if}
+                {/if}
+            </section>
+
+            <!-- 3. Working Context: Long-term Memory Override + Use Retrieval + Capability Access -->
+            <section class="inspector-section working-context-section" data-testid="inspector-working-context-section">
+                <h3>{t($locale, 'chatInspector.workingContext')}</h3>
+                <div class="working-context-controls">
+                    <div class="wc-row">
+                        <span class="wc-label">{t($locale, 'chatInspector.longTermMemory')}</span>
+                        <div class="wc-segmented" role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
+                            <button
+                                type="button"
+                                class="wc-seg-btn"
+                                class:active={memoryEnabledOverride === null}
+                                aria-pressed={memoryEnabledOverride === null}
+                                disabled={workingContextSaving}
+                                onclick={() => void handleMemoryOverrideChange(null)}
+                            >
+                                {t($locale, 'chatInspector.memoryDefault')}
+                            </button>
+                            <button
+                                type="button"
+                                class="wc-seg-btn"
+                                class:active={memoryEnabledOverride === true}
+                                aria-pressed={memoryEnabledOverride === true}
+                                disabled={workingContextSaving}
+                                onclick={() => void handleMemoryOverrideChange(true)}
+                            >
+                                {t($locale, 'chatInspector.memoryEnabled')}
+                            </button>
+                            <button
+                                type="button"
+                                class="wc-seg-btn"
+                                class:active={memoryEnabledOverride === false}
+                                aria-pressed={memoryEnabledOverride === false}
+                                disabled={workingContextSaving}
+                                onclick={() => void handleMemoryOverrideChange(false)}
+                            >
+                                {t($locale, 'chatInspector.memoryDisabled')}
+                            </button>
+                        </div>
+                    </div>
+                    <label class="access-option wc-toggle-row">
+                        <span>{t($locale, 'chatInspector.useRetrieval')}</span>
+                        <input
+                            type="checkbox"
+                            role="switch"
+                            checked={useRetrieval}
+                            disabled={workingContextSaving}
+                            onchange={event => void handleUseRetrievalToggle(event.currentTarget.checked)}
+                        />
+                    </label>
+                    {#if workingContextError}
+                        <p class="inspector-error" role="alert">{workingContextError}</p>
                     {/if}
                 </div>
-            </details>
 
-            <!-- Session Knowledge & Wiki -->
-            <details class="inspector-collapsible" bind:open={knowledgeSectionOpen} data-testid="inspector-knowledge-section">
+                <details class="inspector-collapsible" bind:open={accessSectionOpen} data-testid="inspector-session-access-section">
+                    <summary class="inspector-collapsible-summary">
+                        <span>{t($locale, 'conversationAccess.title')}</span>
+                        <span class="status-pill" hidden={!conversationAccess} class:access-pill-overridden={accessOverridden}>
+                            {t($locale, accessOverridden ? 'conversationAccess.overridden' : 'conversationAccess.inherited')}
+                        </span>
+                    </summary>
+                    <div class="inspector-collapsible-body">
+                        <section class="inspector-section session-access-card" aria-busy={accessLoading || accessSaving}>
+                            <div class="section-row">
+                                <p class="inspector-muted">{t($locale, 'conversationAccess.hint')}</p>
+                                {#if accessOverridden}
+                                    <button
+                                        type="button"
+                                        class="compact-btn"
+                                        disabled={accessSaving || accessLoading}
+                                        onclick={handleResetConversationAccess}
+                                    >
+                                        {t($locale, 'conversationAccess.reset')}
+                                    </button>
+                                {/if}
+                            </div>
+                            {#if conversationAccess}
+                                <div class="access-options" role="group" aria-label={t($locale, 'conversationAccess.title')}>
+                                    {#each CONVERSATION_CAPABILITY_GROUPS as group (group)}
+                                        {@const allowed = isCapabilityAllowed(conversationAccess, group)}
+                                        {@const groupLabel = t($locale, `conversationAccess.group.${group}`)}
+                                        {@const inherited = conversationAccess.inherited_blocked?.includes(group)}
+                                        <label class="access-option">
+                                            <span>{groupLabel}{#if inherited} <small>{t($locale, 'conversationAccess.inherited')}</small>{/if}</span>
+                                            <input
+                                                type="checkbox"
+                                                role="switch"
+                                                checked={allowed}
+                                                disabled={accessLoading || inherited}
+                                                aria-disabled={accessSaving || inherited}
+                                                onchange={event => {
+                                                    event.currentTarget.checked = allowed;
+                                                    void handleToggleCapabilityAccess(group);
+                                                }}
+                                            />
+                                        </label>
+                                    {/each}
+                                </div>
+                            {/if}
+                            {#if accessError}
+                                <p class="inspector-error" role="alert">{accessError}</p>
+                            {/if}
+                        </section>
+                    </div>
+                </details>
+            </section>
+
+            <!-- 4. Data Sources Toggles -->
+            <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
                 <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatInspector.tabKnowledge')}</span>
+                    <span>{t($locale, 'chatDataSources.title')}</span>
+                    {#if dataSources.length}
+                        <span class="status-pill">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
+                    {/if}
                 </summary>
                 <div class="inspector-collapsible-body">
-                    <section class="inspector-section">
-                        <p class="inspector-muted">{t($locale, 'chatKnowledge.hint')}</p>
-                        {#if knowledgeLoading}
-                            <p class="inspector-muted">{t($locale, 'chatKnowledge.loading')}</p>
+                    <section class="inspector-section source-settings">
+                        <div class="section-row">
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
+                            {#if onopenPage}
+                                <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
+                                    {t($locale, 'chatDataSources.manage')}
+                                </button>
+                            {/if}
+                        </div>
+                        {#if dataSourcesNotice}
+                            <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
+                        {/if}
+                        {#if dataSourcesLoading}
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
+                        {:else if dataSources.length === 0}
+                            <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
                         {:else}
-                            {#if !savedKeyPoints && !keyPointsDraft && !savedWiki && !wikiDraft}
-                                <p class="inspector-muted">{t($locale, 'chatInspector.knowledgeEmpty')}</p>
-                            {/if}
-                            <label class="knowledge-field">
-                                <span class="knowledge-field-label">{t($locale, 'chatKnowledge.knowledgePoints')}</span>
-                                <textarea
-                                    class="knowledge-textarea"
-                                    rows="6"
-                                    bind:value={keyPointsDraft}
-                                    placeholder={t($locale, 'chatInspector.knowledgeSummaryPlaceholder')}
-                                    disabled={knowledgeSaving}
-                                ></textarea>
-                            </label>
-                            <label class="knowledge-field">
-                                <span class="knowledge-field-label">{t($locale, 'chatKnowledge.wiki')}</span>
-                                <textarea
-                                    class="knowledge-textarea"
-                                    rows="6"
-                                    bind:value={wikiDraft}
-                                    disabled={knowledgeSaving}
-                                ></textarea>
-                            </label>
-                            <div class="inspector-btn-row">
-                                <button
-                                    type="button"
-                                    class="primary compact-btn"
-                                    disabled={knowledgeSaving || !knowledgeDirty}
-                                    onclick={saveKnowledge}
-                                >
-                                    {knowledgeSaving ? t($locale, 'rooms.saving') : t($locale, 'chatKnowledge.save')}
-                                </button>
-                                <button
-                                    type="button"
-                                    class="compact-btn"
-                                    disabled={knowledgeSaving}
-                                    onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}
-                                >
-                                    {t($locale, 'chatKnowledge.reload')}
-                                </button>
-                            </div>
-                            {#if knowledgeNotice}
-                                <p class="inspector-notice" role="status">{knowledgeNotice}</p>
-                            {/if}
-                            {#if knowledgeError}
-                                <p class="inspector-error" role="alert">{knowledgeError}</p>
-                            {/if}
+                            <ul class="source-list">
+                                {#each dataSources as src (src.id)}
+                                    {@const isBlocked = src.blocked}
+                                    <li class="source-item" class:blocked={isBlocked}>
+                                        <label class="source-toggle">
+                                            <strong>{src.name}</strong>
+                                            {#if isBlocked}
+                                                <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
+                                            {/if}
+                                            <input
+                                                type="checkbox"
+                                                role="switch"
+                                                checked={!isBlocked && src.enabled}
+                                                disabled={dataSourcesSaving || isBlocked}
+                                                onchange={() => void toggleDataSource(src.id)}
+                                            />
+                                        </label>
+                                        <div class="source-row">
+                                            {#if src.location}
+                                                <details class="source-location inspector-muted">
+                                                    <summary>{sourceKindLabel(src.kind, $locale)}</summary>
+                                                    <bdi>{src.location}</bdi>
+                                                </details>
+                                            {:else}
+                                                <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
+                                            {/if}
+                                            {#if !isBlocked}
+                                                <button
+                                                    type="button"
+                                                    class="index-btn"
+                                                    disabled={Boolean(indexingSourceIds[src.id])}
+                                                    onclick={() => void handleIndexDataSource(src)}
+                                                >
+                                                    {indexingSourceIds[src.id]
+                                                        ? t($locale, 'chatInspector.indexing')
+                                                        : t($locale, 'chatInspector.indexNow')}
+                                                </button>
+                                            {/if}
+                                        </div>
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
+                        {#if dataSourcesError}
+                            <p class="inspector-error" role="alert">{dataSourcesError}</p>
                         {/if}
                     </section>
                 </div>
             </details>
+
+            <!-- 5. Conditional Managed Browser (hidden when healthy/connected) -->
+            <InspectorBrowserPdfPanel section="browser" hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
         {/if}
     </div>
     {/if}
@@ -2214,7 +2710,7 @@
         display: flex;
         flex-direction: column;
         min-height: 0;
-        border-left: 1px solid var(--border);
+        border-left: 1px solid var(--hairline);
         background: var(--panel);
         color: var(--content);
         position: relative;
@@ -2224,8 +2720,18 @@
         align-items: center;
         justify-content: space-between;
         padding: 8px 12px;
-        border-bottom: 1px solid var(--border);
+        border-bottom: 1px solid var(--hairline);
         gap: 8px;
+    }
+    .inspector-docked-header {
+        padding: 6px 10px 6px 14px;
+        min-height: 40px;
+    }
+    .inspector-empty-card {
+        padding: 14px;
+        border-radius: 14px;
+        border: 1px solid var(--hairline);
+        background: var(--surface);
     }
     .inspector-title {
         margin: 0;
@@ -2468,16 +2974,6 @@
     }
     .knowledge-textarea {
         resize: vertical;
-    }
-    .knowledge-field {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-    }
-    .knowledge-field-label {
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--muted);
     }
     .inspector-btn-row {
         display: flex;
@@ -3186,4 +3682,168 @@
         transform: rotate(-45deg);
     }
     .inspector-collapsible[open] > summary::after { transform: rotate(45deg); }
+    .context-engine-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--hairline);
+        font-size: 12px;
+    }
+    .context-engine-val {
+        font-weight: 600;
+        color: var(--content);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .cache-diag-details {
+        border: 1px solid var(--hairline);
+        border-radius: 12px;
+        background: var(--surface);
+        padding: 6px 10px;
+    }
+    .cache-diag-summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--content);
+        list-style: none;
+    }
+    .cache-diag-summary::-webkit-details-marker { display: none; }
+    .cache-diag-body {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 8px;
+    }
+    .knowledge-count-pills {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+    .knowledge-segmented-bar,
+    .wc-segmented {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 2px;
+        padding: 2px;
+        border-radius: 10px;
+        border: 1px solid var(--hairline);
+        background: var(--surface-subtle, var(--canvas));
+    }
+    .knowledge-seg-btn,
+    .wc-seg-btn {
+        min-height: 28px;
+        min-width: 0;
+        padding: 3px 8px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 11.5px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        transition: background-color 120ms ease, color 120ms ease;
+    }
+    .knowledge-seg-btn:hover,
+    .wc-seg-btn:hover {
+        color: var(--content);
+    }
+    .knowledge-seg-btn.active,
+    .wc-seg-btn.active {
+        background: var(--surface);
+        color: var(--content);
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+    .knowledge-textarea.compact {
+        min-height: 84px;
+    }
+    .working-context-controls {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
+    }
+    .wc-row {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .wc-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--content);
+    }
+    .wc-toggle-row {
+        min-height: 32px;
+        padding: 2px 0;
+    }
+    .participant-list,
+    .expert-history-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+    .participant-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border-radius: 12px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
+        font-size: 12px;
+    }
+    .participant-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        background: var(--accent-subtle);
+        color: var(--content);
+        font-size: 11px;
+        font-weight: 650;
+        flex: none;
+    }
+    .participant-copy {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        flex: 1;
+    }
+    .expert-history-item {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
+        font-size: 12px;
+    }
+    .expert-history-excerpt {
+        margin: 0;
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: var(--muted);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+    }
 </style>

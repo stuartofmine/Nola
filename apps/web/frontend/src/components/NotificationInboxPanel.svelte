@@ -2,6 +2,8 @@
     import { onMount } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import type { ConfirmationHandle } from '../lib/confirmation';
     import {
         clearCoreNotifications,
         deleteCoreNotification,
@@ -11,6 +13,7 @@
     } from '../lib/notifications';
 
     let { onopen }: { onopen?: (href: string) => void } = $props();
+    let confirmation: ConfirmationHandle;
 
     let items = $state<CoreNotificationItem[]>([]);
     let unreadCount = $state(0);
@@ -82,6 +85,13 @@
 
     async function clearAll() {
         if (busy || !items.length) return;
+        const confirmed = await confirmation.ask({
+            title: t($locale, 'settings.notifications.clearAllConfirmTitle'),
+            description: t($locale, 'settings.notifications.clearAllConfirmBody'),
+            confirmLabel: t($locale, 'settings.notifications.clearAll'),
+            destructive: true,
+        });
+        if (!confirmed || !mounted) return;
         busy = true;
         try {
             await clearCoreNotifications();
@@ -122,6 +132,7 @@
     });
 </script>
 
+<ConfirmationDialog bind:this={confirmation} />
 <section class="card notif-inbox" aria-label={t($locale, 'settings.notifications.inboxTitle')}>
     <header class="inbox-head">
         <div class="inbox-title">

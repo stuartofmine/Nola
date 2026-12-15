@@ -15,6 +15,8 @@ nonisolated enum AppleConversationPhase: String, Codable, Equatable, Sendable {
 
 nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
     var draftText: String
+    var draftAttachments: [AppleCanonicalJSONValue] = []
+    var draftExperts: [AppleCanonicalJSONValue] = []
     var permissionProfile: String
     var planMode: Bool
     var projectionCursor: UInt64
@@ -25,6 +27,8 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case draftText = "draft_text"
+        case draftAttachments = "draft_attachments"
+        case draftExperts = "draft_experts"
         case permissionProfile = "permission_profile"
         case planMode = "plan_mode"
         case projectionCursor = "projection_cursor"
@@ -36,30 +40,38 @@ nonisolated struct AppleConversationControlState: Codable, Equatable, Sendable {
 
     init(
         draftText: String = "",
+        draftAttachments: [AppleCanonicalJSONValue] = [],
+        draftExperts: [AppleCanonicalJSONValue] = [],
         permissionProfile: String = "cautious",
         planMode: Bool = false,
         projectionCursor: UInt64 = 0,
         modelOverride: String? = nil,
         reasoningEffort: String? = nil,
+        activeToolsetIDs: [String] = [],
         updatedAtMs: Int64 = 0
     ) {
         self.draftText = draftText
+        self.draftAttachments = draftAttachments
+        self.draftExperts = draftExperts
         self.permissionProfile = permissionProfile
         self.planMode = planMode
         self.projectionCursor = projectionCursor
         self.modelOverride = modelOverride
         self.reasoningEffort = reasoningEffort
+        self.activeToolsetIDs = activeToolsetIDs
         self.updatedAtMs = updatedAtMs
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.draftText = try c.decodeIfPresent(String.self, forKey: .draftText) ?? ""
+        self.draftAttachments = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .draftAttachments) ?? []
+        self.draftExperts = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .draftExperts) ?? []
         self.permissionProfile = try c.decodeIfPresent(String.self, forKey: .permissionProfile) ?? "cautious"
         self.planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode) ?? false
         self.projectionCursor = try c.decodeIfPresent(UInt64.self, forKey: .projectionCursor) ?? 0
         self.modelOverride = try c.decodeIfPresent(String.self, forKey: .modelOverride)
-        activeToolsetIDs = try c.decodeIfPresent([String].self, forKey: .activeToolsetIDs) ?? []
+        self.activeToolsetIDs = try c.decodeIfPresent([String].self, forKey: .activeToolsetIDs) ?? []
         self.reasoningEffort = try c.decodeIfPresent(String.self, forKey: .reasoningEffort)
         self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
     }
@@ -132,10 +144,20 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
     let kind: String
     let requestID: String
     let conversationID: String
+    let runId: String?
     let toolName: String?
+    let targetKey: String?
     let reason: String?
+    let arguments: AppleCanonicalJSONValue?
+    let riskLevel: String?
+    let allowSessionGrant: Bool?
+    let targetPreview: String?
+    let suggestedPrefix: String?
     let question: String?
     let options: [String]?
+    let capability: String?
+    let clientId: String?
+    let createdAtMs: Int64?
     let expiresAtMs: Int64?
 
     var id: String { requestID }
@@ -144,10 +166,20 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
         case kind
         case requestID = "request_id"
         case conversationID = "conversation_id"
+        case runId = "run_id"
         case toolName = "tool_name"
+        case targetKey = "target_key"
         case reason
+        case arguments
+        case riskLevel = "risk_level"
+        case allowSessionGrant = "allow_session_grant"
+        case targetPreview = "target_preview"
+        case suggestedPrefix = "suggested_prefix"
         case question
         case options
+        case capability
+        case clientId = "client_id"
+        case createdAtMs = "created_at_ms"
         case expiresAtMs = "expires_at_ms"
     }
 }
@@ -155,6 +187,7 @@ nonisolated struct AppleRuntimePendingInteraction: Codable, Equatable, Identifia
 nonisolated struct AppleLiveTurnStageEvent: Codable, Equatable, Sendable {
     let stage: String
     let startedAtMs: Int64
+    let updatedAtMs: Int64?
     let finishedAtMs: Int64?
     let stepCount: UInt32
     let target: String?
@@ -162,7 +195,9 @@ nonisolated struct AppleLiveTurnStageEvent: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case stage
         case startedAtMs = "started_at_ms"
+        case updatedAtMs = "updated_at_ms"
         case finishedAtMs = "finished_at_ms"
+        case count
         case stepCount = "step_count"
         case target
     }
@@ -170,13 +205,15 @@ nonisolated struct AppleLiveTurnStageEvent: Codable, Equatable, Sendable {
     init(
         stage: String,
         startedAtMs: Int64 = 0,
+        updatedAtMs: Int64? = nil,
         finishedAtMs: Int64? = nil,
         stepCount: UInt32 = 0,
         target: String? = nil
     ) {
         self.stage = stage
         self.startedAtMs = startedAtMs
-        self.finishedAtMs = finishedAtMs
+        self.updatedAtMs = updatedAtMs ?? finishedAtMs
+        self.finishedAtMs = finishedAtMs ?? updatedAtMs
         self.stepCount = stepCount
         self.target = target
     }
@@ -185,16 +222,33 @@ nonisolated struct AppleLiveTurnStageEvent: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.stage = try c.decodeIfPresent(String.self, forKey: .stage) ?? ""
         self.startedAtMs = try c.decodeIfPresent(Int64.self, forKey: .startedAtMs) ?? 0
-        self.finishedAtMs = try c.decodeIfPresent(Int64.self, forKey: .finishedAtMs)
-        self.stepCount = try c.decodeIfPresent(UInt32.self, forKey: .stepCount) ?? 0
+        let decodedUpdated = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs)
+        let decodedFinished = try c.decodeIfPresent(Int64.self, forKey: .finishedAtMs)
+        self.updatedAtMs = decodedUpdated ?? decodedFinished
+        self.finishedAtMs = decodedFinished ?? decodedUpdated
+        self.stepCount = try c.decodeIfPresent(UInt32.self, forKey: .count)
+            ?? (try c.decodeIfPresent(UInt32.self, forKey: .stepCount))
+            ?? 0
         self.target = try c.decodeIfPresent(String.self, forKey: .target)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(stage, forKey: .stage)
+        try c.encode(startedAtMs, forKey: .startedAtMs)
+        try c.encodeIfPresent(updatedAtMs, forKey: .updatedAtMs)
+        try c.encodeIfPresent(finishedAtMs, forKey: .finishedAtMs)
+        try c.encode(stepCount, forKey: .count)
+        try c.encodeIfPresent(target, forKey: .target)
     }
 }
 
 nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let name: String
+    let arguments: AppleCanonicalJSONValue?
     let status: String
+    let isError: Bool?
     let stage: String?
     let target: String?
     let summary: String?
@@ -208,8 +262,10 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
         case name
         case toolName = "tool_name"
         case capabilityID = "capability_id"
+        case arguments
         case status
         case state
+        case isError = "is_error"
         case stage
         case target
         case summary
@@ -220,7 +276,9 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
     init(
         id: String,
         name: String,
+        arguments: AppleCanonicalJSONValue? = nil,
         status: String = "running",
+        isError: Bool? = nil,
         stage: String? = nil,
         target: String? = nil,
         summary: String? = nil,
@@ -229,7 +287,9 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
     ) {
         self.id = id
         self.name = name
+        self.arguments = arguments
         self.status = status
+        self.isError = isError
         self.stage = stage
         self.target = target
         self.summary = summary
@@ -247,9 +307,11 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
             ?? (try c.decodeIfPresent(String.self, forKey: .toolName))
             ?? (try c.decodeIfPresent(String.self, forKey: .capabilityID))
             ?? ""
+        self.arguments = try c.decodeIfPresent(AppleCanonicalJSONValue.self, forKey: .arguments)
         self.status = try c.decodeIfPresent(String.self, forKey: .status)
             ?? (try c.decodeIfPresent(String.self, forKey: .state))
             ?? "running"
+        self.isError = try c.decodeIfPresent(Bool.self, forKey: .isError)
         self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
         self.target = try c.decodeIfPresent(String.self, forKey: .target)
         self.summary = try c.decodeIfPresent(String.self, forKey: .summary)
@@ -261,12 +323,58 @@ nonisolated struct AppleLiveTurnToolCall: Codable, Equatable, Identifiable, Send
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(arguments, forKey: .arguments)
         try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(isError, forKey: .isError)
         try c.encodeIfPresent(stage, forKey: .stage)
         try c.encodeIfPresent(target, forKey: .target)
         try c.encodeIfPresent(summary, forKey: .summary)
         try c.encodeIfPresent(startedAtMs, forKey: .startedAtMs)
         try c.encodeIfPresent(finishedAtMs, forKey: .finishedAtMs)
+    }
+}
+
+nonisolated struct AppleLiveTurnUsage: Codable, Equatable, Sendable {
+    let inputTokens: UInt64
+    let outputTokens: UInt64
+    let cacheReadTokens: UInt64
+    let cacheWriteTokens: UInt64
+    let reasoningTokens: UInt64
+    let usageReported: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case cacheReadTokens = "cache_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case reasoningTokens = "reasoning_tokens"
+        case usageReported = "usage_reported"
+    }
+
+    init(
+        inputTokens: UInt64 = 0,
+        outputTokens: UInt64 = 0,
+        cacheReadTokens: UInt64 = 0,
+        cacheWriteTokens: UInt64 = 0,
+        reasoningTokens: UInt64 = 0,
+        usageReported: Bool = false
+    ) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.reasoningTokens = reasoningTokens
+        self.usageReported = usageReported
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.inputTokens = try c.decodeIfPresent(UInt64.self, forKey: .inputTokens) ?? 0
+        self.outputTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputTokens) ?? 0
+        self.cacheReadTokens = try c.decodeIfPresent(UInt64.self, forKey: .cacheReadTokens) ?? 0
+        self.cacheWriteTokens = try c.decodeIfPresent(UInt64.self, forKey: .cacheWriteTokens) ?? 0
+        self.reasoningTokens = try c.decodeIfPresent(UInt64.self, forKey: .reasoningTokens) ?? 0
+        self.usageReported = try c.decodeIfPresent(Bool.self, forKey: .usageReported) ?? false
     }
 }
 
@@ -276,6 +384,11 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
     let text: String
     let reasoning: String
     let stage: String?
+    let stageDetail: String?
+    let compactionNotice: String?
+    let usage: AppleLiveTurnUsage?
+    let uiSurfaces: [AppleCanonicalJSONValue]?
+    let expertReplies: [AppleCanonicalJSONValue]?
     let stepCount: UInt32
     let stageTimeline: [AppleLiveTurnStageEvent]
     let toolCalls: [AppleLiveTurnToolCall]
@@ -288,6 +401,11 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         case text
         case reasoning
         case stage
+        case stageDetail = "stage_detail"
+        case compactionNotice = "compaction_notice"
+        case usage
+        case uiSurfaces = "ui_surfaces"
+        case expertReplies = "expert_replies"
         case stepCount = "step_count"
         case stageTimeline = "stage_timeline"
         case toolCalls = "tool_calls"
@@ -301,6 +419,11 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         text: String,
         reasoning: String,
         stage: String? = nil,
+        stageDetail: String? = nil,
+        compactionNotice: String? = nil,
+        usage: AppleLiveTurnUsage? = nil,
+        uiSurfaces: [AppleCanonicalJSONValue]? = nil,
+        expertReplies: [AppleCanonicalJSONValue]? = nil,
         stepCount: UInt32 = 0,
         stageTimeline: [AppleLiveTurnStageEvent] = [],
         toolCalls: [AppleLiveTurnToolCall] = [],
@@ -312,6 +435,11 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         self.text = text
         self.reasoning = reasoning
         self.stage = stage
+        self.stageDetail = stageDetail
+        self.compactionNotice = compactionNotice
+        self.usage = usage
+        self.uiSurfaces = uiSurfaces
+        self.expertReplies = expertReplies
         self.stepCount = stepCount
         self.stageTimeline = stageTimeline
         self.toolCalls = toolCalls
@@ -326,6 +454,11 @@ nonisolated struct AppleLiveTurnSnapshot: Codable, Equatable, Sendable {
         self.text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         self.reasoning = try c.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
         self.stage = try c.decodeIfPresent(String.self, forKey: .stage)
+        self.stageDetail = try c.decodeIfPresent(String.self, forKey: .stageDetail)
+        self.compactionNotice = try c.decodeIfPresent(String.self, forKey: .compactionNotice)
+        self.usage = try c.decodeIfPresent(AppleLiveTurnUsage.self, forKey: .usage)
+        self.uiSurfaces = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .uiSurfaces)
+        self.expertReplies = try c.decodeIfPresent([AppleCanonicalJSONValue].self, forKey: .expertReplies)
         self.stepCount = try c.decodeIfPresent(UInt32.self, forKey: .stepCount) ?? 0
         self.stageTimeline = try c.decodeIfPresent([AppleLiveTurnStageEvent].self, forKey: .stageTimeline) ?? []
         self.toolCalls = try c.decodeIfPresent([AppleLiveTurnToolCall].self, forKey: .toolCalls) ?? []
@@ -466,6 +599,11 @@ nonisolated struct AppleConversationRuntimeSnapshot: Codable, Equatable, Sendabl
     /// FIFO-ordered pending user questions owned by this conversation.
     var pendingQuestions: [AppleRuntimePendingInteraction] {
         pendingInteractions.filter { $0.kind == "user_question" }
+    }
+
+    /// FIFO-ordered pending device-tool requests owned by this conversation.
+    var pendingDeviceTools: [AppleRuntimePendingInteraction] {
+        pendingInteractions.filter { $0.kind == "device_tool" }
     }
 }
 

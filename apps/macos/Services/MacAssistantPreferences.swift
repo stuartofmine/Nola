@@ -141,7 +141,13 @@ enum MacAssistantPreferences {
     }
 
     static func setDefaultPermissionProfile(_ profile: String, in store: MacApplicationPort = MacApplicationPort.shared) {
-        let normalized = profile == "allow_all" ? "allow_all" : "cautious"
+        let normalized: String
+        switch profile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "cautious": normalized = "cautious"
+        case "workspace_auto": normalized = "workspace_auto"
+        case "allow_all": normalized = "allow_all"
+        default: normalized = "cautious"
+        }
         set(normalized, for: MacProductSettingKeys.defaultPermissionProfile, in: store)
         NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
     }
@@ -191,13 +197,47 @@ enum MacAssistantPreferences {
         set(section.isEmpty ? "chat" : section, for: MacProductSettingKeys.initialSection, in: store)
     }
 
+    nonisolated private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: String?] = [:]
+
+        func get(_ key: String) -> String?? {
+            lock.lock()
+            defer { lock.unlock() }
+            return entries[key]
+        }
+
+        func set(_ valueJSON: String?, for key: String) {
+            lock.lock()
+            defer { lock.unlock() }
+            entries[key] = valueJSON
+        }
+    }
+
+    nonisolated private static let sharedCache = Cache()
+
     nonisolated private static func value<Value: Codable>(
         for key: String,
         default defaultValue: Value,
         in store: MacApplicationPort
     ) -> Value {
-        guard let setting = try? store.productSetting(key: key),
-              let data = setting.valueJSON.data(using: .utf8),
+        let isShared = store === MacApplicationPort.shared
+        let rawJSON: String?
+        if isShared, let cached = sharedCache.get(key) {
+            rawJSON = cached
+        } else {
+            do {
+                let setting = try store.productSetting(key: key)
+                rawJSON = setting?.valueJSON
+                if isShared {
+                    sharedCache.set(rawJSON, for: key)
+                }
+            } catch {
+                return defaultValue
+            }
+        }
+        guard let rawJSON,
+              let data = rawJSON.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(Setting<Value>.self, from: data),
               decoded.schemaVersion == 1 else { return defaultValue }
         return decoded.value
@@ -208,12 +248,35 @@ enum MacAssistantPreferences {
         for key: String,
         in store: MacApplicationPort
     ) {
-        guard let data = try? JSONEncoder().encode(Setting(schemaVersion: 1, value: value)),
-              let valueJSON = String(data: data, encoding: .utf8) else { return }
-        _ = try? store.putProductSetting(
-            key: key,
-            valueJSON: valueJSON,
-            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-        )
+        let valueJSON: String
+        do {
+            let data = try JSONEncoder().encode(Setting(schemaVersion: 1, value: value))
+            guard let encoded = String(data: data, encoding: .utf8) else {
+                Logger.shared.log(.error, "MacAssistantPreferences", "Failed to encode preference as UTF-8", metadata: ["key": key])
+                return
+            }
+            valueJSON = encoded
+        } catch {
+            Logger.shared.log(.error, "MacAssistantPreferences", "Failed to encode preference", metadata: [
+                "key": key,
+                "error": error.localizedDescription,
+            ])
+            return
+        }
+        do {
+            _ = try store.putProductSetting(
+                key: key,
+                valueJSON: valueJSON,
+                updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
+            )
+            if store === MacApplicationPort.shared {
+                sharedCache.set(valueJSON, for: key)
+            }
+        } catch {
+            Logger.shared.log(.error, "MacAssistantPreferences", "Failed to persist preference", metadata: [
+                "key": key,
+                "error": error.localizedDescription,
+            ])
+        }
     }
 }

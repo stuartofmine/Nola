@@ -721,12 +721,44 @@ struct AppleMermaidV11DiagramView: View {
 
     var body: some View {
         if failed {
-            Text(source)
-                .font(.system(size: 12, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Label {
+                        Text(verbatim: "Mermaid")
+                    } icon: {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    Button {
+                        copySource()
+                    } label: {
+                        Label(
+                            copied ? String(localized: "Copied") : String(localized: "Copy"),
+                            systemImage: copied ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(copied ? Color.green : Color.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.038))
+                Divider().opacity(0.5)
+                Text(source)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+            }
         } else {
             let html = AppleMermaidV11Support.htmlDocument(
                 source: source,
@@ -779,6 +811,7 @@ struct AppleMermaidV11DiagramView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
 
+                    #if os(macOS)
                     Button {
                         inlineCommand = MermaidViewportCommand(action: .actualSize)
                     } label: {
@@ -800,6 +833,7 @@ struct AppleMermaidV11DiagramView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    #endif
 
                     Button {
                         modalZoomPercent = 100
@@ -821,6 +855,7 @@ struct AppleMermaidV11DiagramView: View {
                             systemImage: copied ? "checkmark" : "doc.on.doc"
                         )
                         .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(copied ? Color.green : Color.secondary)

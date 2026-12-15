@@ -82,8 +82,10 @@ OpenAI Responses 使用带类型的语义事件，正文增量、完成和错误
 来源：[官方流式响应文档](https://developers.openai.com/api/docs/guides/streaming-responses)，
 2026-09-28重新获取并核对。
 
-流式事件按 start / delta / end 明确拆分职责：start 创建 Part，delta 仅传递明确身份与新增文本，
-end 更新完成态；底层存储复杂度与端到端性能由 Nola 自身存储实现和基准测试验证。
+本地参考 `参考资料/opencode-dev/packages/opencode/src/session/processor.ts`
+的text-start/delta/end分支：start创建Part，delta传明确session/message/part/field及
+新增文本，end更新完成态。这里只借鉴事件职责拆分，不能据此推断其物理存储
+已经具备线性复杂度，也不能把它当作Nola端到端性能证据。
 
 当前实现阶段：
 

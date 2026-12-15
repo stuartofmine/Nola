@@ -203,6 +203,7 @@ impl Vault {
 
     pub fn get_secret(&self, name: &str) -> Result<Option<String>, StoreError> {
         let mut cache = self.lock_cache()?;
+        let _flock = acquire_blocking_flock(&self.lock_path)?;
         let Some(file) = self.load_file_cached(&mut cache)? else {
             return Ok(None);
         };
@@ -250,6 +251,7 @@ impl Vault {
 
     pub fn list_keys(&self) -> Result<Vec<String>, StoreError> {
         let mut cache = self.lock_cache()?;
+        let _flock = acquire_blocking_flock(&self.lock_path)?;
         let Some(file) = self.load_file_cached(&mut cache)? else {
             return Ok(Vec::new());
         };

@@ -187,6 +187,7 @@ data class ChatUiState(
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,
     val agentCoreSnapshot: AgentCoreSnapshot? = null,
+    val runtimeSnapshot: com.nola.data.local.ConversationRuntimeSnapshot? = null,
     val agentPermissionRequest: AndroidAgentPermissionRequest? = null,
     val agentPermissionAction: AndroidAgentPermissionAction? = null,
     val answerSources: List<AnswerSource> = emptyList(),

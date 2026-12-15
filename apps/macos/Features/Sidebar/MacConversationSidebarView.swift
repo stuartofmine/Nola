@@ -2,17 +2,167 @@
 // File Overview:
 // - Purpose: Presents workspace navigation and conversation selection commands.
 
+import AppKit
 import Observation
 import SwiftUI
+
+struct MacSidebarPluginPagesSection: View {
+    let pages: [MacPluginPageSummary]
+    let isPluginSectionActive: Bool
+    let selectedPluginID: String?
+    let badges: [String: Int]
+    let onSelectPage: (MacPluginPageSummary) -> Void
+    var onTogglePin: ((MacPluginPageSummary) -> Void)? = nil
+    var onRefresh: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isExpanded = false
+
+    private static let collapsedLimit = 4
+
+    private var orderedPages: [MacPluginPageSummary] {
+        pages.sorted { lhs, rhs in
+            if lhs.defaultPinned != rhs.defaultPinned {
+                return lhs.defaultPinned && !rhs.defaultPinned
+            }
+            if lhs.order != rhs.order {
+                return lhs.order < rhs.order
+            }
+            return lhs.localizedTitle().localizedCaseInsensitiveCompare(rhs.localizedTitle()) == .orderedAscending
+        }
+    }
+
+    private var visiblePages: [MacPluginPageSummary] {
+        let ordered = orderedPages
+        if isExpanded || ordered.count <= Self.collapsedLimit {
+            return ordered
+        }
+        return Array(ordered.prefix(Self.collapsedLimit))
+    }
+
+    private var overflowCount: Int {
+        max(0, orderedPages.count - Self.collapsedLimit)
+    }
+
+    private func resolvedSymbol(for page: MacPluginPageSummary) -> String {
+        let candidate = page.resolvedSymbolName
+        if NSImage(systemSymbolName: candidate, accessibilityDescription: nil) != nil {
+            return candidate
+        }
+        return "puzzlepiece.extension"
+    }
+
+    var body: some View {
+        if !pages.isEmpty {
+            VStack(spacing: 2) {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(visiblePages) { page in
+                            let isSelected = isPluginSectionActive && selectedPluginID == page.id
+                            let badgeCount = badges[page.id] ?? 0
+                            Button {
+                                onSelectPage(page)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: resolvedSymbol(for: page))
+                                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                                        .frame(width: 18, alignment: .center)
+
+                                    Text(verbatim: page.localizedTitle())
+                                        .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? MacDesignColor.brand : Color("NolaTextPrimary"))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+
+                                    Spacer(minLength: 4)
+
+                                    if badgeCount > 0 {
+                                        Text(verbatim: badgeCount > 99 ? "99+" : "\(badgeCount)")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(isSelected ? MacDesignColor.brand : (colorScheme == .dark ? Color.white.opacity(0.85) : Color("NolaTextSecondary")))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+                                .padding(.horizontal, 11)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected))
+                            .help(page.pluginId)
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .accessibilityIdentifier("workspace.nav.plugin." + page.id)
+                            .contextMenu {
+                                if let onTogglePin {
+                                    Button(page.defaultPinned
+                                        ? String(localized: "Unpin")
+                                        : String(localized: "Pin")
+                                    ) {
+                                        onTogglePin(page)
+                                    }
+                                }
+                                if let onRefresh {
+                                    Button(String(localized: "mac.plugin.refresh")) {
+                                        onRefresh()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .frame(maxHeight: CGFloat(min(isExpanded ? 8 : Self.collapsedLimit, visiblePages.count)) * 36)
+
+                if overflowCount > 0 {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            isExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(isExpanded
+                                ? String(localized: "mac.sidebar.less_plugins")
+                                : String(format: String(localized: "mac.sidebar.more_plugins"), overflowCount)
+                            )
+                            .font(.system(size: 12, weight: .medium))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(colorScheme == .dark ? Color.white.opacity(0.72) : Color("NolaTextSecondary"))
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        .padding(.horizontal, 11)
+                        .background(MacDesignColor.subtleFill.opacity(0.6), in: Capsule(style: .continuous))
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("workspace.nav.plugin.more")
+                }
+            }
+            .padding(4)
+            .background(MacDesignColor.subtleFill.opacity(0.45), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+            .accessibilityIdentifier("workspace.nav.plugin.section")
+        }
+    }
+}
 
 struct MacConversationSidebar: View {
     @Bindable var model: MacWorkspaceModel
     @Binding var selectedSection: MacWorkspaceSection
     let selectConversation: (String) -> Void
     let loadParticipantNames: (String) async throws -> [String]
-    var pluginPages: [MacDesktopPluginPage] = []
+    var pluginPages: [MacPluginPageSummary] = []
     var selectedPluginID: String?
-    var openPluginPage: (MacDesktopPluginPage) -> Void = { _ in }
+    var pluginBadges: [String: Int] = [:]
+    var openPluginPage: (MacPluginPageSummary) -> Void = { _ in }
+    var togglePluginPagePinned: ((MacPluginPageSummary) -> Void)? = nil
+    var refreshPluginPages: (() -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -41,8 +191,18 @@ struct MacConversationSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            MacSidebarPluginPagesSection(
+                pages: pluginPages,
+                isPluginSectionActive: selectedSection == .pluginPage,
+                selectedPluginID: selectedPluginID,
+                badges: pluginBadges,
+                onSelectPage: openPluginPage,
+                onTogglePin: togglePluginPagePinned,
+                onRefresh: refreshPluginPages
+            )
+
             VStack(spacing: 2) {
-                ForEach(MacWorkspaceSection.sidebarSections) { section in
+                ForEach(MacWorkspaceSection.sidebarSections.filter { $0 != .chat }) { section in
                     let isSelected = selectedSection == section
                     Button {
                         selectedSection = section
@@ -54,40 +214,13 @@ struct MacConversationSidebar: View {
                             .padding(.horizontal, 11)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected && (section != .chat || model.selectedConversationID == nil)))
+                    .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected))
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityIdentifier("workspace.nav." + section.rawValue)
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.top, 12)
-            if !pluginPages.isEmpty {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(pluginPages) { page in
-                            let selected = selectedSection == .pluginPage && selectedPluginID == page.id
-                            Button { openPluginPage(page) } label: {
-                                Label {
-                                    Text(verbatim: page.title).lineLimit(1)
-                                } icon: {
-                                    Image(systemName: MacWorkspaceSection.pluginPage.symbol)
-                                }
-                                .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? MacDesignColor.brand : Color("NolaTextPrimary"))
-                                .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-                                .padding(.horizontal, 11)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: selected))
-                            .help(page.package)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("workspace.nav.plugin." + page.id)
-                        }
-                    }
-                }
-                .frame(height: CGFloat(min(4, pluginPages.count)) * 36 + CGFloat(max(0, min(4, pluginPages.count) - 1)) * 2)
-                .padding(.horizontal, 10)
-            }
+            .padding(.top, pluginPages.isEmpty ? 12 : 4)
             Spacer().frame(height: 12)
 
             Rectangle()

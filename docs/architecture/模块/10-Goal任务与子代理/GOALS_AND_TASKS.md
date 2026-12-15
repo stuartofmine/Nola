@@ -19,7 +19,7 @@ durable session 时不得返回本地“已暂停”成功。暂停分支采用 
 - 已选择会话的 `/goal resume` 只恢复该会话；只有尚无会话时才查找项目恢复快照。未完成目标不能被新的输入悄悄覆盖；先明确取消，再创建。终态投影优先于客户端残留变量。
 - 输入校验和控制提交错误保留草稿并返回 composer，不退出整个交互会话。普通消息仍是普通 user Turn，不自动视为 Goal continuation。
 
-CLI Goal 交互遵循独立目标输入、显式状态操作与多行原文保留契约，不引入隐式协议字段。
+参考本机 `参考资料/codex-main/codex-rs/tui/src/chatwidget/goal_menu.rs`、`tests/goal_validation.rs` 的独立目标输入、显式操作和多行原文测试；没有复制其实现或新增持久协议字段。具体验证与仍未解决的问题见 `Doc/当前任务/CLI_GOAL_INPUT_AUDIT_20261109.md`。
 
 ## 当前所有权与类型
 

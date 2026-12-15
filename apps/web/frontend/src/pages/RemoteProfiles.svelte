@@ -322,7 +322,6 @@
             </span>
         </summary>
             <header class="row between endpoint-head">
-                <div class="identity"><h2>{group.endpoint.name || group.endpoint.baseURL}</h2><p class="muted endpoint" title={group.endpoint.baseURL}>{group.endpoint.baseURL}</p><p class="muted">{protocolTitle(group.endpoint.wireProtocol || 'chat_completions')}</p></div>
                 {#if group.models.some(model => model.provider === 'openai-compatible')}
                     <label class="inline-toggle"><input type="checkbox" role="switch" checked={group.endpoint.enabled} disabled={busy} aria-label={t($locale, 'remote.enable_endpoint')} onchange={event => setEndpointEnabled(group.endpoint.id, event.currentTarget.checked)} />{t($locale, 'remote.enable_endpoint')}</label>
                 {/if}
@@ -591,7 +590,6 @@
     .advanced-fields { padding-top: 12px; }
     .identity{min-width:0;flex:1 1 190px;overflow-wrap:anywhere}
     .model .actions{flex:0 1 auto}
-    .endpoint { overflow-wrap:anywhere }
     .compact-actions { display:none;position:relative;flex:none }
     .compact-actions summary,.discovered summary { cursor:pointer;border:1px solid var(--glass-rim);border-radius:999px;padding:7px 14px;white-space:nowrap;list-style:none }
     .compact-actions summary::-webkit-details-marker,.discovered summary::-webkit-details-marker { display:none }

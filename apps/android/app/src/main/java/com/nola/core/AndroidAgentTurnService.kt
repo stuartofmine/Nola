@@ -47,6 +47,7 @@ data class AndroidAgentTurnRequest(
     val recoverExistingRun: Boolean = false,
     val resultEgressAuthorized: Boolean = false,
     val delegationEnabled: Boolean = false,
+    val planMode: Boolean? = null,
 )
 
 class AndroidAgentTurnHandle internal constructor(
@@ -452,10 +453,16 @@ class AndroidAgentTurnService @Inject constructor(
             !request.recoverExistingRun &&
             !scheduled &&
             scheduledReview == null &&
-            !isEditedResend &&
-            expertDefinitions == null &&
-            request.attachments.isEmpty()
+            expertDefinitions == null
         ) {
+            val effectivePlanMode = request.planMode ?: runCatching {
+                applicationRuntime.conversationRuntimeSnapshot(request.canonicalTurn.conversationId).control.planMode
+            }.getOrDefault(false)
+            val coreTurnComponents = if (isEditedResend) {
+                turnComponents.filterNot { it.id == "android:fresh-host-system-policy" }
+            } else {
+                turnComponents
+            }
             val started = AndroidCoreAgentTurnRunner.startTurn(
                 dataTools = dataTools,
                 permissionBroker = permissionBroker,
@@ -465,8 +472,10 @@ class AndroidAgentTurnService @Inject constructor(
                 model = model,
                 systemPrompt = promptComposition.rendered,
                 enableThinking = thinking,
-                turnContextComponents = turnComponents,
+                turnContextComponents = coreTurnComponents,
                 preparedReferences = request.preparedReferences,
+                isEditedResend = isEditedResend,
+                planMode = effectivePlanMode,
             )
             return AndroidAgentTurnHandle(
                 coordinator = coordinator,

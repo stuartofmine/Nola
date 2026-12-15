@@ -3025,3 +3025,4 @@
 "runtime.error.incompatible_service_protocol" = "Nola アプリケーションのサービスプロトコルに互換性がありません（期待値: %u、受信: %u）。";
 "runtime.error.open_failed" = "Nola アプリケーションストアを開けませんでした: %@";
 "runtime.error.invalid_response" = "Nola アプリケーションランタイムが無効なレスポンスを返しました。";
+"chat.message.raw_output" = "元の出力";

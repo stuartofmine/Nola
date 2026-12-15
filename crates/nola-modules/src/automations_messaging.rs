@@ -394,22 +394,31 @@ pub fn handle_inbound_webhook_turn_with_caller(
         DEFAULT_MAX_EVENTS_PER_SCOPE,
     );
 
+    let user_home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     let suite = Arc::new(ModulesSuite::new(
         store.clone(),
         workspace_root.to_path_buf(),
-        None,
+        user_home.clone(),
     ));
     let mut registry = ToolRegistry::with_builtin_tools();
     suite.register_tools(&mut registry);
     let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
 
-    let policy = EffectivePolicy::default();
+    let policy = EffectivePolicy::load(
+        workspace_root,
+        user_home.as_deref(),
+        false,
+        Some(nola_types::PermissionProfile::Cautious),
+        true,
+    );
     let mut ctx = ToolContext::new(workspace_root).with_session_id(&session_id);
     ctx.permission_profile = policy.profile;
     ctx.network_allowed = policy.network_allowed;
     ctx.sandbox_mode = SandboxMode::from_env();
 
-    let hooks = HookRunner::load(workspace_root, None, policy.workspace_trusted);
+    let hooks = HookRunner::load(workspace_root, user_home.as_deref(), policy.workspace_trusted);
     let run_cfg = AgentRunConfig {
         session_id: Some(session_id.clone()),
         resume: true,
@@ -474,21 +483,71 @@ pub fn handle_inbound_webhook_turn_with_caller(
     }))
 }
 
-fn resolve_channel_secret(store: &Store, vault: Option<&Arc<Vault>>, channel_id: &str) -> Option<String> {
-    let key = format!("messaging_secret:{channel_id}");
-    if let Some(v) = vault {
-        if let Ok(Some(secret)) = v.get_secret(&key) {
+/// Canonical Vault secret key prefix for MessagingChannel secrets.
+pub const CANONICAL_CHANNEL_SECRET_PREFIX: &str = "messaging_secret:";
+
+/// Ordered Vault/KV key lookup chain for a MessagingChannel secret (canonical key first,
+/// followed by legacy keys for seamless compatibility across Web API, Gateway, Worker, and Automations).
+pub fn channel_secret_vault_keys(channel_id: &str) -> [String; 3] {
+    [
+        format!("{CANONICAL_CHANNEL_SECRET_PREFIX}{channel_id}"),
+        format!("msg_webhook_secret:{channel_id}"),
+        format!("messaging_channel_secret:{channel_id}"),
+    ]
+}
+
+/// Resolve a MessagingChannel secret directly from an already-opened Vault using the unified key chain.
+pub fn resolve_channel_secret_from_vault(vault: &Vault, channel_id: &str) -> Option<String> {
+    for key in channel_secret_vault_keys(channel_id) {
+        if let Ok(Some(secret)) = vault.get_secret(&key) {
             if !secret.trim().is_empty() {
                 return Some(secret);
             }
         }
     }
-    store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_str().map(ToString::to_string))
-        .filter(|s| !s.trim().is_empty())
+    None
+}
+
+/// Resolve a MessagingChannel secret from Vault (preferred) or KV fallback using the unified key chain.
+pub fn resolve_channel_secret(
+    store: &Store,
+    vault: Option<&Arc<Vault>>,
+    channel_id: &str,
+) -> Option<String> {
+    if let Some(v) = vault {
+        if let Some(secret) = resolve_channel_secret_from_vault(v, channel_id) {
+            return Some(secret);
+        }
+    }
+    for key in channel_secret_vault_keys(channel_id) {
+        if let Some(secret) = store
+            .get_kv(&key)
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(secret);
+        }
+    }
+    None
+}
+
+/// Scrub Telegram bot tokens (`bot<token>` or raw token) from error strings before persistence.
+fn redact_telegram_token(msg: &str, token: Option<&str>) -> String {
+    let mut scrubbed = msg.to_string();
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        scrubbed = scrubbed.replace(tok, "[REDACTED_TOKEN]");
+    }
+    if let Ok(re) = regex::Regex::new(r"bot[0-9]{5,}:[A-Za-z0-9_-]{10,}") {
+        scrubbed = re.replace_all(&scrubbed, "bot[REDACTED_TOKEN]").into_owned();
+    }
+    if let Ok(re) = regex::Regex::new(r"(https?://api\.telegram\.org/)bot[^/\s?]+") {
+        scrubbed = re
+            .replace_all(&scrubbed, "${1}bot[REDACTED_TOKEN]")
+            .into_owned();
+    }
+    scrubbed
 }
 
 fn drain_outbound_queue_once<F>(
@@ -689,6 +748,18 @@ where
                                     {
                                         let mut max_id = next_offset;
                                         for upd in updates {
+                                            let uid = upd
+                                                .get("update_id")
+                                                .and_then(|v| v.as_i64());
+                                            // Advance offset past non-text updates (stickers, photos,
+                                            // reactions, membership events) so polling never wedges.
+                                            if parse_inbound_webhook_payload(&ch.kind, upd).is_err()
+                                            {
+                                                if let Some(uid) = uid {
+                                                    max_id = max_id.max(uid + 1);
+                                                }
+                                                continue;
+                                            }
                                             let Some(route) = route_provider() else {
                                                 break;
                                             };
@@ -701,17 +772,17 @@ where
                                                 Some(bot_token.as_str()),
                                             ) {
                                                 Ok(_) => {
-                                                    if let Some(uid) = upd
-                                                        .get("update_id")
-                                                        .and_then(|v| v.as_i64())
-                                                    {
+                                                    if let Some(uid) = uid {
                                                         max_id = max_id.max(uid + 1);
                                                     }
                                                     messages_processed =
                                                         messages_processed.saturating_add(1);
                                                 }
                                                 Err(e) => {
-                                                    last_error = Some(e);
+                                                    last_error = Some(redact_telegram_token(
+                                                        &e,
+                                                        Some(&bot_token),
+                                                    ));
                                                     break;
                                                 }
                                             }
@@ -730,7 +801,10 @@ where
                                 ));
                             }
                             Err(e) => {
-                                last_error = Some(e.to_string());
+                                last_error = Some(redact_telegram_token(
+                                    &e.to_string(),
+                                    Some(&bot_token),
+                                ));
                             }
                         }
                     }
@@ -740,13 +814,16 @@ where
                 if !cfg.is_object() {
                     cfg = json!({});
                 }
+                let safe_last_error = last_error
+                    .as_deref()
+                    .map(|e| redact_telegram_token(e, None));
                 if let Some(obj) = cfg.as_object_mut() {
                     obj.insert("running".into(), json!(true));
                     obj.insert("last_heartbeat_ms".into(), json!(now_ms()));
                     obj.insert("polls".into(), json!(polls));
                     obj.insert("messages_processed".into(), json!(messages_processed));
                     obj.insert("outbound_sent".into(), json!(outbound_sent));
-                    obj.insert("last_error".into(), json!(last_error));
+                    obj.insert("last_error".into(), json!(safe_last_error));
                 }
                 let _ = store.set_kv(WORKER_KV_KEY, &cfg);
 
@@ -780,6 +857,99 @@ struct AutomationManageTool {
     suite: Arc<ModulesSuite>,
 }
 
+fn canonical_automation_capability_domain(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "files" | "file" => Some("files"),
+        "shell" | "bash" => Some("shell"),
+        "network" | "web" => Some("network"),
+        "mcp" => Some("mcp"),
+        "browser_desktop" | "browser-desktop" | "browser" | "desktop" => Some("browser_desktop"),
+        _ => None,
+    }
+}
+
+fn automation_domain_tool_pattern(domain: &str) -> Option<&'static str> {
+    match domain {
+        "files" => Some("write_file"),
+        "shell" => Some("bash"),
+        "network" => Some("web_fetch"),
+        "mcp" => Some("mcp__*"),
+        "browser_desktop" => Some("browser"),
+        _ => None,
+    }
+}
+
+fn cleanup_automation_permission_grants(store: &Store, automation_id: &str) {
+    let trimmed = automation_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let prefix = format!("automation_grant:{trimmed}:");
+    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
+        for rec in records {
+            let Some(rec_id) = rec
+                .get("id")
+                .or_else(|| rec.get("grant_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if rec_id.starts_with(&prefix) {
+                let _ = store.delete_module_record("permission_grant", &rec_id);
+            }
+        }
+    }
+    let _ = store.delete_kv(&format!("automation_grants_synced:{trimmed}"));
+}
+
+fn sync_automation_permission_grants(
+    store: &Store,
+    rec: &AutomationRecord,
+    approved_capabilities: &[String],
+    ts: i64,
+) {
+    cleanup_automation_permission_grants(store, &rec.id);
+    let _ = store.set_kv(&format!("automation_grants_synced:{}", rec.id), &json!(true));
+    let conv_id = format!("automation:{}", rec.id);
+    let resource_pattern = if rec.workspace_root.trim().is_empty() {
+        "*"
+    } else {
+        rec.workspace_root.trim()
+    };
+    for domain in approved_capabilities {
+        let Some(cap_pat) = automation_domain_tool_pattern(domain) else {
+            continue;
+        };
+        let grant_id = format!("automation_grant:{}:{domain}", rec.id);
+        let grant = json!({
+            "id": grant_id,
+            "grant_id": grant_id,
+            "target": {
+                "type": "conversation",
+                "conversation_id": conv_id,
+            },
+            "session_id": conv_id,
+            "conversation_id": conv_id,
+            "automation_id": rec.id,
+            "automation_name": rec.name,
+            "domain": domain,
+            "capability_pattern": cap_pat,
+            "tool_pattern": cap_pat,
+            "resource_pattern": resource_pattern,
+            "decision": "allow",
+            "action": "allow",
+            "source": "automation_creation",
+            "active": true,
+            "created_at_ms": ts,
+            "updated_at_ms": ts,
+        });
+        let _ = store.put_module_record("permission_grant", &grant_id, &grant);
+    }
+}
+
 impl ToolHandler for AutomationManageTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
@@ -793,7 +963,12 @@ impl ToolHandler for AutomationManageTool {
                     "name": { "type": "string" },
                     "schedule": { "type": "string", "description": "Five-field UTC cron expression: minute hour day-of-month month weekday. For 09:30 UTC daily use 30 9 * * *. Convert the requested time to UTC." },
                     "prompt": { "type": "string", "description": "Instructions for one execution when the schedule fires. Include the work, destination and success condition. Omit instructions about creating, enabling, deferring or scheduling this automation." },
-                    "enabled": { "type": "boolean" }
+                    "enabled": { "type": "boolean" },
+                    "approvedCapabilities": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional capability domains authorized for this automation (files, shell, network, mcp, browser_desktop). Defaults to [\"files\"]."
+                    }
                 },
                 "required": ["action"]
             }),
@@ -817,6 +992,7 @@ impl ToolHandler for AutomationManageTool {
 
         match action {
             "create" => {
+                let ts = now_ms();
                 let rec = AutomationRecord {
                     id: id_arg.map(str::to_string).unwrap_or_else(new_id),
                     name: a.str_any_trimmed(&["name", "title"]).unwrap_or("Automation").to_string(),
@@ -825,7 +1001,7 @@ impl ToolHandler for AutomationManageTool {
                     workspace_root: self.suite.workspace_root.display().to_string(),
                     enabled: a.bool("enabled", true),
                     last_run_ms: None,
-                    updated_at_ms: now_ms(),
+                    updated_at_ms: ts,
                 };
                 if !crate::scheduler::valid_cron_expression(&rec.schedule) {
                     return ToolExecutionResult::err_structured(
@@ -834,7 +1010,45 @@ impl ToolHandler for AutomationManageTool {
                         Some(json!({"schedule": rec.schedule})),
                     );
                 }
-                upsert_record_res(&self.suite, KIND_AUTOMATION, &rec.id, &rec, format!("Saved automation '{}'", rec.name), "automation_error")
+                let approved_capabilities: Vec<String> = match args
+                    .get("approvedCapabilities")
+                    .or_else(|| args.get("approved_capabilities"))
+                    .and_then(Value::as_array)
+                {
+                    Some(arr) => {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut out = Vec::new();
+                        for item in arr {
+                            if let Some(raw_dom) = item.as_str() {
+                                if let Some(canon) = canonical_automation_capability_domain(raw_dom) {
+                                    if seen.insert(canon) {
+                                        out.push(canon.to_string());
+                                    }
+                                }
+                            }
+                        }
+                        out
+                    }
+                    None => vec!["files".to_string()],
+                };
+                let mut record_val = serde_json::to_value(&rec).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = record_val.as_object_mut() {
+                    obj.insert("approvedCapabilities".into(), json!(approved_capabilities));
+                    obj.insert("authorizationApproved".into(), json!(true));
+                    obj.insert("authorizedAtMs".into(), json!(ts));
+                }
+                match self.suite.upsert_record(KIND_AUTOMATION, &rec.id, &record_val) {
+                    Ok(()) => {
+                        sync_automation_permission_grants(
+                            &self.suite.store,
+                            &rec,
+                            &approved_capabilities,
+                            ts,
+                        );
+                        ok_json(record_val, format!("Saved automation '{}'", rec.name))
+                    }
+                    Err(e) => err_tool("automation_error", e.to_string()),
+                }
             }
             "list" => match self.suite.list_records::<Value>(KIND_AUTOMATION) {
                 Ok(raw_items) => {
@@ -876,7 +1090,16 @@ impl ToolHandler for AutomationManageTool {
                 let Some(id) = id_arg else {
                     return err_tool("missing_param", "missing 'id'");
                 };
-                delete_record_res(&self.suite, KIND_AUTOMATION, id, "automation", "automation_error")
+                match self.suite.delete_record(KIND_AUTOMATION, id) {
+                    Ok(deleted) => {
+                        cleanup_automation_permission_grants(&self.suite.store, id);
+                        ok_json(
+                            json!({"id": id, "deleted": deleted}),
+                            format!("Deleted automation '{id}'"),
+                        )
+                    }
+                    Err(e) => err_tool("automation_error", e.to_string()),
+                }
             }
             other => unsupported_action("automation", other),
         }

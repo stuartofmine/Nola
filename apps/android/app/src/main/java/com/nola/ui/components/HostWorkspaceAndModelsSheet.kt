@@ -407,7 +407,7 @@ internal fun HostWorkspaceAndModelsSheet(
                                         selected = rootSelected,
                                         onClick = { onBrowse(rootDir) },
                                         enabled = !loading && !switching,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = CircleShape,
                                         colors = nolaChoiceChipColors(),
                                         border = nolaChoiceChipBorder(enabled = !loading && !switching, selected = rootSelected),
                                         leadingIcon = {

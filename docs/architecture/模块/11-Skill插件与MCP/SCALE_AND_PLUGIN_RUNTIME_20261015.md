@@ -7,7 +7,7 @@ in the worktree; none of this work authorizes altering production conversations.
 
 ## Goal and acceptance scope
 
-1. Benchmark storage scaling and extension runtime isolation boundaries.
+1. Compare pi, Codex and OpenCode storage and extension implementations.
 2. Measure the recent conversation workload at 1x, 10x and 1000x turns/tools.
    Preserve operation mix, body sizes, permission waits, failures, and replay;
    multiplying text bytes alone is not the requested test.
@@ -18,15 +18,27 @@ in the worktree; none of this work authorizes altering production conversations.
 5. Keep investigating research convergence, inaccurate reported search counts,
    and duplicate Skill activation revealed by the preceding live acceptance.
 
-## Engineering design targets
+## Reference findings (local source, not claims about latest upstream)
 
-- Storage benchmarks must cover explicit scales (1x, 10x, 1000x), bounded replay tails,
-  transaction-handle-only writes, explicit cursor ordering without global timestamp scans,
-  bounded writer channels with flush acknowledgments, and durability matching Nola's
-  acknowledgment guarantees.
-- Plugin runtime composes named/versioned resources (Skills, MCP, hooks, presentation
-  metadata) with root-relative path validation, explicit registration/shutdown lifecycles,
-  and clear privilege boundaries.
+- pi `packages/durable/src/testing/storage-benchmark.ts`: explicit scales,
+  separate task/document counts, bounded replay tails and fork-depth workloads.
+  `storage/sqlite/database.ts`: transaction-handle-only operations and rejection
+  after rollback, not merely an async facade hiding synchronous work.
+- Codex `codex-rs/state/src/runtime/threads.rs`: cursor ordering and query-plan
+  considerations, including avoiding global timestamp scans on filtered lists.
+  `codex-rs/rollout/src/recorder.rs` uses a bounded 256-command writer channel,
+  flush acknowledgments and pending-item recovery rather than unbounded enqueue.
+- OpenCode `packages/opencode/src/storage/db.ts`: WAL, bounded busy timeout,
+  explicit cache budget and transaction boundary. Its NORMAL durability choice
+  is not automatically appropriate for Nola's acknowledgment guarantees.
+- pi `packages/coding-agent/docs/extensions.md`: executable tools, commands,
+  lifecycle hooks, MCP registration, and explicit session shutdown. Extensions
+  run with process privileges; this must not be mistaken for sandbox isolation.
+- Codex `codex-rs/core-plugins/src/manifest.rs`: a plugin composes named/versioned
+  resources, Skills, MCP, hooks and presentation metadata; paths are validated
+  relative to the package root before resolution.
+- OpenCode `packages/opencode/src/plugin/index.ts`: load/registration lifecycle,
+  typed hooks and plugin identity; not just a second tool-description catalog.
 
 ## Current Nola gaps
 

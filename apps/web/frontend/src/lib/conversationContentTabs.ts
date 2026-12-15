@@ -5,6 +5,7 @@ export type PageContentTab = {key: string; kind: 'page'; path: string; titleKey:
 export type ContentTab = PdfContentTab | PageContentTab;
 export type ConversationContentTabs = { selected: string; items: readonly ContentTab[] };
 const pageTitles: Record<string, string> = {
+    '/plugin': 'plugin.pages',
     '/plugin-page': 'plugin.pages',
     '/today': 'chatInspector.today', '/conversations': 'chatConversations.listTitle',
     '/workspace-review': 'chatInspector.review',

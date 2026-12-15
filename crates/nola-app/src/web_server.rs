@@ -14,9 +14,9 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use nola_engine::{
@@ -26,7 +26,6 @@ use nola_engine::{
 };
 use nola_llm::LlmClient;
 use nola_mcp::McpManager;
-use nola_modules::local_models_plugins::active_desktop_plugin_pages;
 use nola_modules::a2ui::{
     commit_ui_submission, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
     read_ui_surface_revision, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity,
@@ -34,15 +33,16 @@ use nola_modules::a2ui::{
 };
 use nola_modules::automations_messaging::handle_inbound_webhook_turn_with_secret;
 use nola_modules::{
-    effective_mcp_servers,
-    built_in_role_templates, check_for_update, index_data_source,
-    install_plugin_package, list_data_source_usage,
-    list_harness_plugins, parse_inbound_webhook_payload, probe_engine_status, probe_hardware,
-    reconcile_enabled_plugins, remove_managed_engine_runtime,
-    run_engine_setup_with_opt_in_and_variant,
-    search_hub_models, spawn_background_goal_worker, verify_inbound_webhook_token,
-    AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager,
-    ModulesSuite, RoomRuntime,
+    built_in_role_templates, cancel_managed_engine_setup, check_for_update,
+    current_engine_setup_status, effective_mcp_servers, index_data_source,
+    install_plugin_package, list_data_source_usage, list_harness_plugins, list_plugin_pages,
+    parse_inbound_webhook_payload, patch_plugin_page_sidebar, plugin_storage_delete,
+    plugin_storage_get, plugin_storage_set, probe_engine_status, probe_hardware,
+    read_plugin_page_asset, read_plugin_page_document, reconcile_enabled_plugins, remove_managed_engine_runtime,
+    run_engine_setup_with_opt_in_and_variant, search_hub_models, spawn_background_goal_worker,
+    start_managed_engine_setup_async, test_plugin, verify_inbound_webhook_token,
+    AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager, ModulesSuite,
+    RoomRuntime,
 };
 use nola_store::{EventPage, Store, Vault};
 use nola_tools::{
@@ -63,7 +63,8 @@ use crate::config::{
 };
 use crate::web_api::{
     build_agent_settings_snapshot, build_dashboard_snapshot, build_model_profiles_response,
-    build_workspace_review, canonical_automation_format, conversation_configuration_json,
+    build_workspace_review, canonical_automation_format,
+    compute_automation_authorization_fingerprint, conversation_configuration_json,
     ensure_host_id, ensure_source_store_epoch,
     memory_item_to_record_with_store,
     memory_meta_key, ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
@@ -116,6 +117,102 @@ use tailcat::*;
 const MAX_CONCURRENT_SSE_REQUESTS: usize = 32;
 const MAX_CONCURRENT_API_REQUESTS: usize = 64;
 const MAX_CONCURRENT_CONTROL_REQUESTS: usize = 32;
+const AGENT_SETTINGS_CACHE_TTL: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct AgentSettingsCacheKey {
+    db_path: String,
+    workspace_path: String,
+}
+
+static AGENT_SETTINGS_CACHE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn agent_settings_cache() -> &'static Mutex<HashMap<AgentSettingsCacheKey, (Instant, Value)>> {
+    static CACHE: OnceLock<Mutex<HashMap<AgentSettingsCacheKey, (Instant, Value)>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn agent_settings_cache_key(
+    store: &Store,
+    workspace_root: &std::path::Path,
+) -> Option<AgentSettingsCacheKey> {
+    let db_path = store
+        .database_path()
+        .ok()
+        .flatten()
+        .map(|p| p.display().to_string())?;
+    Some(AgentSettingsCacheKey {
+        db_path,
+        workspace_path: workspace_root.display().to_string(),
+    })
+}
+
+fn cached_agent_settings_snapshot(
+    store: &Store,
+    suite: &ModulesSuite,
+    force_refresh: bool,
+) -> Value {
+    let key = agent_settings_cache_key(store, &suite.workspace_root);
+    if !force_refresh {
+        if let Some(ref k) = key {
+            if let Ok(guard) = agent_settings_cache().lock() {
+                if let Some((ts, cached)) = guard.get(k) {
+                    if ts.elapsed() < AGENT_SETTINGS_CACHE_TTL {
+                        return cached.clone();
+                    }
+                }
+            }
+        }
+    }
+    let gen_before = AGENT_SETTINGS_CACHE_GEN.load(Ordering::SeqCst);
+    let snapshot = build_agent_settings_snapshot(store, suite);
+    if let Some(k) = key {
+        if AGENT_SETTINGS_CACHE_GEN.load(Ordering::SeqCst) == gen_before {
+            if let Ok(mut guard) = agent_settings_cache().lock() {
+                guard.insert(k, (Instant::now(), snapshot.clone()));
+            }
+        }
+    }
+    snapshot
+}
+
+fn invalidate_agent_settings_cache(store: &Store, workspace_root: &std::path::Path) {
+    AGENT_SETTINGS_CACHE_GEN.fetch_add(1, Ordering::SeqCst);
+    if let Some(k) = agent_settings_cache_key(store, workspace_root) {
+        if let Ok(mut guard) = agent_settings_cache().lock() {
+            guard.remove(&k);
+        }
+    }
+}
+
+fn should_invalidate_agent_settings_cache(method: &Method, path: &str) -> bool {
+    if matches!(method, Method::Get | Method::Head | Method::Options) {
+        return false;
+    }
+    path == "/api/agent/settings"
+        || path.starts_with("/api/agent/settings/")
+        || path == "/api/agent/skill-settings-review"
+        || path == "/api/skills"
+        || path.starts_with("/api/skills/")
+        || path == "/api/mcp"
+        || path.starts_with("/api/mcp/")
+        || path == "/api/plugins"
+        || path.starts_with("/api/plugins/")
+        || path == "/api/harness-plugins"
+        || path.starts_with("/api/harness-plugins/")
+        || path == "/api/harness/plugins"
+        || path.starts_with("/api/harness/plugins/")
+        || path == "/api/models"
+        || path.starts_with("/api/models/")
+        || path == "/api/model-profiles"
+        || path.starts_with("/api/model-profiles/")
+        || path == "/api/messaging-channels"
+        || path.starts_with("/api/messaging-channels/")
+        || path == "/api/messaging-channel-worker"
+        || path == "/api/native-browser"
+        || path.starts_with("/api/native-browser/")
+}
 
 struct WebServerState {
     store: Store,
@@ -129,7 +226,7 @@ struct WebServerState {
     sessions: Arc<Mutex<BTreeMap<String, i64>>>,
     handoffs: Arc<Mutex<HashMap<String, HandoffGrant>>>,
     nonces: Arc<Mutex<BoundedNonceCache>>,
-    active_cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+    conversation_runtime: Arc<nola_engine::ConversationRuntime>,
     pending_interactions: Arc<PendingInteractions>,
     native_browser: Arc<NativeBrowserBridge>,
     browser_manager: Arc<BrowserManager>,
@@ -504,11 +601,10 @@ pub fn run_web_server(
     let sessions: Arc<Mutex<BTreeMap<String, i64>>> = Arc::new(Mutex::new(BTreeMap::new()));
     let handoffs: Arc<Mutex<HashMap<String, HandoffGrant>>> = Arc::new(Mutex::new(HashMap::new()));
     let nonces = Arc::new(Mutex::new(BoundedNonceCache::default()));
-    let active_cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>> =
-        Arc::new(Mutex::new(BTreeMap::new()));
-    let pending_interactions = Arc::new(PendingInteractions::with_runtime(
-        crate::shared_conversation_runtime(),
-    ));
+    let conversation_runtime = crate::shared_conversation_runtime();
+    let pending_interactions = Arc::new(PendingInteractions::with_runtime(Arc::clone(
+        &conversation_runtime,
+    )));
     let native_browser = Arc::new(NativeBrowserBridge::default());
     let browser_manager = Arc::new(BrowserManager::with_native_bridge(Arc::clone(
         &native_browser,
@@ -623,7 +719,7 @@ pub fn run_web_server(
         sessions,
         handoffs,
         nonces,
-        active_cancels,
+        conversation_runtime,
         pending_interactions,
         native_browser,
         browser_manager,
@@ -676,25 +772,18 @@ pub fn run_web_server(
             stop.store(true, Ordering::Relaxed);
         }
     }
-    let active_conv_ids: Vec<String> = {
-        let map = state
-            .active_cancels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for flag in map.values() {
-            flag.store(true, Ordering::SeqCst);
-        }
-        map.keys().cloned().collect()
-    };
-    let mut cancel_convs: std::collections::BTreeSet<String> = active_conv_ids.into_iter().collect();
-    for pending in state.pending_interactions.runtime.interactions().all_pending() {
+    let mut cancel_convs: std::collections::BTreeSet<String> = state
+        .conversation_runtime
+        .active_conversation_ids()
+        .into_iter()
+        .collect();
+    for pending in state.conversation_runtime.interactions().all_pending() {
         cancel_convs.insert(pending.conversation_id().to_string());
     }
     for conv_id in cancel_convs {
-        state.pending_interactions.runtime.request_cancel(&conv_id);
+        state.conversation_runtime.request_cancel(&conv_id);
         state
-            .pending_interactions
-            .runtime
+            .conversation_runtime
             .interactions()
             .cancel_conversation(&conv_id, true);
     }
@@ -715,7 +804,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let sessions = &state.sessions;
     let handoffs = &state.handoffs;
     let nonces = &state.nonces;
-    let active_cancels = &state.active_cancels;
+    let conversation_runtime = &state.conversation_runtime;
     let pending_interactions = &state.pending_interactions;
     let native_browser = &state.native_browser;
     let browser_manager = &state.browser_manager;
@@ -853,6 +942,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         handle_gateway_route(req, &store, &suite, &method, path, query, &raw_body);
         return;
     }
+
+    struct AgentSettingsCacheInvalidator<'a> {
+        store: &'a Store,
+        workspace_root: &'a std::path::Path,
+        active: bool,
+    }
+    impl Drop for AgentSettingsCacheInvalidator<'_> {
+        fn drop(&mut self) {
+            if self.active {
+                invalidate_agent_settings_cache(self.store, self.workspace_root);
+            }
+        }
+    }
+    let _agent_settings_invalidator = AgentSettingsCacheInvalidator {
+        store: &store,
+        workspace_root: &suite.workspace_root,
+        active: should_invalidate_agent_settings_cache(&method, path),
+    };
 
     match (method.clone(), path) {
         // --- Health, Session, Auth & Software Update ---
@@ -1381,8 +1488,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/workspace/today") => {
             let offset = parse_query_i64(query, "offset").unwrap_or(0).max(0) as usize;
             let sessions_list = store.list_root_sessions(50).unwrap_or_default();
-            let active_ids: HashSet<String> =
-                active_cancels.lock().unwrap().keys().cloned().collect();
+            let active_ids: HashSet<String> = conversation_runtime
+                .active_conversation_ids()
+                .into_iter()
+                .collect();
             let to_fact = |s: &Session| {
                 let needs_resp = pending_interactions.conversation_needs_response(&s.id);
                 let active_run = if active_ids.contains(&s.id) {
@@ -1437,15 +1546,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Post, "/api/activity") => {
-            let page =
-                build_activity_page(&store, &suite, active_cancels, pending_interactions, &body);
+            let page = build_activity_page(&store, &suite, pending_interactions, &body);
             reply_ok(req, &page, crypto_tok);
         }
         (Method::Post, "/api/activity/detail") => {
             let detail = build_activity_detail(
                 &store,
                 &suite,
-                active_cancels,
                 pending_interactions,
                 host_id,
                 &body,
@@ -1709,42 +1816,245 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             }
         }
-        (Method::Post, "/api/desktop-plugin-pages") => {
-            let records = match suite.list_records::<PluginRecord>("plugin") {
-                Ok(records) => records,
-                Err(err) => {
-                    reply_err_msg(req, 500, "plugin_error", err.to_string(), crypto_tok);
-                    return;
+        (Method::Get, "/api/desktop-plugin-pages") | (Method::Post, "/api/desktop-plugin-pages") => {
+            let requested_id = body
+                .str_non_empty(&["id"])
+                .map(str::to_string)
+                .or_else(|| parse_query_str(query, "id").filter(|s| !s.trim().is_empty()));
+            if let Some(ref req_id) = requested_id {
+                match read_plugin_page_document(&store, &suite.workspace_root, req_id) {
+                    Ok(doc) => reply_ok(req, &doc, crypto_tok),
+                    Err(err) => {
+                        let status = if err.starts_with("plugin_page_not_found") { 404 } else { 400 };
+                        let _ = respond_api_json(
+                            req,
+                            status,
+                            &json!({"error": "plugin_page_not_found", "message": err, "id": req_id}),
+                            crypto_tok,
+                        );
+                    }
                 }
+            } else {
+                let pages = list_plugin_pages(&store, &suite.workspace_root);
+                let _ = respond_api_json(req, 200, &Value::Array(pages), crypto_tok);
+            }
+        }
+        (Method::Get, "/api/plugins/pages") => {
+            let pages = list_plugin_pages(&store, &suite.workspace_root);
+            reply_ok(req, &json!({"ok": true, "pages": pages}), crypto_tok);
+        }
+        (Method::Get, p)
+            if p.starts_with("/api/plugins/") && p.contains("/pages/") && p.contains("/asset/") =>
+        {
+            let rest = p.trim_start_matches("/api/plugins/");
+            let parsed = rest.split_once("/pages/").and_then(|(raw_pid, after_pages)| {
+                after_pages
+                    .split_once("/asset/")
+                    .map(|(raw_slug, raw_entry)| (raw_pid, raw_slug, raw_entry))
+            });
+            let Some((raw_pid, raw_slug, raw_entry)) = parsed else {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({"ok": false, "error": "invalid_plugin_asset_route"}),
+                    crypto_tok,
+                );
+                return;
             };
-            let pages = active_desktop_plugin_pages(&suite.workspace_root, &records);
-            if let Some(requested_id) = body.str_non_empty(&["id"])
-            {
-                if let Some(found) = pages
-                    .into_iter()
-                    .find(|p| p.str_any(&["id"]) == Some(requested_id))
+            let plugin_id = percent_decode_path(raw_pid);
+            let page_slug = percent_decode_path(raw_slug);
+            let mut decoded_segments: Vec<String> = Vec::new();
+            let mut invalid_segment = false;
+            for seg in raw_entry.split('/') {
+                if seg.is_empty() {
+                    continue;
+                }
+                let dec = percent_decode_path(seg);
+                if dec.is_empty()
+                    || dec == "."
+                    || dec == ".."
+                    || dec.contains('/')
+                    || dec.contains('\\')
+                    || dec.contains('\0')
                 {
-                    reply_ok(req, &found, crypto_tok);
-                } else {
+                    invalid_segment = true;
+                    break;
+                }
+                decoded_segments.push(dec);
+            }
+            if invalid_segment || decoded_segments.is_empty() {
+                let _ = respond_api_json(
+                    req,
+                    400,
+                    &json!({"ok": false, "error": "invalid_plugin_asset_path"}),
+                    crypto_tok,
+                );
+                return;
+            }
+            let entry_rel = decoded_segments.join("/");
+            match read_plugin_page_asset(
+                &store,
+                &suite.workspace_root,
+                &plugin_id,
+                &page_slug,
+                &entry_rel,
+            ) {
+                Ok((bytes, content_type)) => {
+                    let mut resp = Response::from_data(bytes).with_status_code(StatusCode(200));
+                    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes())
+                    {
+                        resp = resp.with_header(h);
+                    }
+                    if let Ok(h) = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..])
+                    {
+                        resp = resp.with_header(h);
+                    }
+                    let _ = req.respond(resp);
+                }
+                Err((status, err)) => {
                     let _ = respond_api_json(
                         req,
-                        404,
-                        &json!({"error": "plugin_page_not_found", "id": requested_id}),
+                        status,
+                        &json!({"ok": false, "error": err}),
                         crypto_tok,
                     );
                 }
-            } else {
-                let catalog: Vec<Value> = pages
-                    .into_iter()
-                    .map(|p| {
-                        json!({
-                            "id": p.get("id").cloned().unwrap_or(Value::Null),
-                            "title": p.get("title").cloned().unwrap_or(Value::Null),
-                            "package": p.get("package").cloned().unwrap_or(json!("plugin"))
-                        })
-                    })
-                    .collect();
-                let _ = respond_api_json(req, 200, &Value::Array(catalog), crypto_tok);
+            }
+        }
+        (Method::Patch, p) if p.starts_with("/api/plugins/pages/") && p.ends_with("/sidebar") => {
+            let raw_id = p
+                .trim_start_matches("/api/plugins/pages/")
+                .trim_end_matches("/sidebar")
+                .trim_matches('/');
+            let page_id = percent_decode_path(raw_id);
+            let pinned = body.get("pinned").and_then(Value::as_bool);
+            let order = body.get("order").and_then(Value::as_i64);
+            match patch_plugin_page_sidebar(&store, &page_id, pinned, order) {
+                Ok(res) => reply_ok(req, &res, crypto_tok),
+                Err(e) => {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({"ok": false, "error": e}),
+                        crypto_tok,
+                    );
+                }
+            }
+        }
+        (Method::Post, p) if p.starts_with("/api/plugins/") && p.ends_with("/test") => {
+            let raw_id = p
+                .trim_start_matches("/api/plugins/")
+                .trim_end_matches("/test")
+                .trim_matches('/');
+            let plugin_id = percent_decode_path(raw_id);
+            let report = test_plugin(&store, &suite.workspace_root, &plugin_id);
+            reply_ok(req, &report, crypto_tok);
+        }
+        (Method::Post, p) if p.starts_with("/api/plugins/") && p.ends_with("/rpc") => {
+            let raw_id = p
+                .trim_start_matches("/api/plugins/")
+                .trim_end_matches("/rpc")
+                .trim_matches('/');
+            let plugin_id = percent_decode_path(raw_id);
+            let method = body
+                .str_any(&["method", "action"])
+                .unwrap_or("")
+                .trim();
+            let params = body.get("params").unwrap_or(&body);
+            match method {
+                "storage.get" => {
+                    let key = params
+                        .str_any(&["key"])
+                        .or_else(|| body.str_any(&["key"]))
+                        .unwrap_or("");
+                    match plugin_storage_get(&store, &plugin_id, key) {
+                        Ok(val) => reply_ok(
+                            req,
+                            &json!({"ok": true, "plugin_id": plugin_id, "key": key, "value": val}),
+                            crypto_tok,
+                        ),
+                        Err(e) => {
+                            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        }
+                    }
+                }
+                "storage.set" => {
+                    let key = params
+                        .str_any(&["key"])
+                        .or_else(|| body.str_any(&["key"]))
+                        .unwrap_or("");
+                    let value = params
+                        .get("value")
+                        .or_else(|| body.get("value"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    match plugin_storage_set(&store, &plugin_id, key, value) {
+                        Ok(saved) => reply_ok(
+                            req,
+                            &json!({"ok": true, "plugin_id": plugin_id, "key": key, "value": saved}),
+                            crypto_tok,
+                        ),
+                        Err(e) => {
+                            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        }
+                    }
+                }
+                "storage.delete" => {
+                    let key = params
+                        .str_any(&["key"])
+                        .or_else(|| body.str_any(&["key"]))
+                        .unwrap_or("");
+                    match plugin_storage_delete(&store, &plugin_id, key) {
+                        Ok(deleted) => reply_ok(
+                            req,
+                            &json!({"ok": true, "plugin_id": plugin_id, "key": key, "deleted": deleted}),
+                            crypto_tok,
+                        ),
+                        Err(e) => {
+                            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        }
+                    }
+                }
+                "context.get" => {
+                    let workspace_name = suite
+                        .workspace_root
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("workspace");
+                    let theme = store
+                        .get_kv("appearance")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.as_str().map(ToString::to_string))
+                        .unwrap_or_else(|| "system".to_string());
+                    let locale = store
+                        .get_kv("locale")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.as_str().map(ToString::to_string))
+                        .unwrap_or_else(|| "en".to_string());
+                    reply_ok(
+                        req,
+                        &json!({
+                            "ok": true,
+                            "context": {
+                                "plugin_id": plugin_id,
+                                "workspace_name": workspace_name,
+                                "theme": theme,
+                                "locale": locale
+                            }
+                        }),
+                        crypto_tok,
+                    );
+                }
+                _ => {
+                    let _ = respond_api_json(
+                        req,
+                        400,
+                        &json!({"ok": false, "error": "unsupported_plugin_rpc_method", "method": method}),
+                        crypto_tok,
+                    );
+                }
             }
         }
 
@@ -2726,7 +3036,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let (status, receipt) = handle_paired_task_cancellation(
                     &store,
                     &suite,
-                    active_cancels,
                     pending_interactions,
                     Some(subagent_manager),
                     host_id,
@@ -2739,41 +3048,27 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             if let Some(identity) = body.get("identity") {
                 let run = identity["submission_id"].as_str().unwrap_or_default();
-                let workers = active_cancels.lock().unwrap();
                 let key = format!("remote_sub_server_receipt:{id}:{run}");
                 let saved = store.get_kv(&key);
                 let current = store.get_kv(&format!("paired_worker:{id}"));
                 let (Ok(Some(saved)), Ok(current)) = (saved, current) else {
-                    drop(workers);
                     reply_err(req, 409, "submission_not_found", crypto_tok);
                     return;
                 };
                 if saved["identity"] != *identity || identity["source_host_id"] != host_id.as_str() || identity["conversation_id"] != id {
-                    drop(workers);
                     reply_err(req, 409, "submission_identity_mismatch", crypto_tok);
                     return;
                 }
                 let is_current = current.as_ref().and_then(Value::as_str) == Some(run);
-                let flag = workers.get(&id).filter(|_| is_current);
-                if let Some(flag) = flag { flag.store(true,Ordering::Release); }
-                let worker_cancelled = flag.is_some();
-                drop(workers);
-                let runtime_cancelled = if is_current {
-                    pending_interactions.runtime.request_cancel(&id)
+                let cancelled = if is_current {
+                    conversation_runtime.request_cancel(&id)
                 } else {
                     false
                 };
-                let cancelled = worker_cancelled || runtime_cancelled;
-                let _ = respond_api_json(req,200,&json!({"cancelled":cancelled}),crypto_tok);
+                let _ = respond_api_json(req, 200, &json!({"cancelled": cancelled}), crypto_tok);
                 return;
             }
-            let runtime_cancelled = pending_interactions.runtime.request_cancel(&id);
-            let cancelled = if let Some(flag) = active_cancels.lock().unwrap().get(&id) {
-                flag.store(true, Ordering::SeqCst);
-                true
-            } else {
-                runtime_cancelled
-            };
+            let cancelled = conversation_runtime.request_cancel(&id);
             let _ = respond_api_json(
                 req,
                 200,
@@ -3099,6 +3394,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &id,
             );
             let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+            reply_ok(req, &val, crypto_tok);
+        }
+        (Method::Get, p)
+            if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") =>
+        {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/chat/conversations/")
+                    .trim_end_matches("/runtime-state"),
+            );
+            let control = crate::runtime_state::load_conversation_control_state(&store, &id);
+            let val = serde_json::to_value(&control).unwrap_or_else(|_| json!({}));
             reply_ok(req, &val, crypto_tok);
         }
         (Method::Patch, p) | (Method::Post, p)
@@ -3453,7 +3759,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/truncate"),
             );
-            if active_cancels.lock().unwrap().contains_key(&conv_id) {
+            if conversation_runtime.is_conversation_active(&conv_id) {
                 reply_err_msg(req, 409, "active_run_in_progress", "cannot truncate while a run is active", crypto_tok);
                 return;
             }
@@ -3490,7 +3796,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/compact"),
             );
-            if active_cancels.lock().unwrap().contains_key(&conv_id) {
+            if conversation_runtime.is_conversation_active(&conv_id) {
                 reply_err_msg(req, 409, "active_run_in_progress", "cannot compact while a run is active", crypto_tok);
                 return;
             }
@@ -3699,7 +4005,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let (status, receipt) = handle_paired_task_cancellation(
                     &store,
                     &suite,
-                    active_cancels,
                     pending_interactions,
                     Some(subagent_manager),
                     host_id,
@@ -3733,7 +4038,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/progress"),
             );
-            let active = active_cancels.lock().unwrap().contains_key(&conv_id);
+            let active = conversation_runtime.is_conversation_active(&conv_id);
             let needs_resp = pending_interactions.conversation_needs_response(&conv_id);
             let todos = load_session_todos(&store, &conv_id);
             let plan = load_session_plan(&store, &conv_id);
@@ -3809,7 +4114,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/observe"),
             );
-            let active = active_cancels.lock().unwrap().contains_key(&conv_id);
+            let active = conversation_runtime.is_conversation_active(&conv_id);
             let needs_resp = pending_interactions.conversation_needs_response(&conv_id);
             let expected_host_q = parse_query_str(query, "expected_host_id")
                 .or_else(|| {
@@ -3840,7 +4145,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if expected_host_q.as_deref().is_some_and(|h| h != host_id) {
                     reply_err(req, 409, "host_mismatch", crypto_tok);
                 } else {
-                    match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),active_cancels,pending_interactions) {
+                    match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),pending_interactions) {
                         Ok(observation) => { reply_ok(req, &observation, crypto_tok); }
                         Err(error) => { let _ = respond_api_json(req,409,&json!({"error":error}),crypto_tok); }
                     }
@@ -4315,7 +4620,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             let store_c = store.clone();
             let suite_c = Arc::clone(&suite);
-            let cancels_c = Arc::clone(active_cancels);
             let pending_c = Arc::clone(pending_interactions);
             let browser_c = Arc::clone(browser_manager);
             let mcp_c = Arc::clone(mcp_manager);
@@ -4331,7 +4635,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 req,
                 store_c,
                 suite_c,
-                cancels_c,
                 pending_c,
                 browser_c,
                 mcp_c,
@@ -4386,7 +4689,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let is_mobile = raw_path.starts_with("/api/mobile/");
                 let receipt = handle_remote_submission_reconciliation(
                     &store,
-                    active_cancels,
+                    conversation_runtime,
                     host_id,
                     &id,
                     &body,
@@ -4465,9 +4768,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &id,
             ) {
                 Ok(()) => {
-                    if let Some(flag) = active_cancels.lock().unwrap().get(&id) {
-                        flag.store(true, Ordering::SeqCst);
-                    }
                     let maybe_mgr = subagent_manager.lock().unwrap().as_ref().cloned();
                     if let Some(mgr) = maybe_mgr {
                         mgr.forget_deleted_parent(&id);
@@ -4682,6 +4982,53 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 crypto_tok,
             );
         }
+        (Method::Get, "/api/local-models/setup-engine/status") => {
+            let setup_state = current_engine_setup_status();
+            let eng = parse_query_str(query, "engine")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if setup_state.engine.trim().is_empty() {
+                        "llama.cpp".into()
+                    } else {
+                        setup_state.engine.clone()
+                    }
+                });
+            let engine_status = probe_engine_status(&eng);
+            let ready = engine_status.bool_any(&["ready"]).unwrap_or(false);
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "ready": ready,
+                    "engineSetup": setup_state,
+                    "engineStatus": engine_status
+                }),
+                crypto_tok,
+            );
+        }
+        (Method::Post, "/api/local-models/setup-engine/cancel") => {
+            if !local_trust {
+                let _ = respond_api_json(
+                    req,
+                    403,
+                    &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}),
+                    crypto_tok,
+                );
+                return;
+            }
+            let setup_state = cancel_managed_engine_setup();
+            let _ = respond_api_json(
+                req,
+                200,
+                &json!({
+                    "ok": true,
+                    "cancelled": true,
+                    "engineSetup": setup_state
+                }),
+                crypto_tok,
+            );
+        }
         (Method::Post, "/api/local-models/setup-engine") => {
             if !local_trust {
                 let _ = respond_api_json(
@@ -4696,20 +5043,49 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or("llama.cpp");
             let opt_in = body.bool_any(&["opt_in_install", "optInInstall", "autoInstall"])
                 .unwrap_or(true);
+            let async_mode = body.bool_any(&["async", "asyncMode", "async_mode"])
+                .unwrap_or(true);
             let variant = body
                 .str_non_empty(&["variant", "runtimeVariant", "runtime_variant"])
                 .map(ToString::to_string);
+            if opt_in && async_mode {
+                let engine_setup = start_managed_engine_setup_async(eng, true, variant.as_deref());
+                let engine_status = probe_engine_status(eng);
+                let ready = engine_status.bool_any(&["ready"]).unwrap_or(false);
+                let failed = engine_setup.status == "failed";
+                let status_code = if failed { 500 } else { 200 };
+                let _ = respond_api_json(
+                    req,
+                    status_code,
+                    &json!({
+                        "ok": !failed,
+                        "async": true,
+                        "ready": ready,
+                        "installed": ready,
+                        "error": engine_setup.error,
+                        "message": engine_setup.message,
+                        "engineSetup": engine_setup,
+                        "engineStatus": engine_status
+                    }),
+                    crypto_tok,
+                );
+                return;
+            }
             let setup = run_engine_setup_with_opt_in_and_variant(eng, opt_in, variant.as_deref());
-            let ready = setup.bool_any(&["ready"])
-                .unwrap_or(false);
+            let ready = setup.bool_any(&["ready"]).unwrap_or(false);
+            let err_opt = setup.str_non_empty(&["error"]).map(ToString::to_string);
+            let ok = err_opt.is_none() && (!opt_in || ready);
+            let status_code = if ok { 200 } else { 500 };
             let _ = respond_api_json(
                 req,
-                200,
+                status_code,
                 &json!({
-                    "ok": true,
+                    "ok": ok,
                     "ready": ready,
                     "installed": setup.bool_any(&["installed"]).unwrap_or(ready),
+                    "error": err_opt,
                     "engineStatus": setup.get("status").cloned().unwrap_or(Value::Null),
+                    "engineSetup": current_engine_setup_status(),
                     "steps": setup.get("steps").cloned().unwrap_or_else(|| json!([])),
                     "message": setup.get("message").cloned().unwrap_or(Value::Null),
                     "setup": setup
@@ -4771,25 +5147,38 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, "/api/local-models/cancel") => {
-            let current = ModelDownloadManager::global().current_status(&store);
-            let dl_id = body.str_non_empty(&["id", "downloadId", "download_id"])
-                .map(ToString::to_string)
-                .or_else(|| {
-                    current.str_any(&["downloadId", "id"])
-                        .map(ToString::to_string)
-                })
-                .unwrap_or_default();
-            let res = ModelDownloadManager::global()
-                .cancel_download(&store, &dl_id)
-                .unwrap_or_else(|e| json!({"error": e}));
-            let mut updated = ModelDownloadManager::global().current_status(&store);
-            enrich_download_status_json(&store, &mut updated);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "cancelled": true, "result": res, "job": updated}),
-                crypto_tok,
-            );
+            let dl_id = body
+                .str_non_empty(&["id", "downloadId", "download_id"])
+                .map(ToString::to_string);
+            match ModelDownloadManager::global().cancel_download(&store, dl_id.as_deref()) {
+                Ok(res) => {
+                    let mut updated = ModelDownloadManager::global().current_status(&store);
+                    enrich_download_status_json(&store, &mut updated);
+                    let _ = respond_api_json(
+                        req,
+                        200,
+                        &json!({"ok": true, "cancelled": true, "result": res, "job": updated}),
+                        crypto_tok,
+                    );
+                }
+                Err(e) => {
+                    let lower = e.to_ascii_lowercase();
+                    let status = if lower.contains("not found")
+                        || lower.contains("invalid")
+                        || lower.contains("no active")
+                    {
+                        400
+                    } else {
+                        500
+                    };
+                    let _ = respond_api_json(
+                        req,
+                        status,
+                        &json!({"ok": false, "cancelled": false, "error": e}),
+                        crypto_tok,
+                    );
+                }
+            }
         }
         (Method::Post, "/api/local-models/recommend") => {
             let rec = crate::model_control::local::recommend_local_models_response(&body);
@@ -5100,7 +5489,27 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/model-connections/probe") => {
             let probe_res = run_real_model_connection_probe(&store, &body);
-            reply_ok(req, &probe_res, crypto_tok);
+            let ok = probe_res.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            let status = if ok {
+                200
+            } else {
+                let err_str = probe_res
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if err_str == "model_not_found"
+                    || err_str.contains("missing")
+                    || err_str.contains("invalid")
+                    || err_str.contains("blocked")
+                    || err_str.contains("rejected")
+                    || err_str.contains("http://")
+                {
+                    400
+                } else {
+                    502
+                }
+            };
+            let _ = respond_api_json(req, status, &probe_res, crypto_tok);
         }
         (Method::Post, "/api/model-import/plan") => {
             let (status, payload) =
@@ -5292,6 +5701,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .flatten()
                 .and_then(|v| v.i64_any(&["revision"]))
                 .unwrap_or(1);
+            if let Some(expected_rev) = body.i64_any(&["expected_revision", "expectedRevision"]) {
+                if expected_rev != prev_rev {
+                    let _ = respond_api_json(
+                        req,
+                        409,
+                        &json!({
+                            "ok": false,
+                            "error": "revision_conflict",
+                            "expected_revision": expected_rev,
+                            "current_revision": prev_rev
+                        }),
+                        crypto_tok,
+                    );
+                    return;
+                }
+            }
             let next_rev = prev_rev + 1;
             let saved = json!({"revision": next_rev, "enabled": !revoke});
             let _ = store.set_kv("model_gateway_access", &saved);
@@ -5363,10 +5788,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return;
                 }
             }
+            let force_refresh = parse_query_str(query, "refresh")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
             let _ = respond_api_json(
                 req,
                 200,
-                &build_agent_settings_snapshot(&store, &suite),
+                &cached_agent_settings_snapshot(&store, &suite, force_refresh),
                 crypto_tok,
             );
         }
@@ -5641,6 +6068,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             for id in changed_servers {
                 mcp_manager.evict(&id);
             }
+            invalidate_agent_settings_cache(&store, &suite.workspace_root);
             let _ = respond_api_json(
                 req,
                 200,
@@ -5700,8 +6128,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let _ = respond_api_json(req, 200, &json!({"rules": rules}), crypto_tok);
         }
         (Method::Post, "/api/agent/permission_rules") => {
-            let _ = store.set_kv("permission_rules", &body);
-            let _ = respond_api_json(req, 200, &json!({"ok": true}), crypto_tok);
+            if let Err((code, message)) =
+                crate::web_api::validate_permission_rules_payload(&body, &suite.workspace_root)
+            {
+                reply_err_msg(req, 400, code, message, crypto_tok);
+            } else if let Err(e) = store.set_kv("permission_rules", &body) {
+                reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
+            } else {
+                let _ = respond_api_json(req, 200, &json!({"ok": true}), crypto_tok);
+            }
         }
         (Method::Get, "/api/agent/tools") => {
             let mut reg = ToolRegistry::with_builtin_tools();
@@ -5867,8 +6302,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Patch, p) if p.starts_with("/api/tools/custom/") && !p.ends_with("/test") => {
-            let id = p.trim_start_matches("/api/tools/custom/").trim_matches('/');
-            let existing = nola_modules::custom_tools::get_custom_tool(&store, id).ok().flatten();
+            let id = percent_decode_path(p.trim_start_matches("/api/tools/custom/").trim_matches('/'));
+            let existing = nola_modules::custom_tools::get_custom_tool(&store, &id).ok().flatten();
             let secret = body.get("secret").and_then(Value::as_str).map(ToString::to_string);
             let mut merged = existing
                 .and_then(|e| serde_json::to_value(e).ok())
@@ -5896,8 +6331,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Delete, p) if p.starts_with("/api/tools/custom/") => {
-            let id = p.trim_start_matches("/api/tools/custom/").trim_matches('/');
-            match nola_modules::custom_tools::delete_custom_tool(&store, id) {
+            let id = percent_decode_path(p.trim_start_matches("/api/tools/custom/").trim_matches('/'));
+            match nola_modules::custom_tools::delete_custom_tool(&store, &id) {
                 Ok(deleted) => {
                     let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": deleted}), crypto_tok);
                 }
@@ -5907,11 +6342,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, p) if p.starts_with("/api/tools/custom/") && p.ends_with("/test") => {
-            let id = p
-                .trim_start_matches("/api/tools/custom/")
-                .trim_end_matches("/test")
-                .trim_matches('/');
-            match nola_modules::custom_tools::get_custom_tool(&store, id) {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/tools/custom/")
+                    .trim_end_matches("/test")
+                    .trim_matches('/'),
+            );
+            match nola_modules::custom_tools::get_custom_tool(&store, &id) {
                 Ok(Some(def)) => {
                     let test_args = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
                     let mut ctx = nola_tools::ToolContext::new(&suite.workspace_root);
@@ -5983,11 +6419,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Get, p) if p.starts_with("/api/toolsets/") && p.ends_with("/export") => {
-            let id = p
-                .trim_start_matches("/api/toolsets/")
-                .trim_end_matches("/export")
-                .trim_matches('/');
-            match nola_modules::custom_tools::export_toolset_bundle(&store, id) {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/toolsets/")
+                    .trim_end_matches("/export")
+                    .trim_matches('/'),
+            );
+            match nola_modules::custom_tools::export_toolset_bundle(&store, &id) {
                 Ok(bundle) => {
                     let _ = respond_api_json(req, 200, &json!({"ok": true, "bundle": bundle}), crypto_tok);
                 }
@@ -5997,7 +6434,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Patch, p) if p.starts_with("/api/toolsets/") => {
-            let id = p.trim_start_matches("/api/toolsets/").trim_matches('/');
+            let id = percent_decode_path(p.trim_start_matches("/api/toolsets/").trim_matches('/'));
             let existing = nola_modules::custom_tools::list_toolsets(&store)
                 .ok()
                 .and_then(|v| v.into_iter().find(|t| t.id == id));
@@ -6025,8 +6462,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Delete, p) if p.starts_with("/api/toolsets/") => {
-            let id = p.trim_start_matches("/api/toolsets/").trim_matches('/');
-            match nola_modules::custom_tools::delete_toolset(&store, id) {
+            let id = percent_decode_path(p.trim_start_matches("/api/toolsets/").trim_matches('/'));
+            match nola_modules::custom_tools::delete_toolset(&store, &id) {
                 Ok(deleted) => {
                     let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": deleted}), crypto_tok);
                 }
@@ -6218,6 +6655,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 item.updated_at_ms = ts;
                 match store.upsert_memory(&item) {
                     Ok(()) => {
+                        let mut v2 = store
+                            .get_module_record::<nola_modules::MemoryMetadata>(
+                                nola_modules::memory::KIND_MEMORY_META,
+                                &item.id,
+                            )
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
+                        v2.scope = nola_modules::MemoryScope::parse(target_scope);
+                        if let Some(parsed_kind) = nola_modules::MemoryKind::parse(target_kind) {
+                            v2.kind = parsed_kind;
+                        }
+                        let _ = store.put_module_record(
+                            nola_modules::memory::KIND_MEMORY_META,
+                            &item.id,
+                            &v2,
+                        );
                         let record = memory_item_to_record_with_store(&store, &item);
                         let _ = respond_api_json(
                             req,
@@ -6478,7 +6932,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mut seen_ids: HashSet<String> = HashSet::new();
             let actions: Vec<Value> = raw_items
                 .iter()
-                .map(normalize_automation_record)
+                .map(|raw| {
+                    let mut norm = normalize_automation_record(raw);
+                    if norm.bool_any(&["authorizationApproved"]) == Some(true) {
+                        if let Some(id) = norm.str_non_empty(&["id"]).map(ToString::to_string) {
+                            let active = crate::security_policy::active_automation_approved_capabilities(
+                                &store, &id, &norm,
+                            );
+                            norm["approvedCapabilities"] = json!(active);
+                        }
+                    }
+                    norm
+                })
                 .filter(|rec| {
                     rec.str_any(&["id"])
                         .is_some_and(|id| !id.is_empty() && seen_ids.insert(id.to_string()))
@@ -6518,6 +6983,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = norm["id"].as_str().unwrap_or("").to_string();
             match suite.upsert_record("automation", &id, &norm) {
                 Ok(()) => {
+                    if norm.bool_any(&["authorizationApproved"]) == Some(true) {
+                        crate::security_policy::sync_automation_permission_grants(&store, &norm);
+                    }
                     let _ = respond_api_json(
                         req,
                         200,
@@ -6586,10 +7054,38 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let next_freq = patch_src.str_any(&["frequency"])
                 .unwrap_or(&prev_freq)
                 .to_string();
-            let script_updated = patch_src.get("script").is_some()
-                || patch_src.get("cwd").is_some()
-                || patch_src.get("scriptCwd").is_some()
-                || (next_format == "script" && prev_format != "script");
+            if next_freq.eq_ignore_ascii_case("custom_cron") {
+                let next_cron = patch_src
+                    .str_any(&["cron", "schedule"])
+                    .or_else(|| existing.str_any(&["cron", "schedule"]))
+                    .unwrap_or("")
+                    .trim();
+                if !nola_modules::scheduler::valid_cron_expression(next_cron) {
+                    reply_err_msg(
+                        req,
+                        400,
+                        "invalid_cron",
+                        "frequency 'custom_cron' requires a valid 5-field cron expression",
+                        crypto_tok,
+                    );
+                    return;
+                }
+            }
+            let prev_fp = compute_automation_authorization_fingerprint(&existing);
+            let prev_auth_approved = existing.get("authorizationApproved").cloned();
+            let prev_script_approved = existing.get("scriptApproved").cloned();
+            let prev_fingerprint = existing.get("authorizationFingerprint").cloned();
+            let prev_authorized_at_ms = existing.get("authorizedAtMs").cloned();
+
+            let explicit_auth_approved = patch_src
+                .bool_any(&["authorizationApproved", "authorization_approved"])
+                .or_else(|| {
+                    if next_format == "script" {
+                        patch_src.bool_any(&["scriptApproved", "script_approved"])
+                    } else {
+                        None
+                    }
+                });
             if let (Some(dst), Some(src)) = (existing.as_object_mut(), patch_src.as_object()) {
                 // Clear incompatible fields when `format` or `frequency` changes!
                 if next_format != prev_format {
@@ -6604,6 +7100,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if next_freq != "weekly" {
                     dst.insert("weekday".into(), Value::Null);
                 }
+                if !next_freq.eq_ignore_ascii_case("custom_cron") {
+                    dst.remove("cron");
+                    dst.remove("schedule");
+                }
                 for (k, v) in src {
                     if !matches!(
                         k.as_str(),
@@ -6612,8 +7112,26 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             | "revision"
                             | "scriptApproved"
                             | "script_approved"
+                            | "authorizationApproved"
+                            | "authorization_approved"
+                            | "authorizationFingerprint"
+                            | "authorization_fingerprint"
+                            | "authorizedAtMs"
+                            | "authorized_at_ms"
                     ) {
                         dst.insert(k.clone(), v.clone());
+                    }
+                }
+                if patch_src.get("prompt").is_some() && patch_src.get("userPrompt").is_none() {
+                    if let Some(p_val) = patch_src.get("prompt") {
+                        dst.insert("userPrompt".into(), p_val.clone());
+                    }
+                }
+                if patch_src.get("approved_capabilities").is_some()
+                    && patch_src.get("approvedCapabilities").is_none()
+                {
+                    if let Some(c_val) = patch_src.get("approved_capabilities") {
+                        dst.insert("approvedCapabilities".into(), c_val.clone());
                     }
                 }
                 dst.insert("format".into(), json!(next_format));
@@ -6625,9 +7143,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     dst.remove("cwd");
                 } else if next_format == "script" {
                     dst.insert("url".into(), json!(""));
-                    if script_updated {
-                        dst.insert("scriptApproved".into(), json!(false));
-                    }
                 } else {
                     dst.insert("scriptApproved".into(), Value::Null);
                     dst.insert("scriptCwd".into(), Value::Null);
@@ -6637,12 +7152,63 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if next_freq != "weekly" {
                     dst.insert("weekday".into(), Value::Null);
                 }
+                if !next_freq.eq_ignore_ascii_case("custom_cron") {
+                    dst.remove("cron");
+                    dst.remove("schedule");
+                }
                 dst.insert("id".into(), json!(id));
                 dst.insert("revision".into(), json!(current_rev + 1));
                 dst.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
             }
+            let next_fp = compute_automation_authorization_fingerprint(&existing);
+            let fp_changed = next_fp != prev_fp;
+            let mut grants_action: u8 = 0; // 0 = preserve, 1 = sync, 2 = revoke
+            if let Some(dst) = existing.as_object_mut() {
+                if !fp_changed {
+                    // Execution-sensitive fields did not change: preserve authorization untouched.
+                    if let Some(v) = prev_auth_approved {
+                        dst.insert("authorizationApproved".into(), v);
+                    }
+                    if let Some(v) = prev_script_approved {
+                        dst.insert("scriptApproved".into(), v);
+                    }
+                    if let Some(v) = prev_fingerprint {
+                        dst.insert("authorizationFingerprint".into(), v);
+                    }
+                    if let Some(v) = prev_authorized_at_ms {
+                        dst.insert("authorizedAtMs".into(), v);
+                    }
+                } else if explicit_auth_approved == Some(true) {
+                    dst.insert("authorizationApproved".into(), json!(true));
+                    if next_format == "script" {
+                        dst.insert("scriptApproved".into(), json!(true));
+                    } else {
+                        dst.insert("scriptApproved".into(), Value::Null);
+                    }
+                    dst.insert("authorizationFingerprint".into(), json!(next_fp));
+                    dst.insert("authorizedAtMs".into(), json!(now_ms()));
+                    grants_action = 1;
+                } else {
+                    dst.insert("authorizationApproved".into(), json!(false));
+                    if next_format == "script" {
+                        dst.insert("scriptApproved".into(), json!(false));
+                    } else {
+                        dst.insert("scriptApproved".into(), Value::Null);
+                    }
+                    dst.insert("authorizationFingerprint".into(), Value::Null);
+                    dst.insert("authorizedAtMs".into(), Value::Null);
+                    grants_action = 2;
+                }
+            }
             let norm = normalize_automation_record(&existing);
             let (status, payload) = save_automation_revision(&store, &id, current_rev, &norm);
+            if status == 200 {
+                match grants_action {
+                    1 => crate::security_policy::sync_automation_permission_grants(&store, &norm),
+                    2 => crate::security_policy::revoke_automation_permission_grants(&store, &id),
+                    _ => {}
+                }
+            }
             let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Delete, p)
@@ -6665,7 +7231,72 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok((200, json!({"success":true,"ok":true,"deleted":true,"id":id})))
             });
             let (status, result) = outcome.unwrap_or_else(|e| (500, json!({"error":e.to_string()})));
+            if status == 200 {
+                crate::security_policy::revoke_automation_permission_grants(&store, &id);
+            }
             let _ = respond_api_json(req, status, &result, crypto_tok);
+        }
+        (Method::Post, p)
+            if p.starts_with("/api/scheduled-actions/") && p.ends_with("/authorize") =>
+        {
+            let id = percent_decode_path(
+                p.trim_start_matches("/api/scheduled-actions/")
+                    .trim_end_matches("/authorize"),
+            );
+            let Some(mut existing) = suite
+                .list_records::<Value>("automation")
+                .unwrap_or_default()
+                .into_iter()
+                .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
+            else {
+                let _ =
+                    respond_api_json(req, 404, &json!({"error": "action_not_found"}), crypto_tok);
+                return;
+            };
+            let current_rev = existing.i64_any(&["revision"]).unwrap_or(1);
+            if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
+            {
+                if expected_rev != current_rev {
+                    let _ = respond_api_json(
+                        req,
+                        409,
+                        &json!({
+                            "error": "revision_conflict",
+                            "code": "automation_revision_conflict",
+                            "expectedRevision": expected_rev,
+                            "actualRevision": current_rev
+                        }),
+                        crypto_tok,
+                    );
+                    return;
+                }
+            }
+            let format = canonical_automation_format(existing.str_any(&["format"]));
+            if let Some(dst) = existing.as_object_mut() {
+                dst.insert("authorizationApproved".into(), json!(true));
+                if format == "script" {
+                    dst.insert("scriptApproved".into(), json!(true));
+                }
+                dst.insert("authorizedAtMs".into(), json!(now_ms()));
+                if let Some(caps) = body
+                    .get("approvedCapabilities")
+                    .or_else(|| body.get("approved_capabilities"))
+                {
+                    dst.insert("approvedCapabilities".into(), caps.clone());
+                }
+                dst.remove("authorizationFingerprint");
+                dst.remove("authorization_fingerprint");
+                dst.insert("revision".into(), json!(current_rev + 1));
+                dst.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
+            }
+            let mut norm = normalize_automation_record(&existing);
+            let fp = compute_automation_authorization_fingerprint(&norm);
+            norm["authorizationFingerprint"] = json!(fp);
+            let (status, payload) = save_automation_revision(&store, &id, current_rev, &norm);
+            if status == 200 {
+                crate::security_policy::sync_automation_permission_grants(&store, &norm);
+            }
+            let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Post, p)
             if p.starts_with("/api/scheduled-actions/") && p.ends_with("/approve-script") =>
@@ -6711,11 +7342,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             if let Some(dst) = existing.as_object_mut() {
                 dst.insert("scriptApproved".into(), json!(true));
+                dst.insert("authorizationApproved".into(), json!(true));
+                dst.insert("authorizedAtMs".into(), json!(now_ms()));
+                if let Some(caps) = body
+                    .get("approvedCapabilities")
+                    .or_else(|| body.get("approved_capabilities"))
+                {
+                    dst.insert("approvedCapabilities".into(), caps.clone());
+                }
+                dst.remove("authorizationFingerprint");
+                dst.remove("authorization_fingerprint");
                 dst.insert("revision".into(), json!(current_rev + 1));
                 dst.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
             }
             let norm = normalize_automation_record(&existing);
             let (status, payload) = save_automation_revision(&store, &id, current_rev, &norm);
+            if status == 200 {
+                crate::security_policy::sync_automation_permission_grants(&store, &norm);
+            }
             let _ = respond_api_json(req, status, &payload, crypto_tok);
         }
         (Method::Post, p)
@@ -6772,6 +7416,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .to_string();
             if format == "script"
                 && action.bool_any(&["scriptApproved"]) != Some(true)
+                && action.bool_any(&["authorizationApproved", "authorization_approved"])
+                    != Some(true)
             {
                 let _ = respond_api_json(
                     req,
@@ -6781,6 +7427,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 return;
             }
+            let active_caps = crate::security_policy::active_automation_approved_capabilities(
+                &store,
+                &action_id,
+                &action,
+            );
             let name = action.str_any(&["name"])
                 .unwrap_or(&action_id)
                 .to_string();
@@ -6855,7 +7506,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .or_else(|| action.str_any(&["script"]))
                     .unwrap_or("")
                     .to_string();
-                if script_body.trim().is_empty() {
+                if !active_caps.iter().any(|c| c == "shell") {
+                    Err("shell capability revoked or not authorized for this automation".into())
+                } else if script_body.trim().is_empty() {
                     Err("script automation has empty script body".into())
                 } else {
                     let script_cwd = parsed_script
@@ -6872,7 +7525,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             } else if format == "webhook" {
                 let target_url = action.str_or(&["url"], "").trim().to_string();
-                if target_url.is_empty() {
+                if !active_caps.iter().any(|c| c == "network") {
+                    Err("network capability revoked or not authorized for this automation".into())
+                } else if target_url.is_empty() {
                     Err("webhook automation missing target URL".into())
                 } else {
                     nola_tools::web::resolve_and_validate_public_url(&target_url).and_then(
@@ -6926,17 +7581,39 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                 }
                 let cfg = load_active_config(&store);
+                let turn_policy = crate::turn_context::resolve_turn_policy(
+                    &store,
+                    &cfg,
+                    Some(&conv_id),
+                    None,
+                    Some(spec_perm),
+                );
                 resolve_model_route(&cfg).and_then(|route| {
                     let caller: Arc<dyn ModelCaller> =
                         Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-                    let trusted = spec_perm == PermissionProfile::AllowAll;
-                    let policy = EffectivePolicy::load(
+                    let effective_profile = turn_policy.effective_permission_profile;
+                    let trusted = effective_profile == PermissionProfile::AllowAll;
+                    let network_allowed = turn_policy.network_allowed
+                        && active_caps.iter().any(|c| c == "network");
+                    let mut policy = EffectivePolicy::load(
                         &ws_root_path,
                         suite.user_home.as_deref(),
                         trusted,
-                        Some(spec_perm),
-                        true,
+                        Some(effective_profile),
+                        network_allowed,
                     );
+                    crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
+                    crate::security_policy::apply_automation_capability_grants(
+                        &store,
+                        &action_id,
+                        &action,
+                        &mut policy,
+                    );
+                    crate::turn_context::apply_local_dev_tools_policy(
+                        &mut policy,
+                        turn_policy.enable_local_dev_tools,
+                    );
+                    crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
                     let hooks =
                         HookRunner::load(&ws_root_path, suite.user_home.as_deref(), trusted);
                     let mut reg = ToolRegistry::with_builtin_tools();
@@ -6944,6 +7621,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
                     let mut ctx = ToolContext::new(&ws_root_path);
                     ctx.permission_profile = policy.profile;
+                    ctx.network_allowed = network_allowed;
                     let run_cfg = AgentRunConfig {
                         session_id: Some(conv_id.clone()),
                         resume: false,
@@ -6951,7 +7629,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         frozen_system_blocks: build_frozen_system_blocks(&ws_root_path, &cfg),
                         host_capabilities: HostCapabilities {
                             interactive_user_input: false,
-                            network_allowed: true,
+                            network_allowed,
                         },
                         policy,
                         hooks,
@@ -6961,7 +7639,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         stream: false,
                         json_schema: None,
                         cancel: Arc::new(AtomicBool::new(false)),
-                        auto_recall_memory: true,
+                        auto_recall_memory: turn_policy.auto_recall_memory,
                         inbox: None,
                     };
                     let res = engine
@@ -7017,9 +7695,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             ch_id,
                         ) {
                             let vault_path = crate::config::resolve_vault_path_for_store(&store);
-                            let secret = nola_store::Vault::open(vault_path)
-                                .ok()
-                                .and_then(|v| v.get_secret(&format!("messaging_channel_secret:{ch_id}")).ok().flatten());
+                            let vault = nola_store::Vault::open(vault_path).ok().map(Arc::new);
+                            let secret = nola_modules::automations_messaging::resolve_channel_secret(
+                                &store,
+                                vault.as_ref(),
+                                ch_id,
+                            );
                             let msg = format!("[Nola Automation: {name}]\n{}", summary.chars().take(1500).collect::<String>());
                             let _ = nola_modules::automations_messaging::send_channel_message(
                                 &ch,
@@ -7086,9 +7767,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             ch_id,
                         ) {
                             let vault_path = crate::config::resolve_vault_path_for_store(&store);
-                            let secret = nola_store::Vault::open(vault_path)
-                                .ok()
-                                .and_then(|v| v.get_secret(&format!("messaging_channel_secret:{ch_id}")).ok().flatten());
+                            let vault = nola_store::Vault::open(vault_path).ok().map(Arc::new);
+                            let secret = nola_modules::automations_messaging::resolve_channel_secret(
+                                &store,
+                                vault.as_ref(),
+                                ch_id,
+                            );
                             let msg = format!("[Nola Automation Failed: {name}]\n{}", e.chars().take(1500).collect::<String>());
                             let _ = nola_modules::automations_messaging::send_channel_message(
                                 &ch,
@@ -7152,15 +7836,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .get(&source_id)
                         .cloned()
                         .unwrap_or_else(|| source_id.clone());
+                    let consumer = r.str_non_empty(&["consumer"]).unwrap_or("agent");
+                    let disclosed_to_cloud = r
+                        .get("disclosed_to_cloud")
+                        .or_else(|| r.get("disclosedToCloud"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
                     json!({
                         "id": rec_id,
                         "sourceId": source_id,
                         "sourceTitle": title,
-                        "consumer": "agent",
+                        "consumer": consumer,
                         "purpose": summary,
                         "conversationId": conv_id,
                         "usedAt": used_at,
-                        "disclosedToCloud": Value::Null
+                        "disclosedToCloud": disclosed_to_cloud
                     })
                 })
                 .collect();
@@ -7251,6 +7941,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_else(|| json!({"id": id}));
             if let (Some(dst), Some(src)) = (ds_body.as_object_mut(), body.as_object()) {
                 for (k, v) in src {
+                    if k == "metadata" {
+                        if let (Some(Value::Object(dst_meta)), Some(src_meta)) =
+                            (dst.get_mut("metadata"), v.as_object())
+                        {
+                            for (mk, mv) in src_meta {
+                                dst_meta.insert(mk.clone(), mv.clone());
+                            }
+                            continue;
+                        }
+                    }
                     dst.insert(k.clone(), v.clone());
                 }
             }
@@ -7352,14 +8052,26 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/data-sources/")
                     .trim_end_matches("/test"),
             );
-            let raw_existing = suite
-                    .list_records::<Value>("data_source")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
-                    .unwrap_or_else(|| {
-                        json!({"id": id, "name": id, "kind": "localFile", "location": "", "accessPolicy": "conversationOptIn"})
-                    });
+            let Some(raw_existing) = suite
+                .get_record::<Value>("data_source", &id)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    suite
+                        .list_records::<Value>("data_source")
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
+                })
+            else {
+                let _ = respond_api_json(
+                    req,
+                    404,
+                    &json!({"ok": false, "error": "data_source_not_found", "id": id}),
+                    crypto_tok,
+                );
+                return;
+            };
             let mut existing = normalize_data_source_record(&raw_existing);
             existing["id"] = json!(id);
             let (ok, probe) = probe_and_attach_data_source_validation(&suite, &id, &mut existing);
@@ -7435,7 +8147,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         {
             let id = percent_decode_path(p.trim_start_matches("/api/messaging-channels/"));
             if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
-                let _ = vault.delete_secret(&format!("msg_webhook_secret:{id}"));
+                for key in nola_modules::automations_messaging::channel_secret_vault_keys(&id) {
+                    let _ = vault.delete_secret(&key);
+                }
             }
             let deleted = suite
                 .delete_record("messaging_channel", &id)
@@ -7490,13 +8204,132 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     m.values()
                         .any(|val| val.as_str().is_some_and(|s| !s.trim().is_empty()))
                 });
-            if has_secret || has_ref || has_provider_cfg {
+            let endpoint_url = norm
+                .str_non_empty(&["endpoint"])
+                .or_else(|| {
+                    norm.get("provider_config").and_then(|pc| {
+                        pc.str_non_empty(&[
+                            "endpoint",
+                            "webhook_url",
+                            "webhookUrl",
+                            "url",
+                            "base_url",
+                        ])
+                    })
+                })
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(url_str) = endpoint_url {
+                let (validated_url, pinned_addrs) =
+                    match network_guard::validate_probe_url_ssrf(url_str) {
+                        Ok(pair) => pair,
+                        Err(ssrf_err) => {
+                            let _ = respond_api_json(
+                                req,
+                                400,
+                                &json!({
+                                    "ok": false,
+                                    "status": "invalid",
+                                    "connectivity_checked": false,
+                                    "error": ssrf_err,
+                                    "channelId": id
+                                }),
+                                crypto_tok,
+                            );
+                            return;
+                        }
+                    };
+                let mut builder = reqwest::blocking::Client::builder()
+                    .timeout(std::time::Duration::from_secs(8))
+                    .redirect(reqwest::redirect::Policy::none());
+                if nola_llm::is_loopback_url(url_str) {
+                    builder = builder.no_proxy();
+                }
+                if let Some(host) = validated_url.host_str() {
+                    let clean_host = host.trim_start_matches('[').trim_end_matches(']');
+                    if !pinned_addrs.is_empty() && clean_host.parse::<std::net::IpAddr>().is_err() {
+                        builder = builder.resolve_to_addrs(host, &pinned_addrs);
+                    }
+                }
+                let client = match builder.build() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = respond_api_json(
+                            req,
+                            500,
+                            &json!({
+                                "ok": false,
+                                "status": "unreachable",
+                                "connectivity_checked": false,
+                                "error": e.to_string(),
+                                "channelId": id
+                            }),
+                            crypto_tok,
+                        );
+                        return;
+                    }
+                };
+                match client.head(url_str).send() {
+                    Ok(resp) => {
+                        let code = resp.status().as_u16();
+                        let reachable = resp.status().is_success()
+                            || resp.status().is_redirection()
+                            || code == 405;
+                        if reachable {
+                            let _ = respond_api_json(
+                                req,
+                                200,
+                                &json!({
+                                    "ok": true,
+                                    "status": "verified",
+                                    "connectivity_checked": true,
+                                    "httpStatus": code,
+                                    "channelId": id,
+                                    "testedAt": Utc::now().to_rfc3339()
+                                }),
+                                crypto_tok,
+                            );
+                        } else {
+                            let _ = respond_api_json(
+                                req,
+                                502,
+                                &json!({
+                                    "ok": false,
+                                    "status": "unreachable",
+                                    "connectivity_checked": true,
+                                    "httpStatus": code,
+                                    "error": format!("endpoint returned HTTP {code}"),
+                                    "channelId": id,
+                                    "testedAt": Utc::now().to_rfc3339()
+                                }),
+                                crypto_tok,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let _ = respond_api_json(
+                            req,
+                            502,
+                            &json!({
+                                "ok": false,
+                                "status": "unreachable",
+                                "connectivity_checked": true,
+                                "error": e.to_string(),
+                                "channelId": id,
+                                "testedAt": Utc::now().to_rfc3339()
+                            }),
+                            crypto_tok,
+                        );
+                    }
+                }
+            } else if has_secret || has_ref || has_provider_cfg {
                 let _ = respond_api_json(
                     req,
                     200,
                     &json!({
                         "ok": true,
-                        "status": "verified",
+                        "status": "configured",
+                        "connectivity_checked": false,
                         "channelId": id,
                         "testedAt": Utc::now().to_rfc3339()
                     }),
@@ -7509,6 +8342,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     &json!({
                         "ok": false,
                         "status": "invalid",
+                        "connectivity_checked": false,
                         "error": "missing_channel_configuration",
                         "message": "Configure a webhook secret, credential, token, or endpoint URL before testing this messaging channel."
                     }),

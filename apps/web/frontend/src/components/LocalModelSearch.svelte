@@ -12,15 +12,43 @@
     import { latestRequest } from '../lib/latestRequest';
     import { t, locale } from '../lib/i18n';
     import {
-        downloadActive, downloadSucceeded, engineName, sourceName, modelByteSize, modelMemorySize,
+        downloadActive, engineName, sourceName, modelByteSize, modelMemorySize,
         targetContextTokens, contextLimitation, repositoryUrl, unslothQuantization,
-        parseDirectModelInput, cleanModelName, formatUnifiedGb, modelFitLevel, formatEta,
-        type LocalEngine, type ModelDownload, type ModelSource
+        parseDirectModelInput, cleanModelName, formatUnifiedGb, modelFitLevel,
+        type LocalEngine, type ModelDownload, type ModelPlan, type ModelSource
     } from '../lib/modelAcquisition';
 
-    let { engine = $bindable(), source = $bindable(), job, onJob, nativeRuntime = '', engineControls }: {
-        engine: LocalEngine; source: ModelSource; job?: ModelDownload | null;
-        onJob: (next: ModelDownload) => void; nativeRuntime?: string; engineControls?: Snippet;
+    type InstalledModelRef = {
+        id: string;
+        name?: string;
+        displayName?: string;
+        repository?: string;
+        runtime?: string;
+        installed: boolean;
+        running: boolean;
+        selected: boolean;
+    };
+
+    let {
+        engine = $bindable(),
+        source = $bindable(),
+        downloads = [],
+        installedModels = [],
+        onJob,
+        onCancelDownload,
+        onUseModel,
+        nativeRuntime = '',
+        engineControls,
+    }: {
+        engine: LocalEngine;
+        source: ModelSource;
+        downloads?: ModelDownload[];
+        installedModels?: InstalledModelRef[];
+        onJob: (next: ModelDownload, request?: { engine: LocalEngine; source: ModelSource; repository: string; plan: ModelPlan }) => void;
+        onCancelDownload?: (downloadId: string) => Promise<void> | void;
+        onUseModel?: (modelId: string) => Promise<void> | void;
+        nativeRuntime?: string;
+        engineControls?: Snippet;
     } = $props();
 
     const api = workspacePageApi(unscopedApi);
@@ -42,7 +70,8 @@
     let query = $state('');
     let results = $state<ModelCandidate[]>();
     let looking = $state(false);
-    let mutating = $state(false);
+    let startingKeys = $state<Record<string, boolean>>({});
+    let cancellingIds = $state<Record<string, boolean>>({});
     let searchError = $state('');
     let actionError = $state('');
     let alive = true;
@@ -50,49 +79,6 @@
     let pending: ReturnType<typeof setTimeout> | undefined;
     let previousSelection = '';
     const hardwareReady = $derived(hardware !== undefined);
-
-    // Live download speed & ETA tracking
-    let lastJobId = '';
-    let lastSampleBytes = 0;
-    let lastSampleTime = 0;
-    let bytesPerSecond = $state(0);
-
-    $effect(() => {
-        if (!job || !downloadActive(job)) {
-            lastJobId = '';
-            lastSampleBytes = 0;
-            lastSampleTime = 0;
-            bytesPerSecond = 0;
-            return;
-        }
-        const now = Date.now();
-        if (job.id !== lastJobId) {
-            lastJobId = job.id;
-            lastSampleBytes = job.downloadedBytes;
-            lastSampleTime = now;
-            bytesPerSecond = 0;
-        } else if (now - lastSampleTime >= 500 && job.downloadedBytes >= lastSampleBytes) {
-            const deltaBytes = job.downloadedBytes - lastSampleBytes;
-            const deltaSec = (now - lastSampleTime) / 1000;
-            if (deltaSec > 0) {
-                const instant = deltaBytes / deltaSec;
-                bytesPerSecond = bytesPerSecond > 0 ? bytesPerSecond * 0.65 + instant * 0.35 : instant;
-            }
-            lastSampleBytes = job.downloadedBytes;
-            lastSampleTime = now;
-        }
-    });
-
-    const downloadPercent = $derived(job && job.totalBytes > 0 ? Math.min(100, Math.round((job.downloadedBytes / job.totalBytes) * 100)) : 0);
-    const downloadEta = $derived.by(() => {
-        if (!job || !downloadActive(job) || job.totalBytes <= 0 || bytesPerSecond <= 1024) return '';
-        const remaining = (job.totalBytes - job.downloadedBytes) / bytesPerSecond;
-        return formatEta(remaining, $locale);
-    });
-    const downloadSpeedText = $derived.by(() => {
-        if (bytesPerSecond <= 1024) return '';
-        return `${modelByteSize(bytesPerSecond, $locale)}/s`;
-    });
 
     const hostSummaryText = $derived.by(() => {
         if (!hardware) return '';
@@ -119,7 +105,53 @@
         });
     });
     onDestroy(() => { alive = false; clearTimeout(pending); reads.cancel(); hardwareRequest.cancel(); });
-    const canStart = $derived(!mutating && !downloadActive(job));
+
+    function candidateKey(candidate: ModelCandidate): string {
+        return candidate.id || `${candidate.repository}:${candidate.quantization ?? candidate.variant ?? ''}`;
+    }
+
+    function activeDownloadFor(candidate: ModelCandidate): ModelDownload | undefined {
+        const repoLower = candidate.repository.toLowerCase();
+        return downloads.find(
+            dl =>
+                downloadActive(dl) &&
+                dl.repository?.toLowerCase() === repoLower &&
+                (!dl.engine || dl.engine === engine),
+        );
+    }
+
+    function installedModelFor(candidate: ModelCandidate): InstalledModelRef | undefined {
+        const repoLower = candidate.repository.toLowerCase();
+        return installedModels.find(
+            m =>
+                m.installed &&
+                (m.repository?.toLowerCase() === repoLower ||
+                    m.name?.toLowerCase() === repoLower ||
+                    m.id.toLowerCase() === repoLower),
+        );
+    }
+
+    function downloadPhaseLabel(status: ModelDownload['status']): string {
+        switch (status) {
+            case 'queued':
+                return t($locale, 'local.queued');
+            case 'verifying':
+                return t($locale, 'local.verifying');
+            case 'cancelling':
+                return t($locale, 'local.cancelling');
+            default:
+                return t($locale, 'local.downloading');
+        }
+    }
+
+    function downloadPercentFor(dl: ModelDownload): number {
+        const total = dl.totalBytes ?? 0;
+        if (total > 0) return Math.min(100, Math.round((dl.downloadedBytes / total) * 100));
+        if (typeof dl.percent === 'number' && Number.isFinite(dl.percent) && dl.percent > 0) {
+            return Math.min(100, Math.round(dl.percent));
+        }
+        return 0;
+    }
 
     function clearSearch() {
         clearTimeout(pending);
@@ -199,33 +231,54 @@
         }
     }
 
-    async function retryDownload(download: ModelDownload) {
-        if (!canStart) return;
-        clearSearch();
+    async function startDownload(candidate: ModelCandidate) {
+        const key = candidateKey(candidate);
+        if (startingKeys[key]) return;
+        startingKeys = { ...startingKeys, [key]: true };
         actionError = '';
-        engine = download.engine;
-        source = download.source;
-        query = download.repository;
-        await tick();
-        if (alive && engine === download.engine && source === download.source && query === download.repository) {
-            await lookup(false);
-        }
-    }
-
-    async function update(action: 'install-plan' | 'cancel', body: object) {
-        if (mutating) return;
-        mutating = true; actionError = '';
+        const requestPayload = { engine, source, repository: candidate.repository, plan: candidate.plan };
         try {
-            const result = await api<{job: ModelDownload}>('/api/local-models/' + action, {
-                method: 'POST', body: JSON.stringify(body),
+            const result = await api<{ job: ModelDownload }>('/api/local-models/install-plan', {
+                method: 'POST',
+                body: JSON.stringify(requestPayload),
             });
-            if (alive) {
-                onJob(result.job);
+            if (alive && result?.job) {
+                onJob(result.job, requestPayload);
             }
         } catch (error) {
             if (alive) actionError = errorMessage(error);
         } finally {
-            if (alive) mutating = false;
+            if (alive) {
+                const next = { ...startingKeys };
+                delete next[key];
+                startingKeys = next;
+            }
+        }
+    }
+
+    async function cancelCandidateDownload(dl: ModelDownload) {
+        const id = dl.id || dl.downloadId || '';
+        if (!id || cancellingIds[id]) return;
+        cancellingIds = { ...cancellingIds, [id]: true };
+        actionError = '';
+        try {
+            if (onCancelDownload) {
+                await onCancelDownload(id);
+            } else {
+                const result = await api<{ job: ModelDownload }>('/api/local-models/cancel', {
+                    method: 'POST',
+                    body: JSON.stringify({ id }),
+                });
+                if (alive && result?.job) onJob(result.job);
+            }
+        } catch (error) {
+            if (alive) actionError = errorMessage(error);
+        } finally {
+            if (alive) {
+                const next = { ...cancellingIds };
+                delete next[id];
+                cancellingIds = next;
+            }
         }
     }
 
@@ -235,35 +288,6 @@
 </script>
 
 <section class="acquisition" aria-label={t($locale, 'local.find')}>
-    {#if job && !downloadSucceeded(job)}
-        <div class="download-banner" aria-live="polite">
-            <div class="download-head">
-                <div class="download-title">
-                    <strong>{cleanModelName(job.repository)}</strong>
-                    <span class="muted">{sourceName(job.source)} · {engineName(job.engine)}</span>
-                </div>
-                {#if downloadActive(job)}
-                    <button type="button" disabled={mutating || job.status === 'cancelling'} onclick={() => update('cancel', { id: job.id })}>{t($locale, 'models.cancel')}</button>
-                {:else if job.status === 'failed' || job.status === 'cancelled'}
-                    <button type="button" class="primary" disabled={!canStart || looking} onclick={() => retryDownload(job!)}>{t($locale, 'local.reviewDownloadPlan')}</button>
-                {/if}
-            </div>
-            {#if downloadActive(job)}
-                <div class="download-metrics">
-                    <span role="status">{t($locale, job.status === 'cancelling' ? 'local.cancelling' : 'local.downloading')}{#if job.totalBytes > 0} · {downloadPercent}%{/if}</span>
-                    <span class="tabular">
-                        {#if job.totalBytes > 0}{formatUnifiedGb(job.downloadedBytes, $locale)} / {formatUnifiedGb(job.totalBytes, $locale)}{/if}
-                        {#if downloadSpeedText} · {downloadSpeedText}{/if}
-                        {#if downloadEta} · {downloadEta}{/if}
-                    </span>
-                </div>
-                <progress aria-label={t($locale, 'models.downloadProgress')} max={job.totalBytes || 1} value={job.totalBytes > 0 ? job.downloadedBytes : undefined}></progress>
-            {:else if job.status === 'failed' || job.status === 'cancelled'}
-                <p class="error" role="status">{job.error || t($locale, 'local.cancelled')}</p>
-            {/if}
-        </div>
-    {/if}
-
     <form class="search-bar" onsubmit={search}>
         <label class="sr-only" for="local-model-query">{t($locale, 'local.modelName')}</label>
         <input id="local-model-query" type="search" value={query} oninput={editQuery} maxlength="256" placeholder={t($locale, 'local.searchPlaceholder')} />
@@ -314,10 +338,13 @@
         {#if results.length}
             <p class="context-target">{t($locale, 'local.contextTarget', {tokens: targetContextTokens.toLocaleString($locale)})}</p>
             <ul class="candidate-list">
-                {#each results as candidate (candidate.id || `${candidate.repository}:${candidate.quantization ?? candidate.variant ?? ''}`)}
+                {#each results as candidate (candidateKey(candidate))}
+                    {@const key = candidateKey(candidate)}
                     {@const limitation = contextLimitation(candidate)}
                     {@const edition = unslothQuantization(candidate)}
                     {@const fit = modelFitLevel(candidate, hardware)}
+                    {@const activeDl = activeDownloadFor(candidate)}
+                    {@const installed = installedModelFor(candidate)}
                     <li class="candidate-card">
                         <div class="candidate-main">
                             <div class="candidate-title-row">
@@ -330,6 +357,23 @@
                                 <span>{t($locale, 'local.runtime')} · {formatUnifiedGb(candidate.estimatedMemoryBytes, $locale)}</span>
                                 <span>{t($locale, 'local.plannedContext')} · {formatContextShort(candidate.contextTokens)}</span>
                             </p>
+                            {#if activeDl}
+                                {@const pct = downloadPercentFor(activeDl)}
+                                <div class="candidate-progress" aria-live="polite">
+                                    <div class="candidate-progress-meta tabular">
+                                        <span>{downloadPhaseLabel(activeDl.status)}{#if (activeDl.totalBytes ?? 0) > 0 || pct > 0} · {pct}%{/if}</span>
+                                        <span class="muted">
+                                            {#if (activeDl.totalBytes ?? 0) > 0}
+                                                {formatUnifiedGb(activeDl.downloadedBytes, $locale)} / {formatUnifiedGb(activeDl.totalBytes ?? 0, $locale)}
+                                            {/if}
+                                            {#if activeDl.speedBytesPerSec && activeDl.speedBytesPerSec > 1024}
+                                                {' · '}{modelByteSize(activeDl.speedBytesPerSec, $locale)}/s
+                                            {/if}
+                                        </span>
+                                    </div>
+                                    <progress aria-label={t($locale, 'models.downloadProgress')} max={activeDl.totalBytes || 1} value={(activeDl.totalBytes ?? 0) > 0 ? activeDl.downloadedBytes : undefined}></progress>
+                                </div>
+                            {/if}
                             <details class="technical">
                                 <summary>{t($locale, 'local.technicalDetails')}</summary>
                                 <div class="tech-body">
@@ -346,7 +390,40 @@
                                 </div>
                             </details>
                         </div>
-                        <button type="button" class="primary download-btn" disabled={!canStart} aria-label={t($locale, 'local.confirmDownload') + ' · ' + candidate.repository} onclick={() => update('install-plan', { engine, source, repository: candidate.repository, plan: candidate.plan })}>{t($locale, 'local.download')}</button>
+                        <div class="candidate-action">
+                            {#if activeDl}
+                                {@const dlId = activeDl.id || activeDl.downloadId || ''}
+                                <button
+                                    type="button"
+                                    class="download-btn"
+                                    disabled={activeDl.status === 'cancelling' || Boolean(cancellingIds[dlId])}
+                                    onclick={() => void cancelCandidateDownload(activeDl)}
+                                >
+                                    {t($locale, 'models.cancel')}
+                                </button>
+                            {:else if installed}
+                                <span class="installed-pill">{t($locale, installed.running ? 'models.running' : 'models.installed')}</span>
+                                {#if onUseModel && !(installed.running && installed.selected)}
+                                    <button
+                                        type="button"
+                                        class="primary download-btn"
+                                        onclick={() => void onUseModel(installed.id)}
+                                    >
+                                        {t($locale, 'local.use')}
+                                    </button>
+                                {/if}
+                            {:else}
+                                <button
+                                    type="button"
+                                    class="primary download-btn"
+                                    disabled={Boolean(startingKeys[key])}
+                                    aria-label={t($locale, 'local.confirmDownload') + ' · ' + candidate.repository}
+                                    onclick={() => void startDownload(candidate)}
+                                >
+                                    {t($locale, 'local.download')}
+                                </button>
+                            {/if}
+                        </div>
                     </li>
                 {/each}
             </ul>
@@ -365,11 +442,6 @@
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .tabular { font-variant-numeric: tabular-nums; }
     .acquisition { display: grid; gap: 14px; padding-block: 8px 20px; }
-    .download-banner { display: grid; gap: 10px; padding: 16px 20px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
-    .download-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-    .download-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
-    .download-title strong { font-size: .9375rem; }
-    .download-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: .8125rem; color: var(--muted); }
     .search-bar { display: flex; gap: 8px; align-items: stretch; }
     .search-bar input { flex: 1; min-width: 0; min-height: 42px; }
     .search-btn { flex: none; min-height: 42px; padding-inline: 18px; border-radius: 999px; }
@@ -391,6 +463,11 @@
     .fit-badge[data-fit='large'] { background: var(--panel); color: var(--muted); }
     .size-pill { font-size: .8125rem; color: var(--muted); }
     .candidate-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: .8125rem; }
+    .candidate-progress { display: grid; gap: 5px; margin-top: 4px; }
+    .candidate-progress-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: .75rem; }
+    .candidate-progress progress { width: 100%; height: 5px; }
+    .candidate-action { display: flex; align-items: center; gap: 8px; flex: none; align-self: center; }
+    .installed-pill { font-size: .75rem; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); white-space: nowrap; }
     .download-btn { flex: none; align-self: center; }
     .technical { margin-top: 2px; }
     .technical > summary { font-size: .75rem; color: var(--muted); padding: 2px 0; min-height: 28px; cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; }

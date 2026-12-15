@@ -287,6 +287,27 @@ tool start/finish、reasoning 折叠和 completed 不重播
 6. 输入区域高度变化时只更新必要的 bottom inset，避免与正文动画反复测量。
 7. 会话切换时先恢复该会话的 scroll/follow state，再接受新事件。
 
+## 11.5 Web 对话页高性能渲染与状态隔离规范（2026-12-15）
+
+为确保 Web / Windows 桌面端在长会话、高速流式输出与快速输入场景下达到与 macOS 原生端一致的零卡顿响应（输入延迟 `< 16ms`，流式帧率稳定 `60fps`，切会话立即可输入），Web 对话页必须严格遵守以下性能硬约束：
+
+1. **输入零同步重排（Composer Fast Path）**：
+   - 禁止在每次按键时同步执行 `textarea.style.height = 'auto'` + 读取 `scrollHeight`；改用 `requestAnimationFrame` 合并测量、CSS `field-sizing: content`（支持浏览器优先）或仅在换行/字符跨越估算行宽阈值时测量。
+   - `onComposerKeydown` 仅在 `event.key === 'Enter'` 时读取发送快捷键偏好，且 `readWebPreferences()` 必须带内存缓存（监听 `storage` / 同页写入失效），禁止每次按键同步调用 `localStorage.getItem` + `JSON.parse`。
+   - 草稿自动保存的 `PATCH /runtime-state` 响应**不得直接整对象覆写 `runtimeSnapshot`** 触发消息列表与检查器级联重算，仅静默更新草稿修订号/游标。
+2. **流式动画合成层化与单时钟调度**：
+   - `StreamingText` 禁止为每个内联节点启动独立的 `requestAnimationFrame` 循环，也禁止修改触发 Layout 的 `style.top`；改用全局单一共享 RAF 调度器与仅走 GPU 合成层的 `transform: translate3d(0, ..., 0)` + `opacity`。
+3. **Markdown 冻结前缀彻底隔离**：
+   - `Markdown.svelte` 必须将 `snapshot.stableBlocks` 与 `snapshot.tailBlocks` 拆分为两个独立的 `{#each}` 区域渲染，禁止每帧构造 `[...stableBlocks, ...tailBlocks]` 新数组导致全量稳定块重走 keyed diff。
+4. **消息列表稳定性与惰性检查器**：
+   - `messages` 避免每帧触发无关兄弟消息的重渲染；抽离稳定回调引用，避免 `{#each messages}` 中为每条消息创建 8+ 个内联箭头闭包 props。
+   - 右侧检查器的 `resolveContextBreakdown`（含 `JSON.stringify(toolCalls)`）仅在 `inspectorOpen && activeTab === 'context'` 时计算且在流式期间节流（`>= 500ms`）；`InspectorBrowserPdfPanel` 使用结构化指纹键避免每帧全量正则扫描。
+   - 滚动跟随合并到单帧 RAF，禁止 `ResizeObserver -> scrollTop -> onscroll -> scrollHeight` 同步读写反馈环。
+5. **切换会话非阻塞与克制的合成层开销**：
+   - `openConversation()` 拿到消息列表即立即解锁输入框与展示内容，配置/快照/历史前缀在后台异步水合；禁止切会话时预先拉取 `fromOrdinal: 0` 全量历史。
+   - 发送消息与回合结束合并必要请求，避免回合完成瞬间并发 3 次全量刷新引起尾帧卡顿。
+   - 限制滚动正文区域内重复气泡/胶囊上的大半径 `backdrop-filter: blur(...)`，仅在顶栏/浮层等少量静态表面使用光学玻璃模糊。
+
 ## 12. 本地化与可访问性
 
 1. UI 使用本地化 key，不直接展示 Host 字符串。

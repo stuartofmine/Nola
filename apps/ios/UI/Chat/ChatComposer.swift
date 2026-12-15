@@ -616,16 +616,22 @@ struct ChatComposer<AccessControl: View>: View {
                     .transition(.opacity)
             }
 
-            HStack(alignment: .bottom, spacing: 4) {
-                attachmentButton
+            VStack(spacing: 2) {
                 messageEditor
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 2)
-                accessControl
-                sendButton
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+
+                HStack(alignment: .center, spacing: 4) {
+                    attachmentButton
+                    accessControl
+                    Spacer(minLength: 4)
+                    sendButton
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 5)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
         }
         .glassSurface(in: RoundedRectangle(cornerRadius: 24, style: .continuous),
                       strong: true, borderColor: focus.wrappedValue ? DesignTokens.focusBorderColor(for: colorScheme) : nil,

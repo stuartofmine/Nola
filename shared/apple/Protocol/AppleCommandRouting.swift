@@ -29,11 +29,30 @@ extension AppleCommandContract {
         }
         var node = arguments
         var path = kind
-        while let command = node["command"] as? [String: Any],
-              let operation = command["type"] as? String, !operation.contains(".") {
-            path += "." + operation
-            if observations.contains(path) { return true }
-            node = command
+        while true {
+            if let sub = node["command"] ?? node["operation"] {
+                let operation: String?
+                let nextNode: [String: Any]?
+                if let dict = sub as? [String: Any] {
+                    operation = (dict["type"] ?? dict["kind"] ?? dict["action"] ?? dict["operation"]) as? String
+                    nextNode = dict
+                } else if let str = sub as? String {
+                    operation = str
+                    nextNode = nil
+                } else {
+                    break
+                }
+                guard let operation, !operation.isEmpty, !operation.contains(".") else { break }
+                path += "." + operation
+                if observations.contains(path) { return true }
+                guard let nextNode else { break }
+                node = nextNode
+            } else if let action = node["action"] as? String, !action.isEmpty, !action.contains(".") {
+                path += "." + action
+                return observations.contains(path)
+            } else {
+                break
+            }
         }
         return false
     }

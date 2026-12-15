@@ -24,9 +24,9 @@ export type CacheHitTier = 'high' | 'medium' | 'low' | 'none';
 
 export const CONTEXT_SEGMENT_COLORS: Record<ContextSegmentKey, string> = {
     system: 'var(--ctx-system, #6366F1)',
-    tools: 'var(--ctx-tools, #0EA5E9)',
-    memory: 'var(--ctx-memory, #A855F7)',
-    history: 'var(--ctx-history, #10B981)',
+    tools: 'var(--ctx-tools, #F97316)',
+    memory: 'var(--ctx-memory, #14B8A6)',
+    history: 'var(--ctx-history, #06B6D4)',
     remaining: 'var(--ctx-remaining, var(--border))',
 };
 

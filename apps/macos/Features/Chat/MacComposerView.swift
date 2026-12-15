@@ -698,7 +698,7 @@ struct MacComposerQuotedMessage: Equatable {
 }
 
 struct MacComposerView: View {
-    let toolsetRuntime: MacApplicationPort
+    var toolsetRuntime: MacApplicationPort? = nil
     let state: MacComposerDisplayState
     let actions: MacComposerActionSink
     var composerFocused: FocusState<Bool>.Binding
@@ -778,6 +778,7 @@ struct MacComposerView: View {
 
     private var inputSurface: some View {
         let composerShape = RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+        let isFocused = composerFocused.wrappedValue
         return VStack(spacing: 0) {
             if let quoted = quotedMessage, quoted.conversationID == state.conversationID {
                 quotedMessageBar(quoted)
@@ -786,13 +787,21 @@ struct MacComposerView: View {
             inputRow
             bottomToolbar
         }
-        .macGlassSurface(
-            in: composerShape,
-            strong: true,
-            showShadow: true,
-            borderColor: (dropTargeted || composerFocused.wrappedValue) ? composerStrokeColor : nil,
-            borderWidth: (dropTargeted || composerFocused.wrappedValue) ? 1.25 : 1,
-            interactive: false
+        .background(MacDesignColor.canvas, in: composerShape)
+        .clipShape(composerShape)
+        .overlay {
+            composerShape
+                .strokeBorder(
+                    composerStrokeColor,
+                    lineWidth: (dropTargeted || isFocused) ? 1.25 : 1
+                )
+        }
+        .shadow(
+            color: isFocused
+                ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.black.opacity(0.06))
+                : Color.clear,
+            radius: isFocused ? 8 : 0,
+            y: isFocused ? 2 : 0
         )
         .onHover { isInputHovered = $0 }
         .animation(MacDesignTokens.Motion.responsive, value: dropTargeted)
@@ -1078,14 +1087,14 @@ struct MacComposerView: View {
             .accessibilityLabel(String(localized: "Attach Files"))
             .layoutPriority(2)
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
 
-            // Right: Execution (Model picker, Reasoning effort, Permission mode, Send/Stop)
-            HStack(alignment: .center, spacing: 4) {
+            // Right: Execution (Model picker, Reasoning effort, Send/Stop)
+            HStack(alignment: .center, spacing: 6) {
                 trailingControls
-                    .layoutPriority(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 reasoningMenu
-                permissionModeMenu
+                    .fixedSize(horizontal: true, vertical: false)
                 sendOrStopButton
                     .layoutPriority(2)
             }
@@ -1157,39 +1166,6 @@ struct MacComposerView: View {
         )
     }
 
-    private var permissionModeMenu: some View {
-        AppleConversationAccessMenu(
-            toolsetRuntime: toolsetRuntime,
-            owner: state.conversationID,
-            showsToolsets: state.localToolsetsEnabled && !state.conversationID.isEmpty,
-            toolsetsEnabled: !state.isRunning,
-            ensureOwner: { nil }
-        ) {
-            ForEach(MacPermissionMode.allCases) { mode in
-                Button {
-                    actions.perform(.selectPermissionMode(conversationID: state.conversationID, mode))
-                } label: {
-                    Label(mode.title, systemImage: state.permissionMode == mode ? "checkmark" : "shield")
-                }
-                .help(mode.detail)
-            }
-        } trigger: { name, extra in
-            let count = extra > 0 ? " +\(extra)" : ""
-            let suffix = name.map { " · " + $0 + count } ?? ""
-            Label(state.permissionMode.title + suffix, systemImage: "shield.lefthalf.filled")
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(state.permissionMode == .allowAll ? MacDesignColor.warning : Color.secondary)
-        }
-        .menuStyle(MacPillMenuStyle(height: 28))
-        .help(state.activePermissionMode.map { "\(state.permissionMode.detail) (\(String(localized: "Permissions active", table: "Permissions")): \($0.title))" }
-            ?? state.permissionMode.detail)
-        .accessibilityLabel(String(localized: "Permission Mode") + " · " + state.permissionMode.title)
-        .accessibilityIdentifier("mac-composer-permission-mode")
-        .disabled(state.permissionConfigurationState == .saving)
-    }
-
     @ViewBuilder
     private var reasoningMenu: some View {
         if !state.reasoningOptions.isEmpty {
@@ -1249,7 +1225,7 @@ struct MacComposerView: View {
     private var composerStrokeColor: Color {
         if dropTargeted { return MacDesignColor.info }
         if composerFocused.wrappedValue {
-            return colorScheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.18)
+            return MacDesignColor.brand.opacity(0.45)
         }
         if contrast == .increased {
             return colorScheme == .dark ? Color.white.opacity(0.28) : Color.black.opacity(0.22)
@@ -1257,7 +1233,7 @@ struct MacComposerView: View {
         if isInputHovered {
             return colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.14)
         }
-        return MacDesignColor.glassRim
+        return MacDesignColor.borderSubtle
     }
 
     private func attachmentAccessibilityStatus(_ attachment: MacAttachment) -> String {

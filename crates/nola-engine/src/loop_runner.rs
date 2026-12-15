@@ -334,6 +334,10 @@ pub enum AgentEvent {
         final_text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cancelled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
     },
 }
 
@@ -1059,27 +1063,11 @@ impl AgentEngine {
             if let Some(val) = self.store.get_kv(&state_key)? {
                 match serde_json::from_value::<PersistedSessionState>(val) {
                     Ok(saved) => {
-                        let mut merged_policy = saved.policy;
-                        // Always honor the caller's explicit current permission profile and workspace
-                        // trust (so switching between Cautious <-> AllowAll in the composer or CLI
-                        // immediately takes effect on the next turn), while retaining stricter
-                        // User/CliOverride rules and network restrictions.
-                        merged_policy.profile = cfg.policy.profile;
-                        merged_policy.workspace_trusted = cfg.policy.workspace_trusted;
-                        merged_policy.plan_mode = cfg.policy.plan_mode;
-                        merged_policy.network_allowed =
-                            merged_policy.network_allowed && cfg.policy.network_allowed;
-                        // Reload allowed targets from current configuration and explicit grants.
-                        // An older saved policy may include a one-time approval as an Allow rule.
-                        merged_policy
-                            .rules
-                            .retain(|r| r.action != nola_types::PermissionAction::Allow);
-                        for r in &cfg.policy.rules {
-                            if !merged_policy.rules.contains(r) {
-                                merged_policy.rules.push(r.clone());
-                            }
-                        }
-                        active_policy = merged_policy;
+                        // Keep `active_policy = cfg.policy` (freshly computed from current
+                        // SecurityPolicy, conversation settings, and durable grants) authoritative
+                        // for `profile`, `workspace_trusted`, `plan_mode`, `network_allowed`, and
+                        // `rules`, rather than latching stale restrictions from `saved.policy`.
+                        let _ = &saved.policy;
                         catalog.restore_activated(&saved.activated_tools, &self.registry);
                         session_usage = saved.usage;
                         state_revision = saved.revision;
@@ -1876,7 +1864,9 @@ impl AgentEngine {
                                 made_progress = true;
                                 break;
                             }
-                            if effective_context_window == prev_window {
+                            if effective_context_window == prev_window
+                                && !server_confirmed_same_window
+                            {
                                 break;
                             }
                         }
@@ -2565,6 +2555,8 @@ impl AgentEngine {
                 usage: total_usage.clone(),
                 final_text: final_text.clone(),
                 stop_reason: stop_reason.clone(),
+                cancelled,
+                status: cancelled.then(|| "cancelled".to_string()),
             },
             &mut on_event,
         );

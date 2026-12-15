@@ -975,11 +975,11 @@ const WIZARD_PRESETS: [WizardPreset; 4] = [
 
 fn is_env_var_identifier(input: &str) -> bool {
     let bytes = input.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_uppercase()
+    !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
         && bytes
             .iter()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
 fn prompt_wizard_line(
@@ -1150,30 +1150,38 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
         return Err("model id must not be empty".into());
     }
 
+    let default_auth = format!("env:{}", preset.env_var);
     let auth_input = prompt_wizard_line(
         &mut reader,
         locale.pick([
-            "API Key or env var name",
-            "API Key 或环境变量名",
-            "API Key 或環境變數名稱",
-            "API キーまたは環境変数名",
-            "API 키 또는 환경 변수 이름",
-            "API-Schlüssel oder Umgebungsvariable",
-            "Clave API o nombre de variable de entorno",
-            "Clé API ou nom de variable d'environnement",
-            "API-ключ или имя переменной окружения",
+            "API Key or env var (prefix with env: or $)",
+            "API Key 或环境变量（请以 env: 或 $ 开头）",
+            "API Key 或環境變數（請以 env: 或 $ 開頭）",
+            "API キーまたは環境変数（env: または $ で開始）",
+            "API 키 또는 환경 변수(env: 또는 $ 접두사 사용)",
+            "API-Schlüssel oder Umgebungsvariable (mit env: oder $)",
+            "Clave API o variable de entorno (con prefijo env: o $)",
+            "Clé API ou variable d'environnement (préfixe env: ou $)",
+            "API-ключ или переменная окружения (с префиксом env: или $)",
         ]),
-        Some(preset.env_var),
+        Some(default_auth.as_str()),
         locale,
     )?;
 
-    let (api_key_env, api_key) = if let Some(var) = auth_input
+    let (api_key_env, api_key) = if let Some(raw_var) = auth_input
         .strip_prefix("env:")
         .or_else(|| auth_input.strip_prefix('$'))
     {
-        (Some(var.trim().to_string()), None)
-    } else if is_env_var_identifier(&auth_input) {
-        (Some(auth_input.clone()), None)
+        let var = raw_var.trim();
+        if var.is_empty() || !is_env_var_identifier(var) {
+            return Err(format!(
+                "invalid environment variable name '{}'",
+                auth_input.trim()
+            ));
+        }
+        (Some(var.to_string()), None)
+    } else if auth_input.trim().is_empty() {
+        return Err("API key or environment variable must not be empty".into());
     } else {
         (None, Some(auth_input.clone()))
     };
@@ -1207,16 +1215,89 @@ fn run_interactive_config_wizard(store: &Store, locale: TuiLocale) -> Result<u8,
         fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
     }
-    let jsonc = render_wizard_config_jsonc(
-        preset.id,
-        &endpoint,
-        preset.protocol,
-        &model_id,
-        preset.context_window,
-        preset.max_output_tokens,
-        api_key_env.as_deref(),
-        api_key.is_some(),
-    );
+    let jsonc = if config_path.exists() {
+        let existing_raw = fs::read_to_string(&config_path)
+            .map_err(|e| format!("failed to read '{}': {e}", config_path.display()))?;
+        if existing_raw.trim().is_empty() {
+            render_wizard_config_jsonc(
+                preset.id,
+                &endpoint,
+                preset.protocol,
+                &model_id,
+                preset.context_window,
+                preset.max_output_tokens,
+                api_key_env.as_deref(),
+                api_key.is_some(),
+            )
+        } else {
+            let clean = strip_jsonc(&existing_raw);
+            let mut root: Value = serde_json::from_str(&clean).map_err(|e| {
+                format!(
+                    "failed to parse existing '{}' while merging wizard config: {e}",
+                    config_path.display()
+                )
+            })?;
+            let root_obj = root.as_object_mut().ok_or_else(|| {
+                format!(
+                    "existing '{}' must be a JSON object",
+                    config_path.display()
+                )
+            })?;
+            let llm_entry = root_obj
+                .entry("llm".to_string())
+                .or_insert_with(|| json!({}));
+            if !llm_entry.is_object() {
+                *llm_entry = json!({});
+            }
+            let llm_obj = llm_entry.as_object_mut().expect("llm object");
+            llm_obj.insert(
+                "default_model".to_string(),
+                json!({
+                    "connection": preset.id,
+                    "model": model_id,
+                }),
+            );
+            let conns_entry = llm_obj
+                .entry("connections".to_string())
+                .or_insert_with(|| json!([]));
+            if !conns_entry.is_array() {
+                *conns_entry = json!([]);
+            }
+            let conns = conns_entry.as_array_mut().expect("connections array");
+            conns.retain(|c| c.get("id").and_then(Value::as_str) != Some(preset.id));
+            let mut new_conn = json!({
+                "id": preset.id,
+                "endpoint": endpoint,
+                "protocol": preset.protocol,
+                "models": [
+                    {
+                        "id": model_id,
+                        "context_window": preset.context_window,
+                        "max_output_tokens": preset.max_output_tokens,
+                    }
+                ],
+            });
+            if let Some(env_name) = api_key_env.as_deref() {
+                new_conn["api_key_env"] = json!(env_name);
+            }
+            conns.push(new_conn);
+            let mut rendered = serde_json::to_string_pretty(&root)
+                .map_err(|e| format!("failed to serialize merged config: {e}"))?;
+            rendered.push('\n');
+            rendered
+        }
+    } else {
+        render_wizard_config_jsonc(
+            preset.id,
+            &endpoint,
+            preset.protocol,
+            &model_id,
+            preset.context_window,
+            preset.max_output_tokens,
+            api_key_env.as_deref(),
+            api_key.is_some(),
+        )
+    };
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]

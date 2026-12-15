@@ -2632,7 +2632,7 @@ private struct MacJournalTextPreview: View {
                 MacMarkdownView(
                     markdown: state.text,
                     isStreaming: !isFinal,
-                    animatesAppends: false
+                    animatesAppends: !isFinal
                 )
             } else {
                 let previewText = (liveTailPreview && !isFinal)

@@ -236,18 +236,15 @@ impl ToolExecutionMiddleware {
                         &nola_tools::canonicalize_nearest_ancestor(&joined),
                     )
                 });
-        if (approved_decision.is_some() && is_shell_tool)
-            || (decision.action == PermissionAction::Allow
-                && (decision.reason.starts_with("matched User rule")
-                    || decision.reason.starts_with("matched CliOverride rule")))
+        if is_shell_tool
+            && ((approved_decision.is_some() && (require_escalated || external_cwd))
+                || (require_escalated
+                    && !external_cwd
+                    && latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)))
         {
-            effective_ctx.permission_profile = PermissionProfile::AllowAll;
-            if is_shell_tool
-                && ((approved_decision.is_some() && (require_escalated || external_cwd))
-                    || (require_escalated
-                        && latest.allows_workspace_sandbox_escalation(&ctx.workspace_root)))
-            {
-                effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
+            effective_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
+            if approved_decision.is_some() && external_cwd {
+                effective_ctx.permission_profile = PermissionProfile::AllowAll;
             }
         }
         let ran_sandboxed = is_shell_tool
@@ -295,7 +292,6 @@ impl ToolExecutionMiddleware {
                     if escalation_approved {
                         let mut escalated_ctx = effective_ctx.clone();
                         escalated_ctx.sandbox_mode = nola_tools::SandboxMode::Disabled;
-                        escalated_ctx.permission_profile = PermissionProfile::AllowAll;
                         result = exec_scoped(&escalated_ctx);
                     }
                 }
@@ -331,24 +327,65 @@ impl ToolExecutionMiddleware {
         store: &Store,
         sid: &str,
     ) -> Option<PermissionProfile> {
+        let parse_strict_or_cautious = |value: &Value| {
+            value
+                .as_str()
+                .and_then(|profile| PermissionProfile::parse_strict(profile).ok())
+                .unwrap_or(PermissionProfile::Cautious)
+        };
         for key in [format!("conv_meta:{sid}"), format!("session_meta:{sid}")] {
             match store.get_kv(&key) {
                 Ok(Some(meta)) if meta.is_object() => {
                     if let Some(value) = meta
                         .get("permissionProfile")
-                        .or_else(|| meta.get("permission_profile"))
+                        .filter(|v| !v.is_null())
+                        .or_else(|| meta.get("permission_profile").filter(|v| !v.is_null()))
                     {
-                        return Some(
-                            value
-                                .as_str()
-                                .and_then(|profile| PermissionProfile::parse_strict(profile).ok())
-                                .unwrap_or(PermissionProfile::Cautious),
-                        );
+                        return Some(parse_strict_or_cautious(value));
                     }
                 }
+                Ok(Some(Value::Null)) | Ok(None) => {}
                 Ok(Some(_)) | Err(_) => return Some(PermissionProfile::Cautious),
-                Ok(None) => {}
             }
+        }
+        match store.get_kv(&format!("conv_perm:{sid}")) {
+            Ok(Some(value)) if !value.is_null() => {
+                return Some(parse_strict_or_cautious(&value));
+            }
+            Ok(Some(_)) | Ok(None) => {}
+            Err(_) => return Some(PermissionProfile::Cautious),
+        }
+        match store.get_kv(&format!("conv_settings:{sid}")) {
+            Ok(Some(Value::Null)) | Ok(None) => {}
+            Ok(Some(raw)) => {
+                let settings = match raw {
+                    Value::String(ref s) if !s.trim().is_empty() => {
+                        match serde_json::from_str::<Value>(s) {
+                            Ok(parsed) => parsed,
+                            Err(_) => return Some(PermissionProfile::Cautious),
+                        }
+                    }
+                    Value::String(_) => Value::Null,
+                    other => other,
+                };
+                if settings.is_object() {
+                    for field in [
+                        "permissionModeRawValue",
+                        "permissionProfile",
+                        "permission_profile",
+                    ] {
+                        if let Some(value) = settings
+                            .get(field)
+                            .filter(|v| !v.is_null() && v.as_str() != Some(""))
+                        {
+                            return Some(parse_strict_or_cautious(value));
+                        }
+                    }
+                } else if !settings.is_null() {
+                    return Some(PermissionProfile::Cautious);
+                }
+            }
+            Err(_) => return Some(PermissionProfile::Cautious),
         }
         None
     }
@@ -394,6 +431,11 @@ impl ToolExecutionMiddleware {
                     break;
                 }
             }
+            // Strip previously loaded User-scope rules (durable grants & stored user rules)
+            // before reloading fresh from Store, so mid-turn revocations take effect immediately.
+            effective
+                .rules
+                .retain(|r| r.scope != nola_types::RuleScope::User);
             for id in &chain {
                 effective.apply_durable_grants(store, id, workspace_root);
             }

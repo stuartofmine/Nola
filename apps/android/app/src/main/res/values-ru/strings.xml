@@ -1656,4 +1656,5 @@
     <string name="chat_error_device_tool_failed">Ошибка выполнения инструмента устройства</string>
     <string name="chat_error_unable_load_member">Не удалось загрузить этого участника</string>
     <string name="chat_error_unable_load_earlier_messages">Не удалось загрузить предыдущие сообщения</string>
+    <string name="chat_message_action_raw">Исходный вывод</string>
 </resources>

@@ -2,11 +2,10 @@
 //! Paired mobile/remote host protocol helpers, task cancellation/guidance, resources, and tool plans.
 
 use crate::json_args::{JsonValueExt};
-use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use nola_engine::{AgentEvent, SubagentManager};
+use nola_engine::{AgentEvent, ConversationRuntime, SubagentManager};
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
 use nola_tools::ToolRegistry;
@@ -244,7 +243,6 @@ pub(super) fn is_paired_task_cancellation_body(body: &Value) -> bool {
 pub(super) fn handle_paired_task_cancellation(
     store: &Store,
     suite: &ModulesSuite,
-    active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
     pending_interactions: &PendingInteractions,
     subagent_manager: Option<&Arc<Mutex<Option<Arc<SubagentManager>>>>>,
     host_id: &str,
@@ -379,9 +377,6 @@ pub(super) fn handle_paired_task_cancellation(
         if let Err(err) = store.set_kv(&format!("cancel_requested:{child}"), &request) {
             return (500, json!({"error": err.to_string()}));
         }
-        if let Some(flag) = active_cancels.lock().unwrap().get(&child) {
-            flag.store(true, Ordering::Release);
-        }
         pending_interactions.runtime.request_cancel(&child);
     }
     let cancel_requested = task["cancel_requested"].as_bool().unwrap_or(false);
@@ -472,7 +467,7 @@ pub(super) fn handle_task_guidance_http(
 
 pub(super) fn handle_remote_submission_reconciliation(
     store: &Store,
-    active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+    runtime: &ConversationRuntime,
     host_id: &str,
     conv_id: &str,
     body: &Value,
@@ -552,10 +547,7 @@ pub(super) fn handle_remote_submission_reconciliation(
                 .and_then(Value::as_str)
                 == Some(sub_id)
         {
-            let cancel_flag = active_cancels.lock().unwrap().get(conv_id).cloned();
-            if let Some(flag) = cancel_flag {
-                flag.store(true, Ordering::Release);
-            }
+            runtime.request_cancel(conv_id);
         }
         return saved;
     }
@@ -578,7 +570,6 @@ pub(super) fn paired_run_observation(
     client: &str,
     expected: Option<&str>,
     assistant: Option<&str>,
-    workers: &Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pending: &PendingInteractions,
 ) -> Result<Value, String> {
     let get = |key: String| store.get_kv(&key).map_err(|e| e.to_string());
@@ -602,7 +593,7 @@ pub(super) fn paired_run_observation(
             Ok(envelope(Value::Null))
         };
     }
-    let worker_present = workers.lock().unwrap().contains_key(conv);
+    let worker_present = pending.runtime.is_conversation_active(conv);
     let paired_worker = if worker_present {
         get(format!("paired_worker:{conv}"))?
     } else {

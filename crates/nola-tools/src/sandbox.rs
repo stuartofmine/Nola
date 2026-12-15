@@ -367,7 +367,7 @@ pub(crate) fn build_bwrap_args(
         "/tmp".into(),
     ];
     if Path::new("/dev/shm").exists() {
-        args.extend(["--bind".into(), "/dev/shm".into(), "/dev/shm".into()]);
+        args.extend(["--tmpfs".into(), "/dev/shm".into()]);
     }
     if Path::new("/dev/pts").exists() {
         args.extend(["--dev-bind".into(), "/dev/pts".into(), "/dev/pts".into()]);

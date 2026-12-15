@@ -543,7 +543,7 @@ struct MacMessageView: View {
 
                         HStack(spacing: 4) {
                             Button {
-                                copyMessage()
+                                copyMessage(asMarkdown: true)
                             } label: {
                                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                     .contentTransition(.symbolEffect(.replace))
@@ -555,6 +555,19 @@ struct MacMessageView: View {
                             .disabled(!hasCopyableText)
                             .help(copied ? String(localized: "Copied") : String(localized: "Copy"))
                             .accessibilityLabel(copied ? String(localized: "Copied") : String(localized: "Copy"))
+                            if message.role == .assistant && hasCopyableText {
+                                Button {
+                                    selectableResponse = .init(reference: message.journalReference, fallback: message.text)
+                                } label: {
+                                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(MacMessageActionButtonStyle())
+                                .help(String(localized: "View Raw Output"))
+                                .accessibilityLabel(String(localized: "View Raw Output"))
+                                .accessibilityIdentifier("mac-message-raw-" + message.id.uuidString)
+                            }
                             if (message.role == .user || (message.role == .assistant && hasCopyableText)) && !transcriptReadOnly && quoteMessage.enabled {
                                 Button { quoteMessage.quote(conversationID, message) } label: {
                                     Image(systemName: "quote.opening").frame(width: 28, height: 28).contentShape(Rectangle())
@@ -633,24 +646,26 @@ struct MacMessageView: View {
         .accessibilityLabel(accessibleAuthor)
         .accessibilityValue(message.text)
         .accessibilityAction(named: "Copy") {
-            if hasCopyableText { copyMessage() }
+            if hasCopyableText { copyMessage(asMarkdown: true) }
         }
         .accessibilityAction(named: "Preview") {
             openAttachments(uncoveredLocalAttachmentURLs)
         }
         .contextMenu {
-            Button("Select Text…") {
+            Button(String(localized: "View Raw Output")) {
                 selectableResponse = .init(reference: message.journalReference, fallback: message.text)
             }
             .disabled(!hasCopyableText)
             Button("Copy") {
-                copyMessage()
-            }
-            .disabled(!hasCopyableText)
-            Button("Copy as Markdown") {
                 copyMessage(asMarkdown: true)
             }
             .disabled(!hasCopyableText)
+            if message.role == .assistant {
+                Button(String(localized: "Copy Plain Text")) {
+                    copyMessage(asMarkdown: false)
+                }
+                .disabled(!hasCopyableText)
+            }
             if !uncoveredLocalAttachmentURLs.isEmpty {
                 Divider()
                 Button(String(localized: "Preview")) {
@@ -1600,7 +1615,11 @@ private struct MacCanonicalPartFlowView: View {
         switch part {
         case .text(let value):
             if MacCanonicalPartFlow.rendersTextPart(value, isStreaming: isStreaming) {
-                MacMarkdownView(markdown: value.markdown, isStreaming: isStreaming && !value.isFinal, animatesAppends: false)
+                MacMarkdownView(
+                    markdown: value.markdown,
+                    isStreaming: isStreaming && !value.isFinal,
+                    animatesAppends: isStreaming && !value.isFinal
+                )
                     .accessibilityIdentifier("chat.canonical.text." + value.partID)
             }
         case .reasoning(let value):

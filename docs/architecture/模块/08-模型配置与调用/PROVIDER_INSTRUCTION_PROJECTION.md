@@ -47,7 +47,7 @@ Anthropic 部分路线可能支持原生会话中 system 更新。参考 pi 的 
 
 真实验收还需：同一模型路线连续请求的最终 body 与 cache-read/write usage；改变动态权限状态的请求；完整工具结果后热分叉压缩。不得以 LAN Chat 的收益推导 Anthropic 收益。当前未连接真实 Anthropic 服务验证，历史缓存改进也未闭环。
 
-协议投影需遵循各模型提供商公开的提示词缓存与消息块规范；文档中讨论的协议特性不意味着 Nola 已具备对应扩展能力。
+参考：`参考资料/pi/packages/ai/src/api/anthropic-messages.ts` 的 `convertMessages`、compat 和最后 block 缓存；`参考资料/claude-code/src/services/api/claude.ts` 的 `addCacheBreakpoints` 和缓存编辑专用字段。引用特性不意味着 Nola 已具备对应协议能力。
 
 ## 原生专家提示词模板的默认来源
 

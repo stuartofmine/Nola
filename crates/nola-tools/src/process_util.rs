@@ -23,7 +23,11 @@ pub(crate) fn configure_process_group(cmd: &mut Command) {
 }
 
 #[cfg(unix)]
-fn child_exited_without_reap(pid: libc::pid_t) -> bool {
+pub(crate) fn child_exited_without_reap(child: &Child) -> bool {
+    let pid = child.id() as libc::pid_t;
+    if pid <= 0 {
+        return false;
+    }
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     let rc = unsafe {
         libc::waitid(
@@ -53,7 +57,7 @@ pub(crate) fn kill_process_group(child: &mut Child, grace: Duration) {
             }
             let deadline = Instant::now() + grace;
             while Instant::now() < deadline {
-                if child_exited_without_reap(pgid) {
+                if child_exited_without_reap(child) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(15));

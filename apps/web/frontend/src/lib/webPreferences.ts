@@ -2,13 +2,11 @@
 import type { V2ReasoningEffort } from './v2Chat';
 
 export type SendShortcutMode = 'enter' | 'mod_enter';
-export type ResponseStylePreference = 'concise' | 'balanced' | 'detailed';
 
 export interface WebAssistantPreferences {
     sendShortcut: SendShortcutMode;
     defaultExecutionBackend: string;
     defaultReasoningEffort: V2ReasoningEffort;
-    responseStyle: ResponseStylePreference;
     autoCompactTriggerPercent: number;
 }
 
@@ -18,17 +16,34 @@ const DEFAULTS: WebAssistantPreferences = {
     sendShortcut: 'enter',
     defaultExecutionBackend: 'nola',
     defaultReasoningEffort: 'automatic',
-    responseStyle: 'balanced',
     autoCompactTriggerPercent: 85,
 };
 
+let cachedPreferences: WebAssistantPreferences | null = null;
+let storageListenerAttached = false;
+
+function ensureStorageInvalidationListener() {
+    if (storageListenerAttached || typeof window === 'undefined') return;
+    storageListenerAttached = true;
+    window.addEventListener('storage', event => {
+        if (event.key === null || event.key === STORAGE_KEY) {
+            cachedPreferences = null;
+        }
+    });
+}
+
 export function readWebPreferences(): WebAssistantPreferences {
+    if (cachedPreferences) return cachedPreferences;
     if (typeof localStorage === 'undefined') return { ...DEFAULTS };
+    ensureStorageInvalidationListener();
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return { ...DEFAULTS };
+        if (!raw) {
+            cachedPreferences = { ...DEFAULTS };
+            return cachedPreferences;
+        }
         const parsed = JSON.parse(raw) as Partial<WebAssistantPreferences>;
-        return {
+        cachedPreferences = {
             sendShortcut: parsed.sendShortcut === 'mod_enter' ? 'mod_enter' : 'enter',
             defaultExecutionBackend:
                 typeof parsed.defaultExecutionBackend === 'string' && parsed.defaultExecutionBackend.trim()
@@ -38,30 +53,33 @@ export function readWebPreferences(): WebAssistantPreferences {
                 typeof parsed.defaultReasoningEffort === 'string' && parsed.defaultReasoningEffort.trim()
                     ? (parsed.defaultReasoningEffort.trim() as V2ReasoningEffort)
                     : 'automatic',
-            responseStyle:
-                parsed.responseStyle === 'concise' || parsed.responseStyle === 'detailed'
-                    ? parsed.responseStyle
-                    : 'balanced',
             autoCompactTriggerPercent:
                 typeof parsed.autoCompactTriggerPercent === 'number' &&
-                parsed.autoCompactTriggerPercent >= 60 &&
-                parsed.autoCompactTriggerPercent <= 95
+                Number.isFinite(parsed.autoCompactTriggerPercent) &&
+                parsed.autoCompactTriggerPercent >= 50 &&
+                parsed.autoCompactTriggerPercent <= 92
                     ? Math.round(parsed.autoCompactTriggerPercent)
-                    : 80,
+                    : DEFAULTS.autoCompactTriggerPercent,
         };
+        return cachedPreferences;
     } catch {
-        return { ...DEFAULTS };
+        cachedPreferences = { ...DEFAULTS };
+        return cachedPreferences;
     }
 }
 
 export function writeWebPreferences(patch: Partial<WebAssistantPreferences>): WebAssistantPreferences {
     const next = { ...readWebPreferences(), ...patch };
+    cachedPreferences = next;
     if (typeof localStorage !== 'undefined') {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
         } catch {
             // Ignore quota/storage errors in private browsing.
         }
+    }
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('nola:preferences-changed', { detail: next }));
     }
     return next;
 }

@@ -299,7 +299,8 @@ impl LlmClient {
         slot.get_or_init(|| {
             let mut b = Client::builder()
                 .connect_timeout(self.connect_timeout)
-                .timeout(self.request_timeout);
+                .timeout(self.request_timeout)
+                .redirect(reqwest::redirect::Policy::none());
             if loopback {
                 b = b.no_proxy();
             }
@@ -414,6 +415,11 @@ impl LlmClient {
             let mut tracked_delta = |delta: ModelStreamDelta| {
                 if matches!(&delta, ModelStreamDelta::Text(t) if !t.is_empty())
                     || matches!(&delta, ModelStreamDelta::Reasoning(r) if !r.is_empty())
+                    || matches!(
+                        &delta,
+                        ModelStreamDelta::ToolCallStart { .. }
+                            | ModelStreamDelta::ToolCallArgsDelta { .. }
+                    )
                 {
                     emitted_any_delta = true;
                 }

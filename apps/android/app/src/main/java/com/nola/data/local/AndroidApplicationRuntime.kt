@@ -161,7 +161,19 @@ class AndroidApplicationRuntime(
         }
         databaseFile.parentFile?.mkdirs()
         handle = AgentCoreNative.nativeApplicationOpen(databaseFile.absolutePath.encodeToByteArray())
-        check(handle != 0L) { "Unable to open Nola Application runtime" }
+        if (handle == 0L) {
+            val detail = runCatching { AgentCoreNative.nativeApplicationLastOpenError() }
+                .getOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val message = if (detail != null) {
+                "Unable to open Nola Application runtime: $detail"
+            } else {
+                "Unable to open Nola Application runtime"
+            }
+            android.util.Log.e("AndroidApplicationRuntime", message)
+            throw IllegalStateException(message)
+        }
         try {
             recoveredReceipts.addAll(retryPendingCommands())
         } catch (failure: Exception) {
@@ -246,6 +258,23 @@ class AndroidApplicationRuntime(
             put("patch", patch.toJsonObject())
         },
     )
+
+    fun loadExecutionBackendsUsage(
+        backendId: String? = null,
+        refresh: Boolean = false,
+    ): List<com.nola.data.remote.dto.ExecutionBackendUsageDto> {
+        val response = executeQuery(
+            kotlinx.serialization.json.buildJsonObject {
+                put("type", "execution_backends_usage")
+                backendId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("backend_id", it) }
+                if (refresh) put("refresh", true)
+            },
+        )
+        return com.nola.core.NolaJson.Lenient.decodeFromJsonElement(
+            com.nola.data.remote.dto.ExecutionBackendsUsageResponseDto.serializer(),
+            response,
+        ).backends
+    }
 
     data class ChatGptPlanModel(val id: String, val name: String)
     data class ChatGptPlanStatus(

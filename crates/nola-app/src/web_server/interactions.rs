@@ -196,12 +196,14 @@ impl PendingInteractions {
         &self,
         request_id: String,
         conversation_id: String,
+        run_id: Option<String>,
         question: String,
         options: Vec<String>,
     ) -> mpsc::Receiver<Option<String>> {
-        self.runtime.interactions().register_question(
+        self.runtime.interactions().register_question_for_run(
             request_id,
             conversation_id,
+            run_id,
             question,
             options,
             None,
@@ -250,19 +252,22 @@ impl PendingInteractions {
             .resolve_question(Some(conversation_id), request_id, answer)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn register_device_tool(
         &self,
         request_id: String,
         conversation_id: String,
+        run_id: Option<String>,
         tool_name: String,
         capability: String,
         arguments: Value,
         client_id: Option<String>,
         expires_at_ms: Option<i64>,
     ) -> mpsc::Receiver<Value> {
-        self.runtime.interactions().register_device_tool(
+        self.runtime.interactions().register_device_tool_for_run(
             request_id,
             conversation_id,
+            run_id,
             tool_name,
             capability,
             arguments,
@@ -397,6 +402,7 @@ impl PendingInteractions {
 pub(super) struct DeviceToolProxy {
     pub(super) spec: ToolSpec,
     pub(super) conversation_id: String,
+    pub(super) run_id: Option<String>,
     pub(super) host_id: String,
     pub(super) client_id: String,
     pub(super) capability: String,
@@ -475,6 +481,7 @@ impl ToolHandler for DeviceToolProxy {
         let rx = self.pending.register_device_tool(
             req_id.clone(),
             self.conversation_id.clone(),
+            self.run_id.clone(),
             self.spec.schema.name.clone(),
             self.capability.clone(),
             args.clone(),

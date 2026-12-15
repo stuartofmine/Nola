@@ -3,7 +3,6 @@
 //! and cancellation-safe turn lifecycle guards.
 
 use crate::json_args::JsonValueExt;
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -11,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use nola_engine::{
     register_planning_tools, register_subagent_tools, AgentEngine, AgentEvent, AgentRunConfig,
-    ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller, PlanningState,
-    SubagentManager, UserInputCallback,
+    ApprovalCallback, ConversationRuntime, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
+    PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_mcp::McpManager;
 use nola_modules::a2ui::{
@@ -42,36 +41,29 @@ use super::helpers::{
 use super::interactions::{ChannelReader, DeviceToolProxy, PendingInteractions};
 use super::paired::PairedTurnJournal;
 
-pub(super) struct CancelMapGuard {
-    cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+pub(super) struct TurnSlotGuard {
+    runtime: Arc<ConversationRuntime>,
     conv_id: String,
     cancel: Arc<AtomicBool>,
 }
 
-impl CancelMapGuard {
+impl TurnSlotGuard {
     pub(super) fn new(
-        cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
+        runtime: Arc<ConversationRuntime>,
         conv_id: String,
         cancel: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            cancels,
+            runtime,
             conv_id,
             cancel,
         }
     }
 }
 
-impl Drop for CancelMapGuard {
+impl Drop for TurnSlotGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.cancels.lock() {
-            if map
-                .get(&self.conv_id)
-                .is_some_and(|existing| Arc::ptr_eq(existing, &self.cancel))
-            {
-                map.remove(&self.conv_id);
-            }
-        }
+        self.runtime.release_turn_slot(&self.conv_id, &self.cancel);
     }
 }
 
@@ -196,7 +188,6 @@ pub(super) fn handle_sse_chat_turn(
     req: Request,
     store: Store,
     suite: Arc<ModulesSuite>,
-    cancels: Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
     pending: Arc<PendingInteractions>,
     browser_manager: Arc<BrowserManager>,
     mcp_manager: Arc<McpManager>,
@@ -212,30 +203,28 @@ pub(super) fn handle_sse_chat_turn(
 ) {
     // P1: Reject concurrent chat turns on the same conversation with HTTP 409 `conversation_busy`!
     let cancel = Arc::new(AtomicBool::new(false));
+    if !pending
+        .runtime
+        .try_reserve_turn(&conversation_id, Arc::clone(&cancel))
     {
-        let mut map = cancels.lock().unwrap();
-        if map.contains_key(&conversation_id) {
-            drop(map);
-            let _ = respond_api_json(
-                req,
-                409,
-                &json!({"error": "conversation_busy", "message": "a chat turn is already active for this conversation"}),
-                crypto_tok.as_deref(),
-            );
-            return;
-        }
-        if body.get("expected_run_id").is_some() && body.get("submission_id").is_none() {
-            drop(map);
-            let _ = respond_api_json(req,409,&json!({"error":"exact_run_resume_unavailable","message":"The host has no resumable worker for this request."}),crypto_tok.as_deref());
-            return;
-        }
-        map.insert(conversation_id.clone(), Arc::clone(&cancel));
+        let _ = respond_api_json(
+            req,
+            409,
+            &json!({"error": "conversation_busy", "message": "a chat turn is already active for this conversation"}),
+            crypto_tok.as_deref(),
+        );
+        return;
     }
-    let cancel_guard = CancelMapGuard::new(
-        Arc::clone(&cancels),
+    let cancel_guard = TurnSlotGuard::new(
+        Arc::clone(&pending.runtime),
         conversation_id.clone(),
         Arc::clone(&cancel),
     );
+    if body.get("expected_run_id").is_some() && body.get("submission_id").is_none() {
+        drop(cancel_guard);
+        let _ = respond_api_json(req,409,&json!({"error":"exact_run_resume_unavailable","message":"The host has no resumable worker for this request."}),crypto_tok.as_deref());
+        return;
+    }
     if let Err(err) = store.delete_kv(&format!("paired_worker:{conversation_id}")) {
         drop(cancel_guard);
         let _ = respond_api_json(req, 500, &json!({"error": err.to_string()}), crypto_tok.as_deref());
@@ -560,10 +549,8 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     }
-    let admit_result = {
-        let _workers = cancels.lock().unwrap();
-        PairedTurnJournal::admit(&store, &host_id, &conversation_id, &body, &raw_prompt)
-    };
+    let admit_result =
+        PairedTurnJournal::admit(&store, &host_id, &conversation_id, &body, &raw_prompt);
     let mut paired_turn = match admit_result {
         Ok(turn) => turn,
         Err(error) => {
@@ -615,6 +602,7 @@ pub(super) fn handle_sse_chat_turn(
         &mut policy,
         turn_policy.enable_local_dev_tools,
     );
+    crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
     let hooks = HookRunner::load(
         &effective_workspace_root,
         suite.user_home.as_deref(),
@@ -744,6 +732,7 @@ pub(super) fn handle_sse_chat_turn(
                         "completed"
                     };
                     if !session_accepts_turn_result(&store_room, &conv_id_room, &tx_room, crypto_for_room.as_deref()) {
+                        drop(turn_guard);
                         let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
                         return;
                     }
@@ -780,6 +769,7 @@ pub(super) fn handle_sse_chat_turn(
                 Err(e) => {
                     let _ = pending_room.runtime.finish_turn_error(&conv_id_room, e.clone());
                     if !session_accepts_turn_result(&store_room, &conv_id_room, &tx_room, crypto_for_room.as_deref()) {
+                        drop(turn_guard);
                         let _ = tx_room.send(b"data: [DONE]\n\n".to_vec());
                         return;
                     }
@@ -842,6 +832,8 @@ pub(super) fn handle_sse_chat_turn(
     let crypto_for_approval = crypto_tok.clone();
     let approval_store = store.clone();
     let approval_workspace = effective_workspace_root.clone();
+    // Pair FIFO admission with SSE publication; never hold this lock while waiting.
+    let approval_admission = Mutex::new(());
     let approval_cb: ApprovalCallback = Arc::new(move |spec, args, reason| {
         let tool_name = spec.schema.name.clone();
         let live_workspace = approval_store
@@ -866,39 +858,59 @@ pub(super) fn handle_sse_chat_turn(
             reason,
             active_profile,
         );
-        if approval_meta.allow_session_grant
-            && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
-        {
-            return true;
-        }
         let req_id = new_id();
         let mut review_args = args.clone();
         nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
-        let resp_rx = pending_approval.register_approval_for_run_with_profile(
-            req_id.clone(),
-            conv_id_for_approval.clone(),
-            Some(run_id_for_approval.clone()),
-            tool_name.clone(),
-            target_key.clone(),
-            reason.to_string(),
-            args.clone(),
-            now_ms() + 120_000,
-            active_profile,
-        );
-        let frame = json!({
-            "type": "permission_requested",
-            "request_id": req_id,
-            "tool": tool_name,
-            "reason": reason,
-            "risk_level": approval_meta.risk_level,
-            "allow_session_grant": approval_meta.allow_session_grant,
-            "target_preview": approval_meta.target_preview,
-            "suggested_prefix": approval_meta.suggested_prefix,
-            "safe_review_text": format!("{tool_name} {review_args}"),
-            "supports_intervention": false,
-            "arguments": review_args
-        });
-        let _ = tx_approval.send(encode_sse_frame(&frame, crypto_for_approval.as_deref()));
+        let resp_rx = {
+            let _guard = approval_admission.lock().unwrap();
+            if cancel_approval.load(Ordering::SeqCst) {
+                return false;
+            }
+            if approval_meta.allow_session_grant
+                && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
+            {
+                return true;
+            }
+            let resp_rx = pending_approval.register_approval_for_run_with_profile(
+                req_id.clone(),
+                conv_id_for_approval.clone(),
+                Some(run_id_for_approval.clone()),
+                tool_name.clone(),
+                target_key.clone(),
+                reason.to_string(),
+                args.clone(),
+                now_ms() + 120_000,
+                active_profile,
+            );
+            // A parallel approval can land between lookup and registration.
+            if approval_meta.allow_session_grant
+                && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
+            {
+                pending_approval.remove_interaction(&conv_id_for_approval, &req_id);
+                return !cancel_approval.load(Ordering::SeqCst);
+            }
+            let frame = json!({
+                "type": "permission_requested",
+                "request_id": req_id,
+                "tool": tool_name,
+                "reason": reason,
+                "risk_level": approval_meta.risk_level,
+                "allow_session_grant": approval_meta.allow_session_grant,
+                "target_preview": approval_meta.target_preview,
+                "suggested_prefix": approval_meta.suggested_prefix,
+                "safe_review_text": format!("{tool_name} {review_args}"),
+                "supports_intervention": false,
+                "arguments": review_args
+            });
+            if tx_approval
+                .send(encode_sse_frame(&frame, crypto_for_approval.as_deref()))
+                .is_err()
+            {
+                pending_approval.remove_interaction(&conv_id_for_approval, &req_id);
+                return false;
+            }
+            resp_rx
+        };
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut timed_out_or_cancelled = false;
         let decision = loop {
@@ -962,12 +974,14 @@ pub(super) fn handle_sse_chat_turn(
     let pending_question = Arc::clone(&pending);
     let cancel_question = Arc::clone(&cancel);
     let conv_id_for_question = conversation_id.clone();
+    let run_id_for_question = runtime_run_id.clone();
     let crypto_for_question = crypto_tok.clone();
     let user_input_cb: UserInputCallback = Arc::new(move |question, options| {
         let req_id = new_id();
         let resp_rx = pending_question.register_question(
             req_id.clone(),
             conv_id_for_question.clone(),
+            Some(run_id_for_question.clone()),
             question.to_string(),
             options.to_vec(),
         );
@@ -1175,6 +1189,7 @@ pub(super) fn handle_sse_chat_turn(
             registry.register(Arc::new(DeviceToolProxy {
                 spec,
                 conversation_id: conversation_id.clone(),
+                run_id: Some(runtime_run_id.clone()),
                 host_id: host_id.clone(),
                 client_id: client_id_for_device_tools.clone(),
                 capability,
@@ -1413,6 +1428,8 @@ pub(super) fn handle_sse_chat_turn(
                         usage: er.usage.clone(),
                         final_text: er.final_text.clone(),
                         stop_reason: None,
+                        cancelled: er.cancelled,
+                        status: er.cancelled.then(|| "cancelled".to_string()),
                     });
                     Ok(nola_engine::AgentRunResult {
                         session_id: conv_id_c.clone(),
@@ -1482,6 +1499,7 @@ pub(super) fn handle_sse_chat_turn(
                     "completed"
                 };
                 if !session_accepts_turn_result(&store_persist, &conv_id_c, &tx, crypto_for_stream.as_deref()) {
+                    drop(turn_guard);
                     let _ = tx.send(b"data: [DONE]\n\n".to_vec());
                     return;
                 }
@@ -1544,6 +1562,7 @@ pub(super) fn handle_sse_chat_turn(
                     .map(|a| a.ui_surfaces.clone())
                     .unwrap_or_default();
                 if !session_accepts_turn_result(&store_persist, &conv_id_c, &tx, crypto_for_stream.as_deref()) {
+                    drop(turn_guard);
                     let _ = tx.send(b"data: [DONE]\n\n".to_vec());
                     return;
                 }

@@ -24,11 +24,10 @@ enum AppleInlineReferenceStyle {
 /// glyphs so timing changes never invalidate the message or its scroll anchor.
 struct AppleReplyWaitingDots: View {
     let label: Text
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        let animates = !reduceMotion && scenePhase == .active
+        let animates = scenePhase == .active
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animates)) { timeline in
             let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.26) / 1.26
             HStack(spacing: 4) {
@@ -331,11 +330,11 @@ final class AppleMarkdownPresentationScheduler: ObservableObject {
 // The original Mac ink reveal: a soft head travels through newly appended
 // glyphs. It affects drawing only; accepted text and layout are never delayed.
 nonisolated enum AppleStreamingRevealTiming {
-    static let duration = 0.32
-    static let completionDuration = 0.09
+    static let duration = 0.42
+    static let completionDuration = 0.12
     static let maximumAnimatedCharacters = 384
-    static let glyphsPerDraw = 4
-    static let initialOpacity = 0.22
+    static let glyphsPerDraw = 3
+    static let initialOpacity = 0.14
     static let rise: CGFloat = 2.5
     static func remaining(elapsed: TimeInterval, position: Double, completionElapsed: TimeInterval? = nil,
                           precedingElapsed: TimeInterval? = nil) -> Double {
@@ -469,7 +468,6 @@ struct AppleStreamingInlineText: View {
     let streaming: Bool
     let visiblePrefixCount: Int
     let render: ([AppleInlineAppendRevealState.Segment]) -> Text
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var reveal: AppleInlineAppendRevealState?
 
     init(renderedText: String, streaming: Bool, visiblePrefixCount: Int = 0,
@@ -481,7 +479,7 @@ struct AppleStreamingInlineText: View {
     }
 
     var body: some View {
-        let active = !reduceMotion && (streaming || !(reveal?.segments.isEmpty ?? true))
+        let active = streaming || !(reveal?.segments.isEmpty ?? true)
         let projection: AppleInlineAppendRevealState? = active ? {
             if let current = reveal {
                 if current.text == renderedText,
@@ -498,14 +496,25 @@ struct AppleStreamingInlineText: View {
                 at: Date()
             )
         }() : nil
-        let segments = reduceMotion ? [] : projection?.segments ?? []
+        let segments = projection?.segments ?? []
         let starts = Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0.startedAt) })
         let segmentOrder = segments.map(\.id)
         let text = render(segments)
         return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: starts.isEmpty)) { timeline in
             if #available(iOS 18.0, macOS 15.0, *) {
-                text.textRenderer(ApplePhraseTextRenderer(now: timeline.date, startedAt: starts,
-                    segmentOrder: segmentOrder, completedAt: projection?.completedAt))
+                if !starts.isEmpty {
+                    // SwiftUI's `.textSelection(.enabled)` wraps Text in an AppKit/UIKit
+                    // selectable host that bypasses `TextRenderer.draw(layout:in:)` completely.
+                    // Temporarily disable selection only during the active ~0.42s water-wave
+                    // reveal window so `ApplePhraseTextRenderer` actually renders, then
+                    // automatically inherit `.textSelection(.enabled)` once settled.
+                    text
+                        .textRenderer(ApplePhraseTextRenderer(now: timeline.date, startedAt: starts,
+                            segmentOrder: segmentOrder, completedAt: projection?.completedAt))
+                        .textSelection(.disabled)
+                } else {
+                    text
+                }
             } else {
                 text
             }

@@ -167,12 +167,25 @@ class SseClient @Inject constructor(
         mobileCryptoToken: String?,
         requestClient: HttpClient,
     ): Flow<SseEvent> = flow {
-        if (requestClient === httpClient && CoreRemoteHostClient.isAvailable) {
+        val requiresTailcatOrCustomTransport = runCatching {
+            val uri = java.net.URI(url)
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase().orEmpty()
+            (scheme != "http" && scheme != "https") ||
+                host.endsWith(".ts.net") ||
+                host.endsWith(".tailcat.internal")
+        }.getOrDefault(false)
+        if (requestClient === httpClient && !requiresTailcatOrCustomTransport && CoreRemoteHostClient.isAvailable) {
+            val coreHeaders = if (bodyJson != null && headers.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+                headers + ("Content-Type" to "application/json")
+            } else {
+                headers
+            }
             CoreRemoteHostClient.streamSse(
                 baseUrl = url,
                 path = "",
                 method = method,
-                headers = headers,
+                headers = coreHeaders,
                 body = bodyJson?.let(::JsonPrimitive),
             ).collect { ev ->
                 when (ev) {
@@ -192,7 +205,11 @@ class SseClient @Inject constructor(
         }
         val statement = if (bodyJson != null) {
             requestClient.preparePost(url) {
-                headers.forEach { (k, v) -> this.headers.append(k, v) }
+                headers.forEach { (k, v) ->
+                    if (!k.equals("Content-Type", ignoreCase = true)) {
+                        this.headers.append(k, v)
+                    }
+                }
                 setBody(TextContent(bodyJson, ContentType.Application.Json))
                 applyStreamingTimeouts(requestClient)
             }
@@ -432,6 +449,7 @@ private fun decodeV2AgentEvent(envelope: JsonObject): SseEvent? {
             reason = envelope.str("reason").orEmpty(),
             arguments = envelope["arguments"],
             safeReviewText = envelope.str("safe_review_text"),
+            supportsIntervention = envelope.bool("supports_intervention") ?: false,
             allowSessionGrant = envelope.str("allow_session_grant") == "true",
             suggestedPrefix = envelope.str("suggested_prefix")?.trim()?.takeIf { it.isNotEmpty() },
         )

@@ -70,7 +70,7 @@ Apple 目录使用独立 ephemeral URLSession，禁用 cookie/共享 credential/
 | OpenCode provider登录 | 公开provider方法/authorize/callback隔离fixture 2/2通过；无统一来源取消/刷新接口 | 本机forget等于远端撤销、callback完成等于Nola推理可用 |
 | 独立Nola SIWC | 同owner授权/刷新/退出、目录/profile与专用传输已接；Rust及Mac隔离验收见专项设计 | 第三方token导入、真实订阅资格已验证、远端公共网关可共享授权 |
 
-目录获取与最小推理探测严格区分，并通过取消信号和有界并发控制请求；Nola只实现上述显式确认单请求边界，不复制供应商名称猜模型与私有订阅推理路径。
+参考实现核对：Magpie [`detect.go`](https://github.com/yetone/magpie/blob/main/internal/provider/detect.go) 将目录获取与最小推理请求区分，并通过 context 取消/有界并发控制请求；Nola只实现上述显式确认单请求边界，不复制供应商名称猜模型与私有订阅推理路径。
 
 API key 写入 Host 私有凭据库，每协议绑定精确 URL。主调用、保存会话恢复及子 Agent 的冻结凭据引用已区分继承凭据、端点凭据、账户凭据；账户不可用或路由变化明确失败，不借用其他账户。重复导入保留账户身份，以预览时账户 revision 作 CAS。跨 Core/Host 凭据库不存在分布式事务：导入中途失败可能保留新建账户/凭据或已保存连接，结果返回阶段性失败；不自动删除用户已提交的数据。
 
@@ -89,7 +89,7 @@ API key 写入 Host 私有凭据库，每协议绑定精确 URL。主调用、�
 
 Codex 依据：[官方 app-server Authentication](https://developers.openai.com/codex/app-server#authentication)。Nola 自有授权依据：[注册和登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[账户和刷新](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)、[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。该订阅 Responses 路由要求 `stream:true` / `store:false`，不接受 `max_output_tokens` 等字段，不能直接套用当前 API 单请求探测体；新账户必须完成用户授权、OIDC 验签和 granted scopes 检查后才可能启用。
 
-Kimi 依据：[当前官方 server API](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/server-api.html)、[当前源码 OAuth wire types](https://github.com/MoonshotAI/kimi-code/blob/main/packages/oauth/src/types.ts)。其本机 REST 标为实验接口，应核对连接服务的 authenticated OpenAPI schema，不以历史 Python CLI 格式作回退。OpenCode 参考：[官方 Server Provider API](https://docs.opencode.ai/docs/server/#provider)、[官方 CLI](https://opencode.ai/docs/cli/)。OpenCode当前本机服务使用显式HTTP basic认证，`/doc`发布当前OpenAPI，后续不能把登录入口缺失当作不实现的证据。Nola 仅只读解析显式导入的配置，不回写外部来源登录存储，也不获得覆盖外部登录的授权。
+Kimi 依据：[当前官方 server API](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/server-api.html)、[当前源码 OAuth wire types](https://github.com/MoonshotAI/kimi-code/blob/main/packages/oauth/src/types.ts)。其本机 REST 标为实验接口，应核对连接服务的 authenticated OpenAPI schema，不以历史 Python CLI 格式作回退。OpenCode 参考：[官方 Server Provider API](https://docs.opencode.ai/docs/server/#provider)、[官方 CLI](https://opencode.ai/docs/cli/)、[Magpie 来源适配](https://github.com/yetone/magpie/blob/main/internal/provider/import_opencode.go)。OpenCode当前本机服务使用显式HTTP basic认证，`/doc`发布当前OpenAPI，后续不能把登录入口缺失当作不实现的证据。Magpie [Codex store](https://github.com/yetone/magpie/blob/main/internal/provider/codex_store.go) 会写回来源轮换 token；Nola 目前没有这一行为，也不因此获得覆盖来源登录的授权。
 
 本次核对只访问公开文档和源码，没有读取用户凭据、启动来源程序、发登录/刷新或计费请求。后续实现先完成账户 owner/revision 绑定、显式登录确认、取消、刷新串行化、失效与账号变化拒绝，再接推理；不将 API key 导入或“重新读取状态”标记为登录生命周期完成。
 

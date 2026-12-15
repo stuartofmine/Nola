@@ -47,7 +47,8 @@ Store 的通用 null 删除语义保持不变，不在 Store 中引入生成参�
 
 这不是所有模型的统一能力。官方 [GPT-5.2 参数兼容说明](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.2)
 给出该条件；Nola 应由模型能力合同表达，不以模型名/URL 字符串硬编码路由。
-协议适配层严格区分 wire 序列化与应用配置决策，不把底层传输默认值冒充为产品配置。
+本地参考 `参考资料/codex-main/codex-rs/codex-api/README.md` 的 adapter 边界
+用于区分 wire 序列化与应用配置决策，并非直接复制其产品默认值。
 
 ## 模型原生档位与公开推理摘要
 

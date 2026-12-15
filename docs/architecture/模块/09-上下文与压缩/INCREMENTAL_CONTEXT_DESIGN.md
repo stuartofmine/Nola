@@ -15,14 +15,16 @@
 item ID、来源指纹、原始 token 数；现有 AgentItem::Compaction 已有这些字段，
 优先复用，避免再引入一套并行存储。摘要与保留原文必须纳入统一预算。
 
-## 设计取舍
+## 参考与取舍
 
-- 缓存安全分叉：保留实际请求前缀，在末尾追加总结指令以尽量复用前缀缓存。
-  参考公开文档：https://code.claude.com/docs/en/prompt-caching 。
-- 持久化原文与原子提交：原始内容追加保存，压缩只在生成有效摘要并通过边界校验后原子切换工作集，
-  参考公开文档：https://dev.opencode.ai/v2/docs/compaction/ 。
+- Claude Code 的缓存安全分叉：保留实际请求前缀，末尾追加总结指令。
+  参考：https://code.claude.com/docs/en/prompt-caching ，以及仓库参考版本
+  `参考资料/claude-code/src/services/compact/compact.ts`。
+- OpenCode 的持久化原文、完成后才生效的 checkpoint、安全执行边界：
+  https://dev.opencode.ai/v2/docs/compaction/ 。其更新旧摘要、禁用工具的
+  独立摘要路径不作为我们的正常缓存复用路径。
 
-增量摘要块和原文检索是 Nola 的独立设计选择。
+增量摘要块和原文检索是 Nola 的设计选择，不声称参考项目原样实现了它们。
 
 ## 压缩事务
 

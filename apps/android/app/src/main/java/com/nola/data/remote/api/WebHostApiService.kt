@@ -4,6 +4,7 @@ import com.nola.core.NolaJson
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.remote.dto.AgentSettingsResponse
+import com.nola.data.remote.dto.ExecutionBackendUsageDto
 import com.nola.data.remote.sse.SseEvent
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionMode
@@ -352,6 +353,14 @@ interface WebHostApiService {
         modelOverride: String?,
         pinnedCertificateSha256: String = "",
     ): ConversationRuntimeSnapshot = error("Host conversation runtime-state update is unavailable")
+
+    suspend fun getExecutionBackendsUsage(
+        hostBaseUrl: String,
+        token: String,
+        backendId: String? = null,
+        refresh: Boolean = false,
+        pinnedCertificateSha256: String = "",
+    ): List<ExecutionBackendUsageDto> = error("Host execution backends usage is unavailable")
 
     suspend fun searchGitHubSkills(
         hostBaseUrl: String,

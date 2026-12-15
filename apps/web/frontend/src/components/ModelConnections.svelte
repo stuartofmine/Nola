@@ -3,7 +3,6 @@
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { onMount, tick } from 'svelte';
-    import GatewayClients from './GatewayClients.svelte';
     import SourceAccounts from './SourceAccounts.svelte';
     import ModelCapabilityProbe from './ModelCapabilityProbe.svelte';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -13,25 +12,10 @@
     import { locale, t } from '../lib/i18n';
     import { pushToast } from '../lib/toast';
     import { randomId } from '../lib/randomId';
-    import { loadConnections, modelSelectionCommand, type ConnectionInventory, type ConnectionSnapshot, type ImportPlan, type ImportResult } from '../lib/modelConnections';
+    import { loadConnections, modelSelectionCommand, type ConnectionInventory, type ConnectionSnapshot } from '../lib/modelConnections';
     import type { RemoteProfile } from '../lib/modelProfiles';
     let { openConnectionId = '', profiles, onChanged, hideDuplicateConnections = false }: { openConnectionId?: string; profiles?: RemoteProfile[]; onChanged?: () => Promise<void> | void; hideDuplicateConnections?: boolean } = $props();
     let confirmation: ConfirmationHandle;
-    function importCredentialLabel(status: string) {
-        switch (status) {
-            case 'available': return t($locale, 'connections.importKeyAvailable');
-            case 'not_requested': return t($locale, 'connections.importKeyNotRequested');
-            case 'unavailable': return t($locale, 'connections.importKeyUnavailable');
-            default: return status;
-        }
-    }
-    function importIssueLabel(issue: string) {
-        switch (issue) {
-            case 'api_credential_required': return t($locale, 'connections.importKeyRequired');
-            case 'subscription_credential_reuse_not_supported': return t($locale, 'connections.importSubscriptionUnsupported');
-            default: return issue;
-        }
-    }
     let inventory = $state<ConnectionInventory>({connections: [], accounts: [], selections: []});
     let query = $state('');
     let expanded = $state<Record<string, boolean>>({});
@@ -49,19 +33,7 @@
     }
     let loading = $state(false), busy = $state(false);
     let failed = $state<'connections.failed' | 'connections.loadFailed' | null>(null);
-    let source = $state('open_code'), path = $state(''), credentialPath = $state('');
-    let includeCredentials = $state(false), allowEnvironment = $state(false);
-    let plan = $state<ImportPlan | null>(null);
-    let selected = $state<string[]>([]);
-    let updates = $state<string[]>([]);
-    let enableModels = $state(false);
-    let results = $state<ImportResult[]>([]);
     let gateway = $state({revision: 0, enabled: false});
-    let accessPanel: HTMLDetailsElement;
-    function openGatewayAccess() {
-        accessPanel.open = true;
-        accessPanel.querySelector('button')?.focus();
-    }
     let gatewayToken = $state('');
     let tokenCopied = $state(false);
     let tokenCopyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -86,12 +58,8 @@
         tokenCopyTimer = setTimeout(() => { tokenCopyTimer = undefined; if (alive) tokenCopied = false; }, 2000);
     }
     let attempts = $state<{record: {id: string; profile_id: string; outcome: string; usage: {input_tokens?: number | null; output_tokens?: number | null} | null}}[]>([]);
-    let planSource = $state('');
-    let expiredPlan = $state(false);
     let discovery = $state<{request_id: string; connection_id: string; expected_revision: number} | null>(null);
     let cancellingDiscovery = $state(false);
-    const sourceIdentity = $derived(JSON.stringify([source, path, credentialPath, includeCredentials, allowEnvironment]));
-    $effect(() => { if (plan && planSource !== sourceIdentity) { plan = null; selected = []; updates = []; } });
     let alive = true;
     let controller: AbortController | undefined;
     let discoveryController: AbortController | undefined;
@@ -163,25 +131,6 @@
         } catch { if (!teardown && alive) failed = 'connections.failed'; }
         finally { if (!teardown && alive) cancellingDiscovery = false; }
     }
-    function preview() {
-        const identity = sourceIdentity; expiredPlan = false;
-        void operation(async () => {
-            const value = await api<ImportPlan>('/api/model-import/plan', {method: 'POST', body: JSON.stringify({source,
-                path: path.trim(), credential_path: includeCredentials && credentialPath.trim() ? credentialPath.trim() : null,
-                include_credentials: includeCredentials, allow_environment: allowEnvironment})});
-            if (alive && identity === sourceIdentity) { planSource = identity; plan = value; selected = []; updates = []; results = []; }
-        });
-    }
-    function commit() {
-        if (!plan) return;
-        if (Date.now() >= plan.expires_at_ms) { plan = null; expiredPlan = true; return; }
-        const current = plan;
-        void operation(async () => {
-            const value = await api<ImportResult[]>('/api/model-import/commit', {method: 'POST', body: JSON.stringify({plan_id: current.plan_id,
-                selections: selected.map(candidate_id => ({candidate_id, display_name: null, update_existing: updates.includes(candidate_id), enable_models: enableModels}))})});
-            if (alive) { results = value; plan = null; await refresh(); await onChanged?.(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }
-        });
-    }
     async function configureGateway(revoke: boolean) {
         if (busy) return;
         if (revoke) {
@@ -232,36 +181,12 @@
     {#if failed}<p role="alert" class="error">{t($locale, failed)}</p>{/if}
     {/if}
     <section class="integrations" aria-label={t($locale, 'connections.manage')}><h3>{t($locale, 'connections.manage')}</h3>
-    <details><summary>{t($locale, 'connections.import')}</summary>
-        <form onsubmit={event => { event.preventDefault(); preview(); }}>
-            <label>{t($locale, 'connections.source')}<select bind:value={source} disabled={busy}><option value="open_code">OpenCode</option><option value="codex">Codex</option><option value="kimi_code">Kimi Code CLI</option></select></label>
-            <label>{t($locale, 'connections.path')}<input bind:value={path} required disabled={busy} /></label>
-            <label class="model"><input type="checkbox" bind:checked={includeCredentials} disabled={busy} />{t($locale, 'connections.credentials')}</label>
-            {#if includeCredentials}<label>{t($locale, 'connections.credentialPath')}<input bind:value={credentialPath} disabled={busy} /></label>{/if}
-            <label class="model"><input type="checkbox" bind:checked={allowEnvironment} disabled={busy} />{t($locale, 'connections.environment')}</label>
-            <button type="submit" aria-label={t($locale, 'connections.preview')} disabled={busy || !path.trim()}>{t($locale, 'connections.preview')}</button>
-        </form>
-        {#if expiredPlan}<p role="status">{t($locale, 'activity.importExpired')}</p>{/if}
-        {#if plan}<div class="plan">
-            {#each plan.candidates as candidate (candidate.candidate_id)}<article>
-                <label class="model"><input type="checkbox" bind:group={selected} value={candidate.candidate_id} disabled={busy || !!candidate.issue} />
-                    <span>{candidate.connection.display_name} · {importCredentialLabel(candidate.credential_status)}</span></label>
-                <p class="muted">{candidate.connection.base_url}</p>
-                {#if candidate.issue}<p class="error">{importIssueLabel(candidate.issue)}</p>{/if}
-                {#if candidate.existing_revision !== null}<label class="model"><input type="checkbox" bind:group={updates} value={candidate.candidate_id} disabled={busy} />{t($locale, 'connections.update')}</label>{/if}
-            </article>{/each}
-            <label class="model"><input type="checkbox" bind:checked={enableModels} disabled={busy} />{t($locale, 'connections.enable')}</label>
-            <button type="button" class="primary" aria-label={t($locale, 'connections.confirm')} disabled={busy || !selected.length} onclick={commit}>{t($locale, 'connections.confirm')}</button>
-        </div>{/if}
-        {#each results as result}<p role="status" class:error={result.status !== 'imported'}>{t($locale, result.status === 'imported' ? 'connections.imported' : 'connections.importFailed')} {result.error ?? ''}</p>{/each}
-    </details>
-    <details bind:this={accessPanel}><summary>{t($locale, 'connections.gateway')}</summary>
+    <details><summary>{t($locale, 'connections.gateway')}</summary>
         <p>{t($locale, 'connections.gatewayHint')}</p><code>{typeof location === 'undefined' ? '' : location.origin}/gateway/v1</code>
         <p><button type="button" aria-label={t($locale, 'connections.issueToken')} disabled={busy} onclick={() => configureGateway(false)}>{t($locale, 'connections.issueToken')}</button>
         {#if gateway.enabled}<button type="button" class="danger" aria-label={t($locale, 'connections.revokeToken')} disabled={busy} onclick={() => configureGateway(true)}>{t($locale, 'connections.revokeToken')}</button>{/if}</p>
         {#if gatewayToken}<div class="gateway-token"><label>{t($locale, 'connections.tokenOnce')}<input readonly type="text" class="token-value" value={gatewayToken} onclick={event => event.currentTarget.select()} /></label><button type="button" aria-label={t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')} onclick={copyGatewayToken}>{t($locale, tokenCopied ? 'shell.login.copied' : 'shell.markdown.copy')}</button></div>{/if}
     </details>
-    <GatewayClients {gateway} {profiles} openAccess={openGatewayAccess} />
     <SourceAccounts onChanged={() => { void onChanged?.(); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} />
     <details><summary>{t($locale, 'connections.gatewayUsage')}</summary>
         <button type="button" aria-label={t($locale, 'rooms.refresh')} disabled={busy} onclick={readAttempts}>{t($locale, 'rooms.refresh')}</button>
@@ -295,7 +220,6 @@
     .integrations :global(details > summary::after) { content: '›'; font-size: 1rem; color: var(--muted); transition: transform .15s ease; }
     .integrations :global(details[open] > summary::after) { transform: rotate(90deg); }
 
-    form, .plan { display: grid; gap: 12px; padding: 12px 0; }
     .model { display: flex; align-items: center; gap: 10px; min-height: 44px; } .model input { width: auto; flex: none; }
     .connection-body > .model { border-top: 1px solid var(--border); padding-block: 12px; }
     .model > span { min-width: 0; overflow-wrap: anywhere; }

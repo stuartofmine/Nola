@@ -130,6 +130,7 @@ nonisolated public enum AgentCoreCapability: String, Codable, Sendable {
 nonisolated public enum AgentCorePermissionDecision: String, Codable, Sendable {
     case allowOnce = "allow_once"
     case allowConversation = "allow_conversation"
+    case allowAlways = "allow_always"
     case deny
 }
 

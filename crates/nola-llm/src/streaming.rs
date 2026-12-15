@@ -228,7 +228,7 @@ impl SseResponseAccumulator {
         &mut self,
         text: &str,
         on_delta: &mut dyn FnMut(ModelStreamDelta),
-    ) {
+    ) -> Result<(), LlmError> {
         if !text.is_empty() {
             self.content.push_str(text);
             for seg in self.tool_call_filter.push_segments(text) {
@@ -237,12 +237,14 @@ impl SseResponseAccumulator {
                         on_delta(ModelStreamDelta::Text(t));
                     }
                     crate::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => {
+                        self.reasoning_guard.observe_reasoning(&r)?;
                         on_delta(ModelStreamDelta::Reasoning(r));
                     }
                     _ => {}
                 }
             }
         }
+        Ok(())
     }
 
     pub(crate) fn push_reasoning(
@@ -265,18 +267,23 @@ impl SseResponseAccumulator {
         Ok(())
     }
 
-    pub(crate) fn flush_text(&mut self, on_delta: &mut dyn FnMut(ModelStreamDelta)) {
+    pub(crate) fn flush_text(
+        &mut self,
+        on_delta: &mut dyn FnMut(ModelStreamDelta),
+    ) -> Result<(), LlmError> {
         for seg in self.tool_call_filter.finish_segments() {
             match seg {
                 crate::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => {
                     on_delta(ModelStreamDelta::Text(t));
                 }
                 crate::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => {
+                    self.reasoning_guard.observe_reasoning(&r)?;
                     on_delta(ModelStreamDelta::Reasoning(r));
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     pub(crate) fn finalize(

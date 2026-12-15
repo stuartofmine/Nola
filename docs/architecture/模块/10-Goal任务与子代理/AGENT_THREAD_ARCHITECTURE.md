@@ -292,7 +292,7 @@ Android 的保留未知操作同样先展示确认/取消，取消不提交；�
 
 Android 冷加载将已验证的活跃 journal 消息同时恢复为 journalResponse；父 Host 无法续作时不以空草稿覆盖已发布正文、工具与 task control。此为呈现保留，不重开 Run 或补写执行终态。
 
-沙箱边界与工作树隔离遵循显式权限声明与独立生命周期原则。
+参考实现：[Pi sandbox 扩展示例](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/sandbox/index.ts)、[OpenCode worktree](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/worktree/strategies.ts)、[OpenCode 安全边界](https://github.com/anomalyco/opencode/blob/dev/SECURITY.md)。
 
 当前工作树入口为共享 Host 工具发现后的 `git_worktree_list/create` 与模型 `spawn_agent.worktree`；CLI `--allow-dir` / 已有工作区授权必须事先覆盖来源、共享元数据和目标目录，工具不自动扩大权限。`/agent` 快捷委派尚不带 worktree 选择器，原生客户端尚无专用 worktree 管理 UI；不能把工具接线描述为完整工作区管理。不同 worktree 的顶层写任务仍共用原项目单写者键，因此并行创建目录不证明多个写 worker 已可并行。
 

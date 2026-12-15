@@ -1459,6 +1459,7 @@ fn is_readonly_safe_segment(
             (a0, a1),
             (Some("--version" | "--find" | "--show-sdk-path"), _) | (Some("simctl"), Some("list"))
         ),
+        "adb" => matches!(a0, Some("devices" | "version" | "get-state" | "get-serialno" | "get-devpath")),
         "docker" => matches!(a0, Some("--version" | "version" | "ps" | "images" | "info" | "inspect")),
         "kubectl" => matches!(
             (a0, a1),
@@ -2337,7 +2338,8 @@ pub fn load_active_permission_grants(
 /// Extract a deterministic exact resource pattern for persisting a user approval grant.
 pub fn primary_resource_pattern(tool_name: &str, args: &Value, workspace_root: &Path) -> Option<String> {
     let resources = extract_resources(tool_name, args, workspace_root);
-    (resources.len() == 1 && resources[0] != tool_name).then(|| escape_glob_literal(&resources[0]))
+    (resources.len() == 1 && resources[0] != tool_name && resources[0] != "*")
+        .then(|| escape_glob_literal(&resources[0]))
 }
 
 /// Persist an explicitly approved session target only when the policy can match it exactly.
@@ -2408,6 +2410,11 @@ pub struct EffectivePolicy {
     pub rules: Vec<PermissionRule>,
     #[serde(default)]
     pub plan_mode: bool,
+    /// Tool patterns from `SecurityPolicy.tool_policy.domain_policies` set to `Ask`
+    /// (for non-network domains). Evaluated AFTER read-only / reversible-internal
+    /// exemptions so mutating actions require approval without spamming read-only tools.
+    #[serde(default)]
+    pub domain_ask_patterns: Vec<String>,
 }
 
 impl Default for EffectivePolicy {
@@ -2418,6 +2425,7 @@ impl Default for EffectivePolicy {
             network_allowed: true,
             rules: Vec::new(),
             plan_mode: false,
+            domain_ask_patterns: Vec::new(),
         }
     }
 }
@@ -2496,6 +2504,7 @@ impl EffectivePolicy {
                 network_allowed,
                 rules,
                 plan_mode: false,
+                domain_ask_patterns: Vec::new(),
             },
             warnings,
         )
@@ -2671,11 +2680,17 @@ impl EffectivePolicy {
             );
         }
 
-        let raw_action = args.get("action").and_then(Value::as_str).unwrap_or("");
+        let raw_action_lc = arg_action_lc(args);
         let is_git_read_only = tool_name == "git"
-            && matches!(raw_action, "status" | "diff" | "log" | "show" | "blame" | "worktree_list");
+            && matches!(
+                raw_action_lc.as_str(),
+                "status" | "diff" | "log" | "show" | "blame" | "worktree_list"
+            );
         let is_git_worktree_write = tool_name == "git"
-            && matches!(raw_action, "worktree_create" | "worktree_remove" | "worktree_integrate");
+            && matches!(
+                raw_action_lc.as_str(),
+                "worktree_create" | "worktree_remove" | "worktree_integrate"
+            );
         let is_safe_subagent_delegation =
             matches!(tool_name, "spawn_agent" | "delegate_expert") && !arg_bool(args, "worktree");
         let is_read_only_action = is_read_only_multi_action_tool(tool_name, args);
@@ -2978,6 +2993,20 @@ impl EffectivePolicy {
             );
         }
 
+        // Domain-level `Ask` policies (e.g. `domain_policies.shell = Ask` / `browser_desktop = Ask`
+        // / `mcp = Ask` / `files = Ask`) gate mutating calls without spamming read-only tools.
+        if self.profile != PermissionProfile::AllowAll
+            && self
+                .domain_ask_patterns
+                .iter()
+                .any(|pat| tool_matches(pat, tool_name, domain))
+        {
+            return decide(
+                PermissionAction::Ask,
+                format!("domain policy requires approval for mutating call '{tool_name}'"),
+            );
+        }
+
         // Creating a brand-new non-sensitive file within the workspace is allowed under Cautious.
         let is_pure_new_file_write = match tool_name {
             "write_file" | "append_file" => true,
@@ -3094,20 +3123,23 @@ impl EffectivePolicy {
 /// that do not mutate files, system state, or external services.
 fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
     const TABLE: &[(&str, &[&str])] = &[
-        ("notebook", &["read"]),
-        ("pty_exec", &["list", "read", "screenshot"]),
-        ("workspace_checkpoint", &["list", "diff"]),
+        ("notebook", &["read", "list", "get", "inspect", "cells"]),
+        ("pty_exec", &["list", "read", "screenshot", "resize", "status", "wait", "poll", "get"]),
+        ("workspace_checkpoint", &["list", "diff", "status", "show", "get"]),
         ("task_control", &["", "list", "read", "status", "get", "wait"]),
-        ("bash_control", &["", "status", "wait", "wait_any"]),
+        ("bash_control", &["", "status", "wait", "wait_any", "list", "read", "output", "tail", "logs"]),
         (
             "data_source_manage",
-            &["list", "get", "search", "usage", "touch", "status", "test"],
+            &[
+                "list", "get", "search", "usage", "touch", "status", "test", "read", "query",
+                "inspect", "list_tables", "schema", "preview",
+            ],
         ),
         (
             "room_manage",
             &[
-                "list_experts", "list_templates", "list_rooms", "get", "get_room", "get_expert",
-                "status", "history",
+                "list", "list_experts", "list_templates", "list_rooms", "list_peers",
+                "list_messages", "get", "get_room", "get_expert", "status", "history", "read",
             ],
         ),
         ("github_skill", &["find", "search", "list", "info"]),
@@ -3116,12 +3148,13 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
             "local_model_manage",
             &[
                 "list", "status", "get", "inspect", "info", "search", "hardware", "engine_status",
-                "recommend", "download_status", "running", "probe",
+                "recommend", "download_status", "downloads", "list_downloads",
+                "engine_setup_status", "running", "probe",
             ],
         ),
         (
             "plugin_manage",
-            &["list", "status", "get", "inspect", "info", "search", "catalog", "pages"],
+            &["list", "status", "get", "inspect", "info", "search", "catalog", "pages", "test"],
         ),
         (
             "browser",
@@ -3129,7 +3162,21 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
                 "status", "snapshot", "accessibility_snapshot", "console_logs", "network_events",
                 "network_body", "inspect_element", "wait_for", "screenshot", "tabs", "list_tabs",
                 "get_text", "get_html", "get_url", "get_title", "read",
+                "navigate", "go_back", "go_forward", "reload", "scroll", "switch_page",
+                "new_tab", "close_tab", "hover", "start", "stop", "emulate",
             ],
+        ),
+        (
+            "custom_tool_manage",
+            &["list", "get", "status", "inspect", "search", "export"],
+        ),
+        (
+            "toolset_manage",
+            &["list", "get", "status", "inspect", "search", "export"],
+        ),
+        (
+            "mcp_manage",
+            &["list", "get", "status", "inspect", "search"],
         ),
     ];
     const COMPUTER_RO: &[&str] = &[
@@ -3169,6 +3216,7 @@ fn is_reversible_internal_action(tool_name: &str, args: &Value) -> bool {
         "memory_save" | "codebase_index" | "code_memory_snapshot" | "skill_skip"
         | "goal_complete" | "sop_run_update" => true,
         "workspace_checkpoint" => action == "create",
+        "data_source_manage" => action == "index",
         "bash_control" => action == "stop" && has_non_empty(&["job_id"]),
         "pty_exec" => action == "close" && has_non_empty(&["session_id", "id"]),
         "task_control" => {
@@ -3410,7 +3458,18 @@ fn extract_write_target_paths(tool_name: &str, args: &Value, workspace_root: &Pa
             .map(|p| extract_patch_target_paths(p, workspace_root))
             .unwrap_or_default();
     }
-    iter_arg_paths(args, &["path", "source", "destination", "target", "worktree_path"])
+    iter_arg_paths(
+        args,
+        &[
+            "path",
+            "file_path",
+            "target_path",
+            "source",
+            "destination",
+            "target",
+            "worktree_path",
+        ],
+    )
         .into_iter()
         .map(|(_, p)| resolve_canonical_path(workspace_root, p))
         .collect()
@@ -3452,7 +3511,19 @@ fn extract_file_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> V
             out.push(val.to_string());
         }
     }
-    for (_, p) in iter_arg_paths(args, &["path", "source", "destination", "target", "cwd", "worktree_path"]) {
+    for (_, p) in iter_arg_paths(
+        args,
+        &[
+            "path",
+            "file_path",
+            "target_path",
+            "source",
+            "destination",
+            "target",
+            "cwd",
+            "worktree_path",
+        ],
+    ) {
         push_pair(&mut out, p);
     }
     out
@@ -3478,7 +3549,19 @@ fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Ve
             );
         }
     }
-    for (key, p) in iter_arg_paths(args, &["path", "source", "destination", "target", "cwd", "worktree_path"]) {
+    for (key, p) in iter_arg_paths(
+        args,
+        &[
+            "path",
+            "file_path",
+            "target_path",
+            "source",
+            "destination",
+            "target",
+            "cwd",
+            "worktree_path",
+        ],
+    ) {
         let resolved = resolve_canonical_path(workspace_root, p);
         // For `bash`/`pty_exec`, an in-workspace `cwd` should not turn a single-command invocation
         // into a 2-resource list that breaks `primary_resource_pattern` and `resources.iter().all(...)`.
@@ -3492,7 +3575,12 @@ fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Ve
         out.push(resolved.display().to_string());
     }
     if out.is_empty() {
-        out.push(tool_name.to_string());
+        let fallback = approval_target_key_for_workspace(tool_name, args, workspace_root);
+        if !fallback.is_empty() && fallback != "*" {
+            out.push(fallback);
+        } else {
+            out.push(tool_name.to_string());
+        }
     }
     out
 }

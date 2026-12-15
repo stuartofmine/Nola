@@ -1188,6 +1188,10 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                         "conflict": conflict_val
                     })
                 } else {
+                    let ce = nola_types::CanonicalError::from_code(
+                        "revision_conflict",
+                        payload_str.clone(),
+                    );
                     json!({
                         "protocol_version": PROTOCOL_VERSION,
                         "client_id": client_id,
@@ -1195,10 +1199,15 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                         "received_at": received_at,
                         "completed_at": completed_at,
                         "status": "rejected",
-                        "error": daemon_error_payload("revision_conflict", payload_str)
+                        "error": daemon_error_payload_from_canonical("revision_conflict", payload_str, &ce),
+                        "error_detail": ce
                     })
                 }
             } else {
+                let ce = nola_types::CanonicalError::from_code(
+                    "revision_conflict",
+                    payload_str.clone(),
+                );
                 json!({
                     "protocol_version": PROTOCOL_VERSION,
                     "client_id": client_id,
@@ -1206,7 +1215,8 @@ pub fn handle_envelope(store: &Store, suite: &ModulesSuite, req: &Value) -> Valu
                     "received_at": received_at,
                     "completed_at": completed_at,
                     "status": "rejected",
-                    "error": daemon_error_payload("revision_conflict", payload_str)
+                    "error": daemon_error_payload_from_canonical("revision_conflict", payload_str, &ce),
+                    "error_detail": ce
                 })
             }
         }
@@ -1439,18 +1449,97 @@ pub fn dispatch_command(
                 .map_err(|e| ("storage_error", e.to_string()))?;
             Ok(json!({ "ok": true, "tools": tools }))
         }
+        "plugin_pages_list" => {
+            let pages = nola_modules::list_plugin_pages(store, &suite.workspace_root);
+            Ok(json!({ "ok": true, "pages": pages }))
+        }
+        "plugin_page_read" => {
+            let page_id = args.req_str_non_empty(
+                &["id", "full_page_id", "page_id"],
+                "invalid_params",
+                "missing page id",
+            )?;
+            nola_modules::read_plugin_page_document(store, &suite.workspace_root, page_id)
+                .map_err(|e| {
+                    if e.starts_with("plugin_page_not_found") {
+                        ("not_found", e)
+                    } else {
+                        ("invalid_params", e)
+                    }
+                })
+        }
+        "plugin_page_sidebar_patch" => {
+            let page_id = args.req_str_non_empty(
+                &["id", "full_page_id", "page_id"],
+                "invalid_params",
+                "missing page id",
+            )?;
+            let pinned = args.get("pinned").and_then(Value::as_bool);
+            let order = args.get("order").and_then(Value::as_i64);
+            nola_modules::patch_plugin_page_sidebar(store, page_id, pinned, order)
+                .map_err(|e| ("invalid_params", e))
+        }
+        "plugin_test" => {
+            let plugin_id = args.req_str_non_empty(
+                &["id", "plugin_id"],
+                "invalid_params",
+                "missing plugin id",
+            )?;
+            Ok(nola_modules::test_plugin(store, &suite.workspace_root, plugin_id))
+        }
+        "plugin_storage_get" => {
+            let plugin_id = args.req_str_non_empty(
+                &["plugin_id", "id"],
+                "invalid_params",
+                "missing plugin_id",
+            )?;
+            let key = args.req_str_non_empty(&["key"], "invalid_params", "missing key")?;
+            let val = nola_modules::plugin_storage_get(store, plugin_id, key)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "plugin_id": plugin_id, "key": key, "value": val }))
+        }
+        "plugin_storage_set" => {
+            let plugin_id = args.req_str_non_empty(
+                &["plugin_id", "id"],
+                "invalid_params",
+                "missing plugin_id",
+            )?;
+            let key = args.req_str_non_empty(&["key"], "invalid_params", "missing key")?;
+            let value = args.get("value").cloned().unwrap_or(Value::Null);
+            let saved = nola_modules::plugin_storage_set(store, plugin_id, key, value)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "plugin_id": plugin_id, "key": key, "value": saved }))
+        }
+        "plugin_storage_delete" => {
+            let plugin_id = args.req_str_non_empty(
+                &["plugin_id", "id"],
+                "invalid_params",
+                "missing plugin_id",
+            )?;
+            let key = args.req_str_non_empty(&["key"], "invalid_params", "missing key")?;
+            let deleted = nola_modules::plugin_storage_delete(store, plugin_id, key)
+                .map_err(|e| ("invalid_params", e))?;
+            Ok(json!({ "ok": true, "plugin_id": plugin_id, "key": key, "deleted": deleted }))
+        }
         "custom_tool_create" => {
             let payload = args.get("tool").unwrap_or(args);
+            let secret = args
+                .str_any(&["secret", "api_key", "token"])
+                .or_else(|| payload.str_any(&["secret", "api_key", "token"]))
+                .map(ToString::to_string);
+            let mut def_val = payload.clone();
+            if let Some(obj) = def_val.as_object_mut() {
+                obj.entry("id".to_string()).or_insert_with(|| json!(""));
+                obj.remove("secret");
+                obj.remove("api_key");
+                obj.remove("token");
+            }
             let mut def: nola_modules::custom_tools::CustomToolDef =
-                serde_json::from_value(payload.clone())
+                serde_json::from_value(def_val)
                     .map_err(|e| ("invalid_params", format!("invalid custom tool payload: {e}")))?;
             if def.id.trim().is_empty() {
                 def.id = format!("ct_{}", new_id());
             }
-            let secret = args
-                .str_any(&["secret"])
-                .or_else(|| payload.str_any(&["secret"]))
-                .map(|s| s.to_string());
             let saved = nola_modules::custom_tools::upsert_custom_tool(store, def, secret.as_deref())
                 .map_err(|e| ("invalid_params", e.to_string()))?;
             Ok(json!({ "ok": true, "tool": saved }))
@@ -1458,14 +1547,26 @@ pub fn dispatch_command(
         "custom_tool_update" => {
             let id = args.req_str_non_empty(&["id", "tool_id"], "invalid_params", "missing id")?;
             let payload = args.get("tool").unwrap_or(args);
+            let secret = args
+                .str_any(&["secret", "api_key", "token"])
+                .or_else(|| payload.str_any(&["secret", "api_key", "token"]))
+                .map(ToString::to_string);
+            let existing = nola_modules::custom_tools::get_custom_tool(store, id).ok().flatten();
+            let mut merged = existing
+                .and_then(|e| serde_json::to_value(e).ok())
+                .unwrap_or_else(|| json!({"id": id}));
+            if let (Some(base), Some(patch)) = (merged.as_object_mut(), payload.as_object()) {
+                for (k, v) in patch {
+                    if !matches!(k.as_str(), "type" | "secret" | "api_key" | "token" | "tool_id") {
+                        base.insert(k.clone(), v.clone());
+                    }
+                }
+                base.insert("id".into(), json!(id));
+            }
             let mut def: nola_modules::custom_tools::CustomToolDef =
-                serde_json::from_value(payload.clone())
+                serde_json::from_value(merged)
                     .map_err(|e| ("invalid_params", format!("invalid custom tool payload: {e}")))?;
             def.id = id.to_string();
-            let secret = args
-                .str_any(&["secret"])
-                .or_else(|| payload.str_any(&["secret"]))
-                .map(|s| s.to_string());
             let saved = nola_modules::custom_tools::upsert_custom_tool(store, def, secret.as_deref())
                 .map_err(|e| ("invalid_params", e.to_string()))?;
             Ok(json!({ "ok": true, "tool": saved }))
@@ -1504,8 +1605,13 @@ pub fn dispatch_command(
             .map_err(|e| ("storage_error", e.to_string())),
         "toolset_create" => {
             let payload = args.get("toolset").unwrap_or(args);
+            let mut def_val = payload.clone();
+            if let Some(obj) = def_val.as_object_mut() {
+                obj.entry("id".to_string()).or_insert_with(|| json!(""));
+                obj.insert("builtin_preset".into(), json!(false));
+            }
             let mut ts: nola_modules::custom_tools::ToolsetDef =
-                serde_json::from_value(payload.clone())
+                serde_json::from_value(def_val)
                     .map_err(|e| ("invalid_params", format!("invalid toolset payload: {e}")))?;
             if ts.id.trim().is_empty() {
                 ts.id = format!("ts_{}", new_id());
@@ -1518,8 +1624,22 @@ pub fn dispatch_command(
         "toolset_update" => {
             let id = args.req_str_non_empty(&["id", "toolset_id"], "invalid_params", "missing id")?;
             let payload = args.get("toolset").unwrap_or(args);
+            let existing = nola_modules::custom_tools::list_toolsets(store)
+                .ok()
+                .and_then(|v| v.into_iter().find(|t| t.id == id));
+            let mut merged = existing
+                .and_then(|e| serde_json::to_value(e).ok())
+                .unwrap_or_else(|| json!({"id": id}));
+            if let (Some(base), Some(patch)) = (merged.as_object_mut(), payload.as_object()) {
+                for (k, v) in patch {
+                    if !matches!(k.as_str(), "type" | "toolset_id") {
+                        base.insert(k.clone(), v.clone());
+                    }
+                }
+                base.insert("id".into(), json!(id));
+            }
             let mut ts: nola_modules::custom_tools::ToolsetDef =
-                serde_json::from_value(payload.clone())
+                serde_json::from_value(merged)
                     .map_err(|e| ("invalid_params", format!("invalid toolset payload: {e}")))?;
             ts.id = id.to_string();
             let saved = nola_modules::custom_tools::upsert_toolset(store, ts)
@@ -1543,9 +1663,9 @@ pub fn dispatch_command(
             let bundle: nola_modules::custom_tools::ToolsetExportBundle =
                 serde_json::from_value(payload.clone())
                     .map_err(|e| ("invalid_params", format!("invalid toolset bundle: {e}")))?;
-            let saved = nola_modules::custom_tools::import_toolset_bundle(store, bundle)
+            let (ts, tools) = nola_modules::custom_tools::import_toolset_bundle(store, bundle)
                 .map_err(|e| ("invalid_params", e.to_string()))?;
-            Ok(json!({ "ok": true, "toolset": saved }))
+            Ok(json!({ "ok": true, "toolset": ts, "customTools": tools }))
         }
         "sessions_list" | "list_conversations" | "list_root_conversations" => {
             let roots = cmd_type == "list_root_conversations";
@@ -4349,12 +4469,53 @@ pub fn dispatch_command(
         }
         "memory_delete" => {
             let id = args.req_str(&["id"], "invalid_argument", "missing 'id'")?;
+            let _ = store.delete_kv(&crate::web_api::memory_meta_key(id));
+            let _ = store.delete_module_record(nola_modules::memory::KIND_MEMORY_META, id);
             store
                 .delete_memory(id)
                 .storage_err()?;
             Ok(json!({"deleted": id, "ok": true}))
         }
-        "model" | "skill" | "memory" | "automation" | "mcp" | "data_source" => {
+        "automation" => {
+            let (op, payload) = extract_sub_command(args);
+            let (def_op, def_payload) = if op == "definition" {
+                extract_sub_command(payload)
+            } else {
+                (op, payload)
+            };
+            let result = dispatch_domain_command(store, suite, cmd_type, args)?;
+            match def_op {
+                "create" | "upsert" | "update" | "update_if_revision" | "authorize"
+                | "approve_script" => {
+                    let norm = crate::web_api::normalize_automation_record(&result);
+                    crate::security_policy::sync_automation_permission_grants(store, &norm);
+                }
+                "reconcile" => {
+                    if let Some(arr) = result.as_array() {
+                        for item in arr {
+                            let norm = crate::web_api::normalize_automation_record(item);
+                            crate::security_policy::sync_automation_permission_grants(store, &norm);
+                        }
+                    }
+                }
+                "delete" => {
+                    let input = def_payload.get("input").unwrap_or(def_payload);
+                    if let Some(id) = input
+                        .get("id")
+                        .or_else(|| input.get("definition_id"))
+                        .or_else(|| def_payload.get("id"))
+                        .or_else(|| args.get("id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        crate::security_policy::revoke_automation_permission_grants(store, id);
+                    }
+                }
+                _ => {}
+            }
+            Ok(result)
+        }
+        "model" | "skill" | "memory" | "mcp" | "data_source" => {
             dispatch_domain_command(store, suite, cmd_type, args)
         }
         "observe_automation_execution" => {
@@ -5418,11 +5579,15 @@ pub fn dispatch_command(
         }
         "read_conversation_text_range" => {
             let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing conversation_id")?;
+            let message_id = args.str_any(&["message_id"]).unwrap_or("");
+            let part_id = args.str_any(&["part_id"]).unwrap_or("");
             let query = args.str_non_empty(&["query"]);
             let from_seq = args.i64_any(&["from_seq", "start_seq"]);
+            let offset_bytes_arg = args.u64_any(&["offset_bytes"]);
+            let limit_bytes_arg = args.u64_any(&["limit_bytes"]).map(|v| v as usize);
             let start_offset = args.u64_any(&["start_offset", "offset"])
                 .unwrap_or(0) as usize;
-            let max_chars = args.u64_any(&["max_chars", "length", "limit"])
+            let max_chars = args.u64_any(&["max_chars", "length", "limit", "limit_bytes"])
                 .unwrap_or(8192)
                 .clamp(1, 200_000) as usize;
 
@@ -5458,17 +5623,70 @@ pub fn dispatch_command(
                     .join("\n\n");
                 let chars: Vec<char> = matched_text.chars().collect();
                 let total = chars.len();
-                let start = start_offset.min(total);
-                let end = (start + max_chars).min(total);
-                let slice: String = chars[start..end].iter().collect();
+                let (slice, start, end, offset_bytes, has_more) = if let Some(req_offset_bytes) = offset_bytes_arg {
+                    let max_bytes = limit_bytes_arg.unwrap_or(max_chars.saturating_mul(4));
+                    let mut byte_pos: u64 = 0;
+                    let mut start_idx = total;
+                    let mut end_idx = total;
+                    let mut out = String::new();
+                    let mut more = false;
+                    for (idx, ch) in chars.iter().enumerate() {
+                        let ch_len = ch.len_utf8() as u64;
+                        if byte_pos < req_offset_bytes {
+                            byte_pos += ch_len;
+                            continue;
+                        }
+                        if start_idx == total {
+                            start_idx = idx;
+                        }
+                        if out.len() + ch.len_utf8() > max_bytes {
+                            end_idx = idx;
+                            more = true;
+                            break;
+                        }
+                        out.push(*ch);
+                        byte_pos += ch_len;
+                        end_idx = idx + 1;
+                    }
+                    (out, start_idx, end_idx, req_offset_bytes, more)
+                } else {
+                    let start = start_offset.min(total);
+                    let mut end = (start + max_chars).min(total);
+                    let mut out = String::new();
+                    let mut more = end < total;
+                    for (idx, ch) in chars[start..end].iter().enumerate() {
+                        if let Some(lim) = limit_bytes_arg {
+                            if out.len() + ch.len_utf8() > lim {
+                                end = start + idx;
+                                more = true;
+                                break;
+                            }
+                        }
+                        out.push(*ch);
+                    }
+                    let prefix_bytes = chars[..start].iter().map(|c| c.len_utf8() as u64).sum::<u64>();
+                    (out, start, end, prefix_bytes, more)
+                };
+                let next_offset_bytes = offset_bytes.saturating_add(slice.len() as u64);
+                let total_utf8_bytes = if has_more {
+                    (matched_text.len() as u64).max(next_offset_bytes.saturating_add(1))
+                } else {
+                    next_offset_bytes
+                };
                 return Ok(json!({
                     "conversation_id": conv_id,
+                    "message_id": message_id,
+                    "part_id": part_id,
                     "text": slice,
                     "start_offset": start,
                     "end_offset": end,
                     "total_chars": total,
-                    "has_more": end < total,
-                    "match_count": hits.len()
+                    "has_more": has_more,
+                    "match_count": hits.len(),
+                    "offset_bytes": offset_bytes,
+                    "next_offset_bytes": next_offset_bytes,
+                    "total_utf8_bytes": total_utf8_bytes,
+                    "end_of_content": !has_more
                 }));
             }
 
@@ -5476,9 +5694,12 @@ pub fn dispatch_command(
             let mut cursor_seq = from_seq.unwrap_or(1).max(1);
             let mut collected = String::new();
             let mut seen_chars = 0usize;
+            let mut seen_bytes: u64 = 0;
+            let mut prefix_bytes: u64 = 0;
             let mut slice_out = String::new();
             let mut has_more = false;
             let target_end = start_offset.saturating_add(max_chars);
+            let max_bytes = limit_bytes_arg.unwrap_or(usize::MAX);
 
             'outer: loop {
                 let batch = store
@@ -5493,28 +5714,48 @@ pub fn dispatch_command(
                     let Some(block) = format_ev(ev) else {
                         continue;
                     };
-                    if !collected.is_empty() {
+                    let sep = if !collected.is_empty() {
                         collected.clear();
-                        for ch in "\n\n".chars() {
-                            if seen_chars >= start_offset && seen_chars < target_end {
+                        "\n\n"
+                    } else {
+                        ""
+                    };
+                    collected.push('x');
+                    for ch in sep.chars().chain(block.chars()) {
+                        let ch_bytes = ch.len_utf8();
+                        if let Some(req_offset_bytes) = offset_bytes_arg {
+                            if seen_bytes < req_offset_bytes {
+                                seen_bytes += ch_bytes as u64;
+                                seen_chars += 1;
+                                continue;
+                            }
+                            if slice_out.len() + ch_bytes > max_bytes {
+                                seen_bytes += ch_bytes as u64;
+                                seen_chars += 1;
+                                has_more = true;
+                                break 'outer;
+                            }
+                            slice_out.push(ch);
+                            seen_bytes += ch_bytes as u64;
+                            seen_chars += 1;
+                        } else {
+                            if seen_chars < start_offset {
+                                prefix_bytes += ch_bytes as u64;
+                            } else if seen_chars < target_end {
+                                if slice_out.len() + ch_bytes > max_bytes {
+                                    seen_bytes += ch_bytes as u64;
+                                    seen_chars += 1;
+                                    has_more = true;
+                                    break 'outer;
+                                }
                                 slice_out.push(ch);
                             }
+                            seen_bytes += ch_bytes as u64;
                             seen_chars += 1;
                             if seen_chars > target_end {
                                 has_more = true;
                                 break 'outer;
                             }
-                        }
-                    }
-                    collected.push('x');
-                    for ch in block.chars() {
-                        if seen_chars >= start_offset && seen_chars < target_end {
-                            slice_out.push(ch);
-                        }
-                        seen_chars += 1;
-                        if seen_chars > target_end {
-                            has_more = true;
-                            break 'outer;
                         }
                     }
                 }
@@ -5523,13 +5764,26 @@ pub fn dispatch_command(
                 }
             }
             let end_offset = start_offset + slice_out.chars().count();
+            let offset_bytes = offset_bytes_arg.unwrap_or(prefix_bytes);
+            let next_offset_bytes = offset_bytes.saturating_add(slice_out.len() as u64);
+            let total_utf8_bytes = if has_more {
+                seen_bytes.max(next_offset_bytes.saturating_add(1))
+            } else {
+                next_offset_bytes
+            };
             Ok(json!({
                 "conversation_id": conv_id,
+                "message_id": message_id,
+                "part_id": part_id,
                 "text": slice_out,
                 "start_offset": start_offset,
                 "end_offset": end_offset,
                 "total_chars": seen_chars,
-                "has_more": has_more
+                "has_more": has_more,
+                "offset_bytes": offset_bytes,
+                "next_offset_bytes": next_offset_bytes,
+                "total_utf8_bytes": total_utf8_bytes,
+                "end_of_content": !has_more
             }))
         }
         "load_conversation_task_projection_v1" => {
@@ -6162,7 +6416,16 @@ pub fn dispatch_command(
                     }),
                 )
                 .storage_err()?;
-            Ok(json!({"ok": true, "accepted": true}))
+            let mut resp = if record.is_object() {
+                record
+            } else {
+                json!({})
+            };
+            if let Some(obj) = resp.as_object_mut() {
+                obj.insert("ok".into(), json!(true));
+                obj.insert("accepted".into(), json!(true));
+            }
+            Ok(resp)
         }
         "pending_sync_changes" => {
             let scope = args.str_any(&["scope"])
@@ -6173,12 +6436,43 @@ pub fn dispatch_command(
             let changes = store
                 .list_pending_sync_changes(scope, limit)
                 .storage_err()?;
-            Ok(serde_json::to_value(changes).unwrap_or_else(|_| json!([])))
+            let items: Vec<Value> = changes
+                .into_iter()
+                .map(|c| {
+                    let parsed_payload = serde_json::from_str::<Value>(&c.payload_json).ok();
+                    let revision = parsed_payload
+                        .as_ref()
+                        .and_then(|p| p.i64_any(&["revision"]))
+                        .unwrap_or(1);
+                    let deleted = parsed_payload
+                        .as_ref()
+                        .and_then(|p| {
+                            p.get("deleted")
+                                .and_then(|v| v.as_bool())
+                                .or_else(|| p.get("deleted_at_ms").map(|v| !v.is_null()))
+                        })
+                        .unwrap_or(false);
+                    json!({
+                        "id": c.id,
+                        "operation_id": c.id,
+                        "scope": c.scope,
+                        "entity_kind": c.entity_kind,
+                        "entity_type": c.entity_kind,
+                        "entity_id": c.entity_id,
+                        "revision": revision,
+                        "deleted": deleted,
+                        "payload_json": c.payload_json,
+                        "created_at_ms": c.created_at_ms,
+                        "resolved": c.resolved
+                    })
+                })
+                .collect();
+            Ok(Value::Array(items))
         }
         "resolve_sync_change" => {
             let input = args.get("input").unwrap_or(args);
             let mut resolved_any = false;
-            if let Some(ids) = input.arr_any(&["ids"]) {
+            if let Some(ids) = input.arr_any(&["ids", "operation_ids"]) {
                 for id_val in ids {
                     if let Some(id) = id_val.as_str().filter(|s| !s.trim().is_empty()) {
                         if store
@@ -6189,7 +6483,7 @@ pub fn dispatch_command(
                         }
                     }
                 }
-            } else if let Some(id) = pick_str(&[input, args], &["id", "change_id"])
+            } else if let Some(id) = pick_str(&[input, args], &["id", "change_id", "operation_id"])
                 .filter(|s| !s.trim().is_empty())
             {
                 resolved_any = store
@@ -6757,7 +7051,19 @@ pub fn dispatch_command(
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("global");
             let grant_id = pick_str(&[input, args], &["grant_id", "id"]);
-            let tool = input.str_any(&["tool"]);
+            let tool = input.str_any(&["tool", "tool_pattern", "tool_name"]);
+            let grant_matches_tool = |g: &Value, t: &str| -> bool {
+                g.str_any(&[
+                    "tool",
+                    "tool_pattern",
+                    "tool_name",
+                    "capability_pattern",
+                    "capability_id",
+                ]) == Some(t)
+                    || g.get("rule")
+                        .and_then(|r| r.str_any(&["tool_pattern", "tool", "tool_name"]))
+                        == Some(t)
+            };
             let key = format!("conv_grants:{conv_id}");
             let mut grants = store
                 .get_kv(&key)
@@ -6768,10 +7074,9 @@ pub fn dispatch_command(
             let before = grants.len();
             grants.retain(|g| {
                 if let Some(gid) = grant_id {
-                    g.str_any(&["id", "grant_id"])
-                        != Some(gid)
+                    g.str_any(&["id", "grant_id"]) != Some(gid)
                 } else if let Some(t) = tool {
-                    g.str_any(&["tool"]) != Some(t)
+                    !grant_matches_tool(g, t)
                 } else {
                     true
                 }
@@ -6787,7 +7092,81 @@ pub fn dispatch_command(
                 {
                     revoked = true;
                 }
+            } else if let Some(t) = tool {
+                if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
+                    for rec in records {
+                        let Some(rec_id) = rec
+                            .str_any(&["id", "grant_id"])
+                            .map(ToString::to_string)
+                        else {
+                            continue;
+                        };
+                        if !grant_matches_tool(&rec, t) {
+                            continue;
+                        }
+                        let rec_session = rec
+                            .str_any(&["session_id", "conversation_id"])
+                            .filter(|s| !s.trim().is_empty() && *s != "global");
+                        let scope_matches = conv_id == "global"
+                            || rec_session.is_none()
+                            || rec_session == Some(conv_id);
+                        if scope_matches
+                            && store
+                                .delete_module_record("permission_grant", &rec_id)
+                                .unwrap_or(false)
+                        {
+                            revoked = true;
+                        }
+                    }
+                }
             }
+            if let Some(target_rule) = grant_id.or(tool) {
+                let _ = store.with_write_tx(|tx| {
+                    let existing = tx.get_kv("permission_rules")?.unwrap_or_else(|| json!([]));
+                    let mut updated = existing.clone();
+                    let arr_opt = if updated.is_array() {
+                        updated.as_array_mut()
+                    } else if updated.get("rules").is_some_and(|v| v.is_array()) {
+                        updated.get_mut("rules").and_then(Value::as_array_mut)
+                    } else {
+                        None
+                    };
+                    if let Some(arr) = arr_opt {
+                        let before_rules = arr.len();
+                        arr.retain(|item| {
+                            if let Some(gid) = grant_id {
+                                item.str_non_empty(&["id"]) != Some(gid)
+                            } else if let Some(t) = tool {
+                                item.str_non_empty(&[
+                                    "tool_pattern",
+                                    "tool",
+                                    "tool_name",
+                                    "capability_pattern",
+                                    "capability_id",
+                                    "matcher",
+                                ]) != Some(t)
+                            } else {
+                                item.str_non_empty(&["id"]) != Some(target_rule)
+                            }
+                        });
+                        if arr.len() < before_rules {
+                            revoked = true;
+                            tx.set_kv("permission_rules", &updated)?;
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            let affected = if conv_id == "global" {
+                Vec::new()
+            } else {
+                vec![conv_id.to_string()]
+            };
+            crate::security_policy::clear_hub_session_grants(
+                store,
+                &affected,
+                conv_id == "global",
+            );
             Ok(json!({
                 "ok": true,
                 "conversation_id": conv_id,
@@ -7214,7 +7593,11 @@ pub fn dispatch_command(
             Ok(usage)
         }
         "read_conversation_tool_sources" => {
-            let conv_id = args.req_str(&["conversation_id", "id"], "invalid_argument", "missing 'conversation_id'")?;
+            let owner = args.get("owner");
+            let conv_id = args
+                .str_any(&["conversation_id", "id"])
+                .or_else(|| owner.and_then(|o| o.str_any(&["conversation_id", "id"])))
+                .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let mcp_servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
             let data_sources: Vec<Value> = suite
                 .list_records::<Value>("data_source")
@@ -7231,7 +7614,8 @@ pub fn dispatch_command(
                 "conversation_id": conv_id,
                 "mcp_servers": mcp_servers,
                 "data_sources": data_sources,
-                "bound_sources": bound
+                "bound_sources": bound,
+                "claims": []
             }))
         }
         "begin_archive_restore" => {
@@ -8020,6 +8404,55 @@ pub fn dispatch_command(
                         .upsert_record("runtime_task", &id, &rec)
                         .storage_err()?;
                     Ok(json!({"ok": true, "task_id": id, "task": rec}))
+                }
+                "request_owned_cancellation" => {
+                    let parent_conversation_id = pick_str(
+                        &[input, payload, args],
+                        &["parent_conversation_id", "conversation_id"],
+                    )
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or(("invalid_argument", "missing 'parent_conversation_id'".into()))?;
+                    let parent_run_id = pick_str(
+                        &[input, payload, args],
+                        &["parent_run_id", "run_id"],
+                    )
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or(("invalid_argument", "missing 'parent_run_id'".into()))?;
+                    let task_id = pick_str(&[input, payload, args], &["task_id", "id"])
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or(("invalid_argument", "missing 'task_id'".into()))?;
+                    let requested_at_ms = payload
+                        .i64_any(&["now_ms"])
+                        .or_else(|| input.i64_any(&["now_ms"]))
+                        .unwrap_or_else(now_ms);
+                    let existing = suite
+                        .get_record::<Value>("runtime_task", task_id)
+                        .storage_err()?;
+                    let already_terminal = existing
+                        .as_ref()
+                        .and_then(|rec| rec.str_any(&["status"]))
+                        .is_some_and(|s| matches!(s, "completed" | "failed" | "cancelled" | "canceled"));
+                    if let Some(mut rec) = existing {
+                        if let Some(obj) = rec.as_object_mut() {
+                            obj.insert("cancel_requested".into(), json!(true));
+                            obj.insert("cancel_requested_at_ms".into(), json!(requested_at_ms));
+                            if !already_terminal {
+                                obj.insert("status".into(), json!("cancelled"));
+                            }
+                            obj.insert("updated_at_ms".into(), json!(requested_at_ms));
+                        }
+                        suite
+                            .upsert_record("runtime_task", task_id, &rec)
+                            .storage_err()?;
+                    }
+                    Ok(json!({
+                        "ok": true,
+                        "parent_conversation_id": parent_conversation_id,
+                        "parent_run_id": parent_run_id,
+                        "task_id": task_id,
+                        "cancel_requested": true,
+                        "terminal": already_terminal
+                    }))
                 }
                 "delete" => {
                     let id = input

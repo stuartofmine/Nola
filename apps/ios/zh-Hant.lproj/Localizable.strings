@@ -2813,3 +2813,4 @@
 "runtime.error.incompatible_service_protocol" = "Nola 應用程式服務通訊協定不相容（預期 %u，收到 %u）。";
 "runtime.error.open_failed" = "無法開啟 Nola 應用程式儲存空間：%@";
 "runtime.error.invalid_response" = "Nola 應用程式執行階段傳回了無效回應。";
+"chat.message.raw_output" = "原始輸出";

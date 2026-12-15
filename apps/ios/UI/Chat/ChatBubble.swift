@@ -200,10 +200,33 @@ struct ChatBubble: View {
         .onChange(of: conversationID) { _, _ in messageEditorSource = nil }
         .sheet(isPresented: $showManualCopy) {
             NavigationStack {
-                ScrollView { Text(copyableText).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(20) }
-                    .background(DesignTokens.backgroundColor)
-                    .navigationTitle(String(localized: "chat.message.copy"))
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L10n.close) { showManualCopy = false } } }
+                ScrollView {
+                    Text(copyableText)
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(20)
+                }
+                .background(DesignTokens.backgroundColor)
+                .navigationTitle(NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button {
+                            copyMessageToPasteboard()
+                        } label: {
+                            Label(
+                                showCopiedHint
+                                    ? NSLocalizedString("chat.message.copied", value: "Copied", comment: "Copied chat message hint")
+                                    : NSLocalizedString("chat.message.copy", value: "Copy message", comment: "Copy chat message"),
+                                systemImage: showCopiedHint ? "checkmark" : "doc.on.doc"
+                            )
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L10n.close) { showManualCopy = false }
+                    }
+                }
             }
         }
         .sheet(item: $historicalDetail) { request in
@@ -1092,6 +1115,14 @@ struct ChatBubble: View {
                 if !isStreaming {
                     if !copyableText.isEmpty {
                         copyButton
+                        Button {
+                            showManualCopy = true
+                        } label: {
+                            Label(
+                                NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"),
+                                systemImage: "chevron.left.forwardslash.chevron.right"
+                            )
+                        }
                         if readOnlyHistoryOwner == nil, let onQuote {
                             Button {
                                 onQuote(copyableText)
@@ -1139,6 +1170,20 @@ struct ChatBubble: View {
                 copyButton
                     .labelStyle(.iconOnly)
                     .disabled(isStreaming)
+                Button {
+                    NolaHaptics.selection()
+                    showManualCopy = true
+                } label: {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .font(.body)
+                        .foregroundStyle(DesignTokens.secondaryContentColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.nolaTactileControl)
+                .disabled(isStreaming)
+                .accessibilityLabel(NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"))
+                .accessibilityIdentifier("chat.message.raw.\(message.id.uuidString.lowercased())")
             }
             if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
                 Button {

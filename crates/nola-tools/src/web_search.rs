@@ -2,6 +2,8 @@
 //! Public web search using configured SearXNG or Brave, then keyless DuckDuckGo and Bing RSS.
 
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -85,6 +87,10 @@ impl ToolHandler for WebSearchTool {
             .unwrap_or(8)
             .clamp(1, 20) as usize;
 
+        if is_cancelled(ctx.cancel.as_ref()) {
+            return cancelled_result();
+        }
+
         let client = match reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(15))
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) Nola/2.0")
@@ -96,46 +102,124 @@ impl ToolHandler for WebSearchTool {
             }
         };
 
-        // 1. Optional SearXNG endpoint if configured
-        if let Ok(searx) = std::env::var("NOLA_SEARXNG_URL") {
-            if !searx.trim().is_empty() {
-                if let Ok(results) = search_searxng(&client, searx.trim(), query, limit) {
-                    let count = results.len();
-                    return ToolExecutionResult::ok_structured(
-                        json!({"query": query, "provider": "searxng", "count": count, "results": results}),
-                        format!("Web search returned {count} result(s) via SearXNG"),
-                    );
+        let query_owned = query.to_string();
+        match run_cancellable_search(ctx.cancel.as_ref(), move |cancel| {
+            execute_search_providers(&client, &query_owned, limit, cancel.as_ref())
+        }) {
+            Ok(result) => result,
+            Err(err_result) => err_result,
+        }
+    }
+}
+
+fn is_cancelled(cancel: Option<&Arc<AtomicBool>>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+fn cancelled_result() -> ToolExecutionResult {
+    ToolExecutionResult::err_structured("cancelled", "web_search cancelled by user", None)
+}
+
+fn run_cancellable_search<T, F>(
+    cancel: Option<&Arc<AtomicBool>>,
+    work: F,
+) -> Result<T, ToolExecutionResult>
+where
+    T: Send + 'static,
+    F: FnOnce(Option<Arc<AtomicBool>>) -> T + Send + 'static,
+{
+    let Some(cancel_flag) = cancel else {
+        return Ok(work(None));
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(cancelled_result());
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let cancel_worker = Arc::clone(cancel_flag);
+    std::thread::spawn(move || {
+        let out = work(Some(cancel_worker));
+        let _ = tx.send(out);
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(out) => return Ok(out),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err(cancelled_result());
                 }
             }
-        }
-
-        // 2. Optional Brave Search API if key is set
-        if let Ok(brave_key) = std::env::var("BRAVE_API_KEY") {
-            if !brave_key.trim().is_empty() {
-                if let Ok(results) = search_brave(&client, brave_key.trim(), query, limit) {
-                    let count = results.len();
-                    return ToolExecutionResult::ok_structured(
-                        json!({"query": query, "provider": "brave", "count": count, "results": results}),
-                        format!("Web search returned {count} result(s) via Brave"),
-                    );
-                }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(ToolExecutionResult::err_structured(
+                    "web_search_error",
+                    "web search worker terminated unexpectedly",
+                    None,
+                ));
             }
         }
+    }
+}
 
-        match search_keyless(&client, query, limit) {
-            Ok((provider, effective_query, results)) => {
+fn execute_search_providers(
+    client: &reqwest::blocking::Client,
+    query: &str,
+    limit: usize,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> ToolExecutionResult {
+    if is_cancelled(cancel) {
+        return cancelled_result();
+    }
+
+    // 1. Optional SearXNG endpoint if configured
+    if let Ok(searx) = std::env::var("NOLA_SEARXNG_URL") {
+        if !searx.trim().is_empty() {
+            if let Ok(results) = search_searxng(client, searx.trim(), query, limit) {
                 let count = results.len();
-                let mut output = json!({"query": query, "provider": provider, "count": count, "results": results});
-                if effective_query != query {
-                    output["relaxed_query"] = json!(effective_query);
-                }
-                ToolExecutionResult::ok_structured(
-                    output,
-                    format!("Web search returned {count} result(s) via {provider}"),
-                )
+                return ToolExecutionResult::ok_structured(
+                    json!({"query": query, "provider": "searxng", "count": count, "results": results}),
+                    format!("Web search returned {count} result(s) via SearXNG"),
+                );
             }
-            Err(error) => ToolExecutionResult::err_structured("web_search_error", error, None),
         }
+    }
+
+    if is_cancelled(cancel) {
+        return cancelled_result();
+    }
+
+    // 2. Optional Brave Search API if key is set
+    if let Ok(brave_key) = std::env::var("BRAVE_API_KEY") {
+        if !brave_key.trim().is_empty() {
+            if let Ok(results) = search_brave(client, brave_key.trim(), query, limit) {
+                let count = results.len();
+                return ToolExecutionResult::ok_structured(
+                    json!({"query": query, "provider": "brave", "count": count, "results": results}),
+                    format!("Web search returned {count} result(s) via Brave"),
+                );
+            }
+        }
+    }
+
+    if is_cancelled(cancel) {
+        return cancelled_result();
+    }
+
+    match search_keyless(client, query, limit, cancel) {
+        Ok((provider, effective_query, results)) => {
+            let count = results.len();
+            let mut output = json!({"query": query, "provider": provider, "count": count, "results": results});
+            if effective_query != query {
+                output["relaxed_query"] = json!(effective_query);
+            }
+            ToolExecutionResult::ok_structured(
+                output,
+                format!("Web search returned {count} result(s) via {provider}"),
+            )
+        }
+        Err(error) if is_cancelled(cancel) => {
+            let _ = error;
+            cancelled_result()
+        }
+        Err(error) => ToolExecutionResult::err_structured("web_search_error", error, None),
     }
 }
 
@@ -367,10 +451,17 @@ fn search_keyless(
     client: &reqwest::blocking::Client,
     query: &str,
     limit: usize,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> Result<(&'static str, String, Vec<Value>), String> {
+    if is_cancelled(cancel) {
+        return Err("web_search cancelled by user".into());
+    }
     let primary_error = match search_duckduckgo_html(client, query, limit) {
         Ok(results) if !results.is_empty() => return Ok(("duckduckgo", query.into(), results)),
         Ok(_) => {
+            if is_cancelled(cancel) {
+                return Err("web_search cancelled by user".into());
+            }
             if let Some(relaxed) = relax_search_query(query) {
                 if let Ok(results) = search_duckduckgo_html(client, &relaxed, limit) {
                     if !results.is_empty() {
@@ -382,6 +473,9 @@ fn search_keyless(
         }
         Err(e) => Some(e),
     };
+    if is_cancelled(cancel) {
+        return Err("web_search cancelled by user".into());
+    }
     let backup = client
         .get("https://www.bing.com/search")
         .query(&[("format", "rss"), ("q", query)])
