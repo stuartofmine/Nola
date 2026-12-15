@@ -58,6 +58,7 @@ data class IntelligenceUiState(
     val isSaving: Boolean = false,
     val openingPlugins: Boolean = false,
     val isLoadingProfile: Boolean = true,
+    val hasLoadedProfile: Boolean = false,
     val profileLoadError: String? = null,
     val errorMessage: String? = null,
     val saveRevision: Long = 0,
@@ -130,6 +131,7 @@ class IntelligenceViewModel @Inject constructor(
                     it.copy(
                         profile = profile,
                         isLoadingProfile = false,
+                        hasLoadedProfile = true,
                         profileLoadError = null,
                         skillAccess = skillAccess,
                         mcpAccess = mcpAccess,

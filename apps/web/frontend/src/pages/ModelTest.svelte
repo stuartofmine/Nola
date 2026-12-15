@@ -537,7 +537,7 @@
     .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .model-test-page > .notice { max-width: 1120px; margin: 0 auto 16px; padding: 12px 16px; }
     .compact-panes { display: none; max-width: 1120px; margin: 0 auto 12px; padding-inline: 16px; }
-    .model-test-grid { display: grid; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: 1120px; margin-inline: auto; padding: 0 32px 32px; }
+    .model-test-grid { display: grid; align-items: start; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: 1120px; margin-inline: auto; padding: 0 32px 32px; }
     .card { min-width: 0; padding: 20px; }
     .setup { display: flex; flex-direction: column; gap: 12px; }
     .model-select { display: flex; flex-direction: column; gap: 8px; }
@@ -554,16 +554,19 @@
     .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
     .metrics .sub-metric { font-size: 12px; color: var(--muted); }
     .metrics progress { width: 100%; height: 6px; }
-    .output-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-    .output-actions { display: flex; align-items: center; gap: 8px; }
+    .output { display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
+    .output .rendered-output { min-width: 0; overflow-wrap: anywhere; }
+    .output-header { display: flex; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--hairline); align-items: center; justify-content: space-between; gap: 8px; }
+    .output-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     @container model-test (max-width: 820px) {
-        .compact-panes { display: flex; gap: 6px; }
+        .compact-panes { display: flex; gap: 4px; padding-inline: 4px; }
+        .setup textarea { height: clamp(104px, 15dvh, 150px); min-height: 96px; resize: vertical; }
+        .setup { gap: 10px; }
+        .model-test-grid .card { padding: 16px; }
+        .header-title-group { gap: 10px; }
+        .model-test-page .page-header { gap: 12px; }
         .model-test-grid { grid-template-columns: minmax(0, 1fr); padding: 0 16px 24px; }
         .model-test-grid[data-active-pane='setup'] .output,
         .model-test-grid[data-active-pane='output'] .setup { display: none; }
-    }
-    @media (max-width: 760px) {
-        .compact-panes { display: flex; gap: 6px; }
-        .model-test-grid { grid-template-columns: minmax(0, 1fr); padding: 0 16px 24px; }
     }
 </style>

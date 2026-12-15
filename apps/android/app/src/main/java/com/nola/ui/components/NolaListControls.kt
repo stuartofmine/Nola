@@ -4,6 +4,7 @@ package com.nola.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -21,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nola.R
@@ -67,14 +69,30 @@ internal fun NolaListSearch(
 }
 
 @Composable
-internal fun NolaListTab(label: String, selected: Boolean, onSelect: () -> Unit, count: Int = 0, modifier: Modifier = Modifier) {
+internal fun NolaListTabs(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.widthIn(max = 600.dp).fillMaxWidth().height(IntrinsicSize.Min).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        content = content,
+    )
+}
+
+@Composable
+internal fun RowScope.NolaListTab(
+    label: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    count: Int = 0,
+    modifier: Modifier = Modifier,
+    tabWeight: Float = 1f,
+) {
     Box(
-        modifier.selectable(selected = selected, role = Role.Tab, onClick = onSelect)
+        modifier.weight(tabWeight).fillMaxHeight().selectable(selected = selected, role = Role.Tab, onClick = onSelect)
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, style = MaterialTheme.typography.labelLarge,
+        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, modifier = Modifier.weight(1f, fill = false), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) MaterialTheme.colorScheme.onSurface else NolaColors.inkMuted)
             if (count > 0) Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = NolaColors.warning)

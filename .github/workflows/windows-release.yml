@@ -17,10 +17,6 @@ jobs:
   build-windows-x64:
     runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [cpu, cuda]
     steps:
       - name: Determine release tag and version
         id: meta
@@ -60,41 +56,34 @@ jobs:
       - name: Build Windows x64 NSIS Installer (Tauri 2 + Rust + Web + llama.cpp)
         shell: pwsh
         working-directory: apps/windows
-        env:
-          NOLA_WINDOWS_BACKEND: ${{ matrix.backend }}
-        run: |
-          if ($env:NOLA_WINDOWS_BACKEND -eq 'cuda') { npm run dist:x64:cuda } else { npm run dist:x64 }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: npm run dist:x64
 
       - name: Assemble Windows release assets
+        id: assets
         shell: pwsh
-        env:
-          NOLA_WINDOWS_BACKEND: ${{ matrix.backend }}
         run: |
           $version = "${{ steps.meta.outputs.version }}"
           $outDir = Join-Path $PWD "dist-windows-release"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          $backend = $env:NOLA_WINDOWS_BACKEND
-          $setup = Get-ChildItem "apps/windows/release/x64-$backend" -File -Filter "*-setup.exe" | Select-Object -First 1
+          $setup = Get-ChildItem "apps/windows/release/x64-cpu" -File -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "NSIS setup installer not found" }
-          $suffix = if ($backend -eq "cuda") { "-cuda" } else { "" }
-          $setupDest = Join-Path $outDir "Nola-windows-x86_64-$version$suffix-setup.exe"
+          $setupDest = Join-Path $outDir "Nola-windows-x86_64-$version-setup.exe"
           Copy-Item $setup.FullName $setupDest -Force
 
-          if ($backend -eq "cpu") {
-            $cliStage = Join-Path $env:RUNNER_TEMP "nola-$version-windows-x86_64"
-            New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
-            $targetDir = (& cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
-            $nolaExe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\nola.exe"
-            if (-not (Test-Path $nolaExe)) { throw "nola.exe not found at $nolaExe" }
-            Copy-Item $nolaExe (Join-Path $cliStage "nola.exe") -Force
-            Copy-Item "apps/web/app" (Join-Path $cliStage "web\app") -Recurse -Force
-            $zipDest = Join-Path $outDir "Nola-cli-windows-x86_64-$version.zip"
-            Compress-Archive -Path $cliStage -DestinationPath $zipDest -Force
-          }
+          $cliStage = Join-Path $env:RUNNER_TEMP "nola-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path $cliStage | Out-Null
+          $targetDir = (& cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).target_directory
+          $nolaExe = Join-Path $targetDir "x86_64-pc-windows-msvc\release\nola.exe"
+          if (-not (Test-Path $nolaExe)) { throw "nola.exe not found at $nolaExe" }
+          Copy-Item $nolaExe (Join-Path $cliStage "nola.exe") -Force
+          Copy-Item "apps/web/app" (Join-Path $cliStage "web\app") -Recurse -Force
+          $zipDest = Join-Path $outDir "Nola-cli-windows-x86_64-$version.zip"
+          Compress-Archive -Path $cliStage -DestinationPath $zipDest -Force
 
-          Get-ChildItem $outDir -File | ForEach-Object {
+          "installer=$setupDest" >> $env:GITHUB_OUTPUT
+          "cli=$zipDest" >> $env:GITHUB_OUTPUT
+          Get-Item -LiteralPath @($setupDest, $zipDest) | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             Write-Host "$($_.Name)  size=$($_.Length)  sha256=$hash"
           }
@@ -102,11 +91,10 @@ jobs:
       - name: Upload Windows assets to GitHub Release
         shell: pwsh
         env:
+          INSTALLER: ${{ steps.assets.outputs.installer }}
+          CLI_ZIP: ${{ steps.assets.outputs.cli }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          $assets = @(Get-ChildItem -LiteralPath "dist-windows-release" -File)
-          if (-not $assets.Count) { throw "No Windows release assets were assembled" }
-          $paths = @($assets | ForEach-Object FullName)
-          gh release upload $tag @paths --clobber
+          gh release upload $tag "$env:INSTALLER" "$env:CLI_ZIP" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

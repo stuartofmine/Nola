@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { mathPreviewText } from '../lib/markdown';
+    import { stripMarkdownPreview } from '../lib/markdown';
     import { onMount } from 'svelte';
     import { loadV2MessagesWithUsage } from '../lib/v2Chat';
 
@@ -9,21 +9,6 @@
     let preview = $state('');
     let completed = '';
     const identity = $derived(JSON.stringify([conversationId, version]));
-
-    function stripMarkdownPreview(raw: string): string {
-        return mathPreviewText(raw.slice(0, 640))
-            .replace(/```[\w-]*\n?/g, ' ')
-            .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ')
-            .replace(/\|/g, ' ')
-            .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-            .replace(/`([^`]+)`/g, '$1')
-            .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
-            .replace(/[*_~]+/g, '')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 240);
-    }
 
     onMount(() => {
         const observer = new IntersectionObserver(entries => {

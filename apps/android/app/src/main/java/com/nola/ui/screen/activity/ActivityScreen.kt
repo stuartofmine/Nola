@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +53,7 @@ import com.nola.ui.components.MarkdownRenderer
 import com.nola.ui.components.NolaRootPageTitle
 import com.nola.ui.components.NolaListSearch
 import com.nola.ui.components.NolaListTab
+import com.nola.ui.components.NolaListTabs
 import java.text.DateFormat
 import java.util.Date
 
@@ -139,15 +139,12 @@ internal fun ActivityScreen(
                     onSearch = { submitSearch() },
                     onClear = { searchDraft = ""; search = "" },
                 )
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
+                NolaListTabs {
                     NolaListTab(stringResource(R.string.activity_all), selectedTab == "all", { selectedTab = "all" })
                     NolaListTab(stringResource(R.string.activity_tab_attention), selectedTab == "attention",
-                        { selectedTab = "attention" }, attentionEntries.size)
+                        { selectedTab = "attention" }, attentionEntries.size, tabWeight = 1.9f)
                     NolaListTab(stringResource(R.string.activity_tab_background), selectedTab == "background",
-                        { selectedTab = "background" })
+                        { selectedTab = "background" }, tabWeight = 2.4f)
                 }
             }
             if (state.hasLoaded && !state.loading && !state.failed && state.entries.isEmpty() && visiblePersonalItems.isEmpty()) item {

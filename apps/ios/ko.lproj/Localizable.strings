@@ -355,7 +355,7 @@
 "chat.input.placeholder" = "Type a message…";
 "chat.send" = "보내기";
 "chat.clear.action" = "Clear";
-"data_sources.title" = "Data Sources";
+"data_sources.title" = "데이터 소스";
 "common.back" = "뒤로";
 "urlsources.usage_format" = "%1$d/%2$d";
 "model.delete.confirm_single" = "Are you sure you want to delete \"%1$@\"? You will need to re-download it to use it again.";

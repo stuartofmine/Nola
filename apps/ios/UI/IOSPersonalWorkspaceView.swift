@@ -305,6 +305,7 @@ enum IOSWorkspaceDestination: String, CaseIterable, Identifiable, Hashable {
     }
     var informationTitle: String {
         switch self {
+        case .sources: NSLocalizedString("data_sources.title", value: "Data Sources", comment: "Information destination")
         case .memory: NSLocalizedString("information.memory", value: "Long-term memory", comment: "Information destination")
         case .records: NSLocalizedString("information.activity", value: "Activity", comment: "Information destination")
         default: title

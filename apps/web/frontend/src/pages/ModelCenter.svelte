@@ -1036,7 +1036,10 @@
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
     .models-header-actions { min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
-    .default-model-picker span { white-space: normal; overflow-wrap: anywhere; }
+    .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
+    .models-toolbar-actions .default-model-picker select { width: auto; text-overflow: ellipsis; }
+    .models-toolbar-actions { max-width: 100%; }
+    .models-toolbar > .tabs { min-width: 0; }
     .default-model-picker select { min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
@@ -1310,7 +1313,7 @@
         .models-header h1 { font-size: 1.5rem; }
         .models-content { padding: 0 18px 32px; }
         .models-header-actions { width: 100%; }
-        .default-model-picker { flex: 1 1 185px; padding-inline: 10px; }
+        .default-model-picker { flex: 1 1 246px; padding-inline: 10px; }
         .default-model-picker select { flex: 1; min-height: 36px; }
         .tabs button { padding-inline: 10px; }
         .model-row { padding-block: 20px; }

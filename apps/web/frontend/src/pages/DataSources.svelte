@@ -306,7 +306,7 @@
     </div>
     {/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-knowledge" hidden={tab !== 'knowledge'}>{#if knowledgeVisited}<InformationKnowledge />{/if}</div>
-    <div class="card data-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
+    <div class="card data-panel sources-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError}{message(formError)}{/if}</p>{/if}
         <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
         <p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>
@@ -322,7 +322,13 @@
                     {#if source.validationContract}<p class="muted">{source.validationContract.recordCount} {t($locale, 'data_sources.contract.records')} · {resultTime(source.validationContract.validatedAt, $locale)}</p>{/if}
                     <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button><button type="button" disabled={busy} onclick={() => mutate('index', source)}>{t($locale, 'data_sources.action.index')}</button></div>
                 </article>
-            {:else}<h2>{t($locale, 'data_sources.empty.title')}</h2><p class="muted">{t($locale, 'data_sources.empty.body')}</p>{/each}
+            {:else}
+                <div class="source-empty">
+                    <span aria-hidden="true"><PrototypeIcon name="folder" size={21} /></span>
+                    <h2>{t($locale, 'data_sources.empty.title')}</h2>
+                    <p class="muted">{t($locale, 'data_sources.empty.body')}</p>
+                </div>
+            {/each}
         {/if}
     </div>
     <div class="data-panel" id="data-panel-memory" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-memory" hidden={tab !== 'memory'}>{#if memoryVisited}<MemoryCenter />{/if}</div>
@@ -385,7 +391,13 @@
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
     dialog { max-width: 760px; } p { margin: 0; } .source h2 { font-size: 16px; }
-    .hosted-in-workspace { padding-top: 20px; }
+    .hosted-in-workspace { padding-top: 16px; gap: 16px; }
+    .source-empty { display: grid; justify-items: center; gap: 8px; padding: clamp(26px, 6vh, 72px) 12px; text-align: center; }
+    .source-empty .muted { max-width: 52ch; margin: 0; font-size: 13px; line-height: 1.6; }
+    .source-empty > span { display: grid; place-items: center; color: var(--muted); width: 42px; height: 42px; background: var(--composer-pill-bg); border-radius: 50%; }
+    .sources-panel { gap: 10px; }
+    .sources-panel > .muted { margin: 0; font-size: 13px; }
+    .data-toolbar { padding-bottom: 12px; border-bottom: 1px solid var(--hairline); }
     .data-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .imap-presets { display: grid; gap: 8px; }
     .imap-presets-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }

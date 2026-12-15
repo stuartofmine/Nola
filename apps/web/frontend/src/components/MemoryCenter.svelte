@@ -189,7 +189,13 @@
     .memory-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; }
     .memory-heading { display: grid; gap: 4px; flex: 1 1 240px; min-width: 0; }
     .memory-heading h2 { margin: 0; font-size: 1.0625rem; }
-    .memory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
+    .memory-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+    .memory-actions :global(button) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+    .memory-filters label { min-width: 0; }
+    @media (max-width: 420px) {
+        .memory-center .memory-filters { grid-template-columns: minmax(0, 1fr); }
+        .memory-actions :global(button) { flex: 1 1 auto; }
+    }
     section, article, label { display: grid; gap: 12px; min-width: 0; }
     .memory-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, min(40%, 180px)); gap: 12px; }
     input, select { width: 100%; min-width: 0; box-sizing: border-box; }

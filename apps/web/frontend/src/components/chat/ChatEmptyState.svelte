@@ -138,7 +138,7 @@
         padding: 14px 16px;
         border-radius: 18px;
         border: 1px solid var(--glass-rim);
-        background: var(--surface);
+        background: var(--glass-bg);
         color: var(--content);
         text-align: left;
         white-space: normal;
@@ -152,6 +152,7 @@
     }
     .suggestion-badge {
         display: inline-flex;
+        color: var(--muted);
     }
     .suggestion-copy {
         display: flex;
@@ -163,6 +164,11 @@
         font-size: 15px;
         font-weight: 600;
         line-height: 1.35;
+    }
+    @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+        .suggestion-card { transition: background-color 150ms ease, border-color 150ms ease; }
+        .suggestion-arrow { transition: transform 160ms ease; }
+        .suggestion-card:hover .suggestion-arrow { transform: translate(2px, -2px); }
     }
     .suggestion-card:hover, .suggestion-card:active {
         background: var(--surface-subtle);

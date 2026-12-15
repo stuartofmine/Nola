@@ -1,9 +1,10 @@
 package com.nola.ui.screen.intelligence
 
+import com.nola.ui.components.NolaListTab
+import com.nola.ui.components.NolaListTabs
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.screen.models.HostPairingSheet
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import com.nola.ui.components.GithubSkillSourceLink
 import com.nola.ui.components.DiscardChangesDialog
@@ -149,7 +150,8 @@ fun IntelligenceScreen(
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val pluginHost by viewModel.pluginHostAddress.collectAsStateWithLifecycle(initialValue = "")
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Capture the profile and its access projections from the same emission for lazy items.
+    val state = viewModel.uiState.collectAsStateWithLifecycle().value
     val profile = state.profile
     val visibleSkillIndices = profile.uploadedSkills.indices.filter {
         state.skillAccess.getOrNull(it)?.canReadMetadata == true
@@ -271,8 +273,8 @@ fun IntelligenceScreen(
     ) {
         LazyColumn(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 1_020.dp),
+                .widthIn(max = 1_020.dp)
+                .fillMaxWidth(),
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
@@ -300,7 +302,7 @@ fun IntelligenceScreen(
                                 IntelligenceSection.EXTENSIONS -> R.string.settings_capabilities
                                 null -> R.string.intelligence_title
                             }),
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -328,14 +330,27 @@ fun IntelligenceScreen(
             )
         }
 
-        if (state.profileLoadError != null && (activeSection != IntelligenceSection.EXTENSIONS || activeCapabilitySection != CapabilitySection.PLUGINS)) {
+        if (activeSection == IntelligenceSection.EXTENSIONS) {
+            stickyHeader {
+                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+                    CapabilityTypeSwitcher(activeCapabilitySection) { activeCapabilitySection = it }
+                }
+            }
+        }
+
+        val needsProfile = activeSection == IntelligenceSection.MEMORY ||
+            activeCapabilitySection == CapabilitySection.SKILLS || activeCapabilitySection == CapabilitySection.MCP
+        if (needsProfile && state.profileLoadError != null) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.intelligence_profile_load_failed), color = MaterialTheme.colorScheme.error)
                     OutlinedButton(onClick = viewModel::reloadProfile) { Text(stringResource(R.string.common_retry)) }
                 }
             }
+            return@LazyColumn
         }
+        // Avoid presenting an empty library and creation actions before the first read finishes.
+        if (needsProfile && !state.hasLoadedProfile) return@LazyColumn
 
         if (activeSection == IntelligenceSection.MEMORY) {
             item {
@@ -390,11 +405,6 @@ fun IntelligenceScreen(
                 HowLearningWorksCard()
             }
         } else {
-            stickyHeader {
-                Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-                    CapabilityTypeSwitcher(activeCapabilitySection) { activeCapabilitySection = it }
-                }
-            }
             when (activeCapabilitySection) {
                 CapabilitySection.PLUGINS -> item {
                     if (pluginHost.isBlank()) Text(stringResource(R.string.harness_device_note),
@@ -638,10 +648,7 @@ fun IntelligenceScreen(
 
 @Composable
 private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (CapabilitySection) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
+    NolaListTabs {
         CapabilitySection.entries.forEach { section ->
             val label = when (section) {
                 CapabilitySection.SKILLS -> stringResource(R.string.chat_control_skills)
@@ -655,7 +662,7 @@ private fun CapabilityTypeSwitcher(selected: CapabilitySection, onSelect: (Capab
                 CapabilitySection.MCP -> INTELLIGENCE_CAPABILITY_MCP_TAB_TAG
                 CapabilitySection.PLUGINS -> "intelligence.capabilities.plugins"
             }
-            com.nola.ui.components.NolaListTab(
+            NolaListTab(
                 label, section == selected, { onSelect(section) }, modifier = Modifier.testTag(tag),
             )
         }

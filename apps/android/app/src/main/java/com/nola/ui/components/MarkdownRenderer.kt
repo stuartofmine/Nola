@@ -9,12 +9,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -46,7 +42,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.WrapText
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.testTag
+import com.nola.ui.screen.chat.MessageCopyAction
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -108,7 +108,6 @@ import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tables.TableTheme
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
@@ -2220,23 +2219,16 @@ fun MarkdownParagraph(block: MarkdownBlock.Paragraph) {
 
 @Composable
 fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
-    val clipboard = LocalClipboardManager.current
-    val haptics = rememberNolaHaptics()
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1_800)
-            copied = false
-        }
-    }
-
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
             .border(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
     ) {
+        val narrow = maxWidth < 600.dp
+        var wrap by remember(narrow) { mutableStateOf(narrow) }
+        val horizontal = rememberScrollState()
         Column {
             // Header bar
             Row(
@@ -2252,42 +2244,27 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = {
-                    clipboard.setText(AnnotatedString(block.code))
-                    haptics.success()
-                    copied = true
-                }, modifier = Modifier.size(36.dp)) {
-                    AnimatedContent(
-                        targetState = copied,
-                        transitionSpec = {
-                            fadeIn(nolaTween(NolaMotion.fast)) togetherWith
-                                fadeOut(nolaTween(NolaMotion.fast))
-                        },
-                        label = "code-block-copy-icon",
-                    ) { isCopied ->
-                        if (isCopied) {
-                            Icon(
-                                Icons.Filled.Check,
-                                stringResource(R.string.chat_message_action_copy),
-                                Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        } else {
-                            Icon(painterResource(R.drawable.nola_copy), stringResource(R.string.chat_message_action_copy), Modifier.size(16.dp))
-                        }
-                    }
+                IconToggleButton(checked = wrap, onCheckedChange = { wrap = it },
+                    modifier = Modifier.size(48.dp).testTag("chat.code.wrap"),
+                    colors = androidx.compose.material3.IconButtonDefaults.iconToggleButtonColors(
+                        checkedContainerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f),
+                        checkedContentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.WrapText, stringResource(R.string.markdown_wrap_lines), Modifier.size(19.dp))
                 }
+                MessageCopyAction(block.code, compact = true)
             }
             // Code content
             Text(
                 text = block.code,
                 modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
+                    .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(horizontal))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurface
             )

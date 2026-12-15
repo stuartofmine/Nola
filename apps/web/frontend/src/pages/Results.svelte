@@ -125,7 +125,7 @@
                     {#if result.previewText}<span class="preview muted">{cleanPreviewText(result.previewText)}</span>{/if}
                     <small>{resultFormat(result.sourceFormat, $locale)} · {t($locale, 'activity.scheduled', { time: resultTime(result.scheduledAt, $locale) })} · {t($locale, 'activity.recorded', { time: resultTime(result.createdAt, $locale) })}{result.expired ? ` · ${t($locale, 'activity.expired')}` : ''}</small>
                 </button>
-            {:else}<div class="card"><h2>{scopedResults.length ? t($locale, 'activity.no_matches') : t($locale, 'activity.no_results')}</h2><p class="muted">{active.length ? t($locale, 'activity.after_complete') : t($locale, 'activity.manage_hint')}</p>
+            {:else}<div class="card results-empty"><h2>{scopedResults.length ? t($locale, 'activity.no_matches') : t($locale, 'activity.no_results')}</h2><p class="muted">{active.length ? t($locale, 'activity.after_complete') : t($locale, 'activity.manage_hint')}</p>
                 {#if query || filter !== 'all'}<button type="button" onclick={() => { query = ''; filter = 'all'; }}>{t($locale, 'activity.clear_filters')}</button>{:else}<a class="button" href="/scheduled-actions">{t($locale, 'activity.manage')}</a>{/if}
             </div>{/each}
         </section>
@@ -171,6 +171,9 @@
     </div>
 </dialog>
 <style>
+    .results-empty { justify-items: center; text-align: center; padding-block: clamp(28px, 7vh, 64px); gap: 10px; }
+    .results-empty p { font-size: 13px; margin: 0; }
+    .results-empty :is(a, button) { margin-top: 4px; }
     .activity-link { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 12px; color: var(--muted); }
     .detail-heading { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; background: var(--dialog-bg, var(--surface)); padding-block: 16px 8px; }
     .detail-heading h2 { margin: 0; align-self: center; overflow-wrap: anywhere; }

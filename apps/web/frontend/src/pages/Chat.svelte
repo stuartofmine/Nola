@@ -3584,6 +3584,40 @@
     }}
 />
 
+{#snippet composerContext()}
+    <div class="composer-context-bar">
+        <button
+            type="button"
+            class="composer-context-pill workspace-pill-btn"
+            aria-label={t($locale, 'chatWorkspace.title') + (activeWorkspaceDisplay ? ' · ' + activeWorkspaceDisplay : '')}
+            title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')}
+            disabled={streaming}
+            onclick={openWorkspacePicker}
+        >
+            <svg class="inline-icon-svg" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            <span class="workspace-pill-label">{activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
+            {#if hostWorkspaceIsScratch}
+                <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
+            {/if}
+        </button>
+        <button
+            bind:this={expertToggleBtnEl}
+            type="button"
+            class="composer-context-pill"
+            class:active={expertPickerOpen}
+            disabled={streaming}
+            aria-expanded={expertPickerOpen}
+            aria-label={t($locale, 'chatInspector.mentionExpert')}
+            onclick={toggleExpertPicker}
+        >
+            <span class="context-at" aria-hidden="true">@</span>
+            <span class="expert-label">{t($locale, 'rooms.experts')}</span>
+        </button>
+    </div>
+{/snippet}
+
 <div
     class="chat-shell"
     class:sidebar-collapsed={!sidebarOpen}
@@ -3618,7 +3652,7 @@
                     disabled={streaming}
                     onclick={() => (conversationManager ? void conversationManager.createConversation() : startNewChat())}
                 >
-                    <PrototypeIcon name="plus" size={16} />
+                    <PrototypeIcon name="edit" size={16} />
                 </button>
                 <button
                     type="button"
@@ -3661,6 +3695,7 @@
                 <ChatConversationManager
                     bind:this={conversationManager}
                     layout="sidebar"
+                    activePreview={messages[0]?.role === 'user' ? messages[0].content.slice(0, 160) : ''}
                     activeId={active?.conversationId ?? null}
                     {generation}
                     busy={streaming}
@@ -3795,21 +3830,29 @@
                         </button>
                     {/if}
                     <LocalModelStatusIndicator />
-                    <button
-                        type="button"
-                        class="topbar-icon-btn"
-                        class:active={transcriptSearchOpen}
-                        data-testid="transcript-search-toggle"
-                        title={t($locale, 'chatPage.searchConversation')}
-                        aria-label={t($locale, 'chatPage.searchConversation')}
-                        aria-pressed={transcriptSearchOpen}
-                        onclick={() => (transcriptSearchOpen ? closeTranscriptSearch() : openTranscriptSearch())}
-                    >
-                        <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true">
-                            <circle cx="11" cy="11" r="7" />
-                            <path d="m20 20-3.5-3.5" />
-                        </svg>
-                    </button>
+                    {#snippet searchAction(compact: boolean)}
+                        <button
+                            type="button"
+                            class={compact ? "topbar-pill topbar-icon-pill" : "topbar-icon-btn"}
+                            class:active={transcriptSearchOpen}
+                            data-testid="transcript-search-toggle"
+                            title={t($locale, 'chatPage.searchConversation')}
+                            aria-label={t($locale, 'chatPage.searchConversation')}
+                            aria-pressed={transcriptSearchOpen}
+                            onclick={() => {
+                                if (compact) moreActions?.close();
+                                if (transcriptSearchOpen) closeTranscriptSearch();
+                                else openTranscriptSearch();
+                            }}
+                        >
+                            <svg class="topbar-svg-icon" viewBox="0 0 24 24" aria-hidden="true">
+                                <circle cx="11" cy="11" r="7" />
+                                <path d="m20 20-3.5-3.5" />
+                            </svg>
+                            {#if compact}<span class="topbar-btn-label">{t($locale, 'chatPage.searchConversation')}</span>{/if}
+                        </button>
+                    {/snippet}
+                    {#if viewportWidth > 600}{@render searchAction(false)}{/if}
                     <div class="topbar-permission-anchor">
                         <button
                             type="button"
@@ -3918,35 +3961,43 @@
                             </div>
                         {/if}
                     </div>
-                    <div class="topbar-inspector-segments" role="group" aria-label={t($locale, 'chatInspector.panel')}>
-                        {#each INSPECTOR_REGIONS as region (region.id)}
-                            {@const activeRegion = inspectorOpen && inspectorTab === region.id}
-                            {@const regionLabel = t($locale, region.labelKey)}
-                            <button
-                                type="button"
-                                id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined}
-                                class="topbar-inspector-seg"
-                                class:active={activeRegion}
-                                data-testid={`inspector-toggle-${region.id}`}
-                                title={regionLabel}
-                                aria-label={regionLabel}
-                                aria-pressed={activeRegion}
-                                onclick={() => toggleInspectorRegion(region.id)}
-                            >
-                                {#if region.id === 'tasks'}
-                                    <PrototypeIcon name="progress" size={14} />
-                                {:else if region.id === 'artifacts'}
-                                    <PrototypeIcon name="artifacts" size={14} />
-                                {:else}
-                                    <PrototypeIcon name="overview" size={14} />
-                                {/if}
-                                <span class="topbar-seg-label">{t($locale, region.shortLabelKey)}</span>
-                            </button>
-                        {/each}
-                    </div>
+                    {#snippet inspectorActions(compact: boolean)}
+                        <div class={compact ? "mobile-inspector-actions" : "topbar-inspector-segments"} role="group" aria-label={t($locale, 'chatInspector.panel')}>
+                            {#each INSPECTOR_REGIONS as region (region.id)}
+                                {@const activeRegion = inspectorOpen && inspectorTab === region.id}
+                                {@const regionLabel = t($locale, region.labelKey)}
+                                <button
+                                    type="button"
+                                    id={!inspectorOverlay ? `inspector-tab-${region.id}` : undefined}
+                                    class={compact ? "topbar-pill topbar-icon-pill" : "topbar-inspector-seg"}
+                                    class:active={activeRegion}
+                                    data-testid={`inspector-toggle-${region.id}`}
+                                    title={regionLabel}
+                                    aria-label={regionLabel}
+                                    aria-pressed={activeRegion}
+                                    onclick={() => {
+                                        if (compact) moreActions?.close();
+                                        toggleInspectorRegion(region.id);
+                                    }}
+                                >
+                                    {#if region.id === 'tasks'}
+                                        <PrototypeIcon name="progress" size={14} />
+                                    {:else if region.id === 'artifacts'}
+                                        <PrototypeIcon name="artifacts" size={14} />
+                                    {:else}
+                                        <PrototypeIcon name="overview" size={14} />
+                                    {/if}
+                                    <span class={compact ? "topbar-btn-label" : "topbar-seg-label"}>{compact ? regionLabel : t($locale, region.shortLabelKey)}</span>
+                                </button>
+                            {/each}
+                        </div>
+                    {/snippet}
+                    {#if viewportWidth > 600}{@render inspectorActions(false)}{/if}
                     {#if viewportWidth <= 600}
                         <div class="topbar-more">
                             <ActionDisclosure bind:this={moreActions} iconOnly label={t($locale, 'chatInspector.moreActions')}>
+                                {@render inspectorActions(true)}
+                                {@render searchAction(true)}
                                 {#if active}
                                     <button type="button" class="topbar-pill topbar-icon-pill" disabled={streaming}
                                         onclick={() => { moreActions?.close(); void contentTitle?.beginRename(); }}>
@@ -3976,7 +4027,7 @@
             hidden={managementContentSelected}
         >
             <div class="chat-stage-columns">
-                <div class="chat-conversation-column">
+                <div class="chat-conversation-column" class:welcome={!loading && messages.length === 0}>
                     {#if transcriptSearchOpen}
                         <div class="transcript-search-bar" role="search" data-testid="transcript-search-bar">
                             <input
@@ -4200,37 +4251,7 @@
                                 />
                             {/if}
 
-                            <div class="composer-context-bar">
-                                <button
-                                    type="button"
-                                    class="composer-context-pill workspace-pill-btn"
-                                    title={activeWorkspaceFullPath || t($locale, 'chatWorkspace.title')}
-                                    disabled={streaming}
-                                    onclick={openWorkspacePicker}
-                                >
-                                    <svg class="inline-icon-svg" width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                                    </svg>
-                                    <span class="workspace-pill-label">{activeWorkspaceDisplay || t($locale, 'chatWorkspace.title')}</span>
-                                    {#if hostWorkspaceIsScratch}
-                                        <span class="workspace-sandbox-tag">{t($locale, 'chatWorkspace.sandboxBadge')}</span>
-                                    {/if}
-                                </button>
-                                <button
-                                    bind:this={expertToggleBtnEl}
-                                    type="button"
-                                    class="composer-context-pill"
-                                    class:active={expertPickerOpen}
-                                    disabled={streaming}
-                                    aria-expanded={expertPickerOpen}
-                                    aria-label={t($locale, 'chatInspector.mentionExpert')}
-                                    onclick={toggleExpertPicker}
-                                >
-                                    <span class="context-at">@</span>
-                                    <span>{t($locale, 'rooms.experts')}</span>
-                                </button>
-                            </div>
-
+                            {#if viewportWidth > 760}{@render composerContext()}{/if}
                             <form
                                 class="composer-box"
                                 class:drag-over={isDragOver}
@@ -4325,6 +4346,7 @@
                                             <path d="M12 5v14M5 12h14" />
                                         </svg>
                                     </button>
+                                    {#if viewportWidth <= 760}{@render composerContext()}{/if}
                                     <div class="composer-footer-spacer"></div>
                                     {#if viewportWidth > 760}
                                         <div class="composer-toolbar-wrap" class:has-overflow-right={toolbarHasOverflowRight}>
@@ -4560,6 +4582,7 @@
                                 <button
                                     type="button"
                                     class="workspace-picker-row"
+                                    title={entry.path}
                                     disabled={workspacePickerLoading}
                                     onclick={() => void refreshHostWorkspaceMetadata(entry.path)}
                                 >
@@ -4569,7 +4592,6 @@
                                         </svg>
                                         <span>{entry.name}</span>
                                     </span>
-                                    <span class="muted">{entry.path}</span>
                                 </button>
                                 <button
                                     type="button"
@@ -4599,6 +4621,22 @@
         min-height: 0;
         background: var(--canvas);
         color: var(--content);
+    }
+    :global(:root[data-appearance='dark']) .chat-shell {
+        --canvas: #000;
+        --rail: #000;
+        --composer-bg: #050505;
+        --composer-border: #303033;
+        --glass-inset-highlight: inset 0 1px 0 rgb(255 255 255 / 0.025);
+    }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .chat-shell {
+            --canvas: #000;
+            --rail: #000;
+            --composer-bg: #050505;
+            --composer-border: #303033;
+            --glass-inset-highlight: inset 0 1px 0 rgb(255 255 255 / 0.025);
+        }
     }
     .chat-shell.sidebar-collapsed {
         grid-template-columns: 56px minmax(0, 1fr);
@@ -4803,34 +4841,61 @@
     .composer-context-bar {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 0 6px 6px;
-        opacity: 0.88;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-    .composer-context-bar::-webkit-scrollbar {
-        display: none;
+        min-width: 0;
+        gap: 2px;
+        flex: 0 1 auto;
     }
     .composer-context-pill {
         display: inline-flex;
         align-items: center;
+        justify-content: center;
         gap: 5px;
-        height: 28px;
-        min-height: 28px;
-        min-width: 0;
-        max-width: 210px;
-        padding: 0 10px;
-        border: 1px solid var(--hairline);
-        border-radius: 999px;
-        background: var(--composer-pill-bg);
-        color: var(--content);
-        font-size: 12px;
+        min-height: 34px;
+        min-width: 34px;
+        padding: 0 9px;
+        border: 1px solid transparent;
+        border-radius: 12px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 13px;
         font-weight: 500;
         white-space: nowrap;
-        flex: 0 0 auto;
         cursor: pointer;
-        transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, opacity var(--motion-fast) ease;
+        transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+    }
+    @media (min-width: 761px) {
+        .composer-anchor > .composer-context-bar {
+            margin: 0 0 4px 4px;
+            gap: 6px;
+        }
+        .composer-context-bar .workspace-pill-btn::after {
+            content: '';
+            width: 5px;
+            height: 5px;
+            margin: -3px 4px 0 12px;
+            border: solid currentColor;
+            border-width: 0 1px 1px 0;
+            transform: rotate(45deg);
+        }
+    }
+    .composer-context-pill svg { flex: none; }
+    .context-at { font-size: 16px; line-height: 1; }
+    .composer-context-pill:not(.workspace-pill-btn) { flex: none; }
+    @media (pointer: coarse), (max-width: 760px) {
+        .composer-context-bar .composer-context-pill {
+            min-width: 44px;
+            min-height: 44px;
+            padding: 0 6px;
+        }
+    }
+    @container (max-width: 545px) {
+        .composer-context-bar .expert-label { display: none; }
+        .composer-context-bar .context-at { font-size: 19px; }
+        .composer-context-bar .workspace-pill-btn { max-width: 35cqi; }
+        .composer-context-bar .workspace-sandbox-tag { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
+    }
+    @container (max-width: 235px) {
+        .composer-context-bar .workspace-pill-label { display: none; }
     }
     .composer-context-pill:hover:not(:disabled) {
         background: var(--composer-pill-hover-bg);
@@ -4994,14 +5059,15 @@
         gap: 6px;
         min-width: 0;
     }
-    .picker-row-label span,
-    .workspace-picker-row > .muted {
+    .picker-row-label span {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
     }
+    .composer-footer .composer-plus-btn { border-radius: 50%; }
     .composer-plus-btn {
+        flex-shrink: 0;
         width: 32px;
         height: 32px;
         min-width: 32px;
@@ -5110,7 +5176,7 @@
         flex-direction: row;
     }
     .chat-conversation-column {
-        --transcript-width: 960px;
+        --transcript-width: 920px;
         --transcript-inset: 28px;
         flex: 1;
         min-width: 0;
@@ -5118,6 +5184,18 @@
         display: flex;
         flex-direction: column;
         position: relative;
+    }
+    @media (min-width: 761px) and (min-height: 680px) {
+        .chat-conversation-column.welcome {
+            justify-content: center;
+        }
+        .welcome .transcript-stage {
+            flex: 0 1 auto;
+        }
+        .welcome .transcript {
+            flex: 0 1 auto;
+            padding-bottom: 14px;
+        }
     }
     .management-panel {
         flex: 1;
@@ -5254,11 +5332,12 @@
         contain: layout style;
     }
     .composer-footer {
+        container-type: inline-size;
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 8px;
-        padding-top: 4px;
+        gap: 4px;
+        padding-top: 2px;
     }
     .permission-control {
         display: inline-flex;
@@ -5266,6 +5345,23 @@
         gap: 5px;
         max-width: min(220px, 28vw);
         flex: none;
+    }
+    @media (min-width: 761px) {
+        .workspace-topbar .permission-control:not(.active, .unrestricted, :hover) {
+            background: transparent;
+            border-color: transparent;
+            box-shadow: none;
+        }
+        .permission-control::after {
+            content: '';
+            flex: none;
+            width: 5px;
+            height: 5px;
+            border: solid currentColor;
+            border-width: 0 1px 1px 0;
+            transform: rotate(45deg);
+            margin: -3px 2px 0 4px;
+        }
     }
     .permission-control:hover:not(:disabled) {
         background: var(--composer-pill-hover-bg);
@@ -5344,8 +5440,10 @@
         padding: 12px 14px 10px;
         border: 1px solid var(--composer-border);
         border-radius: 20px;
-        background: var(--composer-bg);
-        box-shadow: 0 2px 12px rgb(0 0 0 / 0.04);
+        background: color-mix(in srgb, var(--composer-bg) 90%, transparent);
+        backdrop-filter: var(--glass-filter);
+        -webkit-backdrop-filter: var(--glass-filter);
+        box-shadow: 0 4px 20px rgb(0 0 0 / 0.05), var(--glass-inset-highlight);
         transition:
             border-color var(--motion-base) var(--motion-spring),
             box-shadow var(--motion-base) var(--motion-spring),
@@ -5373,7 +5471,7 @@
         box-shadow: none;
         color: var(--content);
         font: inherit;
-        font-size: 14.5px;
+        font-size: 16px;
         line-height: 1.5;
     }
     #chat-composer::placeholder {
@@ -5586,6 +5684,7 @@
     }
     .workspace-picker-modal {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 12px;
     }
     .picker-action-btn {
@@ -5638,11 +5737,18 @@
     }
     .workspace-picker-list {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 6px;
         max-height: 280px;
         overflow-y: auto;
     }
+    .workspace-picker-row-wrap .picker-action-btn {
+        max-width: 48%;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
     .workspace-picker-row-wrap {
+        min-width: 0;
         display: flex;
         align-items: center;
         gap: 8px;

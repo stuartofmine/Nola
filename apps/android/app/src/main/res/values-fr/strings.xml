@@ -1657,4 +1657,5 @@
     <string name="chat_error_unable_load_member">Impossible de charger ce membre</string>
     <string name="chat_error_unable_load_earlier_messages">Impossible de charger les messages précédents</string>
     <string name="chat_message_action_raw">Sortie brute</string>
+    <string name="markdown_wrap_lines">Retour à la ligne</string>
 </resources>

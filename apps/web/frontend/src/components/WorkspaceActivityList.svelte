@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount, untrack, tick } from 'svelte';
+    import { displayConversationTitle } from '../lib/chatConversations';
     import { api } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { resultStatus } from '../lib/results';
@@ -155,7 +156,7 @@
                             <button type="button" class="act-card-main" onclick={() => showDetail(entry)}>
                                 <div class="act-card-top">
                                     <span class="act-dot {isFailed ? 'is-danger' : dotClass}"></span>
-                                    <strong class="act-card-title">{entry.title || t($locale, 'chatConversations.untitled')}</strong>
+                                    <strong class="act-card-title">{entry.title ? displayConversationTitle(entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'chatConversations.untitled')}</strong>
                                     <span class="act-card-time">{time(entry.created_at_ms)}</span>
                                 </div>
                                 {#if summary}
@@ -205,7 +206,7 @@
 </div>
 {#if full}<dialog bind:this={dialog} use:ownDialog use:dialogBackdropDismiss={() => close()} oncancel={event => {event.preventDefault(); close();}} onclose={() => { detailController?.abort(); selected = null; }} aria-label={t($locale, 'activity.detail')}>
     <div class="detail">
-        <div class="detail-heading"><h2>{detail?.entry.title || t($locale, 'activity.detail')}</h2><button type="button" onclick={close}>{t($locale, 'activity.close')}</button></div>
+        <div class="detail-heading"><h2>{detail?.entry.title ? displayConversationTitle(detail?.entry.title, t($locale, 'shell.conversations.new')) : t($locale, 'activity.detail')}</h2><button type="button" onclick={close}>{t($locale, 'activity.close')}</button></div>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
         {#if detailError}<p role="alert" class="error">{t($locale, detailError)}</p>{#if selected}<button type="button" onclick={() => {if (selected) void showDetail(selected);}}>{t($locale, 'activity.retry')}</button>{/if}{/if}
         {#if detail}

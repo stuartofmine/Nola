@@ -1021,10 +1021,6 @@
             background: rgba(245, 158, 11, 0.24);
         }
     }
-    .pref-rows {
-        display: grid;
-        gap: 10px;
-    }
     .pref-row {
         display: flex;
         flex-wrap: wrap;

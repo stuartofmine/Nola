@@ -392,7 +392,7 @@ struct IOSAgentRoomsView: View {
             }
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
-            .overlay(alignment: .bottom) { Divider().padding(.leading, 54) }
+            .overlay(alignment: .bottom) { VStack { Divider() }.padding(.leading, 54) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1055,7 +1055,7 @@ struct IOSAgentRoomsView: View {
 }
 
 /// Wrapping layout: places subviews in a row and flows to the next line when out of width.
-private struct IOSBadgeFlowLayout: Layout {
+struct IOSBadgeFlowLayout: Layout {
     var spacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

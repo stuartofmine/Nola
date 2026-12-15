@@ -50,5 +50,21 @@
 </div>
 <style>
     .page-tab { min-width: 0; width: 100%; flex: 1 1 auto; align-self: stretch; height: 100%; overflow: auto; }
-    .page-tab :global(.page-header) { padding-top: 24px; }
+    .page-tab {
+        --section-space: 16px;
+        --text-title: 1.25rem;
+        --text-section: .9375rem;
+        --text-body: .875rem;
+        scrollbar-gutter: stable;
+    }
+    .page-tab :global(.page-header) { padding-block: 16px 12px; gap: 10px; }
+    .page-tab :global(.page-header .muted) { font-size: 13px; line-height: 1.5; margin: 3px 0 0; }
+    .page-tab :global(.page-header + .content) { padding-top: 6px; }
+    .page-tab :global(.content) { min-width: 0; }
+    .page-tab :global(.tabs[role=tablist]) { gap: 2px; padding: 3px; }
+    .page-tab :global(.tabs[role=tablist] > button) { padding-inline: 13px; font-size: 13px; }
+    @media (pointer: fine) {
+        .page-tab :global(.tabs[role=tablist] > button),
+        .page-tab :global(.data-tabs > button) { min-height: 30px; padding-block: 4px; }
+    }
 </style>

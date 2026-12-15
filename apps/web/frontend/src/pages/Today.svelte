@@ -78,7 +78,14 @@
     header button { border:0; background:transparent; width:44px; padding:10px; } header svg { width:20px; height:20px; stroke:currentColor; fill:none; stroke-width:1.5; } .muted, small { color: var(--muted); font-size: .875rem; line-height: 1.6; }
     @media (max-width: 760px) { .today-page { width: 100%; min-height: 0; flex: 1; } .desktop-open-chat { display: none; } }
     .fact-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 12px; border-bottom: 1px solid var(--border); min-height: 52px; }
-    .fact-row > span { min-width: 0; } strong { font-weight: 500; overflow-wrap: anywhere; } small { display: block; margin-top: 4px; }
+    .fact-row > span { min-width: 0; }
+    .fact-row small { font-size: 12px; font-variant-numeric: tabular-nums; }
+    .fact-row:hover strong { text-decoration: underline; text-underline-offset: 3px; }
+    @media (max-width: 520px) {
+        .today-section { margin-block: 14px; padding: 16px; }
+        .fact-row { padding-block: 10px; font-size: 15px; line-height: 1.45; }
+    }
+    strong { font-weight: 500; overflow-wrap: anywhere; } small { display: block; margin-top: 4px; }
     a { color: inherit; text-decoration: none; } a:hover { color: var(--accent); }
     nav { display: flex; flex-wrap: wrap; gap: 10px; border-top: 1px solid var(--border); margin-top: 28px; padding-top: 20px; }
     nav a.button { min-height: 38px; padding: 8px 16px; border-radius: 999px; font-size: .875rem; font-weight: 500; }

@@ -17,8 +17,8 @@
     import { conversationPinRequest, conversationPinConfirmed } from '../lib/chatConversations';
     import { committedConversationConfiguration } from '../lib/conversationConfigurationCommit';
     interface Change { type: 'created' | 'renamed' | 'deleted' | 'branched' | 'truncated' | 'refreshed'; conversationId: string; conversation?: ChatConversation }
-    interface Props { layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation) => void; onchange?: (event: Change) => void }
-    let { layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
+    interface Props { activePreview?: string; layout?: 'page' | 'sidebar'; highlightSelection?: boolean; navigationDisabled?: boolean; activeId: string | null; generation: number; busy?: boolean; hasMessages?: boolean; canBranchDuringMaintenance?: boolean; showHistoryActions?: boolean; selectedMessageId?: string | null; messageIds?: string[]; writing?: boolean; confirm?: ConfirmationHandle['ask']; onselect: (conversation: ChatConversation) => void; onchange?: (event: Change) => void }
+    let { activePreview = '', layout = 'sidebar', highlightSelection = true, navigationDisabled = false, activeId, generation, busy = false, hasMessages = false, canBranchDuringMaintenance = false, showHistoryActions = true, selectedMessageId = null, messageIds = [], writing = $bindable(false), confirm, onselect, onchange }: Props = $props();
     let createButton: HTMLButtonElement;
     export function focusCreateEntry() { createButton?.focus(); }
     let confirmation = $state<ConfirmationHandle>();
@@ -301,8 +301,11 @@
                     {#if query.trim() && conversation.isPinned}
                         <svg class="pin-indicator" aria-label={t($locale, 'chatConversations.pinned')} viewBox="0 0 16 16"><path d="M9.8 2.2 13.8 6.2 11.5 8.5l.8 2.2-1.1 1.1-3-3-3.4 3.4-.8-.8 3.4-3.4-3-3 1.1-1.1 2.2.8z" /></svg>
                     {/if}
-                    <span>{labelFor(conversation)}</span>{#if layout === 'page'}<small title={new Date(conversation.updatedAt).toLocaleString($locale)}>{conversationTime(conversation.updatedAt)}</small>{/if}
+                    <span title={labelFor(conversation)}>{labelFor(conversation)}</span><small title={new Date(conversation.updatedAt).toLocaleString($locale)}>{conversationTime(conversation.updatedAt)}</small>
                 </span>
+                {#if layout === 'sidebar' && activeId === conversation.conversationId && activePreview}
+                    <span class="sidebar-preview">{activePreview}</span>
+                {/if}
                 {#if layout === 'page'}<ConversationRowDetails conversationId={conversation.conversationId} version={JSON.stringify([generation, loadVersion, conversation.updatedAt, conversation.revision])} />{/if}
             </button>
             <details class="row-actions" use:dismissibleDisclosure
@@ -396,11 +399,43 @@
     .page-list .list-heading { min-height: 44px; flex-wrap: wrap; }
     .page-list .list-heading h1 { white-space: normal; overflow-wrap: anywhere; }
     .page-list .new-conversation { flex: 0 0 auto; max-width: 100%; padding-inline: 4px; }
-    .page-list .conversation-list { max-height: none; overflow: visible; gap: 0; }
+    .page-list .conversation-list { max-height: none; overflow: visible; gap: 3px; }
+    .page-list .conversation-row .conversation { padding: 12px 14px; border-radius: 16px; }
+    .page-list .conversation-row .conversation-heading small { font-variant-numeric: tabular-nums; }
+    .page-list .conversation-row .conversation[aria-current] { background: var(--accent-subtle); }
+    .page-list .conversation-row:has(.conversation[aria-current]) { border-bottom-color: transparent; }
     .page-list .conversation-row { border-bottom: 1px solid var(--border); }
-    .page-list .conversation { padding: 12px 4px; gap: 4px; border-radius: 12px; min-height: 68px; align-content: start; }
-    .page-list .conversation-heading > span { font-size: 17px; line-height: 24px; font-weight: 550; }
+    .page-list .conversation { gap: 4px; min-height: 68px; align-content: start; }
+    .page-list .conversation-heading > span { font-size: 15px; line-height: 22px; font-weight: 550; }
+    @media (max-width: 760px) {
+        .page-list .conversation-heading > span { font-size: 16px; line-height: 23px; }
+    }
     .page-list .conversation :global(.row-details) { padding-right: 44px; }
+    .sidebar-list .conversation {
+        padding: 7px 12px;
+        gap: 2px;
+        border-radius: 20px;
+    }
+    .sidebar-list .conversation-heading > span { font-size: 13px; line-height: 18px; }
+    .sidebar-list .conversation-heading small { font-size: 11px; font-variant-numeric: tabular-nums; }
+    .sidebar-preview {
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .sidebar-list .conversation[aria-current] {
+        background: var(--accent-subtle);
+        border-color: var(--hairline);
+    }
+    @media (hover: hover) {
+        .sidebar-list .conversation-row:is(:hover, :focus-within, :has(details[open])) small { visibility: hidden; }
+    }
+    @media (hover: none) {
+        .sidebar-list .conversation { padding-right: 44px; }
+    }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
     .sidebar-list .conversation-search { padding-left: 10px; gap: 6px; }
     .sidebar-list .conversation-search > svg { width: 15px; height: 15px; }

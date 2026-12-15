@@ -218,7 +218,7 @@ final class MacRealModelE2ETests: XCTestCase {
             "workspaceModel.configuredModelOptions should include newly enabled API model \(selectedCatalogModel.model_id)"
         )
         XCTAssertEqual(configuredOption.modelID, selectedCatalogModel.model_id)
-        XCTAssertEqual(MacPermissionMode.allCases, [.cautious, .allowAll])
+        XCTAssertEqual(MacPermissionMode.allCases, [.workspaceAuto, .cautious, .allowAll])
         workspaceModel.selectModel(configuredOption)
         try await workspaceModel.waitForModelConfigurationCommit()
         await settle(chatHosting)
