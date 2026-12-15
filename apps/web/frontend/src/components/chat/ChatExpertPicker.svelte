@@ -73,7 +73,7 @@
     .expert-popup {
         position: absolute;
         left: 0;
-        right: 0;
+        width: min(100%, 380px);
         bottom: calc(100% + 6px);
         max-height: 280px;
         overflow-y: auto;

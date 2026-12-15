@@ -76,7 +76,7 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
         copied = success
         if (success) haptics.success() else manualText = captured
     }, enabled = text.isNotBlank(), modifier = modifier
-        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        .then(if (compact) Modifier.size(48.dp) else Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp))
         .then(if (compactDescription != null) Modifier.semantics { contentDescription = compactDescription } else Modifier),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         colors = ButtonDefaults.textButtonColors(containerColor = Color.Transparent, disabledContainerColor = Color.Transparent)) {
@@ -91,7 +91,7 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
             Icon(
                 if (isCopied) Icons.Filled.Check else Icons.Filled.ContentCopy,
                 contentDescription = null,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -127,27 +127,13 @@ internal fun MessageRawOutputAction(text: String, messageId: String, modifier: M
             copied = false
         }
     }
-    TextButton(
+    androidx.compose.material3.IconButton(
         onClick = { showDialog = true },
         enabled = text.isNotBlank(),
-        modifier = modifier
-            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-            .testTag("chat.message.raw.$messageId"),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-        colors = ButtonDefaults.textButtonColors(containerColor = Color.Transparent, disabledContainerColor = Color.Transparent),
+        modifier = modifier.size(48.dp).testTag("chat.message.raw.$messageId"),
     ) {
-        Icon(
-            Icons.Filled.Code,
-            contentDescription = null,
-            modifier = Modifier.size(15.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            stringResource(R.string.chat_message_action_raw),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Icon(Icons.Filled.Code, stringResource(R.string.chat_message_action_raw), Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (showDialog) {
         com.nola.ui.components.NolaAlertDialog(

@@ -21,6 +21,8 @@ cargo metadata --locked --no-deps --format-version 1 >/dev/null
 
 审阅变更、提交并记录开发提交。用 `export_public.py --commit "$DEV_COMMIT" --destination "$SNAPSHOT"` 导出至新目录。在独立检出的公开 main 上应用并审阅快照差异，保留公开仓库独立维护的 feed、工作流及提交历史。推送后用 `git ls-remote origin refs/heads/main` 核对并记录完整 `PUBLIC_COMMIT`。从对应的源码构建制品。
 
+Windows 工作流由 `publish_public.sh` 从指定开发提交的 `scripts/releases/windows-release.yml` 同步至公开仓库的 `.github/workflows/windows-release.yml`，其他公开工作流照常保留。发布 Release 或手动指定标签时，Windows 仅构建并上传 x64 CPU 安装包和 CLI 压缩包。CUDA 版仍可在本地手动构建。
+
 ### 2. 准备制品
 
 将以下最终文件放入同一个 `PACKAGES` 目录。在对应系统或架构上验收安装、启动以及 CLI 的 `--version`。签名前检查应用版本和构建号，避免把旧二进制按新版本重命名。

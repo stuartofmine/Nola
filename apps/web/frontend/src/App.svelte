@@ -82,7 +82,7 @@
         const isDesktopChatMounted = path === '/chat' && viewportWidth > 760;
         if (isDesktopChatMounted && target.pathname !== '/login') {
             const content = new CustomEvent(workspaceContentNavigationEvent, { detail: target.href, cancelable: true });
-            if (!window.dispatchEvent(content) || target.pathname === '/chat') {
+            if (!window.dispatchEvent(content)) {
                 currentSearch = target.search;
                 loadingDetail = isMobileDetail(target);
                 return;
@@ -155,13 +155,8 @@
             if (path === '/chat' && viewportWidth > 760) {
                 const content = new CustomEvent(workspaceContentNavigationEvent, {detail: target.href, cancelable: true});
                 if (!window.dispatchEvent(content)) return true;
-                if (target.pathname === '/chat') {
-                    if (target.href !== location.href) {
-                        history.pushState({nolaWorkspaceIndex: ++index}, '', target);
-                    }
-                    currentSearch = target.search;
-                    return true;
-                }
+                // An unhandled chat link must load its conversation, including on history navigation.
+                if (target.href === location.href) return true;
             }
             if (navigationInFlight) return true;
             const token = ++navigationToken;
@@ -337,8 +332,8 @@
             bottom: max(12px, env(safe-area-inset-bottom, 0px));
             z-index: 30;
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 4px;
+            grid-template-columns: repeat(4, minmax(48px, auto));
+            gap: 2px;
             padding: 5px;
             border-radius: 999px;
             background: var(--glass-bg);
@@ -377,7 +372,7 @@
             gap: 3px;
             align-items: center;
             justify-content: center;
-            padding: 4px 6px;
+            padding: 4px 3px;
             font-size: 11.5px;
             line-height: 15px;
             color: var(--muted);
@@ -412,7 +407,7 @@
     }
 
     @media (max-width: 359px) { .mobile-primary-navigation { left: 10px; right: 10px; padding: 4px; } }
-    .mobile-primary-navigation span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mobile-primary-navigation span { max-width: 100%; text-align: center; hyphens: auto; overflow-wrap: anywhere; }
     .workspace-content:focus, #page-main:focus { outline: none; }
     .workspace-content.chat-route { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
     .workspace-content.chat-route :global(.chat-shell) { flex: 1; height: auto; min-height: 0; }

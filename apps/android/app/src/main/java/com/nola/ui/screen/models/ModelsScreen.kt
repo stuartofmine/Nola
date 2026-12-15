@@ -1,5 +1,7 @@
 package com.nola.ui.screen.models
 
+import com.nola.ui.components.NolaListTab
+import com.nola.ui.components.NolaListTabs
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.components.ForgetHostPairingDialog
 import androidx.compose.foundation.selection.selectable
@@ -517,12 +519,9 @@ fun ModelsScreen(
 
         val tabHaptics = rememberNolaHaptics()
         val isDark = NolaColors.isDark
-        Row(
-            Modifier.fillMaxWidth().selectableGroup().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
+        NolaListTabs {
             listOf(R.string.models_service_tab, R.string.models_local_models, R.string.models_web_host).forEachIndexed { index, title ->
-                com.nola.ui.components.NolaListTab(stringResource(title), sourceTab == index, onSelect = {
+                NolaListTab(stringResource(title), sourceTab == index, onSelect = {
                     if (sourceTab != index) {
                         tabHaptics.selection()
                         viewModel.clearConnectionStatus()

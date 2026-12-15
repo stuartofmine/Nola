@@ -404,7 +404,7 @@
     <div class="retained-settings">{#if skillReview?.pending || settings?.skill_settings_backup_key}<button type="button" disabled={busy || reviewLoading} aria-busy={reviewLoading} onclick={openSkillReview}>{t($locale, 'capability.reviewTitle')}</button>{/if}</div>
     {#if skillReview?.pending}<p class="notice" role="status">{t($locale, 'capability.reviewHint')}</p>{/if}
 
-    <div class="fields"><label>{t($locale, 'capability.search')}<input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label>{#if mode === 'skills'}<label>{t($locale, 'capability.source')}<select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}</div>
+    <div class="capability-filters"><label><span class="filter-caption">{t($locale, 'capability.search')}</span><input type="search" bind:value={query} placeholder={t($locale, 'capability.searchHint')} /></label>{#if mode === 'skills'}<label><span class="filter-caption">{t($locale, 'capability.source')}</span><select bind:value={source}><option value="all">{t($locale, 'capability.all')}</option><option value="builtin">{t($locale, 'capability.builtin')}</option><option value="custom">{t($locale, 'capability.custom')}</option></select></label>{/if}</div>
     {#if error}<div class="notice error" role="alert">{t($locale, error, { detail: errorDetail })} <button type="button" bind:this={retryButton} onclick={load} aria-disabled={busy}>{t($locale, 'capability.reload')}</button></div>{/if}
     {#if notice}<p role="status">{t($locale, notice, noticeParams)}</p>{/if}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-{mode}" aria-busy={busy}>
@@ -548,11 +548,26 @@
 </dialog>
 {/if}
 <style>
-    .retained-settings:has(button) { margin-bottom: 16px; }
+    .retained-settings:empty { display: none; }
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
+    .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; }
+    .capability-filters label { flex: 0 1 170px; min-width: 0; }
+    .capability-filters label:first-child { flex: 1 1 200px; }
+    .capability-filters input { border-radius: 999px; padding-inline: 14px; }
+    .filter-caption { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+    .category h2 .muted { font-size: 12px; margin-left: 5px; font-weight: 400; }
     .category { display: grid; gap: 12px; margin-bottom: 24px; }
-    .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
-    .hosted-in-workspace { padding-top: 20px; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(306px, 100%), 1fr)); gap: 12px; }
+    .hosted-in-workspace { padding-top: 16px; gap: 14px; }
+    .gallery .capability { padding: 16px; border: 1px solid var(--hairline); }
+    .gallery .capability:focus-within { border-color: var(--outline); }
+    @media (hover: hover) {
+        .gallery .capability:has(.capability-open:hover) { border-color: var(--glass-rim); background: var(--surface-elevated); }
+    }
+    @media (max-width: 760px) {
+        .capability-filters label { flex: 1 1 90px; }
+        .capability-filters label:first-child { flex: 2 1 130px; }
+    }
     .capabilities-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .capabilities-toolbar > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
     .capabilities-toolbar > .tabs button { flex: none; padding-inline: 12px; }
@@ -573,6 +588,8 @@
     textarea { width: 100%; resize: vertical; min-height: 72px; font: inherit; color: inherit; background: var(--input-bg); border: 1px solid var(--input-border); border-radius: var(--radius-control); padding: 12px; }
     @media (max-width: 560px) {
         .capability-row { gap: 8px; }
+        .capabilities-toolbar > .tabs { flex-wrap: wrap; gap: 2px; border-radius: 16px; }
+        .capabilities-toolbar > .tabs button { flex: 1 0 auto; padding-inline: clamp(2px, 5vw - 14px, 10px); }
         .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
         .tabs::-webkit-scrollbar { display: none; }
         .tabs button { flex: 0 0 auto; white-space: nowrap; }
@@ -595,11 +612,8 @@
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .scope-disclosure {
-        border: 1px solid var(--hairline);
-        border-radius: 10px;
-        background: color-mix(in srgb, var(--surface) 60%, transparent);
-        padding: 8px 12px;
-        margin-bottom: 12px;
+        border-bottom: 1px solid var(--hairline);
+        padding-bottom: 4px;
         font-size: 13px;
     }
     .scope-disclosure-summary {

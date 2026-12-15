@@ -54,6 +54,9 @@
     let credentialGenerations = $state<Record<string, number>>({});
     let pendingCredentials = $state<Record<string, string>>({});
     let expandedEndpoints = $state<Record<string, boolean>>({});
+    let catalogWidth = $state(0);
+    let focusedEndpoint = $state('');
+    const splitCatalog = $derived(catalogWidth >= 800);
     let endpointQuery = $state('');
     let discoveryNotice = $state('');
     let discoveryError = $state('');
@@ -79,6 +82,9 @@
         );
     });
     const primaryModelId = $derived(primaryChatModelId(draftCatalog));
+    const selectedGroup = $derived(filteredGroups.find(group => group.endpoint.id === focusedEndpoint)
+        ?? filteredGroups.find(group => group.models.some(model => model.id === primaryModelId))
+        ?? filteredGroups[0]);
     const editableGroups = $derived(groups.filter(group => group.models.some(model => model.provider === 'openai-compatible')));
     const thinkingOptions = $derived(reasoningOptions(thinking, editing?.endpoint.wireProtocol ?? '', Number(draft.maxOutputTokens ?? 16384)));
     const protocolEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -116,6 +122,7 @@
         if (!openProfileId || openProfileId === openedProfileId || !dialog) return;
         const model = draftCatalog.find(profile => profile.id === openProfileId);
         if (!model) return;
+        focusedEndpoint = model.endpoint.id;
         openedProfileId = openProfileId;
         edit(model);
     });
@@ -258,6 +265,7 @@
     }
     async function createModel(profile: RemoteProfile, apiKey?: string): Promise<string | null> {
         const next = [...draftCatalog, profile];
+        focusedEndpoint = profile.endpoint.id;
         expandedEndpoints = { ...expandedEndpoints, [profile.endpoint.id]: true };
         if (!catalogDirty) return saveCatalog(next, apiKey ? { [profile.endpoint.id]: apiKey } : {});
         selectionNotice = '';
@@ -294,19 +302,38 @@
 </div>
 {/if}
 {#if !draftCatalog.length && !profiles.some(profile => profile.connectionId)}<div class="empty-catalog-card"><p class="empty-catalog">{t($locale, 'remote.empty_catalog')}</p></div>{/if}
-{#if draftCatalog.length}
-<div class="endpoints-filter-row">
-    <p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>
-    <input type="search" class="endpoint-search" bind:value={endpointQuery} placeholder={t($locale, 'connections.search')} aria-label={t($locale, 'connections.search')} />
-</div>
-{/if}
-<div class="groups">
-    {#each filteredGroups as group (group.endpoint.id)}
+<div class="catalog-layout" class:split={splitCatalog && draftCatalog.length > 0} bind:clientWidth={catalogWidth}>
+    {#if draftCatalog.length}
+        <div class="endpoint-rail">
+            <input type="search" class="endpoint-search" bind:value={endpointQuery} placeholder={t($locale, 'connections.search')} aria-label={t($locale, 'connections.search')} />
+            {#if splitCatalog}
+                {#each filteredGroups as group (group.endpoint.id)}
+                    <button type="button" class="endpoint-choice" aria-pressed={selectedGroup === group}
+                        onclick={() => focusedEndpoint = group.endpoint.id}>
+                        <span class="endpoint-monogram" aria-hidden="true">{(group.endpoint.name || group.endpoint.baseURL || 'A').slice(0, 1).toUpperCase()}</span>
+                        <span class="endpoint-summary-copy">
+                            <strong>{group.endpoint.name || group.endpoint.baseURL}</strong>
+                            <small>{protocolTitle(group.endpoint.wireProtocol)} · {group.models.filter(model => model.enabled).length}/{group.models.length}</small>
+                        </span>
+                    </button>
+                {/each}
+            {/if}
+        </div>
+    {/if}
+    <div class="groups">
+    {#if draftCatalog.length}
+        {#if filteredGroups.length}
+            <p class="routing-policy">{t($locale, 'remote.routing_policy')}</p>
+        {:else}
+            <p role="status" class="muted">{t($locale, 'connections.noMatches')}</p>
+        {/if}
+    {/if}
+    {#each splitCatalog && selectedGroup ? [selectedGroup] : filteredGroups as group (group.endpoint.id)}
         {@const credentialsBlocked = catalogDirty || !savedCatalog.some(model => model.endpoint.id === group.endpoint.id)}
         {@const enabledCount = group.models.filter(m => m.enabled).length}
         <details
             class="endpoint-card mac-endpoint-card"
-            open={filteredGroups.length === 1 || Boolean(expandedEndpoints[group.endpoint.id])}
+            open={expandedEndpoints[group.endpoint.id] ?? (splitCatalog || filteredGroups.length === 1)}
             ontoggle={e => {
                 expandedEndpoints = { ...expandedEndpoints, [group.endpoint.id]: e.currentTarget.open };
             }}
@@ -367,7 +394,7 @@
                 {@const canTest = !catalogDirty && model.enabled && model.endpoint.enabled && model.capabilities.includes('chat')
                     && savedCatalog.some(saved => saved.id === model.id && saved.enabled && saved.endpoint.enabled)}
                 <article class="model">
-                    <div class="row between"><div class="identity"><h2>{model.displayName || model.modelName}</h2><p class="muted">{model.modelName}</p></div><div class="actions wide-actions">
+                    <div class="row between"><div class="identity"><h2>{model.displayName || model.modelName}</h2>{#if model.displayName && model.displayName !== model.modelName}<p class="muted">{model.modelName}</p>{/if}</div><div class="actions wide-actions">
                         {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat')}
                             {#if primaryModelId === model.id}
                                 <span class="default-badge">{t($locale, 'remote.default_active')}</span>
@@ -415,6 +442,7 @@
             {/each}
         </details>
     {/each}
+    </div>
 </div>
 {#if catalogDirty}
     <div class="sticky-save-bar" role="region" aria-label={t($locale, 'remote.unsaved_changes')}>
@@ -573,7 +601,7 @@
     .empty-catalog-card { background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 24px 20px; text-align: center; }
     .empty-catalog { margin: 0; padding: 0; color: var(--muted); line-height: 1.6; text-align: center; }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }
-    .groups { display:grid;gap:0 }
+
     .endpoint-card { padding:16px 0; border-bottom:1px solid var(--border); min-width:0; }
     .endpoint-summary strong { min-width:0; overflow-wrap:anywhere; font-size:1rem; }
     .endpoint-summary > span { flex-shrink:0; font-size:.8125rem; }
@@ -611,10 +639,18 @@
     .efforts input { width:auto }
     .execution-capabilities { display:grid;gap:0; }
     .execution-capabilities label { justify-content:space-between;flex-direction:row-reverse;min-height:48px;padding:12px 0;border-bottom:1px solid var(--border); }
-    .endpoints-filter-row { display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px }
-    .endpoints-filter-row .routing-policy { margin:0 }
-    .endpoint-search { width:min(280px, 100%);min-height:38px;border-radius:999px;padding:6px 14px }
-    .groups { display:grid;gap:12px }
+    .catalog-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; }
+    .catalog-layout.split { grid-template-columns: clamp(196px, 22%, 248px) minmax(0, 1fr); gap: 24px; }
+    .endpoint-rail { display: grid; gap: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+    .split .endpoint-rail { padding-right: 14px; border-right: 1px solid var(--hairline); }
+    .endpoint-search { width: 100%; border-radius: 999px; padding: 6px 14px; margin-bottom: 4px; }
+    .endpoint-choice { display: flex; gap: 10px; align-items: center; text-align: start; padding: 10px; background: transparent; box-shadow: none; border: 1px solid transparent; border-radius: 14px; }
+    .endpoint-choice[aria-pressed=true] { background: var(--accent-subtle); border-color: var(--hairline); }
+    .endpoint-choice .endpoint-monogram { width: 28px; height: 28px; border-radius: 50%; }
+    .endpoint-choice .endpoint-summary-copy strong { font-size: 13px; overflow-wrap: anywhere; }
+    .endpoint-choice small { color: var(--muted); }
+    .groups { display: grid; min-width: 0; gap: 12px; }
+    .groups .routing-policy { margin: 0; font-size: 13px; line-height: 1.5; }
     .mac-endpoint-card { border:1px solid var(--glass-rim);border-radius:var(--radius-card);background:var(--surface);padding:4px 18px;transition:border-color .15s ease }
     .mac-endpoint-card[open] { padding-bottom:16px }
     .mac-endpoint-summary { display:flex;align-items:center;gap:14px;padding:12px 0;min-height:60px }
@@ -625,5 +661,9 @@
     .endpoint-summary-meta { display:inline-flex;align-items:center;gap:6px;flex:none }
     .endpoint-pill { padding:2px 9px;border-radius:999px;border:1px solid var(--glass-rim);background:var(--canvas);color:var(--muted);font-size:11.5px;font-weight:500;white-space:nowrap }
     .endpoint-pill.active { border-color:color-mix(in srgb, var(--accent) 35%, transparent);background:color-mix(in srgb, var(--accent) 10%, transparent);color:var(--accent);font-weight:600 }
-    @media (max-width:760px) { dialog { padding:20px 16px; } .endpoint-summary { align-items:start; } .endpoint-summary > span { flex:0 1 110px;text-align:end; } }
+    @media (max-width:760px) { dialog { padding:20px 16px; } .endpoint-summary { align-items:start; } .mac-endpoint-card { padding-inline: 12px; }
+        .mac-endpoint-summary { gap: 8px; align-items: center; }
+        .endpoint-summary-meta { flex-direction: column; align-items: flex-end; gap: 3px; }
+        .endpoint-pill { padding-inline: 6px; }
+        .endpoint-summary-copy strong { overflow-wrap: anywhere; } }
 </style>

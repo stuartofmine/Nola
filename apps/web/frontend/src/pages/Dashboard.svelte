@@ -87,10 +87,18 @@
 
 <style>
     .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-    .stat { gap: 4px; } .stat strong { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .stat { gap: 4px; text-decoration: none; color: var(--content); }
+    .stats .stat:hover { border-color: var(--outline); }
+    .stat small { font-size: 12px; } .stat strong { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
     .focus-copy { min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
     .runtime { padding: 4px; } .runtime p { font-size: 12px; }
     .task { display: block; border-top: 1px solid var(--border); padding-top: 16px; overflow-wrap: anywhere; }
     .task:hover strong, .stat:hover strong { color: var(--accent); }
-    @media (max-width: 560px) { .stats { grid-template-columns: 1fr; } .stat { grid-template-columns: 1fr auto; align-items: center; } .stat small { grid-column: 1 / -1; } }
+    @media (max-width: 560px) {
+        .stats { grid-template-columns: minmax(0, 1fr); gap: 0; border-radius: 16px; background: var(--surface); padding-inline: 14px; }
+        .stats .stat { grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 12px; padding: 12px 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+        .stat + .stat { border-top: 1px solid var(--hairline); }
+        .stat strong { grid-column: 2; grid-row: 1 / 3; font-size: 21px; }
+        .stat small { grid-column: 1; }
+    }
 </style>

@@ -237,9 +237,14 @@
     }
     .filter-row {
         display: flex;
+        justify-self: start;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 18px;
+        background: var(--surface-subtle);
     }
+    .notif-inbox > p.muted { font-size: 13px; line-height: 1.55; margin: 0; }
     .filter-chip {
         padding: 4px 10px;
         border-radius: 999px;

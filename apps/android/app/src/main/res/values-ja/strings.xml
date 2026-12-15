@@ -1659,4 +1659,5 @@
     <string name="chat_error_unable_load_member">このメンバーを読み込めません</string>
     <string name="chat_error_unable_load_earlier_messages">以前のメッセージを読み込めません</string>
     <string name="chat_message_action_raw">元の出力</string>
+    <string name="markdown_wrap_lines">自動折り返し</string>
 </resources>

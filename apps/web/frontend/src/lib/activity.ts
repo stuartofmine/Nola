@@ -1,3 +1,4 @@
+import { stripMarkdownPreview } from './markdown';
 export type ActivityCursor = {created_at_ms: number; run_id: string};
 export type ActivityOwner = {conversation_id: string; run_id: string; assistant_message_id: string};
 export type ActivityEntry = ActivityOwner & {
@@ -28,7 +29,7 @@ export function resolveActivitySection(entry: ActivityEntry): 'attention' | 'run
 }
 
 export function activitySummaryText(entry: ActivityEntry): string {
-    return (entry.summary || entry.progress_text || '').trim();
+    return stripMarkdownPreview(entry.summary || entry.progress_text || '');
 }
 export type ActivityPage = {entries: ActivityEntry[]; next_cursor: ActivityCursor | null};
 export type ActivityDetail = {entry: ActivityEntry; explanation: string | null; result_text: string | null; result_has_more: boolean;

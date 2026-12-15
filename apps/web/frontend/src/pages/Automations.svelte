@@ -357,7 +357,7 @@
             </div>
         </header>
     {/if}
-    <div class="content management-content" class:embedded-content={embedded} class:hosted-empty={(hostedInWorkspace || embedded) && loaded && !loadFailed && actions.length === 0}>
+    <div class="content management-content automation-content" class:embedded-content={embedded} class:hosted-empty={(hostedInWorkspace || embedded) && loaded && !loadFailed && actions.length === 0}>
     {#if loaded}<aside role="status">{t($locale, capabilities.scheduledDispatch ? 'automation.scheduledAvailable' : capabilities.manualRun ? 'automation.hostScheduleHint' : 'automation.executionUnavailable')}</aside>{/if}
     {#if loadFailed}<p role="alert" class="error">{t($locale, 'automation.loadFailed')}</p>{/if}
     {#if error && !creating}<p role="alert" class="error">{t($locale, error)}</p>{/if}
@@ -583,7 +583,16 @@
 
     .embedded-header { padding: 0 0 12px; justify-content: flex-end; }
     .embedded-content { padding: 0; max-width: none; }
-    .hosted-empty { padding-top: 24px; }
+    .automation-content:not(.embedded-content) { max-width: 1080px; }
+    .automation-content > aside { padding: 6px 0 12px; font-size: 13px; line-height: 1.55; }
+    .hosted-empty { padding-top: 16px; }
+    .hosted-empty .mac-empty-card {
+        background: transparent;
+        border: 0;
+        padding-block: clamp(50px, 15vh, 160px);
+        gap: 14px;
+    }
+    .hosted-empty .mac-empty-icon { border-radius: 50%; }
     .automation-row { display: grid; gap: 12px; border-top: 1px solid var(--border); padding: 24px 0; min-width: 0; }
     .task-prompt { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }

@@ -491,8 +491,11 @@
 
 {#snippet reviewBody()}
     {#if !selected}
-        <div class="review-empty-card">
-            {#if onopen}<p>{t($locale, 'chatPage.choose')}</p>{/if}
+        <div class="review-empty-card choose-conversation">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2Z M8 8h8 M8 13h5"/>
+            </svg>
+            <p>{t($locale, 'chatPage.choose')}</p>
             <div class="actions start">
                 <a class="button" href="/conversations">{t($locale, 'shell.conversations')}</a>
             </div>
@@ -959,7 +962,6 @@
         <header class="page-header review-page-header">
             <div>
                 <h1>{t($locale, 'chatInspector.review')}</h1>
-                {#if !selected}<p class="muted">{t($locale, 'chatPage.choose')}</p>{/if}
             </div>
         </header>
         <div class="content review-page-content">{@render reviewBody()}</div>
@@ -1179,6 +1181,13 @@
     }
 
     /* Empty & Non-Git Cards */
+    .review-empty-card.choose-conversation {
+        justify-items: center;
+        padding-block: clamp(36px, 10vh, 104px);
+        background: transparent;
+        border: 0;
+        color: var(--muted);
+    }
     .review-empty-card,
     .non-git-card {
         display: grid;

@@ -204,6 +204,12 @@
         </div>
     </aside>
     <div class="settings-panels" hidden={showMobileOverview}>
+        {#if !narrow}
+            <h2 class="section-title">
+                <PrototypeIcon name={categoryIcons[selected]} size={16} />
+                {t($locale, `settings.category.${selected}`)}
+            </h2>
+        {/if}
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-general" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-general"} hidden={selected !== 'general'}>
     <section class="card preferences-card"><LanguagePreference />
     <label>{t($locale, 'shell.appearance')}<select bind:value={$appearance}>
@@ -296,8 +302,19 @@
 <style>
     .settings-container { container-type: inline-size; container-name: settings; min-width: 0; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-    .settings-layout.hosted-in-workspace { padding-top: 20px; }
-    .preferences-card :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:56px}
+    .settings-layout.hosted-in-workspace { padding-top: 16px; }
+    .section-title { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; }
+    .settings-panels { width: 100%; max-width: 780px; justify-self: center; }
+    .settings-panels .preferences-card { gap: 0; padding: 4px 18px; }
+    .preferences-card :global(label + label) { border-top: 1px solid var(--hairline); }
+    @container settings (min-width: 721px) {
+        .settings-layout .settings-sidebar {
+            padding-right: 14px;
+            border-right: 1px solid var(--hairline);
+            min-height: min(480px, 75vh);
+        }
+    }
+    .preferences-card :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:52px;padding-block:6px}
     .preferences-card :global(select){width:min(260px,100%);min-width:min(160px,100%);min-height:38px}
     @media (pointer: coarse) { .preferences-card :global(select) { min-height: 44px; } }
     .settings-layout.overview{display:block}
@@ -307,7 +324,7 @@
     .settings-sidebar button{display:flex;align-items:center;gap:9px;border-color:transparent;background:transparent;box-shadow:none;color:var(--muted);border-radius:10px;min-height:36px;text-align:start;white-space:normal;overflow-wrap:anywhere;padding:7px 12px;font-size:13.5px;font-weight:500}
     .settings-sidebar button:hover:not(:disabled){background:var(--composer-pill-hover-bg);border-color:transparent;color:var(--content)}
     .settings-sidebar button[aria-selected=true]{background:var(--accent-subtle);color:var(--content);border-color:transparent;box-shadow:none;font-weight:600;border-radius:10px}
-    .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:24px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
+    .settings-panels{min-width:0}.settings-panels [role=tabpanel]{outline-offset:4px}.settings-panels > div:not([hidden]){display:grid;gap:16px}.settings-panels[hidden],.settings-panels > div[hidden]{display:none}
     .settings-child-links { display: flex; flex-wrap: wrap; gap: 12px; }
     .settings-overview-groups { display: grid; gap: 16px; }
     .settings-overview { display: grid; gap: 0; background: var(--surface); border-radius: 18px; overflow: hidden; }

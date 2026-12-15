@@ -1668,4 +1668,5 @@
     <string name="chat_error_unable_load_member">Unable to load this member</string>
     <string name="chat_error_unable_load_earlier_messages">Unable to load earlier messages</string>
     <string name="chat_message_action_raw">Raw Output</string>
+    <string name="markdown_wrap_lines">Wrap lines</string>
 </resources>

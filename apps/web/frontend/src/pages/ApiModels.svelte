@@ -53,4 +53,4 @@
 </section>
 {/if}
 <ModelConnections {profiles} hideDuplicateConnections={true} onChanged={load} openConnectionId={profiles.find(profile => profile.id === openProfileId)?.connectionId ?? ''} />
-<style>.profile-settings { margin-block: 24px 36px; }</style>
+<style>.profile-settings { margin-bottom: 24px; }</style>

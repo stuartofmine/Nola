@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { MediaQuery } from 'svelte/reactivity';
     import { untrack, setContext, tick, onDestroy } from 'svelte';
     import { STREAMING_TEXT_SELECTION, captureTextSelection } from '../lib/streamingText';
     import StreamingText from './StreamingText.svelte';
@@ -10,6 +11,8 @@
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
     let { source, streaming = false, initialText = '' }: { source: string; streaming?: boolean; initialText?: string } = $props();
+    const narrow = new MediaQuery('(max-width: 600px)');
+    let wrapOverrides = $state<Record<string, boolean>>({});
     let container: HTMLDivElement;
     let selectionQueued = false;
     function preserveSelection() {
@@ -150,9 +153,20 @@
                 <SvgDiagram source={node.text} />
             {:else}
             {@const key = codeBlockKey(node, scope, blockIndex)}
-            <div class="code-block"><div class="code-header"><span>{node.language || t($locale, 'shell.markdown.code')}</span><button type="button" onclick={() => copy(node.text, key)}>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button></div>
+            {@const wrapped = wrapOverrides[key] ?? narrow.current}
+            <div class="code-block">
+                <div class="code-header">
+                    <span>{node.language || t($locale, 'shell.markdown.code')}</span>
+                    <button type="button" aria-pressed={wrapped} aria-label={t($locale, 'chatInspector.reviewWrapLines')}
+                        title={t($locale, 'chatInspector.reviewWrapLines')} onclick={() => wrapOverrides[key] = !wrapped}>
+                        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 5h18M3 11h14a3.5 3.5 0 0 1 0 7h-5m3-3-3 3 3 3M3 18h4" />
+                        </svg>
+                    </button>
+                    <button type="button" onclick={() => copy(node.text, key)}>{t($locale, copiedBlockKey === key ? 'shell.markdown.copied' : 'shell.markdown.copy')}</button>
+                </div>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this overflow region to scroll code.) -->
-                <pre tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if blockLive}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
+                <pre class:wrapped tabindex="0" role="region" aria-label={t($locale, 'shell.markdown.code')}><code>{#if blockLive}<StreamingText text={node.text} streaming={true} visiblePrefix={prefix(node, node.text.length)} />{:else}{@html highlightCode(node.text, node.language)}{/if}</code></pre>
             </div>
             {/if}
         {:else if node.kind === 'math'}
@@ -221,7 +235,11 @@
     blockquote { margin: 12px 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--outline); color: var(--muted); }
     .markdown :global(code) { font-family: var(--font-code); font-size: .9em; background: var(--canvas); border: 1px solid var(--border); border-radius: 4px; padding: .12em .35em; }
     .code-block { margin: 1em 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-    .code-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 12px; background: var(--canvas); border-bottom: 1px solid var(--border); font-size: .85em; color: var(--muted); }
+    .code-header { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 4px 8px 4px 12px; background: var(--canvas); border-bottom: 1px solid var(--border); font-size: .85em; color: var(--muted); }
+    .code-header span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .code-header button[aria-pressed] { display: grid; place-items: center; background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
+    .code-header button[aria-pressed="true"] { color: var(--content); background: var(--composer-pill-hover-bg); }
+    .markdown pre.wrapped, .markdown pre.wrapped code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
     .code-header button { padding: 3px 8px; min-height: max(32px, var(--control-hit-size)); min-width: 44px; }
     pre { margin: 0; padding: 12px; overflow: auto; max-height: 480px; white-space: pre; line-height: 1.5; tab-size: 4; background: var(--surface); }
     .markdown pre code { padding: 0; background: none; border: 0; border-radius: 0; }

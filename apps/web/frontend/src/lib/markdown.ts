@@ -351,7 +351,14 @@ function inline(tokens: Token[], depth = 0): InlineNode[] {
             }
             case 'text': {
                 const text = token as Tokens.Text;
-                return text.tokens ? inline(text.tokens, depth + 1) : [{ kind: 'text', text: decodeHTML(text.text) }];
+                if (text.tokens) return inline(text.tokens, depth + 1);
+                // CommonMark leaves punctuation before a closing delimiter literal
+                // when CJK prose follows without a space. Keep escapes and code intact.
+                const value = decodeHTML(text.text);
+                if (text.text.includes('**') && /[：，。！？）】」』]\*\*[\p{L}\p{N}]/u.test(text.text)) {
+                    return repairCjkStrong([{ kind: 'text', text: value }]);
+                }
+                return [{ kind: 'text', text: value }];
             }
             // HTML is deliberately text, never an innerHTML/{@html} sink.
             case 'escape': return [{ kind: 'text', text: (token as Tokens.Escape).text }];
@@ -2100,4 +2107,19 @@ export function isInlineReferenceLink(href: string | undefined, children: Inline
     const label = inlineNodesPlainText(children).trim();
     if (!label) return false;
     return /^(?:\[\s*(?:\d{1,3}|source|ref(?:\s*\d{1,3})?)\s*\]|\d{1,3}|source|ref(?:\s*\d{1,3})?)$/i.test(label);
+}
+
+export function stripMarkdownPreview(raw: string): string {
+    return mathPreviewText(raw.slice(0, 640))
+        .replace(/```[\w-]*\n?/g, ' ')
+        .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ')
+        .replace(/\|/g, ' ')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/`([^`]+)`/g, '$1')
+        .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
+        .replace(/[*_~]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 240);
 }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -27,19 +29,14 @@ data class AndroidMessageEditDraft(val input: AndroidPrepareEditedResend, val or
 @Composable
 internal fun MessageEditAction(message: ConversationMessage, generating: Boolean,
     onResend: ((ConversationMessage) -> Unit)? = null) {
-    TextButton(
+    IconButton(
         enabled = !generating && onResend != null,
         onClick = { onResend?.invoke(message) },
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
         modifier = Modifier
-            .heightIn(min = 40.dp)
+            .size(48.dp)
             .testTag("chat.message.edit." + (message.meta?.get("nola.canonicalMessageID") ?: message.id))
     ) {
-        Text(
-            stringResource(R.string.chat_edit_resend),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Icon(Icons.Filled.Edit, stringResource(R.string.chat_edit_resend), Modifier.size(18.dp))
     }
 }
 

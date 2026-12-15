@@ -321,11 +321,9 @@ struct PersonalIntelligenceDashboardView: View {
                 subtitle: text("personal.intelligence.memories.subtitle", "Only active understanding backed by evidence")
             )
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(MemoryFilter.allCases) { filter in
-                        filterButton(filter)
-                    }
+            IOSBadgeFlowLayout(spacing: 6) {
+                ForEach(MemoryFilter.allCases) { filter in
+                    filterButton(filter)
                 }
             }
 
@@ -360,9 +358,9 @@ struct PersonalIntelligenceDashboardView: View {
             Text(filterTitle(filter))
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.primary)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 8)
-                .frame(minHeight: 44)
+                .frame(minWidth: 44, minHeight: 44)
                 .background {
                     Capsule()
                         .fill(selected ? DesignTokens.accentSubtleColor : Color.clear)
@@ -1479,7 +1477,7 @@ private struct PersonalCapabilityCard: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { VStack { Divider() } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }

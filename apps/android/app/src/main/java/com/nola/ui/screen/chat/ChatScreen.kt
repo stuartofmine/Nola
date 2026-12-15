@@ -107,6 +107,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -2983,14 +2985,14 @@ internal fun ChatTranscript(
                     },
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    Column(Modifier.widthIn(max = 860.dp)) {
+                    Column(Modifier.widthIn(max = ChatColumnMaxWidth)) {
                     val historicalThinking = remember(message.id, message.meta) {
                         if (isActiveResponse) "" else decodeAgentThinkingFromMeta(message.meta)
                     }
                     MessageBubble(
                         message = message,
                         isConversationGenerating = state.processingState.blocksInput || state.executionTeardownPending,
-                        modifier = Modifier.widthIn(max = 860.dp),
+                        modifier = Modifier.widthIn(max = ChatColumnMaxWidth),
                         isActiveResponse = isActiveResponse,
                         revealOnFirstComposition = isActiveResponse || message.id == state.revealResponseId,
                         isStreaming = isActiveResponse && state.processingState.isGenerating,
@@ -4731,36 +4733,27 @@ fun MessageBubble(
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (copyText.isNotBlank()) {
-                MessageCopyAction(copyText, compact = isUser)
+                MessageCopyAction(copyText, compact = true)
                 if (!isUser && !isStreaming) {
                     MessageRawOutputAction(copyText, messageId = message.id)
                 }
                 if (!readOnlyHistory && onQuote != null && !isStreaming) {
-                    TextButton(
+                    IconButton(
                         onClick = { onQuote(copyText) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 40.dp).testTag("chat.message.quote.${message.id}"),
+                        modifier = Modifier.size(48.dp).testTag("chat.message.quote.${message.id}"),
                     ) {
-                        Text(
-                            stringResource(R.string.chat_quote),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Icon(Icons.Filled.FormatQuote, stringResource(R.string.chat_quote), Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
             if (canRegenerate) {
-                TextButton(
+                IconButton(
                     enabled = !isConversationGenerating,
                     onClick = onRegenerate,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 40.dp).testTag("chat.message.regenerate.${message.id}"),
+                    modifier = Modifier.size(48.dp).testTag("chat.message.regenerate.${message.id}"),
                 ) {
-                    Text(
-                        stringResource(R.string.chat_regenerate),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Icon(Icons.Filled.Refresh, stringResource(R.string.chat_regenerate), Modifier.size(18.dp))
                 }
             }
             if (canEditResend) {

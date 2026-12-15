@@ -123,7 +123,30 @@
             });
         }
     });
+    const actionPaths = {
+        copy: 'M9 9h12v12H9zM15 5V3H3v12h2',
+        check: 'M4 12l5 5L20 6',
+        quote: 'M3 6h7v6q0 5-6 7l3-6H3zM14 6h7v6q0 5-6 7l3-6h-4z',
+        edit: 'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',
+        raw: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
+        rendered: 'M2 12Q12-3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+        regenerate: 'M20 10a8 8 0 1 0 0 5M20 4v6h-6',
+    };
 </script>
+
+{#snippet actionLabel(icon: keyof typeof actionPaths, label: string)}
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <title>{label}</title>
+        <path d={actionPaths[icon]} />
+    </svg>
+    <span>{label}</span>
+{/snippet}
+
+{#snippet messageTime()}
+    {#if msg.createdAtMs && Number.isFinite(msg.createdAtMs)}
+        <time>{new Date(msg.createdAtMs).toLocaleTimeString($locale, { hour: '2-digit', minute: '2-digit' })}</time>
+    {/if}
+{/snippet}
 
 <article
     class="message"
@@ -146,26 +169,7 @@
 >
     {#if msg.role === 'user'}
         <span class="sr-only">{t($locale, 'chatInspector.you')}</span>
-        <div class="message-actions user-floating-actions">
-            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
-                {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
-            </button>
-            {#if onquote && msg.content}
-                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
-                    {t($locale, 'chatPage.quote')}
-                </button>
-            {/if}
-            {#if !streaming}
-                <button
-                    type="button"
-                    class="msg-action"
-                    disabled={sending}
-                    onclick={() => onrequestEdit(msgIndex)}
-                >
-                    {t($locale, 'chatInspector.edit')}
-                </button>
-            {/if}
-        </div>
+
     {:else}
         <div class="message-head">
             <div class="message-role">
@@ -218,37 +222,7 @@
                     </span>
                 {/if}
             </div>
-            <div class="message-actions assistant-hover-actions">
-                <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
-                    {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
-                </button>
-                {#if onquote && !streaming && msg.content}
-                    <button type="button" class="msg-action" onclick={() => onquote(msg)}>
-                        {t($locale, 'chatPage.quote')}
-                    </button>
-                {/if}
-                {#if !streaming && msg.content}
-                    <button
-                        type="button"
-                        class="msg-action"
-                        class:active={showRaw}
-                        aria-pressed={showRaw}
-                        onclick={() => (showRaw = !showRaw)}
-                    >
-                        {showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput')}
-                    </button>
-                {/if}
-                {#if !streaming}
-                    <button
-                        type="button"
-                        class="msg-action"
-                        disabled={sending}
-                        onclick={() => onregenerate(msgIndex)}
-                    >
-                        {t($locale, 'chatInspector.regenerate')}
-                    </button>
-                {/if}
-            </div>
+
         </div>
     {/if}
 
@@ -431,6 +405,62 @@
             {#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}
         </p>
     {/if}
+    {#if msg.role === 'user'}
+        <div class="message-actions user-actions">
+            {@render messageTime()}
+            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
+                {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
+            </button>
+            {#if onquote && msg.content}
+                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
+                    {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
+                </button>
+            {/if}
+            {#if !streaming}
+                <button
+                    type="button"
+                    class="msg-action"
+                    disabled={sending}
+                    onclick={() => onrequestEdit(msgIndex)}
+                >
+                    {@render actionLabel('edit', t($locale, 'chatInspector.edit'))}
+                </button>
+            {/if}
+        </div>
+    {:else}
+        <div class="message-actions assistant-actions">
+            {@render messageTime()}
+            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
+                {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
+            </button>
+            {#if onquote && !streaming && msg.content}
+                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
+                    {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
+                </button>
+            {/if}
+            {#if !streaming && msg.content}
+                <button
+                    type="button"
+                    class="msg-action"
+                    class:active={showRaw}
+                    aria-pressed={showRaw}
+                    onclick={() => (showRaw = !showRaw)}
+                >
+                    {@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}
+                </button>
+            {/if}
+            {#if !streaming}
+                <button
+                    type="button"
+                    class="msg-action"
+                    disabled={sending}
+                    onclick={() => onregenerate(msgIndex)}
+                >
+                    {@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}
+                </button>
+            {/if}
+        </div>
+    {/if}
 </article>
 
 <style>
@@ -489,6 +519,12 @@
         align-self: flex-end;
         max-width: min(82%, 760px);
         width: fit-content;
+        align-items: flex-end;
+        gap: 4px;
+    }
+    .message.user .message-body {
+        max-width: 100%;
+        min-width: 0;
         padding: 11px 16px;
         border-radius: 20px 20px 6px 20px;
         border: 1px solid var(--user-bubble-border);
@@ -496,6 +532,7 @@
         color: var(--user-bubble-ink, var(--content));
     }
     .message.user.editing {
+        align-items: stretch;
         width: min(84%, 640px);
     }
     .message.user .attachment-chip {
@@ -628,7 +665,7 @@
         place-items: center;
         width: 20px;
         height: 20px;
-        border-radius: 6px;
+        border-radius: 50%;
         background: var(--panel);
         border: 1px solid var(--border);
         color: var(--content);
@@ -640,73 +677,45 @@
     .message-actions {
         display: flex;
         align-items: center;
-        gap: 2px;
+        flex-wrap: wrap;
+        gap: 0;
+        max-width: 100%;
     }
-    .user-floating-actions {
-        position: absolute;
-        bottom: -14px;
-        right: 10px;
-        padding: 2px;
-        border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-        color: var(--content);
-        box-shadow: var(--shadow-float);
-        opacity: 0;
-        transition: opacity 130ms ease;
-        z-index: 4;
+    .message-actions time {
+        color: var(--ink-muted);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        margin-right: 7px;
     }
-    .assistant-hover-actions {
-        opacity: 0;
-        transition: opacity 130ms ease;
-    }
-    .message.user:hover .user-floating-actions,
-    .message.user:focus-within .user-floating-actions {
-        opacity: 1;
-    }
+    .user-actions { justify-content: flex-end; }
     .message.search-highlighted {
         outline: 2px solid var(--accent, var(--info));
         outline-offset: 4px;
         border-radius: 14px;
     }
-    .message.assistant:hover .assistant-hover-actions,
-    .message.assistant:focus-within .assistant-hover-actions {
-        opacity: 1;
-    }
-    @media (hover: none), (pointer: coarse) {
-        .user-floating-actions {
-            position: static;
-            align-self: flex-end;
-            margin-top: -4px;
-            margin-bottom: -2px;
-            opacity: 1;
-            box-shadow: none;
-            background: transparent;
-            border: 0;
-            padding: 0;
-        }
-        .assistant-hover-actions {
-            opacity: 1;
-        }
-        .message.user .user-floating-actions .msg-action {
-            color: color-mix(in srgb, var(--user-bubble-ink) 80%, transparent);
-        }
-        .message.user .user-floating-actions .msg-action:hover,
-        .message.user .user-floating-actions .msg-action:active {
-            color: var(--user-bubble-ink);
-        }
-    }
     .msg-action {
-        padding: 2px 8px;
-        min-height: 24px;
-        min-width: 0;
-        border: 1px solid transparent;
-        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        min-width: 32px;
+        min-height: 32px;
+        padding: 0;
+        border: none;
         background: transparent;
-        color: var(--muted);
-        font-size: 11px;
+        color: var(--ink-muted);
+        border-radius: 50%;
         cursor: pointer;
     }
+    .msg-action svg { width: 15px; height: 15px; }
+    .msg-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    @media (hover: hover) and (pointer: fine) {
+        .user-actions .msg-action { opacity: 0; transition: opacity 120ms ease; }
+        .message.user:is(:hover, :focus-within) .msg-action { opacity: 1; }
+    }
+    @media (pointer: coarse), (max-width: 600px) {
+        .msg-action { min-width: 44px; min-height: 44px; }
+        .msg-action svg { width: 17px; height: 17px; }
+    }
+    .msg-action.active,
     .msg-action:hover {
         color: var(--content);
         background: var(--composer-pill-hover-bg);
