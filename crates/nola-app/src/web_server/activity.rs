@@ -17,7 +17,8 @@ use tiny_http::{Header, Request, Response, StatusCode};
 use crate::web_api::{ms_to_rfc3339, reconstruct_v2_messages};
 
 use super::auth::encode_sse_frame;
-use super::interactions::{ChannelReader, PendingInteractions};
+use super::interactions::ChannelReader;
+use nola_engine::ConversationRuntime;
 
 pub(super) fn build_goal_projection(store: &Store, conv_id: &str, goal: &Value) -> Value {
     let applied_operations = store
@@ -108,12 +109,12 @@ pub(super) fn parse_message_boundary(
 
 /// Text for an active turn comes only from that turn or the first queued interaction.
 fn active_activity_text(
-    pending: &PendingInteractions,
+    runtime: &ConversationRuntime,
     conversation_id: &str,
     is_running: bool,
 ) -> Option<(String, bool)> {
     use nola_engine::PendingInteractionView;
-    let first = pending.runtime.interactions().pending_for_conversation(conversation_id)
+    let first = runtime.interactions().pending_for_conversation(conversation_id)
         .into_iter().next();
     if let Some(interaction) = first {
         let prompt = match interaction {
@@ -126,7 +127,7 @@ fn active_activity_text(
         return Some((prompt, true));
     }
     is_running.then(|| {
-        let text = pending.runtime.snapshot(conversation_id).live_turn
+        let text = runtime.snapshot(conversation_id).live_turn
             .map(|turn| turn.text).unwrap_or_default();
         (text, false)
     })
@@ -135,7 +136,7 @@ fn active_activity_text(
 pub(super) fn build_activity_page(
     store: &Store,
     suite: &ModulesSuite,
-    pending: &Arc<PendingInteractions>,
+    runtime: &ConversationRuntime,
     body: &Value,
 ) -> Value {
     let source_filter = body.str_non_empty(&["source"]);
@@ -156,8 +157,7 @@ pub(super) fn build_activity_page(
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
 
-    let active_ids: HashSet<String> = pending
-        .runtime
+    let active_ids: HashSet<String> = runtime
         .active_conversation_ids()
         .into_iter()
         .collect();
@@ -180,7 +180,7 @@ pub(super) fn build_activity_page(
                 }
             }
             let is_running = active_ids.contains(&sess.id);
-            let active_text = active_activity_text(pending, &sess.id, is_running);
+            let active_text = active_activity_text(runtime, &sess.id, is_running);
             let needs_resp = active_text.as_ref().is_some_and(|(_, waiting)| *waiting);
             if needs_response_only && !needs_resp {
                 continue;
@@ -335,7 +335,7 @@ pub(super) fn build_activity_page(
 pub(super) fn build_activity_detail(
     store: &Store,
     suite: &ModulesSuite,
-    pending: &Arc<PendingInteractions>,
+    runtime: &ConversationRuntime,
     host_id: &str,
     body: &Value,
 ) -> Value {
@@ -355,8 +355,8 @@ pub(super) fn build_activity_detail(
         });
         let historical = named_assistant.is_some() && !run_id.is_empty()
             && run_id != format!("run-{conv_id}-{last_seq}");
-        let is_running = !historical && pending.runtime.is_conversation_active(conv_id);
-        let active_text = if historical { None } else { active_activity_text(pending, conv_id, is_running) };
+        let is_running = !historical && runtime.is_conversation_active(conv_id);
+        let active_text = if historical { None } else { active_activity_text(runtime, conv_id, is_running) };
         let needs_resp = active_text.as_ref().is_some_and(|(_, waiting)| *waiting);
         let persisted = named_assistant.or_else(|| {
             messages.iter().rev().find(|m| m.str_any(&["role"]) == Some("assistant"))

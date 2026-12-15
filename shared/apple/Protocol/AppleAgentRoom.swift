@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+nonisolated struct AppleRoomParticipant: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let agentID: String
+    // iOS can present a participant awaiting rejoin. macOS requires a revision on read.
+    #if os(iOS)
+    let agentRevision: Int64?
+    #else
+    let agentRevision: Int64
+    #endif
+    let displayName: String
+    let description: String
+    let contextConversationID: String
+    let active: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, active, description
+        case agentID = "agent_id"
+        case agentRevision = "agent_revision"
+        case displayName = "display_name"
+        case contextConversationID = "context_conversation_id"
+    }
+}
+
+nonisolated struct AppleAgentRoom: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let participants: [AppleRoomParticipant]
+}
+
+nonisolated struct AppleAgentRoomSnapshot: Codable, Equatable, Sendable {
+    let revision: Int64
+    let room: AppleAgentRoom
+}
+
+/// Durable association with an ordinary conversation; reading never creates or executes.
+nonisolated struct AppleConversationRoomAssociation: Codable, Equatable, Sendable {
+    let conversationID: String
+    let roomID: String
+    let revision: Int64
+    let room: AppleAgentRoomSnapshot
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversation_id", roomID = "room_id", revision, room
+    }
+}
+
+nonisolated struct ApplePersistentAgent<JSON: Codable & Sendable>: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let description: String
+    let revision: Int64
+    let availability: String
+    let defaults: JSON
+}
+
+nonisolated struct AppleAgentDirectory<JSON: Codable & Sendable>: Codable, Sendable {
+    let revision: Int64?
+    let agents: [ApplePersistentAgent<JSON>]
+}
+
+nonisolated struct AppleRoomSubmissionInput: Codable, Equatable, Sendable {
+    let roomID: String
+    let submissionID: String
+    let expectedRoomRevision: Int64
+    let text: String
+    let participantID: String?
+    let atMs: Int64
+    var parentMessageID: String? = nil
+    var conversationID: String? = nil
+    enum CodingKeys: String, CodingKey {
+        case roomID = "room_id", submissionID = "submission_id"
+        case expectedRoomRevision = "expected_room_revision", text
+        case participantID = "participant_id", atMs = "at_ms"
+        case parentMessageID = "parent_message_id", conversationID = "conversation_id"
+    }
+}
+
+nonisolated struct AppleRoomSubmission<JSON: Codable & Sendable>: Codable, Identifiable, Sendable {
+    let revision: Int64
+    let input: AppleRoomSubmissionInput
+    let state: String
+    let selectedParticipantID: String?
+    let failureCode: String?
+    let executionID: String?
+    let terminal: JSON?
+    let contextConversationID: String?
+    var id: String { input.submissionID }
+    enum CodingKeys: String, CodingKey {
+        case revision, input, state, contextConversationID = "context_conversation_id"
+        case selectedParticipantID = "selected_participant_id"
+        case failureCode = "failure_code"
+        case executionID = "execution_id"
+        case terminal
+    }
+}
+
+nonisolated struct AppleRoomExecutionIntent: Codable, Equatable, Sendable {
+    let execution_id: String
+    let envelope: Envelope
+    enum Envelope: Codable, Equatable, Sendable {
+        struct Native: Codable, Equatable, Sendable {
+            let kind: String
+            let platform: String
+            let conversation_configuration_revision: Int64
+            let model_profile_id: String
+            let model_profile_revision: Int64
+            let expected_parent_message_id: String?
+            let text: String
+        }
+        struct RemoteHost: Codable, Equatable, Sendable {
+            let kind: String
+            let identity: AppleRemoteSubmissionIdentity
+            let request_digest: String
+        }
+        case native(Native)
+        case remoteHost(RemoteHost)
+        var native: Native? { if case .native(let value) = self { value } else { nil } }
+        init(kind: String, platform: String, conversation_configuration_revision: Int64,
+             model_profile_id: String, model_profile_revision: Int64, expected_parent_message_id: String?, text: String) {
+            self = .native(.init(kind: kind, platform: platform,
+                conversation_configuration_revision: conversation_configuration_revision,
+                model_profile_id: model_profile_id, model_profile_revision: model_profile_revision,
+                expected_parent_message_id: expected_parent_message_id, text: text))
+        }
+        private enum CodingKeys: String, CodingKey { case kind }
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            switch try container.decode(String.self, forKey: .kind) {
+            case "native": self = .native(try Native(from: decoder))
+            case "remote_host": self = .remoteHost(try RemoteHost(from: decoder))
+            default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container,
+                debugDescription: "Unsupported Room execution envelope")
+            }
+        }
+        func encode(to encoder: Encoder) throws {
+            switch self {
+            case .native(let value): try value.encode(to: encoder)
+            case .remoteHost(let value): try value.encode(to: encoder)
+            }
+        }
+    }
+}
+
+nonisolated struct AppleRoomExecutionClaim<JSON: Codable & Sendable>: Decodable, Sendable {
+    let submission: AppleRoomSubmission<JSON>
+    let dispatchPermitted: Bool
+    enum CodingKeys: String, CodingKey {
+        case submission
+        case dispatchPermitted = "dispatch_permitted"
+    }
+}
+
+nonisolated struct AppleRoomUserMessageAdmission: Codable, Equatable, Sendable {
+    let conversationID: String
+    let messageID: String
+    let text: String
+    let createdAtMs: Int64
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversation_id", messageID = "message_id", text
+        case createdAtMs = "created_at_ms"
+    }
+}

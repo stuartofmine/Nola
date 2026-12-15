@@ -170,9 +170,7 @@ pub fn enrich_download_status_json(store: &Store, status: &mut Value) {
                 .unwrap_or(Value::Null);
             obj.insert("id".into(), id_val);
         }
-        let repo_empty = obj
-            .get("repository")
-            .and_then(|v| v.as_str())
+        let repo_empty = obj.str_any(&["repository"])
             .map(|s| s.trim().is_empty())
             .unwrap_or(true);
         if repo_empty {
@@ -398,18 +396,15 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
                 obj.entry("installed".to_string())
                     .or_insert_with(|| json!(true));
                 if !obj.contains_key("runtime") {
-                    if let Some(eng) = obj.get("engine").and_then(|v| v.as_str()) {
+                    if let Some(eng) = obj.str_any(&["engine"]) {
                         obj.insert("runtime".into(), json!(eng));
                     }
                 }
-                let size_bytes = obj
-                    .get("downloadBytes")
-                    .or_else(|| obj.get("size_bytes"))
-                    .and_then(|v| v.as_u64());
+                let size_bytes = obj.u64_any(&["downloadBytes", "size_bytes"]);
                 if let Some(bytes) = size_bytes {
                     obj.entry("downloadBytes".to_string())
                         .or_insert_with(|| json!(bytes));
-                    if obj.get("installed").and_then(|v| v.as_bool()) != Some(false) {
+                    if obj.bool_any(&["installed"]) != Some(false) {
                         disk_usage_bytes = disk_usage_bytes.saturating_add(bytes);
                     }
                 }
@@ -417,9 +412,7 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
                     .or_insert_with(|| json!(true));
                 obj.entry("configurationRevision".to_string())
                     .or_insert_with(|| json!(1));
-                let native_ctx = obj
-                    .get("nativeContextTokens")
-                    .and_then(|v| v.as_u64())
+                let native_ctx = obj.u64_any(&["nativeContextTokens"])
                     .and_then(|v| u32::try_from(v).ok());
                 let min_ctx = effective_min_local_context(native_ctx);
                 let default_ctx = effective_default_local_context(native_ctx);
@@ -508,7 +501,7 @@ pub fn recommend_local_models_response(body: &Value) -> Value {
             let vllm_rec = recommend_vllm_models_for_source(&hw, source);
             if let (Some(cands), Some(vllm_cands)) = (
                 combined.get_mut("candidates").and_then(|v| v.as_array_mut()),
-                vllm_rec.get("candidates").and_then(|v| v.as_array()),
+                vllm_rec.arr_any(&["candidates"]),
             ) {
                 cands.extend(vllm_cands.iter().cloned());
             }
@@ -940,26 +933,16 @@ pub fn apply_local_parameters_to_model_entry(entry: &mut ModelEntry, params: Opt
     let Some(p) = params.and_then(|v| v.as_object()) else {
         return;
     };
-    let native_ctx = p
-        .get("nativeContextTokens")
-        .or_else(|| p.get("native_context_tokens"))
-        .and_then(|v| v.as_u64())
+    let native_ctx = p.u64_any(&["nativeContextTokens", "native_context_tokens"])
         .and_then(|v| u32::try_from(v).ok());
     let min_ctx = effective_min_local_context(native_ctx) as usize;
-    if let Some(ctx) = p
-        .get("contextTokens")
-        .or_else(|| p.get("maxContextLength"))
-        .or_else(|| p.get("context_window"))
-        .and_then(|v| v.as_u64())
+    if let Some(ctx) = p.u64_any(&["contextTokens", "maxContextLength", "context_window"])
         .map(|n| n as usize)
         .filter(|&n| n >= min_ctx)
     {
         entry.context_window = Some(ctx);
     }
-    if let Some(compact) = p
-        .get("compactThresholdTokens")
-        .or_else(|| p.get("compact_threshold_tokens"))
-        .and_then(|v| v.as_u64())
+    if let Some(compact) = p.u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
         .map(|n| n as usize)
         .filter(|&n| n >= 1_024)
     {
@@ -975,10 +958,7 @@ pub fn apply_local_parameters_to_model_entry(entry: &mut ModelEntry, params: Opt
     {
         entry.top_p = Some(top_p);
     }
-    if let Some(top_k) = p
-        .get("topK")
-        .or_else(|| p.get("top_k"))
-        .and_then(|v| v.as_u64())
+    if let Some(top_k) = p.u64_any(&["topK", "top_k"])
     {
         entry.top_k = Some(top_k as u32);
     }

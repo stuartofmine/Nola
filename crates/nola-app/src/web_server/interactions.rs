@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Pending human-in-the-loop approvals, questions, device-tool callbacks, and streaming channel reader.
 
+use crate::json_args::JsonValueExt;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use nola_engine::{ApprovalResolution, ConversationRuntime, PendingInteractionView};
+use nola_engine::{InteractionHub, ConversationRuntime, PendingInteractionView};
 use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{new_id, now_ms, ToolExecutionResult, ToolSpec};
 use serde_json::{json, Value};
@@ -134,267 +135,94 @@ impl Read for ChannelReader {
     }
 }
 
-/// Thin web/host adapter over the single authoritative Rust `ConversationRuntime` & `InteractionHub`.
-/// Eliminates duplicate BTreeMap/HashSet approval/question/device-tool state machines across layers.
-pub(super) struct PendingInteractions {
-    pub(super) runtime: Arc<ConversationRuntime>,
-}
-
-impl Default for PendingInteractions {
-    fn default() -> Self {
-        Self {
-            runtime: Arc::new(ConversationRuntime::new()),
-        }
-    }
-}
-
-impl PendingInteractions {
-    pub(super) fn with_runtime(runtime: Arc<ConversationRuntime>) -> Self {
-        Self { runtime }
-    }
-
-    pub(super) fn has_session_grant(
-        &self,
-        conv_id: &str,
-        tool_name: &str,
-        target_key: &str,
-    ) -> bool {
-        self.runtime
-            .interactions()
-            .has_session_grant(conv_id, tool_name, target_key)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn register_approval_for_run_with_profile(
-        &self,
-        request_id: String,
-        conversation_id: String,
-        run_id: Option<String>,
-        tool_name: String,
-        target_key: String,
-        reason: String,
-        arguments: Value,
-        expires_at_ms: i64,
-        profile: nola_types::PermissionProfile,
-    ) -> mpsc::Receiver<bool> {
-        self.runtime
-            .interactions()
-            .register_approval_for_run_with_profile(
+/// Derive all three fields from one queue snapshot, even when a reply races a poll.
+pub(super) fn pending_prompts(hub: &InteractionHub, conv_id: &str) -> (bool, Value, Value) {
+    let items = hub.pending_for_conversation(conv_id);
+    let permission = items.iter()
+        .find_map(|item| match item {
+            PendingInteractionView::Approval {
                 request_id,
-                conversation_id,
-                run_id,
+                tool_name,
+                reason,
+                risk_level,
+                target_preview,
+                suggested_prefix,
+                allow_session_grant,
+                arguments,
+                ..
+            } => Some(json!({
+                "requestId": request_id,
+                "request_id": request_id,
+                "risk_level": risk_level, "target_preview": target_preview,
+                "suggested_prefix": suggested_prefix,
+                "allow_session_grant": allow_session_grant,
+                "supports_intervention": false,
+                "safe_review_text": format!("{tool_name} {arguments}"),
+                "tool": tool_name,
+                "reason": reason,
+                "arguments": arguments
+            })),
+            _ => None,
+        }).unwrap_or(Value::Null);
+    let question = items.iter()
+        .find_map(|item| match item {
+            PendingInteractionView::UserQuestion {
+                request_id,
+                question,
+                options,
+                ..
+            } => Some(json!({
+                "requestId": request_id,
+                "request_id": request_id,
+                "question": question,
+                "options": options
+            })),
+            _ => None,
+        }).unwrap_or(Value::Null);
+    (!items.is_empty(), permission, question)
+}
+
+pub(super) fn pending_permissions_list(
+    runtime: &ConversationRuntime,
+    conv_id: &str,
+    run: &str,
+    host: &str,
+    client: &str,
+) -> Vec<Value> {
+    runtime
+        .interactions()
+        .pending_for_conversation(conv_id)
+        .into_iter()
+        .filter_map(|item| match item {
+            PendingInteractionView::Approval {
+                request_id,
                 tool_name,
                 target_key,
                 reason,
+                risk_level,
+                target_preview,
+                suggested_prefix,
+                allow_session_grant,
                 arguments,
                 expires_at_ms,
-                profile,
-            )
-    }
-
-    pub(super) fn register_question(
-        &self,
-        request_id: String,
-        conversation_id: String,
-        run_id: Option<String>,
-        question: String,
-        options: Vec<String>,
-    ) -> mpsc::Receiver<Option<String>> {
-        self.runtime.interactions().register_question_for_run(
-            request_id,
-            conversation_id,
-            run_id,
-            question,
-            options,
-            None,
-        )
-    }
-
-    pub(super) fn remove_interaction(&self, conversation_id: &str, request_id: &str) {
-        let _ = self
-            .runtime
-            .interactions()
-            .remove_interaction(conversation_id, request_id);
-    }
-
-    pub(super) fn peek_approval_with_reason(
-        &self,
-        conversation_id: &str,
-        request_id: &str,
-    ) -> Option<(String, Value, String, bool)> {
-        self.runtime
-            .interactions()
-            .peek_approval_with_reason(conversation_id, request_id)
-    }
-
-    pub(super) fn resolve_approval(
-        &self,
-        conversation_id: &str,
-        request_id: &str,
-        allow: bool,
-        scope: &str,
-    ) -> bool {
-        self.runtime.interactions().resolve_approval(
-            conversation_id,
-            request_id,
-            ApprovalResolution::from_allow_and_scope(allow, scope),
-        )
-    }
-
-    pub(super) fn resolve_question(
-        &self,
-        conversation_id: &str,
-        request_id: &str,
-        answer: Option<String>,
-    ) -> bool {
-        self.runtime
-            .interactions()
-            .resolve_question(Some(conversation_id), request_id, answer)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn register_device_tool(
-        &self,
-        request_id: String,
-        conversation_id: String,
-        run_id: Option<String>,
-        tool_name: String,
-        capability: String,
-        arguments: Value,
-        client_id: Option<String>,
-        expires_at_ms: Option<i64>,
-    ) -> mpsc::Receiver<Value> {
-        self.runtime.interactions().register_device_tool_for_run(
-            request_id,
-            conversation_id,
-            run_id,
-            tool_name,
-            capability,
-            arguments,
-            client_id,
-            expires_at_ms,
-        )
-    }
-
-    pub(super) fn resolve_device_tool(
-        &self,
-        conversation_id: &str,
-        request_id: &str,
-        payload: Value,
-    ) -> bool {
-        self.runtime
-            .interactions()
-            .resolve_device_tool(Some(conversation_id), request_id, payload)
-    }
-
-    pub(super) fn conversation_needs_response(&self, conv_id: &str) -> bool {
-        self.runtime
-            .interactions()
-            .conversation_needs_response(conv_id)
-    }
-
-    pub(super) fn any_needs_response(&self) -> bool {
-        self.runtime.interactions().any_needs_response()
-    }
-
-    pub(super) fn pending_permission_for(&self, conv_id: &str) -> Value {
-        self.runtime
-            .interactions()
-            .pending_for_conversation(conv_id)
-            .into_iter()
-            .find_map(|item| match item {
-                PendingInteractionView::Approval {
-                    request_id,
-                    tool_name,
-                    reason,
-                    risk_level,
-                    target_preview,
-                    suggested_prefix,
-                    allow_session_grant,
-                    arguments,
-                    ..
-                } => Some(json!({
-                    "requestId": request_id,
-                    "request_id": request_id,
-                    "risk_level": risk_level, "target_preview": target_preview,
-                    "suggested_prefix": suggested_prefix,
-                    "allow_session_grant": allow_session_grant,
-                    "supports_intervention": false,
-                    "safe_review_text": format!("{tool_name} {arguments}"),
-                    "tool": tool_name,
-                    "reason": reason,
-                    "arguments": arguments
-                })),
-                _ => None,
-            })
-            .unwrap_or(Value::Null)
-    }
-
-    pub(super) fn pending_permissions_list(
-        &self,
-        conv_id: &str,
-        run: &str,
-        host: &str,
-        client: &str,
-    ) -> Vec<Value> {
-        self.runtime
-            .interactions()
-            .pending_for_conversation(conv_id)
-            .into_iter()
-            .filter_map(|item| match item {
-                PendingInteractionView::Approval {
-                    request_id,
-                    tool_name,
-                    target_key,
-                    reason,
-                    risk_level,
-                    target_preview,
-                    suggested_prefix,
-                    allow_session_grant,
-                    arguments,
-                    expires_at_ms,
-                    ..
-                } => Some(json!({
-                    "request_id": request_id, "id": request_id, "nonce": request_id,
-                    "session_id": conv_id, "canonical_run_id": run,
-                    "host_id": host, "client_id": client, "expires_at": expires_at_ms / 1000,
-                    "protocol_version": 1, "permission_instructions": [], "allow_conversation": allow_session_grant,
-                    "risk_level": risk_level, "target_preview": target_preview,
-                    "suggested_prefix": suggested_prefix,
-                    "allow_session_grant": allow_session_grant,
-                    "supports_intervention": false, "safe_review_text": format!("{tool_name} {arguments}"),
-                    "tool": tool_name, "tool_name": tool_name,
-                    "reason": reason, "match": target_key,
-                    "arguments": arguments, "args": arguments
-                })),
-                _ => None,
-            })
-            .take(16)
-            .collect()
-    }
-
-    pub(super) fn pending_question_for(&self, conv_id: &str) -> Value {
-        self.runtime
-            .interactions()
-            .pending_for_conversation(conv_id)
-            .into_iter()
-            .find_map(|item| match item {
-                PendingInteractionView::UserQuestion {
-                    request_id,
-                    question,
-                    options,
-                    ..
-                } => Some(json!({
-                    "requestId": request_id,
-                    "request_id": request_id,
-                    "question": question,
-                    "options": options
-                })),
-                _ => None,
-            })
-            .unwrap_or(Value::Null)
-    }
-
+                ..
+            } => Some(json!({
+                "request_id": request_id, "id": request_id, "nonce": request_id,
+                "session_id": conv_id, "canonical_run_id": run,
+                "host_id": host, "client_id": client, "expires_at": expires_at_ms / 1000,
+                "protocol_version": 1, "permission_instructions": [], "allow_conversation": allow_session_grant,
+                "risk_level": risk_level, "target_preview": target_preview,
+                "suggested_prefix": suggested_prefix,
+                "allow_session_grant": allow_session_grant,
+                "supports_intervention": false, "safe_review_text": format!("{tool_name} {arguments}"),
+                "tool": tool_name, "tool_name": tool_name,
+                "reason": reason, "match": target_key,
+                "arguments": arguments, "args": arguments
+            })),
+            _ => None,
+        })
+        .take(16)
+        .collect()
 }
 
 /// Hybrid device-tool proxy registered on a turn when a mobile/desktop client declares
@@ -407,7 +235,7 @@ pub(super) struct DeviceToolProxy {
     pub(super) client_id: String,
     pub(super) capability: String,
     pub(super) tx: mpsc::Sender<Vec<u8>>,
-    pub(super) pending: Arc<PendingInteractions>,
+    pub(super) pending: Arc<InteractionHub>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) crypto_tok: Option<String>,
 }
@@ -458,9 +286,7 @@ pub(super) fn build_device_tool_request_frame(
 }
 
 pub(super) fn device_tool_callback_is_ok(payload: &Value) -> bool {
-    payload
-        .get("ok")
-        .and_then(|v| v.as_bool())
+    payload.bool_any(&["ok"])
         .unwrap_or_else(|| match payload.get("error") {
             Some(Value::Bool(b)) => !b,
             Some(Value::Null) | None => true,
@@ -478,7 +304,7 @@ impl ToolHandler for DeviceToolProxy {
         let req_id = new_id();
         let nonce = generate_hex_token_32();
         let expires_at_ms = now_ms().saturating_add(120_000);
-        let rx = self.pending.register_device_tool(
+        let rx = self.pending.register_device_tool_for_run(
             req_id.clone(),
             self.conversation_id.clone(),
             self.run_id.clone(),
@@ -538,14 +364,10 @@ impl ToolHandler for DeviceToolProxy {
                         });
                     ToolExecutionResult::ok_structured(result_val, summary)
                 } else {
-                    let msg = payload
-                        .get("error")
-                        .and_then(|v| v.as_str())
+                    let msg = payload.str_any(&["error"])
                         .filter(|s| !s.trim().is_empty())
                         .or_else(|| {
-                            payload
-                                .get("output")
-                                .and_then(|v| v.as_str())
+                            payload.str_any(&["output"])
                                 .filter(|s| !s.trim().is_empty())
                         })
                         .unwrap_or("device tool execution failed");

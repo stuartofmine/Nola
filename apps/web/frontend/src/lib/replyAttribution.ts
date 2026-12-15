@@ -109,90 +109,31 @@ export function parseReplyAttribution(raw: unknown): ReplyAttribution | undefine
 export function resolveReplyAttribution(
     msg: ReplyAttributionInput | null | undefined,
 ): ReplyAttribution {
-    if (!msg) {
-        return {
-            kind: 'nola',
-            expert_id: null,
-            expert_name: null,
-            backend_id: null,
-            backend_name: null,
-            model_id: null,
-        };
-    }
-
-    const legacyExpertId = nonEmptyString(msg.expertId ?? msg.expert_id);
-    const legacyExpertName = nonEmptyString(msg.expertName ?? msg.expert_name);
-    const legacyBackendId = nonEmptyString(
-        msg.executionBackend ?? msg.execution_backend ?? msg.backendId ?? msg.backend_id,
+    const parsed = parseReplyAttribution(msg?.reply_attribution ?? msg?.replyAttribution);
+    const expertName = nonEmptyString(msg?.expertName ?? msg?.expert_name);
+    const backend = nonEmptyString(
+        msg?.executionBackend ?? msg?.execution_backend ?? msg?.backendId ?? msg?.backend_id,
     );
-    const legacyBackendName = nonEmptyString(msg.backendName ?? msg.backend_name);
-    const legacyModelId = nonEmptyString(msg.modelId ?? msg.model_id ?? msg.model);
+    // Optimistic messages can arrive before the host supplies attribution.
+    const external = parsed
+        ? parsed.kind === 'external_agent' || parsed.kind === 'expert_via_external'
+        : isExternalBackendId(backend);
+    const expert = parsed
+        ? parsed.kind === 'expert' || parsed.kind === 'expert_via_external'
+        : Boolean(expertName);
+    const backendId = parsed?.backend_id ?? (external ? backend : null);
+    const kind = parsed?.kind ?? (expert
+        ? external ? 'expert_via_external' : 'expert'
+        : external ? 'external_agent' : 'nola');
 
-    const parsed = parseReplyAttribution(msg.reply_attribution ?? msg.replyAttribution);
-    if (parsed) {
-        const backendId = parsed.backend_id ?? (parsed.kind === 'external_agent' || parsed.kind === 'expert_via_external' ? legacyBackendId : null);
-        const backendName =
-            parsed.backend_name ??
-            (parsed.kind === 'external_agent' || parsed.kind === 'expert_via_external'
-                ? formatBackendDisplayName(backendId, legacyBackendName)
-                : null);
-        const expertId =
-            parsed.expert_id ??
-            (parsed.kind === 'expert' || parsed.kind === 'expert_via_external' ? legacyExpertId : null);
-        const expertName =
-            parsed.expert_name ??
-            (parsed.kind === 'expert' || parsed.kind === 'expert_via_external' ? legacyExpertName : null);
-        return {
-            kind: parsed.kind,
-            expert_id: expertId,
-            expert_name: expertName,
-            backend_id: backendId,
-            backend_name: backendName,
-            model_id: parsed.model_id ?? legacyModelId,
-        };
-    }
-
-    const hasExternal = isExternalBackendId(legacyBackendId);
-    const resolvedBackendName = hasExternal
-        ? formatBackendDisplayName(legacyBackendId, legacyBackendName)
-        : null;
-
-    if (legacyExpertName && hasExternal) {
-        return {
-            kind: 'expert_via_external',
-            expert_id: legacyExpertId,
-            expert_name: legacyExpertName,
-            backend_id: legacyBackendId,
-            backend_name: resolvedBackendName,
-            model_id: legacyModelId,
-        };
-    }
-    if (legacyExpertName) {
-        return {
-            kind: 'expert',
-            expert_id: legacyExpertId,
-            expert_name: legacyExpertName,
-            backend_id: null,
-            backend_name: null,
-            model_id: legacyModelId,
-        };
-    }
-    if (hasExternal) {
-        return {
-            kind: 'external_agent',
-            expert_id: null,
-            expert_name: null,
-            backend_id: legacyBackendId,
-            backend_name: resolvedBackendName,
-            model_id: legacyModelId,
-        };
-    }
     return {
-        kind: 'nola',
-        expert_id: null,
-        expert_name: null,
-        backend_id: null,
-        backend_name: null,
-        model_id: legacyModelId,
+        kind,
+        expert_id: parsed?.expert_id ?? (expert ? nonEmptyString(msg?.expertId ?? msg?.expert_id) : null),
+        expert_name: parsed?.expert_name ?? (expert ? expertName : null),
+        backend_id: backendId,
+        backend_name: parsed?.backend_name ?? (external
+            ? formatBackendDisplayName(backendId, msg?.backendName ?? msg?.backend_name)
+            : null),
+        model_id: parsed?.model_id ?? nonEmptyString(msg?.modelId ?? msg?.model_id ?? msg?.model),
     };
 }

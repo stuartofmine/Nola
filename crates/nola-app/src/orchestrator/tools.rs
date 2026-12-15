@@ -2,6 +2,7 @@
 //! Schema-driven Coordinator tools for orchestrating multiple external CLI agents
 //! (`codex`, `claude_code`, `antigravity`, `opencode`) from inside Nola conversations.
 
+use crate::json_args::JsonValueExt;
 use std::sync::Arc;
 
 use nola_store::Store;
@@ -66,13 +67,11 @@ impl ToolHandler for DispatchExternalWorkTool {
     }
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let title = args
-            .get("title")
-            .and_then(Value::as_str)
+        let title = args.str_any(&["title"])
             .unwrap_or("External Agent Run")
             .to_string();
-        let merge_policy = MergePolicy::parse(args.get("merge_policy").and_then(Value::as_str));
-        let Some(raw_items) = args.get("items").and_then(Value::as_array) else {
+        let merge_policy = MergePolicy::parse(args.str_any(&["merge_policy"]));
+        let Some(raw_items) = args.arr_any(&["items"]) else {
             return ToolExecutionResult::err_structured(
                 "invalid_arguments",
                 "missing 'items' array",
@@ -81,57 +80,43 @@ impl ToolHandler for DispatchExternalWorkTool {
         };
         let mut specs = Vec::with_capacity(raw_items.len());
         for item in raw_items {
-            let Some(prompt) = item.get("prompt").and_then(Value::as_str) else {
+            let Some(prompt) = item.str_any(&["prompt"]) else {
                 return ToolExecutionResult::err_structured(
                     "invalid_arguments",
                     "each work item requires 'prompt'",
                     None,
                 );
             };
-            let backend = item
-                .get("backend")
-                .and_then(Value::as_str)
+            let backend = item.str_any(&["backend"])
                 .unwrap_or("auto");
             specs.push(WorkItemSpec {
-                id: item.get("id").and_then(Value::as_str).map(ToString::to_string),
-                title: item
-                    .get("title")
-                    .and_then(Value::as_str)
+                id: item.str_any(&["id"]).map(ToString::to_string),
+                title: item.str_any(&["title"])
                     .unwrap_or("Orchestrated task")
                     .to_string(),
                 prompt: prompt.to_string(),
                 backend: backend.to_string(),
-                role_kind: WorkRoleKind::parse(item.get("role").and_then(Value::as_str)),
-                expert_id: item
-                    .get("expert_id")
-                    .and_then(Value::as_str)
+                role_kind: WorkRoleKind::parse(item.str_any(&["role"])),
+                expert_id: item.str_any(&["expert_id"])
                     .map(ToString::to_string),
-                model: item.get("model").and_then(Value::as_str).map(ToString::to_string),
-                workspace_mode: item
-                    .get("workspace_mode")
-                    .and_then(Value::as_str)
+                model: item.str_any(&["model"]).map(ToString::to_string),
+                workspace_mode: item.str_any(&["workspace_mode"])
                     .map(|m| WorkspaceMode::parse(Some(m))),
-                owned_paths: item
-                    .get("owned_paths")
-                    .and_then(Value::as_array)
+                owned_paths: item.arr_any(&["owned_paths"])
                     .map(|a| {
                         a.iter()
                             .filter_map(|v| v.as_str().map(ToString::to_string))
                             .collect()
                     })
                     .unwrap_or_default(),
-                depends_on: item
-                    .get("depends_on")
-                    .and_then(Value::as_array)
+                depends_on: item.arr_any(&["depends_on"])
                     .map(|a| {
                         a.iter()
                             .filter_map(|v| v.as_str().map(ToString::to_string))
                             .collect()
                     })
                     .unwrap_or_default(),
-                verify_cmd: item
-                    .get("verify_cmd")
-                    .and_then(Value::as_str)
+                verify_cmd: item.str_any(&["verify_cmd"])
                     .map(ToString::to_string),
             });
         }
@@ -178,12 +163,10 @@ impl ToolHandler for AwaitExternalWorkTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(run_id) = args.get("run_id").and_then(Value::as_str) else {
+        let Some(run_id) = args.str_any(&["run_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing run_id", None);
         };
-        let timeout_secs = args
-            .get("timeout_secs")
-            .and_then(Value::as_u64)
+        let timeout_secs = args.u64_any(&["timeout_secs"])
             .unwrap_or(120);
         match ExternalAgentOrchestrator::global().await_run(&self.store, run_id, timeout_secs) {
             Ok(detail) => ToolExecutionResult::ok_structured(detail, "Retrieved orchestration run status"),
@@ -218,10 +201,10 @@ impl ToolHandler for SendExternalFollowupTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(work_id) = args.get("work_id").and_then(Value::as_str) else {
+        let Some(work_id) = args.str_any(&["work_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing work_id", None);
         };
-        let Some(prompt) = args.get("prompt").and_then(Value::as_str) else {
+        let Some(prompt) = args.str_any(&["prompt"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing prompt", None);
         };
         match ExternalAgentOrchestrator::global().send_followup(&self.store, work_id, prompt) {
@@ -259,7 +242,7 @@ impl ToolHandler for InspectWorkDiffTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(work_id) = args.get("work_id").and_then(Value::as_str) else {
+        let Some(work_id) = args.str_any(&["work_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing work_id", None);
         };
         match ExternalAgentOrchestrator::global().inspect_work_diff(&self.store, work_id) {
@@ -298,10 +281,10 @@ impl ToolHandler for MergeOrDiscardWorkTool {
     }
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
-        let Some(work_id) = args.get("work_id").and_then(Value::as_str) else {
+        let Some(work_id) = args.str_any(&["work_id"]) else {
             return ToolExecutionResult::err_structured("invalid_arguments", "missing work_id", None);
         };
-        let action = args.get("action").and_then(Value::as_str).unwrap_or("merge");
+        let action = args.str_any(&["action"]).unwrap_or("merge");
         let res = match action {
             "discard" => ExternalAgentOrchestrator::global().discard_work_branch(&self.store, work_id),
             _ => ExternalAgentOrchestrator::global().merge_work_branch(&self.store, work_id),

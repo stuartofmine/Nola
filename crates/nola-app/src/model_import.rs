@@ -2,6 +2,7 @@
 //! Unified external model configuration import (JSONC / TOML parsing, credential lookup,
 //! plan building, and commit logic shared across WebHost HTTP, CLI, and macOS bridge).
 
+use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -346,10 +347,7 @@ fn extract_candidates_from_json(
                 continue;
             }
             let wire_proto = infer_wire_protocol(
-                prov_val
-                    .get("protocol")
-                    .or_else(|| prov_val.get("npm"))
-                    .and_then(Value::as_str),
+                prov_val.str_any(&["protocol", "npm"]),
                 &base_url,
                 "chat_completions",
             );
@@ -367,18 +365,14 @@ fn extract_candidates_from_json(
                 include_credentials,
                 allow_environment,
             );
-            let display_name = prov_val
-                .get("name")
-                .and_then(Value::as_str)
+            let display_name = prov_val.str_any(&["name"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(prov_id)
                 .to_string();
             let mut models = Vec::new();
             if let Some(m_map) = prov_val.get("models").and_then(Value::as_object) {
                 for (mid, mval) in m_map {
-                    let m_display = mval
-                        .get("name")
-                        .and_then(Value::as_str)
+                    let m_display = mval.str_any(&["name"])
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(mid)
                         .to_string();
@@ -393,18 +387,18 @@ fn extract_candidates_from_json(
                         context_window: ctx,
                     });
                 }
-            } else if let Some(m_arr) = prov_val.get("models").and_then(Value::as_array) {
+            } else if let Some(m_arr) = prov_val.arr_any(&["models"]) {
                 for item in m_arr {
                     if let Some(mid) = item
                         .as_str()
-                        .or_else(|| item.get("id").and_then(Value::as_str))
-                        .or_else(|| item.get("model_id").and_then(Value::as_str))
+                        .or_else(|| item.str_any(&["id"]))
+                        .or_else(|| item.str_any(&["model_id"]))
                     {
                         models.push(ParsedImportModel {
                             model_id: mid.to_string(),
                             display_name: mid.to_string(),
                             protocol: wire_proto.clone(),
-                            context_window: item.get("context_window").and_then(Value::as_u64),
+                            context_window: item.u64_any(&["context_window"]),
                         });
                     }
                 }
@@ -430,9 +424,7 @@ fn extract_candidates_from_json(
         .and_then(Value::as_array);
     if let Some(conns) = nola_conns {
         for c in conns {
-            let cid = match c
-                .get("id")
-                .and_then(Value::as_str)
+            let cid = match c.str_any(&["id"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
@@ -440,29 +432,21 @@ fn extract_candidates_from_json(
                 None if mode == ImportParseMode::Web => continue,
                 None => "imported",
             };
-            let base_url = c
-                .get("endpoint")
-                .or_else(|| c.get("base_url"))
-                .or_else(|| c.get("baseURL"))
-                .and_then(Value::as_str)
+            let base_url = c.str_any(&["endpoint", "base_url", "baseURL"])
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
             if base_url.is_empty() && mode == ImportParseMode::Web {
                 continue;
             }
-            let proto_raw = c.get("protocol").and_then(Value::as_str).or_else(|| {
-                c.get("protocols")
-                    .and_then(Value::as_array)
+            let proto_raw = c.str_any(&["protocol"]).or_else(|| {
+                c.arr_any(&["protocols"])
                     .and_then(|a| a.first())
                     .and_then(Value::as_str)
             });
             let wire_proto = infer_wire_protocol(proto_raw, &base_url, "chat_completions");
-            let raw_key = c
-                .get("api_key")
-                .or_else(|| c.get("apiKey"))
-                .and_then(Value::as_str);
-            let env_key = c.get("api_key_env").and_then(Value::as_str);
+            let raw_key = c.str_any(&["api_key", "apiKey"]);
+            let env_key = c.str_any(&["api_key_env"]);
             let (api_key, api_key_env) = resolve_import_secret(
                 raw_key,
                 env_key,
@@ -471,25 +455,21 @@ fn extract_candidates_from_json(
                 include_credentials,
                 allow_environment,
             );
-            let models = c
-                .get("models")
-                .and_then(Value::as_array)
+            let models = c.arr_any(&["models"])
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|m| {
                             let mid = m
                                 .as_str()
-                                .or_else(|| m.get("id").and_then(Value::as_str))
-                                .or_else(|| m.get("model_id").and_then(Value::as_str))?;
+                                .or_else(|| m.str_any(&["id"]))
+                                .or_else(|| m.str_any(&["model_id"]))?;
                             Some(ParsedImportModel {
                                 model_id: mid.to_string(),
-                                display_name: m
-                                    .get("display_name")
-                                    .and_then(Value::as_str)
+                                display_name: m.str_any(&["display_name"])
                                     .unwrap_or(mid)
                                     .to_string(),
                                 protocol: wire_proto.clone(),
-                                context_window: m.get("context_window").and_then(Value::as_u64),
+                                context_window: m.u64_any(&["context_window"]),
                             })
                         })
                         .collect()
@@ -498,10 +478,7 @@ fn extract_candidates_from_json(
             let issue = base_url.is_empty().then(|| "Missing base URL".to_string());
             candidates.push(ParsedImportCandidate {
                 id: cid.to_string(),
-                display_name: c
-                    .get("name")
-                    .or_else(|| c.get("display_name"))
-                    .and_then(Value::as_str)
+                display_name: c.str_any(&["name", "display_name"])
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or(cid)
                     .to_string(),
@@ -541,12 +518,10 @@ fn extract_candidates_from_toml(
         .map(ToString::to_string);
 
     let has_codex_subscription_only = cred_doc.is_some_and(|cd| {
-        let has_api_key = cd
-            .get("OPENAI_API_KEY")
-            .and_then(Value::as_str)
+        let has_api_key = cd.str_any(&["OPENAI_API_KEY"])
             .is_some_and(|s| !s.trim().is_empty());
         let has_sub = cd.get("tokens").is_some_and(Value::is_object)
-            || cd.get("auth_mode").and_then(Value::as_str) == Some("chatgpt");
+            || cd.str_any(&["auth_mode"]) == Some("chatgpt");
         !has_api_key && has_sub
     });
 
@@ -863,26 +838,16 @@ pub(crate) fn handle_web_model_import_plan(
 ) -> (u16, Value) {
     let plan_id = new_id();
     let expires_at_ms = now_ms().saturating_add(300_000);
-    let source = body
-        .get("source")
-        .and_then(Value::as_str)
+    let source = body.str_any(&["source"])
         .unwrap_or("open_code");
-    let path_str = body
-        .get("path")
-        .and_then(Value::as_str)
+    let path_str = body.str_any(&["path"])
         .unwrap_or("")
         .trim();
-    let include_credentials = body
-        .get("include_credentials")
-        .and_then(Value::as_bool)
+    let include_credentials = body.bool_any(&["include_credentials"])
         .unwrap_or(false);
-    let allow_environment = body
-        .get("allow_environment")
-        .and_then(Value::as_bool)
+    let allow_environment = body.bool_any(&["allow_environment"])
         .unwrap_or(false);
-    let cred_path_str = body
-        .get("credential_path")
-        .and_then(Value::as_str)
+    let cred_path_str = body.str_any(&["credential_path"])
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
@@ -949,8 +914,8 @@ pub(crate) fn handle_web_model_import_plan(
         .list_records::<Value>("model_connection")
         .unwrap_or_default()
     {
-        if let Some(cid) = rec.get("id").and_then(Value::as_str) {
-            let rev = rec.get("revision").and_then(Value::as_i64).unwrap_or(1);
+        if let Some(cid) = rec.str_any(&["id"]) {
+            let rev = rec.i64_any(&["revision"]).unwrap_or(1);
             existing_conn_revs.insert(cid.to_string(), rev);
         }
     }
@@ -1041,20 +1006,18 @@ pub(crate) fn handle_web_model_import_commit(
     body: &Value,
     on_imported: fn(&Store),
 ) -> (u16, Value) {
-    let plan_id = body.get("plan_id").and_then(Value::as_str).unwrap_or("");
+    let plan_id = body.str_any(&["plan_id"]).unwrap_or("");
     let plan_key = format!("model_import_plan:{plan_id}");
     let Some(plan_val) = store.get_kv(&plan_key).ok().flatten() else {
         return (404, json!({"error": "import_plan_not_found"}));
     };
-    if let Some(exp) = plan_val.get("expires_at_ms").and_then(Value::as_i64) {
+    if let Some(exp) = plan_val.i64_any(&["expires_at_ms"]) {
         if now_ms() >= exp {
             let _ = store.set_kv(&plan_key, &Value::Null);
             return (400, json!({"error": "import_plan_expired"}));
         }
     }
-    let candidates = plan_val
-        .get("candidates")
-        .and_then(Value::as_array)
+    let candidates = plan_val.arr_any(&["candidates"])
         .cloned()
         .unwrap_or_default();
     let internal_secrets = plan_val
@@ -1062,9 +1025,7 @@ pub(crate) fn handle_web_model_import_commit(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    let selections = body
-        .get("selections")
-        .and_then(Value::as_array)
+    let selections = body.arr_any(&["selections"])
         .cloned()
         .unwrap_or_default();
     let mut cfg = load_active_config(store);
@@ -1072,24 +1033,18 @@ pub(crate) fn handle_web_model_import_commit(
     let mut any_imported = false;
 
     for sel in selections {
-        let cid = sel.get("candidate_id").and_then(Value::as_str).unwrap_or("");
-        let update_existing = sel
-            .get("update_existing")
-            .and_then(Value::as_bool)
+        let cid = sel.str_any(&["candidate_id"]).unwrap_or("");
+        let update_existing = sel.bool_any(&["update_existing"])
             .unwrap_or(false);
-        let enable_models = sel
-            .get("enable_models")
-            .and_then(Value::as_bool)
+        let enable_models = sel.bool_any(&["enable_models"])
             .unwrap_or(false);
-        let display_override = sel
-            .get("display_name")
-            .and_then(Value::as_str)
+        let display_override = sel.str_any(&["display_name"])
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
         let Some(cand) = candidates
             .iter()
-            .find(|c| c.get("candidate_id").and_then(Value::as_str) == Some(cid))
+            .find(|c| c.str_any(&["candidate_id"]) == Some(cid))
         else {
             results.push(json!({
                 "candidate_id": cid,
@@ -1160,19 +1115,15 @@ pub(crate) fn handle_web_model_import_commit(
             .and_then(Value::as_str)
             .map(ToString::to_string);
 
-        let raw_models = cand
-            .get("models")
-            .and_then(Value::as_array)
+        let raw_models = cand.arr_any(&["models"])
             .cloned()
             .unwrap_or_default();
         let models: Vec<ModelEntry> = raw_models
             .iter()
             .filter_map(|m| {
-                m.get("model_id").and_then(Value::as_str).map(|id| ModelEntry {
+                m.str_any(&["model_id"]).map(|id| ModelEntry {
                     id: id.to_string(),
-                    context_window: m
-                        .get("context_window")
-                        .and_then(Value::as_u64)
+                    context_window: m.u64_any(&["context_window"])
                         .map(|n| n as usize),
                     compact_threshold_tokens: None,
                     max_output_tokens: None,
@@ -1200,7 +1151,7 @@ pub(crate) fn handle_web_model_import_commit(
             .get_record::<Value>("model_connection", &conn_id)
             .ok()
             .flatten()
-            .and_then(|r| r.get("revision").and_then(Value::as_i64))
+            .and_then(|r| r.i64_any(&["revision"]))
             .unwrap_or(0);
         let conn_record = json!({
             "id": conn_id,

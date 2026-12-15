@@ -20,14 +20,7 @@
 <div class="expert-replies" aria-label={t($locale, 'chatInspector.expertReplies')}>
     {#each replies as reply, rIdx (`${reply.expertId ?? reply.expertName}-${rIdx}`)}
         {@const palette = resolveAccent(reply.expertId, reply.expertName, reply.color)}
-        {@const attr = resolveReplyAttribution({
-            replyAttribution: reply.replyAttribution,
-            expertId: reply.expertId,
-            expertName: reply.expertName,
-            backendId: reply.backendId,
-            backendName: reply.backendName,
-            modelId: reply.modelId,
-        })}
+        {@const attr = resolveReplyAttribution(reply)}
         {@const isHybrid = attr.kind === 'expert_via_external'}
         <section
             class="expert-reply-card"

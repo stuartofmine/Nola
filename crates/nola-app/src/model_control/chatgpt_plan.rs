@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Official ChatGPT plan authorization for the local Web/Windows Host.
 //! Tokens never enter the public model catalog, applied config or gateway.
+use crate::json_args::JsonValueExt;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use nola_store::{Store, Vault};
 use nola_types::{ModelCapabilities, ModelProtocol, ModelRouteConfig};
@@ -88,11 +89,7 @@ fn parse_siwc_catalog_models(arr: &[Value]) -> Vec<CatalogModel> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for item in arr {
-        let Some(slug) = item
-            .get("model_id")
-            .or_else(|| item.get("slug"))
-            .or_else(|| item.get("id"))
-            .and_then(Value::as_str)
+        let Some(slug) = item.str_any(&["model_id", "slug", "id"])
             .map(str::trim)
             .filter(|s| model_slug(s))
         else {
@@ -101,10 +98,7 @@ fn parse_siwc_catalog_models(arr: &[Value]) -> Vec<CatalogModel> {
         if !seen.insert(slug.to_string()) {
             continue;
         }
-        let display_name = item
-            .get("display_name")
-            .or_else(|| item.get("name"))
-            .and_then(Value::as_str)
+        let display_name = item.str_any(&["display_name", "name"])
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 256)
             .unwrap_or(slug);
@@ -129,7 +123,7 @@ fn read_siwc_fallback(store: &Store) -> Option<BridgedSiwcAccount> {
     }
     let siwc_kv = store.get_kv("siwc_account").ok().flatten();
     if let Some(ref kv) = siwc_kv {
-        if kv.get("authenticated").and_then(Value::as_bool) == Some(false) {
+        if kv.bool_any(&["authenticated"]) == Some(false) {
             return None;
         }
     }
@@ -139,16 +133,14 @@ fn read_siwc_fallback(store: &Store) -> Option<BridgedSiwcAccount> {
             .ok()?
             .into_iter()
             .find(|rec| {
-                rec.get("source").and_then(Value::as_str) == Some("nola_chatgpt")
-                    && rec.get("state").and_then(Value::as_str) == Some("ready")
+                rec.str_any(&["source"]) == Some("nola_chatgpt")
+                    && rec.str_any(&["state"]) == Some("ready")
             })
     });
     let account_id = meta
         .as_ref()
         .and_then(|m| {
-            m.get("account_id")
-                .or_else(|| m.get("id"))
-                .and_then(Value::as_str)
+            m.str_any(&["account_id", "id"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
@@ -165,9 +157,7 @@ fn read_siwc_fallback(store: &Store) -> Option<BridgedSiwcAccount> {
     let label = meta
         .as_ref()
         .and_then(|m| {
-            m.get("email")
-                .or_else(|| m.get("display_name"))
-                .and_then(Value::as_str)
+            m.str_any(&["email", "display_name"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty() && s.len() <= 256)
         })

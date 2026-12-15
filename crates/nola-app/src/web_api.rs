@@ -57,6 +57,10 @@ pub(crate) fn ensure_source_store_epoch(store: &Store) -> String {
     epoch
 }
 
+pub(crate) fn session_revision(meta: &Value) -> i64 {
+    meta.i64_any(&["revision"]).unwrap_or(1).max(1)
+}
+
 pub fn session_meta_key(id: &str) -> String {
     format!("conv_meta:{id}")
 }
@@ -235,7 +239,7 @@ pub fn validate_permission_rules_payload(
 ) -> Result<(), (&'static str, String)> {
     let items = body
         .as_array()
-        .or_else(|| body.get("rules").and_then(Value::as_array))
+        .or_else(|| body.arr_any(&["rules"]))
         .ok_or_else(|| {
             (
                 "invalid_argument",
@@ -606,9 +610,7 @@ pub(crate) fn session_header_json(store: &Store, s: &Session) -> Value {
         .unwrap_or_else(|| json!({}));
     let is_pinned = meta.bool_any(&["isPinned"])
         .unwrap_or(false);
-    let revision = meta.i64_any(&["revision"])
-        .unwrap_or(1)
-        .max(1);
+    let revision = session_revision(&meta);
     let config_rev = meta.i64_any(&["configurationRevision"])
         .unwrap_or(1)
         .max(1);
@@ -974,7 +976,7 @@ fn project_events(
                             );
                             serde_json::to_value(attr).unwrap_or(Value::Null)
                         });
-                    if attribution.get("kind").and_then(Value::as_str).is_some_and(|k| k != "nola") {
+                    if attribution.str_any(&["kind"]).is_some_and(|k| k != "nola") {
                         entry["reply_attribution"] = attribution.clone();
                         entry["replyAttribution"] = attribution;
                     }
@@ -2634,7 +2636,7 @@ pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
             .or_else(|| {
                 parsed_script_json
                     .as_ref()
-                    .and_then(|v| v.get("script").and_then(Value::as_str))
+                    .and_then(|v| v.str_any(&["script"]))
             })
             .unwrap_or("")
             .to_string();
@@ -2643,7 +2645,7 @@ pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
             .or_else(|| {
                 parsed_script_json
                     .as_ref()
-                    .and_then(|v| v.get("cwd").and_then(Value::as_str))
+                    .and_then(|v| v.str_any(&["cwd"]))
             })
             .unwrap_or("")
             .trim()
@@ -2651,7 +2653,7 @@ pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
         let residual_prompt = if !script.is_empty()
             || parsed_script_json
                 .as_ref()
-                .and_then(|v| v.get("kind").and_then(Value::as_str))
+                .and_then(|v| v.str_any(&["kind"]))
                 == Some("script_automation")
         {
             String::new()
@@ -2682,10 +2684,7 @@ pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
         .unwrap_or("");
 
     let mut cap_set = std::collections::BTreeSet::new();
-    match record
-        .get("approvedCapabilities")
-        .or_else(|| record.get("approved_capabilities"))
-        .and_then(Value::as_array)
+    match record.arr_any(&["approvedCapabilities", "approved_capabilities"])
     {
         Some(arr) => {
             for item in arr {
@@ -2756,10 +2755,7 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     } else {
         (Value::Null, Value::Null, explicit_auth.unwrap_or(true))
     };
-    let approved_capabilities: Vec<String> = match raw
-        .get("approvedCapabilities")
-        .or_else(|| raw.get("approved_capabilities"))
-        .and_then(Value::as_array)
+    let approved_capabilities: Vec<String> = match raw.arr_any(&["approvedCapabilities", "approved_capabilities"])
     {
         Some(arr) => {
             let mut seen = std::collections::HashSet::new();

@@ -171,6 +171,25 @@ pub fn load_conversation_control_state(
     }
 }
 
+/// The status badge is localized by each client. Do not duplicate the engine's
+/// progress markers in the detail line or let them obscure a completed result.
+pub(crate) fn task_detail(task: &Value, status: &str, limit: usize) -> Option<String> {
+    let first = |keys: &[&str]| keys.iter().find_map(|key| task.str_non_empty(&[key]));
+    let event = task.str_non_empty(&["last_event_summary"]).filter(|s| {
+        !matches!(*s, "Starting" | "Thinking" | "Stopping…" | "Completed" | "Failed"
+            | "Stopped" | "Timed out" | "Interrupted")
+            && !s.starts_with("Running ")
+    });
+    let detail = match status.to_ascii_lowercase().as_str() {
+        "completed" | "succeeded" => first(&["output_summary", "output", "summary"]),
+        "failed" | "interrupted" => first(&["error", "output_summary", "summary"]),
+        _ => None,
+    };
+    detail.or_else(|| first(&["current_step"])).or(event)
+        .or_else(|| first(&["output_summary", "error", "output", "summary", "prompt_summary", "prompt"]))
+        .map(|text| text.chars().take(limit).collect())
+}
+
 /// Load background subagent task summaries for `conversation_id` from SQLite `durable_task`
 /// records matching `parent_session_id == conversation_id`, sorted with running tasks first
 /// and then most-recent `updated_at_ms` descending.
@@ -212,16 +231,7 @@ pub fn load_conversation_background_tasks(
             .str_or(&["status"], "running")
             .trim()
             .to_ascii_lowercase();
-        let summary = rec
-            .str_non_empty(&[
-                "last_event_summary",
-                "output_summary",
-                "error",
-                "output",
-                "prompt_summary",
-                "prompt",
-            ])
-            .map(|s| s.chars().take(240).collect::<String>());
+        let summary = task_detail(&rec, &status, 240);
         let active_tool = rec.str_non_empty(&["active_tool"]).map(ToString::to_string);
         let steps = rec.u64_any(&["steps"]).unwrap_or(0) as u32;
         let parent_task_id = rec

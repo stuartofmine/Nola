@@ -904,90 +904,37 @@ export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelC
     return choices;
 }
 
-function extractUsageFromEvents(events: unknown[]): V2TokenUsage {
-    let total = emptyV2TokenUsage();
-    // WebHost emits `chat_assistant` right after `AgentEngine`'s `turn_completed`
-    // for the same turn. Deduplicate paired events so turn tokens are never counted twice.
-    let lastUsageKind: 'turn_completed' | 'chat_assistant' | null = null;
-    for (const raw of events) {
-        if (!raw || typeof raw !== 'object') continue;
-        const ev = raw as Record<string, unknown>;
-        const kind = String(ev.kind ?? ev.type ?? '');
-        if (kind === 'user_message' || kind === 'chat_user' || kind === 'turn_started') {
-            lastUsageKind = null;
-            continue;
-        }
-        const payload = (ev.payload && typeof ev.payload === 'object' ? ev.payload : ev) as Record<string, unknown>;
-        const usage = parseV2TokenUsage(payload.usage ?? ev.usage);
-        if (!usage) continue;
-        if (kind === 'turn_completed') {
-            if (lastUsageKind === 'chat_assistant') {
-                lastUsageKind = null;
-                continue;
-            }
-            total = mergeV2TokenUsage(total, usage);
-            lastUsageKind = 'turn_completed';
-        } else if (kind === 'chat_assistant' || kind === 'assistant_message') {
-            if (lastUsageKind === 'turn_completed') {
-                lastUsageKind = null;
-                continue;
-            }
-            total = mergeV2TokenUsage(total, usage);
-            lastUsageKind = 'chat_assistant';
-        } else {
-            total = mergeV2TokenUsage(total, usage);
-            lastUsageKind = null;
-        }
-    }
-    return total;
+function firstString(...values: unknown[]): string | undefined {
+    return values.find((value): value is string => typeof value === 'string');
+}
+
+function parseExpertReply(row: Record<string, unknown>, live = false): V2ExpertReply {
+    return {
+        expertId: firstString(row.expertId, row.expert_id),
+        expertName: String(row.expertName ?? row.expert_name ?? row.name ?? row.speaker ?? 'Expert'),
+        role: firstString(row.role),
+        content: String(row.content ?? row.text ?? row.reply ?? ''),
+        error: firstString(row.error),
+        status: firstString(row.status) ?? (live ? 'completed' : undefined),
+        color: firstString(row.color),
+        backendId: firstString(row.backendId, row.backend_id, row.executionBackend, row.execution_backend),
+        backendName: firstString(row.backendName, row.backend_name),
+        modelId: firstString(row.modelId, row.model_id, row.model),
+        replyAttribution: parseReplyAttribution(row.reply_attribution ?? row.replyAttribution),
+        createdAtMs: live
+            ? Date.now()
+            : typeof row.createdAtMs === 'number'
+              ? row.createdAtMs
+              : typeof row.created_at_ms === 'number' ? row.created_at_ms : undefined,
+    };
 }
 
 export function parseV2ExpertReplies(raw: unknown): V2ExpertReply[] {
     if (!Array.isArray(raw)) return [];
     return raw
-        .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
-        .map(r => {
-            const replyAttribution = parseReplyAttribution(r.reply_attribution ?? r.replyAttribution);
-            const backendId =
-                typeof r.backendId === 'string'
-                    ? r.backendId
-                    : typeof r.backend_id === 'string'
-                      ? r.backend_id
-                      : typeof r.executionBackend === 'string'
-                        ? r.executionBackend
-                        : typeof r.execution_backend === 'string'
-                          ? r.execution_backend
-                          : undefined;
-            const backendName =
-                typeof r.backendName === 'string'
-                    ? r.backendName
-                    : typeof r.backend_name === 'string'
-                      ? r.backend_name
-                      : undefined;
-            const modelId =
-                typeof r.modelId === 'string'
-                    ? r.modelId
-                    : typeof r.model_id === 'string'
-                      ? r.model_id
-                      : typeof r.model === 'string'
-                        ? r.model
-                        : undefined;
-            return {
-                expertId: typeof r.expertId === 'string' ? r.expertId : typeof r.expert_id === 'string' ? r.expert_id : undefined,
-                expertName: String(r.expertName ?? r.expert_name ?? r.name ?? r.speaker ?? 'Expert'),
-                role: typeof r.role === 'string' ? r.role : undefined,
-                content: String(r.content ?? r.text ?? r.reply ?? ''),
-                error: typeof r.error === 'string' ? r.error : undefined,
-                status: typeof r.status === 'string' ? r.status : undefined,
-                color: typeof r.color === 'string' ? r.color : undefined,
-                backendId,
-                backendName,
-                modelId,
-                replyAttribution,
-                createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : typeof r.created_at_ms === 'number' ? r.created_at_ms : undefined,
-            };
-        })
-        .filter(r => r.content || r.expertName);
+        .filter((row): row is Record<string, unknown> => !!row && typeof row === 'object')
+        .map(row => parseExpertReply(row))
+        .filter(reply => reply.content || reply.expertName);
 }
 
 export async function loadV2MessagesWithUsage(
@@ -1009,8 +956,7 @@ export async function loadV2MessagesWithUsage(
         messages?: unknown[];
         beforeOrdinal?: number;
         eventSequence?: number;
-        events?: unknown[];
-        usage?: unknown;
+        usage?: { context_breakdown?: unknown; usageReported?: boolean };
         context_breakdown?: unknown;
         contextBreakdown?: unknown;
     }>(`${conversationUrl(id)}/messages?${query}`, { signal });
@@ -1022,33 +968,14 @@ export async function loadV2MessagesWithUsage(
               const toolCalls = parseV2ToolCalls(m.toolCalls ?? m.tool_calls, `tool-${idx}`);
               const uiSurfaces = Array.isArray(m.uiSurfaces) ? (m.uiSurfaces as UiSnapshot[]) : [];
               const attachments = Array.isArray(m.attachments) ? (m.attachments as V2Attachment[]) : [];
-              const rawExpertReplies = Array.isArray(m.expertReplies)
-                  ? m.expertReplies
-                  : Array.isArray(m.expert_replies)
-                    ? m.expert_replies
-                    : Array.isArray(m.roomReplies)
-                      ? m.roomReplies
-                      : Array.isArray(m.room_replies)
-                        ? m.room_replies
-                        : [];
-              const expertReplies = parseV2ExpertReplies(rawExpertReplies);
-              const expertId = typeof m.expertId === 'string' ? m.expertId : typeof m.expert_id === 'string' ? m.expert_id : undefined;
-              const expertName = typeof m.expertName === 'string' ? m.expertName : typeof m.expert_name === 'string' ? m.expert_name : undefined;
-              const expertColor = typeof m.expertColor === 'string' ? m.expertColor : typeof m.expert_color === 'string' ? m.expert_color : undefined;
-              const executionBackend =
-                  typeof m.executionBackend === 'string'
-                      ? m.executionBackend
-                      : typeof m.execution_backend === 'string'
-                        ? m.execution_backend
-                        : undefined;
-              const modelId =
-                  typeof m.modelId === 'string'
-                      ? m.modelId
-                      : typeof m.model_id === 'string'
-                        ? m.model_id
-                        : typeof m.model === 'string'
-                          ? m.model
-                          : undefined;
+              const expertReplies = parseV2ExpertReplies(
+                  [m.expertReplies, m.expert_replies, m.roomReplies, m.room_replies].find(Array.isArray),
+              );
+              const expertId = firstString(m.expertId, m.expert_id);
+              const expertName = firstString(m.expertName, m.expert_name);
+              const expertColor = firstString(m.expertColor, m.expert_color);
+              const executionBackend = firstString(m.executionBackend, m.execution_backend);
+              const modelId = firstString(m.modelId, m.model_id, m.model);
               const replyAttribution = parseReplyAttribution(m.reply_attribution ?? m.replyAttribution);
               return {
                   id: typeof m.id === 'string' ? m.id : `msg-${idx}`,
@@ -1087,9 +1014,13 @@ export async function loadV2MessagesWithUsage(
               };
           })
         : [];
-    const directUsage = parseV2TokenUsage(res.usage);
-    const usage = directUsage ?? (Array.isArray(res.events) ? extractUsageFromEvents(res.events) : emptyV2TokenUsage());
-    const contextBreakdown = parseV2ContextBreakdown(res.context_breakdown ?? res.contextBreakdown);
+    const usage = parseV2TokenUsage(res.usage) ?? emptyV2TokenUsage();
+    const contextBreakdown = parseV2ContextBreakdown(
+        res.usage?.context_breakdown ?? res.context_breakdown ?? res.contextBreakdown,
+    );
+    if (contextBreakdown && res.usage?.usageReported === false) {
+        contextBreakdown.estimated = true;
+    }
     const cursor = res.beforeOrdinal;
     const beforeOrdinal = typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const eventSequence = typeof res.eventSequence === 'number' && Number.isSafeInteger(res.eventSequence)
@@ -1499,24 +1430,28 @@ export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> 
     });
 }
 
+function parseSseEvent(frame: string): Record<string, unknown> | null {
+    const data = frame
+        .split(/\r?\n/)
+        .filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart())
+        .join('\n').trim();
+    if (!data || data === '[DONE]') return null;
+    try {
+        const event = JSON.parse(data);
+        return event && typeof event === 'object' && !Array.isArray(event) ? event : null;
+    } catch {
+        return null;
+    }
+}
+
 export function dispatchV2StreamFrame(
     frame: string,
     callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
     allowSnapshots = false,
 ): void {
-    const dataLines = frame
-        .split(/\r?\n/)
-        .filter(line => line.startsWith('data:'))
-        .map(line => line.slice(5).trimStart());
-    if (!dataLines.length) return;
-    const payload = dataLines.join('\n').trim();
-    if (!payload || payload === '[DONE]') return;
-    let ev: Record<string, unknown>;
-    try {
-        ev = JSON.parse(payload) as Record<string, unknown>;
-    } catch {
-        return;
-    }
+    const ev = parseSseEvent(frame);
+    if (!ev) return;
     const type = String(ev.type ?? '');
     if (allowSnapshots && (type === 'snapshot' || type === 'progress' || (!type && ('active' in ev || 'status' in ev)))) {
         callbacks.onSnapshot?.(parseTurnObservation(ev));
@@ -1686,44 +1621,9 @@ export function dispatchV2StreamFrame(
         case 'expert_reply':
         case 'room_reply': {
             const payloadObj = (ev.reply && typeof ev.reply === 'object' ? ev.reply : ev) as Record<string, unknown>;
-            const content = String(payloadObj.content ?? payloadObj.text ?? payloadObj.reply ?? '');
-            const expertName = String(payloadObj.expertName ?? payloadObj.expert_name ?? payloadObj.name ?? 'Expert');
-            if (content || expertName) {
-                callbacks.onExpertReply?.({
-                    expertId: typeof payloadObj.expertId === 'string' ? payloadObj.expertId : typeof payloadObj.expert_id === 'string' ? payloadObj.expert_id : undefined,
-                    expertName,
-                    error: typeof payloadObj.error === 'string' ? payloadObj.error : undefined,
-                    role: typeof payloadObj.role === 'string' ? payloadObj.role : undefined,
-                    content,
-                    status: typeof payloadObj.status === 'string' ? payloadObj.status : 'completed',
-                    color: typeof payloadObj.color === 'string' ? payloadObj.color : undefined,
-                    backendId:
-                        typeof payloadObj.backendId === 'string'
-                            ? payloadObj.backendId
-                            : typeof payloadObj.backend_id === 'string'
-                              ? payloadObj.backend_id
-                              : typeof payloadObj.executionBackend === 'string'
-                                ? payloadObj.executionBackend
-                                : typeof payloadObj.execution_backend === 'string'
-                                  ? payloadObj.execution_backend
-                                  : undefined,
-                    backendName:
-                        typeof payloadObj.backendName === 'string'
-                            ? payloadObj.backendName
-                            : typeof payloadObj.backend_name === 'string'
-                              ? payloadObj.backend_name
-                              : undefined,
-                    modelId:
-                        typeof payloadObj.modelId === 'string'
-                            ? payloadObj.modelId
-                            : typeof payloadObj.model_id === 'string'
-                              ? payloadObj.model_id
-                              : undefined,
-                    replyAttribution: parseReplyAttribution(
-                        payloadObj.reply_attribution ?? payloadObj.replyAttribution,
-                    ),
-                    createdAtMs: Date.now(),
-                });
+            const reply = parseExpertReply(payloadObj, true);
+            if (reply.content || reply.expertName) {
+                callbacks.onExpertReply?.(reply);
             }
             break;
         }
@@ -1765,7 +1665,7 @@ function findSseFrameSeparator(buf: string, from: number): { index: number; leng
 
 /** A Host may keep a socket alive after its SSE terminator. The marker closes the stream,
  * while the turn result still requires an explicit turn_completed or error event. */
-async function readTurnFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
+async function readSseFrames(response: Response, handleFrame: (frame: string) => void): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) return;
     const decoder = new TextDecoder();
@@ -1860,7 +1760,7 @@ export async function streamV2ChatMessage(
         },
     };
 
-    await readTurnFrames(response, frame => dispatchV2StreamFrame(frame, trackedCallbacks, false));
+    await readSseFrames(response, frame => dispatchV2StreamFrame(frame, trackedCallbacks, false));
     return { sawTerminalEvent };
 }
 
@@ -2077,68 +1977,6 @@ export async function deleteV2Expert(expertId: string, signal?: AbortSignal): Pr
         }
     }
     return fetchV2AgentRoomsDirectory(signal);
-}
-
-export async function updateV2AgentRoom(
-    roomId: string,
-    input: { name?: string; participantExpertIds?: string[]; sessionId?: string },
-    signal?: AbortSignal,
-): Promise<V2AgentRoomsDirectory> {
-    const restBody = {
-        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-        ...(input.participantExpertIds !== undefined ? { participant_expert_ids: input.participantExpertIds } : {}),
-        ...(input.sessionId !== undefined ? { session_id: input.sessionId } : {}),
-    };
-    await api('/api/agent-rooms', {
-        method: 'POST',
-        body: JSON.stringify({
-            command: {
-                type: 'update_room',
-                input: { id: roomId, room_id: roomId, ...restBody },
-            },
-        }),
-        signal,
-    });
-    return fetchV2AgentRoomsDirectory(signal);
-}
-
-export async function attachV2ConversationToRoom(
-    conversationId: string,
-    roomId: string | null,
-    signal?: AbortSignal,
-    currentRoomId?: string | null,
-): Promise<V2AgentRoom | null> {
-    if (!roomId) {
-        let targetRoomId = currentRoomId ?? null;
-        if (!targetRoomId) {
-            const dir = await fetchV2AgentRoomsDirectory(signal);
-            targetRoomId = dir.rooms.find(r => r.sessionId === conversationId)?.id ?? null;
-        }
-        if (!targetRoomId) return null;
-        await api<Record<string, unknown>>('/api/agent-rooms', {
-            method: 'POST',
-            body: JSON.stringify({
-                command: {
-                    type: 'update_room',
-                    input: { id: targetRoomId, detach: true, session_id: null },
-                },
-            }),
-            signal,
-        });
-        return null;
-    }
-    const res = await api<Record<string, unknown>>('/api/agent-rooms', {
-        method: 'POST',
-        body: JSON.stringify({
-            command: {
-                type: 'update_room',
-                input: { id: roomId, room_id: roomId, session_id: conversationId, conversation_id: conversationId },
-            },
-        }),
-        signal,
-    });
-    const result = (res.result && typeof res.result === 'object' ? res.result : res) as Record<string, unknown>;
-    return parseRoomItem(result.room ?? res.item);
 }
 
 export interface V2WorkspaceDirectoryEntry {
@@ -2553,19 +2391,17 @@ export async function updateV2ConversationPlan(
     return parsePlanResponse(res);
 }
 
-export function normalizeSubagentTaskStatus(rawStatus: unknown, fallback: V2SubagentTask['status'] = 'queued'): V2SubagentTask['status'] {
+function normalizeSubagentTaskStatus(rawStatus: unknown): V2SubagentTask['status'] {
     const st = String(rawStatus ?? '').trim().toLowerCase();
-    if (!st) return fallback;
     if (st === 'completed' || st === 'done' || st === 'succeeded' || st === 'finished') return 'completed';
     if (st === 'failed' || st === 'error' || st === 'interrupted') return 'failed';
     if (st === 'cancelled' || st === 'canceled' || st === 'stopped') return 'cancelled';
-    if (st === 'queued' || st === 'pending' || st === 'todo' || st === 'open') return 'queued';
     if (st === 'waiting' || st === 'waiting_input' || st === 'waiting_for_input') return 'waiting';
     if (st === 'running' || st === 'in_progress' || st === 'executing' || st === 'active' || st === 'working' || st === 'started') return 'running';
-    return fallback;
+    return 'queued';
 }
 
-export function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
+function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
     const rawId = o.id ?? o.task_id ?? o.taskId ?? o.subagent_id ?? o.call_id ?? o.callId;
@@ -2573,7 +2409,7 @@ export function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null 
     const rawTitle = o.title ?? o.label ?? o.name ?? o.content ?? o.subject ?? o.task ?? o.goal ?? o.prompt;
     const title = String(rawTitle ?? '').trim();
     if (!id || !title) return null;
-    const status = normalizeSubagentTaskStatus(o.status ?? o.state, 'queued');
+    const status = normalizeSubagentTaskStatus(o.status ?? o.state);
     const updatedAtMs =
         typeof o.updated_at_ms === 'number' && Number.isFinite(o.updated_at_ms)
             ? o.updated_at_ms
@@ -2642,143 +2478,23 @@ export function parseSubagentTask(raw: unknown, idx = 0): V2SubagentTask | null 
     };
 }
 
-function parseTaskEventFrame(ev: Record<string, unknown>): { tasks?: V2SubagentTask[]; update?: V2SubagentTask } | null {
-    const kind = String(ev.kind ?? '').trim().toLowerCase();
-    const payload = (ev.payload && typeof ev.payload === 'object' && !Array.isArray(ev.payload)
-        ? ev.payload
-        : {}) as Record<string, unknown>;
-    const nestedList = Array.isArray(payload.tasks)
-        ? payload.tasks
-        : Array.isArray(payload.todos)
-          ? payload.todos
-          : null;
-    if (nestedList) {
-        return { tasks: nestedList.map(parseSubagentTask).filter((t): t is V2SubagentTask => !!t) };
-    }
-    const isTrackedKind =
-        kind.startsWith('tool_') ||
-        kind.startsWith('subagent_') ||
-        kind.startsWith('task_');
-    if (!isTrackedKind) return null;
+function parseTaskList(rows: unknown[]): V2SubagentTask[] {
+    return rows.map(parseSubagentTask).filter((task): task is V2SubagentTask => task !== null);
+}
 
-    const rawId =
-        payload.task_id ??
-        payload.taskId ??
-        payload.subagent_id ??
-        payload.call_id ??
-        payload.callId ??
-        payload.id;
-    const id = rawId != null ? String(rawId).trim() : '';
-    const title = String(
-        payload.title ??
-            payload.label ??
-            payload.name ??
-            payload.tool ??
-            payload.tool_name ??
-            payload.content ??
-            payload.goal ??
-            '',
-    ).trim();
-    if (!id || !title) return null;
-
-    let inferredStatus: V2SubagentTask['status'] | null = null;
-    if (payload.status !== undefined || payload.state !== undefined) {
-        inferredStatus = normalizeSubagentTaskStatus(payload.status ?? payload.state, 'queued');
-    } else if (kind.endsWith('_finished') || kind.endsWith('_completed') || kind.endsWith('_succeeded')) {
-        inferredStatus = payload.is_error === true || payload.ok === false ? 'failed' : 'completed';
-    } else if (kind.endsWith('_failed') || kind.endsWith('_error')) {
-        inferredStatus = 'failed';
-    } else if (kind.endsWith('_cancelled') || kind.endsWith('_canceled') || kind.endsWith('_stopped')) {
-        inferredStatus = 'cancelled';
-    } else if (kind.endsWith('_started') || kind.endsWith('_running') || kind.endsWith('_progress')) {
-        inferredStatus = 'running';
-    } else if (kind.endsWith('_queued') || kind.endsWith('_created')) {
-        inferredStatus = 'queued';
-    }
-    if (!inferredStatus) return null;
-
-    const createdMs =
-        typeof ev.created_at_ms === 'number'
-            ? ev.created_at_ms
-            : typeof ev.createdAtMs === 'number'
-              ? ev.createdAtMs
-              : undefined;
-    return {
-        update: {
-            id,
-            parentId:
-                typeof payload.parent_task_id === 'string'
-                    ? payload.parent_task_id
-                    : typeof payload.parentTaskId === 'string'
-                      ? payload.parentTaskId
-                      : typeof payload.parent_id === 'string'
-                        ? payload.parent_id
-                        : typeof payload.parentId === 'string'
-                          ? payload.parentId
-                          : undefined,
-            title,
-            status: inferredStatus,
-            kind:
-                typeof payload.kind === 'string'
-                    ? payload.kind
-                    : kind.startsWith('tool_')
-                      ? 'tool'
-                      : kind.startsWith('subagent_')
-                        ? 'subagent'
-                        : 'task',
-            agent:
-                typeof payload.agent === 'string'
-                    ? payload.agent
-                    : typeof payload.expert === 'string'
-                      ? payload.expert
-                      : typeof payload.role === 'string'
-                        ? payload.role
-                        : undefined,
-            detail:
-                typeof payload.summary === 'string'
-                    ? payload.summary
-                    : typeof payload.detail === 'string'
-                      ? payload.detail
-                      : typeof payload.message === 'string'
-                        ? payload.message
-                        : undefined,
-            progress: typeof payload.progress === 'number' ? payload.progress : undefined,
-            updatedAt: createdMs !== undefined ? new Date(createdMs).toLocaleTimeString() : undefined,
-            childSessionId:
-                typeof payload.child_session_id === 'string'
-                    ? payload.child_session_id
-                    : typeof payload.childSessionId === 'string'
-                      ? payload.childSessionId
-                      : undefined,
-            worktreePath:
-                typeof payload.worktree_path === 'string'
-                    ? payload.worktree_path
-                    : typeof payload.worktreePath === 'string'
-                      ? payload.worktreePath
-                      : undefined,
-            branch: typeof payload.branch === 'string' ? payload.branch : undefined,
-            activeTool:
-                typeof payload.active_tool === 'string'
-                    ? payload.active_tool
-                    : typeof payload.activeTool === 'string'
-                      ? payload.activeTool
-                      : undefined,
-            steps: typeof payload.steps === 'number' && Number.isFinite(payload.steps) ? payload.steps : undefined,
-            updatedAtMs: createdMs,
-        },
-    };
+export function isActiveBackgroundTask(task: V2SubagentTask): boolean {
+    return task.kind?.toLowerCase() !== 'todo' &&
+        (task.status === 'running' || task.status === 'queued' || task.status === 'waiting');
 }
 
 export async function subscribeV2ConversationTasks(
     conversationId: string,
-    callbacks: {
-        onTasks: (tasks: V2SubagentTask[]) => void;
-        onTaskUpdate?: (task: V2SubagentTask) => void;
-        onError?: (message: string) => void;
-    },
-    signal?: AbortSignal,
+    afterCursor: number,
+    onTasks: (tasks: V2SubagentTask[], cursor: number) => void,
+    signal: AbortSignal,
 ): Promise<void> {
-    const response = await apiResponse(`${conversationUrl(conversationId)}/tasks/events`, {
+    // Supplying afterCursor selects Core's full task_list_v1 projection on every update.
+    const response = await apiResponse(`${conversationUrl(conversationId)}/tasks/events?afterCursor=${afterCursor}`, {
         method: 'GET',
         signal,
         headers: { Accept: 'text/event-stream, application/json' },
@@ -2788,113 +2504,38 @@ export async function subscribeV2ConversationTasks(
         const body = await response.json().catch(() => ({} as Record<string, unknown>));
         throw apiErrorFromPayload(response.status, body);
     }
-    const contentType = response.headers.get('content-type') ?? '';
-    if (contentType.includes('application/json')) {
-        const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-        const arr = Array.isArray(data.tasks)
-            ? data.tasks
-            : Array.isArray(data.todos)
-              ? data.todos
-              : Array.isArray(data.items)
-                ? data.items
-                : [];
-        callbacks.onTasks(arr.map(parseSubagentTask).filter((t): t is V2SubagentTask => !!t));
+
+    function applyProjection(event: Record<string, unknown>) {
+        const owner = event.conversationId ?? event.conversation_id;
+        if (signal.aborted || (owner != null && owner !== conversationId)) return;
+        const projection = event.taskProjection ?? event.task_projection ?? event.projection;
+        const nested = projection as Record<string, unknown> | undefined;
+        if (nested?.session_id != null && nested.session_id !== conversationId) return;
+        const rows = event.tasks ?? nested?.tasks ?? event.items ?? nested?.items;
+        const todos = event.todos ?? nested?.todos;
+        const todoRows = Array.isArray(todos) ? todos : (todos as { todos?: unknown })?.todos;
+        if (!Array.isArray(rows) && !Array.isArray(todoRows)) return;
+        const tasks = Array.isArray(rows) ? parseTaskList(rows) : [];
+        // Session todos can be wrapped separately when only durable tasks are in the list.
+        if (Array.isArray(todoRows) && !tasks.some(task => task.kind === 'todo')) {
+            for (const todo of parseTaskList(todoRows)) {
+                tasks.push({ ...todo, kind: 'todo' });
+            }
+        }
+        const cursor = event.cursor;
+        onTasks(tasks, typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor >= 0
+            ? cursor
+            : afterCursor);
+    }
+
+    if (response.headers.get('content-type')?.includes('application/json')) {
+        applyProjection(await response.json());
         return;
     }
-    const reader = response.body?.getReader();
-    if (!reader) return;
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    const handleFrame = (frame: string) => {
-        const dataLines = frame
-            .split(/\r?\n/)
-            .filter(line => line.startsWith('data:'))
-            .map(line => line.slice(5).trimStart());
-        if (!dataLines.length) return;
-        const payload = dataLines.join('\n').trim();
-        if (!payload || payload === '[DONE]') return;
-        let ev: Record<string, unknown>;
-        try {
-            ev = JSON.parse(payload) as Record<string, unknown>;
-        } catch {
-            return;
-        }
-        const evType = typeof ev.type === 'string' ? ev.type : '';
-        const list = Array.isArray(ev.tasks)
-            ? ev.tasks
-            : Array.isArray(ev.todos)
-              ? ev.todos
-              : null;
-        if (list) {
-            callbacks.onTasks(list.map(parseSubagentTask).filter((t): t is V2SubagentTask => !!t));
-            return;
-        }
-        if (evType === 'task_snapshot') {
-            return;
-        }
-        if (evType === 'task_projection') {
-            const proj = (ev.taskProjection ?? ev.task_projection ?? ev.projection) as Record<string, unknown> | null | undefined;
-            const projList = proj && typeof proj === 'object'
-                ? (Array.isArray(proj.tasks)
-                    ? proj.tasks
-                    : Array.isArray(proj.todos)
-                      ? proj.todos
-                      : Array.isArray(proj.items)
-                        ? proj.items
-                        : null)
-                : null;
-            if (projList) {
-                callbacks.onTasks(projList.map(parseSubagentTask).filter((t): t is V2SubagentTask => !!t));
-            }
-            return;
-        }
-        if (evType === 'task_event') {
-            const normalized = parseTaskEventFrame(ev);
-            if (normalized?.tasks) {
-                callbacks.onTasks(normalized.tasks);
-            } else if (normalized?.update) {
-                callbacks.onTaskUpdate?.(normalized.update);
-            }
-            return;
-        }
-        if (ev.task && typeof ev.task === 'object') {
-            const parsed = parseSubagentTask(ev.task, 0);
-            if (parsed) callbacks.onTaskUpdate?.(parsed);
-        } else if (!evType && (typeof ev.id === 'string' || typeof ev.task_id === 'string') && (ev.status !== undefined || ev.state !== undefined)) {
-            const parsed = parseSubagentTask(ev, 0);
-            if (parsed) callbacks.onTaskUpdate?.(parsed);
-        }
-    };
-
-    let scanFrom = 0;
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) {
-                buffer += decoder.decode();
-                break;
-            }
-            buffer += decoder.decode(value, { stream: true });
-            let frameStart = 0;
-            let pos = scanFrom;
-            while (true) {
-                const sep = findSseFrameSeparator(buffer, pos);
-                if (!sep) break;
-                const part = buffer.slice(frameStart, sep.index);
-                frameStart = sep.index + sep.length;
-                pos = frameStart;
-                handleFrame(part);
-            }
-            if (frameStart > 0) {
-                buffer = buffer.slice(frameStart);
-            }
-            scanFrom = Math.max(0, buffer.length - 3);
-        }
-        if (buffer.trim()) handleFrame(buffer);
-    } finally {
-        reader.releaseLock();
-    }
+    await readSseFrames(response, frame => {
+        const event = parseSseEvent(frame);
+        if (event) applyProjection(event);
+    });
 }
 
 export async function stopV2ConversationTask(
@@ -3188,7 +2829,7 @@ export async function streamV2ConversationObserve(
         return;
     }
 
-    await readTurnFrames(response, frame => dispatchV2StreamFrame(frame, callbacks, true));
+    await readSseFrames(response, frame => dispatchV2StreamFrame(frame, callbacks, true));
 }
 
 export async function getV2BrowserState(signal?: AbortSignal): Promise<V2BrowserState> {
@@ -3293,22 +2934,6 @@ export interface V2LiveTurnSnapshot {
     updated_at_ms: number;
 }
 
-export interface BackgroundTaskSummary {
-    id: string;
-    title: string;
-    role: string;
-    status: V2SubagentTask['status'];
-    kind: string;
-    summary?: string;
-    active_tool?: string;
-    steps: number;
-    parent_task_id?: string;
-    child_session_id?: string;
-    worktree_path?: string;
-    branch?: string;
-    updated_at_ms: number;
-}
-
 export interface V2ConversationRuntimeSnapshot {
     schema_version: number;
     conversation_id: string;
@@ -3318,7 +2943,7 @@ export interface V2ConversationRuntimeSnapshot {
     live_turn?: V2LiveTurnSnapshot | null;
     pending_interactions: V2RuntimePendingInteraction[];
     control: V2ConversationControlState;
-    background_tasks: BackgroundTaskSummary[];
+    background_tasks: V2SubagentTask[];
     context_breakdown?: V2ContextBreakdown | null;
     conversation_cache_usage?: V2TokenUsage | null;
     cache_hit_rate?: number | null;
@@ -3500,26 +3125,7 @@ export function parseRuntimeSnapshot(
         : Array.isArray(raw.backgroundTasks)
           ? raw.backgroundTasks
           : [];
-    const background_tasks: BackgroundTaskSummary[] = [];
-    for (const [idx, item] of bgRaw.entries()) {
-        const parsed = parseSubagentTask(item, idx);
-        if (!parsed) continue;
-        background_tasks.push({
-            id: parsed.id,
-            title: parsed.title,
-            role: parsed.agent ?? '',
-            status: parsed.status,
-            kind: parsed.kind ?? 'subagent',
-            summary: parsed.detail,
-            active_tool: parsed.activeTool,
-            steps: parsed.steps !== undefined ? Math.max(0, Math.round(parsed.steps)) : 0,
-            parent_task_id: parsed.parentId,
-            child_session_id: parsed.childSessionId,
-            worktree_path: parsed.worktreePath,
-            branch: parsed.branch,
-            updated_at_ms: parsed.updatedAtMs ?? 0,
-        });
-    }
+    const background_tasks = parseTaskList(bgRaw);
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
     const contextBreakdown = parseV2ContextBreakdown(
         raw.context_breakdown ?? raw.contextBreakdown,

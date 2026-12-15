@@ -175,7 +175,7 @@ data class ConversationRuntimeSnapshot(
 
     /** FIFO-ordered pending user questions owned by this conversation. */
     fun pendingQuestions(): List<RuntimePendingInteraction> =
-        pendingInteractions.filter { it.kind == "user_question" }
+        pendingInteractions.filter { it.kind == "user_question" || it.kind == "question" }
 }
 
 internal object ConversationRuntimeSnapshotDecoder {

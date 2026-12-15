@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::daemon::live_journal::LiveJournalPublisher;
 use crate::web_api::ensure_source_store_epoch;
 
-use super::interactions::PendingInteractions;
+use super::interactions::pending_permissions_list;
 use super::auth::{base64_decode, base64_encode};
 
 pub(super) fn has_expected_host_id(body: &Value) -> bool {
@@ -243,7 +243,7 @@ pub(super) fn is_paired_task_cancellation_body(body: &Value) -> bool {
 pub(super) fn handle_paired_task_cancellation(
     store: &Store,
     suite: &ModulesSuite,
-    pending_interactions: &PendingInteractions,
+    runtime: &ConversationRuntime,
     subagent_manager: Option<&Arc<Mutex<Option<Arc<SubagentManager>>>>>,
     host_id: &str,
     conv_id: &str,
@@ -377,7 +377,7 @@ pub(super) fn handle_paired_task_cancellation(
         if let Err(err) = store.set_kv(&format!("cancel_requested:{child}"), &request) {
             return (500, json!({"error": err.to_string()}));
         }
-        pending_interactions.runtime.request_cancel(&child);
+        runtime.request_cancel(&child);
     }
     let cancel_requested = task["cancel_requested"].as_bool().unwrap_or(false);
 
@@ -570,7 +570,7 @@ pub(super) fn paired_run_observation(
     client: &str,
     expected: Option<&str>,
     assistant: Option<&str>,
-    pending: &PendingInteractions,
+    runtime: &ConversationRuntime,
 ) -> Result<Value, String> {
     let get = |key: String| store.get_kv(&key).map_err(|e| e.to_string());
     let latest = get(format!("paired_latest:{conv}:{client}"))?;
@@ -593,7 +593,7 @@ pub(super) fn paired_run_observation(
             Ok(envelope(Value::Null))
         };
     }
-    let worker_present = pending.runtime.is_conversation_active(conv);
+    let worker_present = runtime.is_conversation_active(conv);
     let paired_worker = if worker_present {
         get(format!("paired_worker:{conv}"))?
     } else {
@@ -604,7 +604,7 @@ pub(super) fn paired_run_observation(
     // Publish a terminal observation only after the worker has released the composer.
     let seal = if active { Value::Null } else { seal };
     let permissions = if active && seal.is_null() {
-        pending.pending_permissions_list(conv, run, host, client)
+        pending_permissions_list(runtime, conv, run, host, client)
     } else {
         Vec::new()
     };

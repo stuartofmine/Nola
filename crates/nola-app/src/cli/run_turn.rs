@@ -2841,13 +2841,9 @@ impl nola_tools::ToolHandler for MacHostComputerProxyTool {
             );
         }
         let req_id = format!("mac_comp_{}", nola_types::new_id());
-        let user_supplied_path = args
-            .get("path")
-            .and_then(Value::as_str)
+        let user_supplied_path = args.str_any(&["path"])
             .is_some_and(|s| !s.trim().is_empty());
-        let max_width = args
-            .get("max_width")
-            .and_then(Value::as_u64)
+        let max_width = args.u64_any(&["max_width"])
             .map(|v| v as u32)
             .unwrap_or(1280);
         let rx = self.hub.register_device_tool(
@@ -2912,13 +2908,9 @@ impl nola_tools::ToolHandler for MacHostComputerProxyTool {
             }
         };
 
-        let is_err = reply
-            .get("is_error")
-            .and_then(Value::as_bool)
+        let is_err = reply.bool_any(&["is_error"])
             .unwrap_or(false);
-        let display = reply
-            .get("display")
-            .and_then(Value::as_str)
+        let display = reply.str_any(&["display"])
             .unwrap_or("Computer action completed")
             .to_string();
         let mut output = reply.get("output").cloned().unwrap_or_else(|| json!({}));
@@ -2928,9 +2920,7 @@ impl nola_tools::ToolHandler for MacHostComputerProxyTool {
             !user_supplied_path,
         );
         if is_err {
-            let msg = output
-                .get("error")
-                .and_then(Value::as_str)
+            let msg = output.str_any(&["error"])
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&display)
                 .to_string();

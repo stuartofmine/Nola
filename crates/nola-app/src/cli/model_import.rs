@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CLI and macOS NDJSON bridge adapter for external model configuration import.
 
+use crate::json_args::JsonValueExt;
 use super::*;
 
 pub(crate) use crate::model_import::{
@@ -149,8 +150,8 @@ fn read_handshake_frame(
         Ok(_) => {
             let frame = serde_json::from_str::<Value>(line.trim())
                 .map_err(|_| format!("malformed {expected_type} JSON frame"))?;
-            if frame.get("type").and_then(Value::as_str) == Some(expected_type)
-                && frame.get("nonce").and_then(Value::as_str) == Some(expected_nonce)
+            if frame.str_any(&["type"]) == Some(expected_type)
+                && frame.str_any(&["nonce"]) == Some(expected_nonce)
             {
                 Ok(frame)
             } else {
@@ -226,38 +227,26 @@ pub(super) fn handle_model_import_bridge_cmd(
                 let raw_cands: Vec<Value> = cli_plan_id
                     .as_deref()
                     .and_then(|pid| store.get_kv(&format!("model_import_plan:{pid}")).ok().flatten())
-                    .and_then(|v| v.get("candidates").and_then(Value::as_array).cloned())
+                    .and_then(|v| v.arr_any(&["candidates"]).cloned())
                     .unwrap_or_default();
                 let extracted: Vec<ExtractedImportCandidate> = raw_cands
                     .iter()
                     .map(|c| ExtractedImportCandidate {
                         candidate_id: new_id(),
-                        connection_id: c
-                            .get("id")
-                            .and_then(Value::as_str)
+                        connection_id: c.str_any(&["id"])
                             .unwrap_or("")
                             .to_string(),
-                        display_name: c
-                            .get("name")
-                            .or_else(|| c.get("id"))
-                            .and_then(Value::as_str)
+                        display_name: c.str_any(&["name", "id"])
                             .unwrap_or("imported")
                             .to_string(),
                         source: src_name.clone(),
-                        endpoint: c
-                            .get("endpoint")
-                            .or_else(|| c.get("base_url"))
-                            .and_then(Value::as_str)
+                        endpoint: c.str_any(&["endpoint", "base_url"])
                             .unwrap_or("")
                             .to_string(),
-                        protocol: c
-                            .get("protocol")
-                            .and_then(Value::as_str)
+                        protocol: c.str_any(&["protocol"])
                             .unwrap_or("chat_completions")
                             .to_string(),
-                        models: c
-                            .get("models")
-                            .and_then(Value::as_array)
+                        models: c.arr_any(&["models"])
                             .map(|a| {
                                 a.iter()
                                     .filter_map(|m| m.as_str().map(ToString::to_string))
@@ -340,15 +329,9 @@ pub(super) fn handle_model_import_bridge_cmd(
             }
         };
 
-        let request_id = frame
-            .get("request_id")
-            .and_then(Value::as_str)
+        let request_id = frame.str_any(&["request_id"])
             .map(ToString::to_string);
-        let msg_type = frame
-            .get("type")
-            .or_else(|| frame.get("operation"))
-            .or_else(|| frame.get("action"))
-            .and_then(Value::as_str)
+        let msg_type = frame.str_any(&["type", "operation", "action"])
             .unwrap_or("discover")
             .trim()
             .to_ascii_lowercase();
@@ -356,25 +339,17 @@ pub(super) fn handle_model_import_bridge_cmd(
 
         let reply: Value = match msg_type.as_str() {
             "plan" => {
-                let src_name = req
-                    .get("source")
-                    .and_then(Value::as_str)
+                let src_name = req.str_any(&["source"])
                     .unwrap_or("open_code")
                     .to_string();
-                let include_credentials = req
-                    .get("include_credentials")
-                    .and_then(Value::as_bool)
+                let include_credentials = req.bool_any(&["include_credentials"])
                     .unwrap_or(false);
-                let allow_environment = req
-                    .get("allow_environment")
-                    .and_then(Value::as_bool)
+                let allow_environment = req.bool_any(&["allow_environment"])
                     .unwrap_or(false);
-                let credential_path = req
-                    .get("credential_path")
-                    .and_then(Value::as_str)
+                let credential_path = req.str_any(&["credential_path"])
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                match req.get("path").and_then(Value::as_str) {
+                match req.str_any(&["path"]) {
                     Some(p) => match extract_import_candidates_with_options(
                         p,
                         &src_name,
@@ -394,7 +369,7 @@ pub(super) fn handle_model_import_bridge_cmd(
                                         .flatten();
                                     let existing_rev = existing_rec
                                         .as_ref()
-                                        .and_then(|r| r.get("revision").and_then(Value::as_i64))
+                                        .and_then(|r| r.i64_any(&["revision"]))
                                         .or_else(|| {
                                             active_cfg
                                                 .llm
@@ -405,7 +380,7 @@ pub(super) fn handle_model_import_bridge_cmd(
                                         });
                                     let existing_acct_id = existing_rec
                                         .as_ref()
-                                        .and_then(|r| r.get("account_id").and_then(Value::as_str))
+                                        .and_then(|r| r.str_any(&["account_id"]))
                                         .filter(|s| !s.trim().is_empty());
                                     candidate_to_mac_import_json(c, existing_rev, existing_acct_id)
                                 })
@@ -439,13 +414,9 @@ pub(super) fn handle_model_import_bridge_cmd(
             "probe_prepare" => handle_bridge_probe_prepare(store, req, &request_id),
             "probe" => handle_bridge_probe(store, suite, req, &request_id, &mut reader),
             _ => {
-                let src_name = req
-                    .get("source")
-                    .and_then(Value::as_str)
+                let src_name = req.str_any(&["source"])
                     .unwrap_or("open_code");
-                let candidates: Vec<Value> = req
-                    .get("path")
-                    .and_then(Value::as_str)
+                let candidates: Vec<Value> = req.str_any(&["path"])
                     .and_then(|p| extract_import_candidates_from_path(p, src_name).ok())
                     .map(|found| {
                         found
@@ -475,34 +446,26 @@ fn handle_bridge_commit(
     plans: &mut BTreeMap<String, (bool, Vec<ExtractedImportCandidate>)>,
     reader: &mut BufReader<io::Stdin>,
 ) -> Value {
-    let plan_id = req.get("plan_id").and_then(Value::as_str).unwrap_or("");
+    let plan_id = req.str_any(&["plan_id"]).unwrap_or("");
     let Some((may_store_creds, plan_cands)) = plans.remove(plan_id) else {
         return bridge_err(
             request_id,
             format!("unknown or expired import plan '{plan_id}'"),
         );
     };
-    let selections = req
-        .get("selections")
-        .and_then(Value::as_array)
+    let selections = req.arr_any(&["selections"])
         .cloned()
         .unwrap_or_default();
     let mut selection_opts: BTreeMap<String, (Option<String>, bool, bool)> = BTreeMap::new();
     for s in &selections {
-        if let Some(cid) = s.get("candidate_id").and_then(Value::as_str) {
-            let disp = s
-                .get("display_name")
-                .and_then(Value::as_str)
+        if let Some(cid) = s.str_any(&["candidate_id"]) {
+            let disp = s.str_any(&["display_name"])
                 .map(str::trim)
                 .filter(|x| !x.is_empty())
                 .map(ToString::to_string);
-            let upd = s
-                .get("update_existing")
-                .and_then(Value::as_bool)
+            let upd = s.bool_any(&["update_existing"])
                 .unwrap_or(false);
-            let enable = s
-                .get("enable_models")
-                .and_then(Value::as_bool)
+            let enable = s.bool_any(&["enable_models"])
                 .unwrap_or(true);
             selection_opts.insert(cid.to_string(), (disp, upd, enable));
         }
@@ -557,8 +520,7 @@ fn handle_bridge_commit(
                         .ok()
                         .flatten()
                         .and_then(|r| {
-                            r.get("account_id")
-                                .and_then(Value::as_str)
+                            r.str_any(&["account_id"])
                                 .filter(|s| !s.trim().is_empty())
                                 .map(ToString::to_string)
                         });
@@ -576,7 +538,7 @@ fn handle_bridge_commit(
                     }));
                     match read_handshake_frame(reader, "credential_saved", &nonce) {
                         Ok(ack) => {
-                            if let Some(r) = ack.get("reference").and_then(Value::as_str) {
+                            if let Some(r) = ack.str_any(&["reference"]) {
                                 saved_accounts
                                     .insert(cand.connection_id.clone(), (account_id, r.to_string()));
                             }
@@ -613,7 +575,7 @@ fn handle_bridge_commit(
             .flatten();
         let mut account_id_for_conn = existing_conn
             .as_ref()
-            .and_then(|r| r.get("account_id").and_then(Value::as_str))
+            .and_then(|r| r.str_any(&["account_id"]))
             .filter(|s| !s.trim().is_empty())
             .map(ToString::to_string);
         if let Some((acct_id, cref)) = saved_accounts.get(&cand.connection_id) {
@@ -621,7 +583,7 @@ fn handle_bridge_commit(
                 .get_record::<Value>("model_account", acct_id)
                 .ok()
                 .flatten()
-                .and_then(|v| v.get("revision").and_then(Value::as_i64))
+                .and_then(|v| v.i64_any(&["revision"]))
                 .unwrap_or(0);
             let acct_rec = json!({
                 "id": acct_id,
@@ -647,7 +609,7 @@ fn handle_bridge_commit(
 
         let prev_rev = existing_conn
             .as_ref()
-            .and_then(|v| v.get("revision").and_then(Value::as_i64))
+            .and_then(|v| v.i64_any(&["revision"]))
             .unwrap_or(0);
         let catalog_models: Vec<Value> = cand
             .models
@@ -736,15 +698,11 @@ fn handle_bridge_commit(
 }
 
 fn handle_bridge_probe_prepare(store: &Store, req: &Value, request_id: &Option<String>) -> Value {
-    let conn_id = req.get("connection_id").and_then(Value::as_str).unwrap_or("");
-    let expected_rev = req
-        .get("expected_revision")
-        .and_then(Value::as_i64)
+    let conn_id = req.str_any(&["connection_id"]).unwrap_or("");
+    let expected_rev = req.i64_any(&["expected_revision"])
         .unwrap_or(1);
-    let model_id = req.get("model_id").and_then(Value::as_str).unwrap_or("");
-    let proto = req
-        .get("protocol")
-        .and_then(Value::as_str)
+    let model_id = req.str_any(&["model_id"]).unwrap_or("");
+    let proto = req.str_any(&["protocol"])
         .unwrap_or("chat_completions");
     let cfg = load_active_config(store);
     let meta = resolve_probe_connection_metadata(store, &cfg, conn_id, req);
@@ -778,9 +736,7 @@ fn handle_bridge_probe(
     request_id: &Option<String>,
     reader: &mut BufReader<io::Stdin>,
 ) -> Value {
-    if !req
-        .get("acknowledge_possible_charges")
-        .and_then(Value::as_bool)
+    if !req.bool_any(&["acknowledge_possible_charges"])
         .unwrap_or(false)
     {
         return bridge_err(
@@ -788,19 +744,13 @@ fn handle_bridge_probe(
             "probe requires acknowledge_possible_charges: true",
         );
     }
-    let conn_id = req.get("connection_id").and_then(Value::as_str).unwrap_or("");
-    let expected_rev = req
-        .get("expected_revision")
-        .and_then(Value::as_i64)
+    let conn_id = req.str_any(&["connection_id"]).unwrap_or("");
+    let expected_rev = req.i64_any(&["expected_revision"])
         .unwrap_or(1);
-    let model_id = req.get("model_id").and_then(Value::as_str).unwrap_or("");
-    let proto = req
-        .get("protocol")
-        .and_then(Value::as_str)
+    let model_id = req.str_any(&["model_id"]).unwrap_or("");
+    let proto = req.str_any(&["protocol"])
         .unwrap_or("chat_completions");
-    let cred_binding = req
-        .get("credential_binding")
-        .and_then(Value::as_str)
+    let cred_binding = req.str_any(&["credential_binding"])
         .unwrap_or("");
     let cfg = load_active_config(store);
     let existing_rec = suite
@@ -832,9 +782,7 @@ fn handle_bridge_probe(
             }));
             match read_handshake_frame(reader, "credential_read", &nonce) {
                 Ok(cred_frame) => {
-                    api_key = cred_frame
-                        .get("secret")
-                        .and_then(Value::as_str)
+                    api_key = cred_frame.str_any(&["secret"])
                         .unwrap_or("")
                         .to_string();
                 }
@@ -852,7 +800,7 @@ fn handle_bridge_probe(
             let ts = now_ms();
             let existing_rev = existing_rec
                 .as_ref()
-                .and_then(|r| r.get("revision").and_then(Value::as_i64))
+                .and_then(|r| r.i64_any(&["revision"]))
                 .unwrap_or(0);
             let next_rev = existing_rev.max(expected_rev) + 1;
 
@@ -874,9 +822,8 @@ fn handle_bridge_probe(
                 .cloned()
                 .unwrap_or_default();
             let has_model = models_list.iter().any(|m| {
-                m.get("model_id").and_then(Value::as_str) == Some(model_id)
-                    && m.get("protocol")
-                        .and_then(Value::as_str)
+                m.str_any(&["model_id"]) == Some(model_id)
+                    && m.str_any(&["protocol"])
                         .unwrap_or(proto)
                         == proto
             });
@@ -904,15 +851,13 @@ fn handle_bridge_probe(
                 "models": models_list
             });
 
-            let mut assessments: Vec<Value> = rec
-                .get("capability_assessments")
-                .and_then(Value::as_array)
+            let mut assessments: Vec<Value> = rec.arr_any(&["capability_assessments"])
                 .cloned()
                 .unwrap_or_default();
             let mut existing_override = Value::Null;
             if let Some(pos) = assessments.iter().position(|a| {
-                a.get("model_id").and_then(Value::as_str) == Some(model_id)
-                    && a.get("protocol").and_then(Value::as_str) == Some(proto)
+                a.str_any(&["model_id"]) == Some(model_id)
+                    && a.str_any(&["protocol"]) == Some(proto)
             }) {
                 existing_override = assessments[pos]
                     .get("user_override")
@@ -932,22 +877,18 @@ fn handle_bridge_probe(
                 "user_override": existing_override
             }));
 
-            let existing_protocols: Vec<Value> = rec
-                .get("protocols")
-                .and_then(Value::as_array)
+            let existing_protocols: Vec<Value> = rec.arr_any(&["protocols"])
                 .filter(|a| !a.is_empty())
                 .cloned()
                 .unwrap_or_else(|| vec![json!(proto)]);
-            let conn_source = rec
-                .get("source")
-                .and_then(Value::as_str)
+            let conn_source = rec.str_any(&["source"])
                 .unwrap_or("nola")
                 .to_string();
             let conn_source_id = rec
                 .get("source_id")
                 .cloned()
                 .unwrap_or_else(|| json!(conn_id));
-            let conn_enabled = rec.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let conn_enabled = rec.bool_any(&["enabled"]).unwrap_or(true);
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("id".into(), json!(conn_id));
                 obj.insert("display_name".into(), json!(meta.display_name));

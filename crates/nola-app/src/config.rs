@@ -3,6 +3,7 @@
 //! schema validation, and route resolver supporting Nola JSON/JSONC configs
 //! (including Harbor/Terminal-Bench `model apply-config` payloads).
 
+use crate::json_args::JsonValueExt;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -477,29 +478,20 @@ fn parse_fallback_array(val: Option<&Value>) -> Vec<FallbackRouteConfig> {
 fn harvest_config_extras(raw: &Value, cfg: &mut AppliedConfig) {
     if let Some(conns) = raw.pointer("/llm/connections").and_then(|v| v.as_array()) {
         for c in conns {
-            let Some(cid) = c
-                .get("id")
-                .and_then(|v| v.as_str())
+            let Some(cid) = c.str_any(&["id"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             else {
                 continue;
             };
             let entry = cfg.connection_extras.entry(cid.to_string()).or_default();
-            if let Some(name) = c
-                .get("name")
-                .or_else(|| c.get("display_name"))
-                .or_else(|| c.get("displayName"))
-                .and_then(|v| v.as_str())
+            if let Some(name) = c.str_any(&["name", "display_name", "displayName"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
                 entry.name = Some(name.to_string());
             }
-            if let Some(cred_ref) = c
-                .get("credential_ref")
-                .or_else(|| c.get("credentialRef"))
-                .and_then(|v| v.as_str())
+            if let Some(cred_ref) = c.str_any(&["credential_ref", "credentialRef"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
@@ -509,21 +501,15 @@ fn harvest_config_extras(raw: &Value, cfg: &mut AppliedConfig) {
             if !conn_fallbacks.is_empty() {
                 entry.fallbacks = conn_fallbacks;
             }
-            if let Some(models) = c.get("models").and_then(|v| v.as_array()) {
+            if let Some(models) = c.arr_any(&["models"]) {
                 for m in models {
-                    let Some(mid) = m
-                        .get("id")
-                        .and_then(|v| v.as_str())
+                    let Some(mid) = m.str_any(&["id"])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     else {
                         continue;
                     };
-                    if let Some(mname) = m
-                        .get("name")
-                        .or_else(|| m.get("display_name"))
-                        .or_else(|| m.get("displayName"))
-                        .and_then(|v| v.as_str())
+                    if let Some(mname) = m.str_any(&["name", "display_name", "displayName"])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
@@ -1137,8 +1123,8 @@ pub(crate) fn resolve_requested_model_selection(
     // 1. Check `web_model_profiles` (handles user-created remote model UUIDs!)
     if let Ok(Some(Value::Array(profiles))) = store.get_kv("web_model_profiles") {
         if let Some(prof) = profiles.iter().find(|p| {
-            p.get("id").and_then(|v| v.as_str()) == Some(mid)
-                || p.get("profile_id").and_then(|v| v.as_str()) == Some(mid)
+            p.str_any(&["id"]) == Some(mid)
+                || p.str_any(&["profile_id"]) == Some(mid)
         }) {
             if prof["enabled"] == false || prof.pointer("/endpoint/enabled") == Some(&Value::Bool(false)) {
                 return None;
@@ -1148,11 +1134,7 @@ pub(crate) fn resolve_requested_model_selection(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let model_name = prof
-                .get("modelName")
-                .or_else(|| prof.get("model_name"))
-                .or_else(|| prof.get("modelId"))
-                .and_then(|v| v.as_str())
+            let model_name = prof.str_any(&["modelName", "model_name", "modelId"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             if let (Some(cid), Some(mname)) = (ep_id, model_name) {
@@ -1182,13 +1164,11 @@ pub(crate) fn resolve_requested_model_selection(
     let running = nola_modules::LocalModelProcessManager::global().list_running_models();
     let stripped_local = mid.strip_prefix("local:").unwrap_or(mid);
     if let Some(rt) = running.iter().find(|r| {
-        let rid = r.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let rmodel = r.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        let rid = r.str_any(&["id"]).unwrap_or("");
+        let rmodel = r.str_any(&["model"]).unwrap_or("");
         rid == mid || rid == stripped_local || rmodel == mid
     }) {
-        if let Some(rid) = rt
-            .get("id")
-            .and_then(|v| v.as_str())
+        if let Some(rid) = rt.str_any(&["id"])
             .filter(|s| !s.is_empty())
         {
             let conn_id = format!("local:{rid}");
@@ -1199,8 +1179,7 @@ pub(crate) fn resolve_requested_model_selection(
                 .find(|c| c.id == conn_id)
                 .and_then(|c| c.models.first().map(|m| m.id.clone()))
                 .or_else(|| {
-                    rt.get("model")
-                        .and_then(|v| v.as_str())
+                    rt.str_any(&["model"])
                         .filter(|s| !s.is_empty())
                         .map(ToString::to_string)
                 })

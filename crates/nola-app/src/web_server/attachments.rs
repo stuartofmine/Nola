@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Attachment media decoding, document payload extraction, sensitive-path guards, and data-source probing.
 
+use crate::json_args::JsonValueExt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -11,9 +12,7 @@ use serde_json::{json, Value};
 use crate::config::default_home_dir;
 
 pub(super) fn is_sensitive_data_source_record(suite: &ModulesSuite, record: &Value) -> bool {
-    let kind_lc = record
-        .get("kind")
-        .and_then(|v| v.as_str())
+    let kind_lc = record.str_any(&["kind"])
         .unwrap_or("")
         .to_ascii_lowercase();
     if !matches!(
@@ -29,9 +28,7 @@ pub(super) fn is_sensitive_data_source_record(suite: &ModulesSuite, record: &Val
     ) {
         return false;
     }
-    let Some(loc) = record
-        .get("location")
-        .and_then(|v| v.as_str())
+    let Some(loc) = record.str_any(&["location"])
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
@@ -170,19 +167,13 @@ pub(super) fn probe_and_attach_data_source_validation(
     record: &mut Value,
 ) -> (bool, Value) {
     let mut probe_rec = record.clone();
-    let kind_lc = probe_rec
-        .get("kind")
-        .and_then(|v| v.as_str())
+    let kind_lc = probe_rec.str_any(&["kind"])
         .unwrap_or("")
         .to_ascii_lowercase();
-    let kind = record
-        .get("kind")
-        .and_then(|v| v.as_str())
+    let kind = record.str_any(&["kind"])
         .unwrap_or("unknown")
         .to_string();
-    let max_age = record
-        .get("maximumAgeMinutes")
-        .and_then(|v| v.as_i64())
+    let max_age = record.i64_any(&["maximumAgeMinutes"])
         .unwrap_or(60)
         .clamp(1, 10_080);
     let now_iso = Utc::now().to_rfc3339();
@@ -198,7 +189,7 @@ pub(super) fn probe_and_attach_data_source_validation(
             | "dir"
             | "directory"
     ) {
-        if let Some(loc) = probe_rec.get("location").and_then(|v| v.as_str()) {
+        if let Some(loc) = probe_rec.str_any(&["location"]) {
             let loc_trimmed = loc.trim();
             if !loc_trimmed.is_empty() {
                 let candidate = if Path::new(loc_trimmed).is_absolute() {
@@ -249,12 +240,10 @@ pub(super) fn probe_and_attach_data_source_validation(
         &probe_rec,
         vault_secret.as_deref(),
     );
-    let ok = probe.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-    let state = probe
-        .get("status")
-        .and_then(|v| v.as_str())
+    let ok = probe.bool_any(&["ok"]).unwrap_or(false);
+    let state = probe.str_any(&["status"])
         .unwrap_or(if ok { "verified" } else { "failed" });
-    let raw_sample = probe.get("preview").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_sample = probe.str_any(&["preview"]).unwrap_or("");
     let sample = redact_secrets_in_text(raw_sample);
     // A file or HTTP document is one resource regardless of its byte length.
     let record_count = ["messageCount", "itemCount", "tableCount", "entryCount"]
@@ -262,9 +251,7 @@ pub(super) fn probe_and_attach_data_source_validation(
         .find_map(|key| probe.get(*key)?.as_u64())
         .unwrap_or(u64::from(ok))
         .min(9_007_199_254_740_991);
-    let err_msg = probe
-        .get("error")
-        .and_then(|v| v.as_str())
+    let err_msg = probe.str_any(&["error"])
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let mut contract = json!({
@@ -314,7 +301,6 @@ pub(super) fn save_data_source(
     body: &Value,
     operation: SourceWrite,
 ) -> Result<(u16, Value), String> {
-    use crate::json_args::JsonValueExt;
     use crate::web_api::normalize_data_source_record;
 
     let validate_only = matches!(operation, SourceWrite::Validate(_));

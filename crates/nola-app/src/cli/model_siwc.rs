@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Sign in with ChatGPT (SIWC) OAuth bridge, callback listener, and snapshot helpers.
 
+use crate::json_args::JsonValueExt;
 use super::*;
 
 pub(super) type SiwcCallbackResult = Arc<Mutex<Option<Result<String, String>>>>;
@@ -157,9 +158,7 @@ fn siwc_codex_client_version() -> String {
     {
         if let Ok(bytes) = std::fs::read(home.join("models_cache.json")) {
             if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                if let Some(cv) = v
-                    .get("client_version")
-                    .and_then(Value::as_str)
+                if let Some(cv) = v.str_any(&["client_version"])
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
@@ -195,52 +194,32 @@ pub(crate) fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
         return None;
     }
     let body: Value = resp.json().ok()?;
-    let raw_list = body
-        .get("models")
-        .or_else(|| body.get("data"))
-        .and_then(Value::as_array)?;
+    let raw_list = body.arr_any(&["models", "data"])?;
     let has_listed = raw_list
         .iter()
-        .any(|item| item.get("visibility").and_then(Value::as_str) == Some("list"));
+        .any(|item| item.str_any(&["visibility"]) == Some("list"));
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for item in raw_list {
-        if has_listed && item.get("visibility").and_then(Value::as_str) == Some("hide") {
+        if has_listed && item.str_any(&["visibility"]) == Some("hide") {
             continue;
         }
-        let model_id = item
-            .get("slug")
-            .or_else(|| item.get("id"))
-            .or_else(|| item.get("model_id"))
-            .and_then(Value::as_str)
+        let model_id = item.str_any(&["slug", "id", "model_id"])
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let Some(model_id) = model_id else { continue };
         if !seen.insert(model_id.to_string()) {
             continue;
         }
-        let display_name = item
-            .get("display_name")
-            .or_else(|| item.get("title"))
-            .or_else(|| item.get("name"))
-            .and_then(Value::as_str)
+        let display_name = item.str_any(&["display_name", "title", "name"])
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(model_id);
-        let context_window = item
-            .get("context_window")
-            .or_else(|| item.get("context_length"))
-            .and_then(Value::as_u64)
+        let context_window = item.u64_any(&["context_window", "context_length"])
             .unwrap_or(272_000);
-        let output_limit = item
-            .get("max_output_tokens")
-            .or_else(|| item.get("output_limit"))
-            .and_then(Value::as_u64)
+        let output_limit = item.u64_any(&["max_output_tokens", "output_limit"])
             .unwrap_or(32_768);
-        let modalities: Vec<Value> = item
-            .get("input_modalities")
-            .or_else(|| item.get("modalities"))
-            .and_then(Value::as_array)
+        let modalities: Vec<Value> = item.arr_any(&["input_modalities", "modalities"])
             .map(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
@@ -249,24 +228,18 @@ pub(crate) fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
             })
             .filter(|v: &Vec<Value>| !v.is_empty())
             .unwrap_or_else(|| vec![json!("text"), json!("image")]);
-        let raw_reasoning_levels = item
-            .get("supported_reasoning_levels")
-            .or_else(|| item.get("reasoning_levels"))
-            .and_then(Value::as_array);
+        let raw_reasoning_levels = item.arr_any(&["supported_reasoning_levels", "reasoning_levels"]);
         let reasoning_levels: Vec<Value> = match raw_reasoning_levels {
             Some(arr) => arr
                 .iter()
                 .filter_map(|v| {
                     v.as_str()
-                        .or_else(|| v.get("effort").and_then(Value::as_str))
+                        .or_else(|| v.str_any(&["effort"]))
                         .map(|s| json!(s))
                 })
                 .collect(),
             None => {
-                if item
-                    .get("reasoning")
-                    .or_else(|| item.get("thinking"))
-                    .and_then(Value::as_bool)
+                if item.bool_any(&["reasoning", "thinking"])
                     == Some(false)
                 {
                     Vec::new()
@@ -316,9 +289,7 @@ fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Va
             if id.is_empty() {
                 return None;
             }
-            let reasoning_levels: Vec<String> = m
-                .get("reasoning_levels")
-                .and_then(Value::as_array)
+            let reasoning_levels: Vec<String> = m.arr_any(&["reasoning_levels"])
                 .map(|arr| {
                     arr.iter()
                         .filter_map(Value::as_str)
@@ -336,8 +307,7 @@ fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Va
                 .pointer("/execution_capabilities/imageInput")
                 .and_then(Value::as_bool)
                 .unwrap_or_else(|| {
-                    m.get("modalities")
-                        .and_then(Value::as_array)
+                    m.arr_any(&["modalities"])
                         .map(|arr| {
                             arr.iter()
                                 .filter_map(Value::as_str)
@@ -345,14 +315,12 @@ fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Va
                         })
                         .unwrap_or(true)
                 });
-            let summary_supported = m
-                .get("summary_supported")
-                .and_then(Value::as_bool)
+            let summary_supported = m.bool_any(&["summary_supported"])
                 .unwrap_or(reasoning);
             Some(crate::config::ModelEntry {
                 id: id.to_string(),
-                context_window: m.get("context_window").and_then(Value::as_u64).map(|v| v as usize),
-                max_output_tokens: m.get("output_limit").and_then(Value::as_u64).map(|v| v as usize),
+                context_window: m.u64_any(&["context_window"]).map(|v| v as usize),
+                max_output_tokens: m.u64_any(&["output_limit"]).map(|v| v as usize),
                 capabilities: Some(nola_types::ModelCapabilities {
                     tool_calls: true,
                     image_input,
@@ -594,27 +562,20 @@ pub(super) fn handle_model_siwc_bridge_cmd(
             "save" | "bind" | "connect" => {
                 let account_id = req
                     .and_then(|v| {
-                        v.get("account_id")
-                            .or_else(|| v.get("id"))
-                            .and_then(|s| s.as_str())
+                        v.str_any(&["account_id", "id"])
                     })
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
                 let email = req
                     .and_then(|v| {
-                        v.get("email")
-                            .or_else(|| v.get("label"))
-                            .or_else(|| v.get("display_name"))
-                            .and_then(|s| s.as_str())
+                        v.str_any(&["email", "label", "display_name"])
                     })
                     .unwrap_or("")
                     .to_string();
                 if let Some(tok) = req
                     .and_then(|v| {
-                        v.get("access_token")
-                            .or_else(|| v.get("token"))
-                            .and_then(|s| s.as_str())
+                        v.str_any(&["access_token", "token"])
                     })
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -650,7 +611,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
             "forget" | "logout" | "clear" | "disconnect" | "sign_out" => {
                 let _ = vault.delete_secret("siwc_access_token");
                 if let Some(aid) = req
-                    .and_then(|v| v.get("account_id").and_then(|s| s.as_str()))
+                    .and_then(|v| v.str_any(&["account_id"]))
                     .filter(|s| !s.trim().is_empty())
                 {
                     let _ = vault.delete_secret(&format!("siwc_access_token:{aid}"));
@@ -707,15 +668,9 @@ pub(super) fn handle_model_siwc_bridge_cmd(
             }
         };
 
-        let request_id = frame
-            .get("request_id")
-            .and_then(|v| v.as_str())
+        let request_id = frame.str_any(&["request_id"])
             .map(ToString::to_string);
-        let raw_type = frame
-            .get("type")
-            .or_else(|| frame.get("operation"))
-            .or_else(|| frame.get("action"))
-            .and_then(|v| v.as_str())
+        let raw_type = frame.str_any(&["type", "operation", "action"])
             .unwrap_or("status")
             .trim()
             .to_ascii_lowercase();
@@ -744,8 +699,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
 
         // Normalize `update` wrapper (`{"type":"update","request":{"action":"status"|"cancel"|"finish",...}}`)
         let op = if raw_type == "update" {
-            req.get("action")
-                .and_then(|v| v.as_str())
+            req.str_any(&["action"])
                 .unwrap_or("status")
                 .trim()
                 .to_ascii_lowercase()
@@ -764,18 +718,12 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                 if let Some(prev) = current_flow.take() {
                     prev.shutdown_listener();
                 }
-                let account_id = req
-                    .get("account_id")
-                    .and_then(|v| v.as_str())
+                let account_id = req.str_any(&["account_id"])
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
-                let expected_rev = req
-                    .get("expected_account_revision")
-                    .and_then(|v| v.as_i64());
-                let display_name = req
-                    .get("display_name")
-                    .and_then(|v| v.as_str())
+                let expected_rev = req.i64_any(&["expected_account_revision"]);
+                let display_name = req.str_any(&["display_name"])
                     .unwrap_or("ChatGPT")
                     .to_string();
                 let pkce = nola_mcp::McpOAuthManager::generate_pkce().ok();
@@ -862,9 +810,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                     if let Some(code) = flow.auth_code.clone().filter(|s| !s.trim().is_empty()) {
                         match exchange_siwc_oauth_code(&code, &flow.redirect_uri, &flow.pkce_verifier) {
                             Ok(tok_json) => {
-                                if let Some(access) = tok_json
-                                    .get("access_token")
-                                    .and_then(Value::as_str)
+                                if let Some(access) = tok_json.str_any(&["access_token"])
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                 {
@@ -875,9 +821,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                                     let _ = vault.set_secret("siwc_access_token", access);
                                     exchanged_token = Some(access.to_string());
                                 }
-                                if let Some(refresh) = tok_json
-                                    .get("refresh_token")
-                                    .and_then(Value::as_str)
+                                if let Some(refresh) = tok_json.str_any(&["refresh_token"])
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                 {
@@ -970,15 +914,11 @@ pub(super) fn handle_model_siwc_bridge_cmd(
             }
             "account_status" | "models" | "discovermodels" | "refresh" | "sign_out"
             | "disconnect" => {
-                let account_id = req
-                    .get("account_id")
-                    .and_then(|v| v.as_str())
+                let account_id = req.str_any(&["account_id"])
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("siwc-default")
                     .to_string();
-                let expected_rev = req
-                    .get("expected_account_revision")
-                    .and_then(|v| v.as_i64())
+                let expected_rev = req.i64_any(&["expected_account_revision"])
                     .unwrap_or(1);
                 let stored_meta = store
                     .get_kv(&format!("siwc_account:{account_id}"))
@@ -994,19 +934,17 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                     });
                 let stored_rev = stored_meta
                     .as_ref()
-                    .and_then(|m| m.get("revision").and_then(|v| v.as_i64()))
+                    .and_then(|m| m.i64_any(&["revision"]))
                     .unwrap_or(expected_rev)
                     .max(expected_rev);
                 let mut session_rev = stored_meta
                     .as_ref()
-                    .and_then(|m| m.get("session_revision").and_then(|v| v.as_i64()))
+                    .and_then(|m| m.i64_any(&["session_revision"]))
                     .unwrap_or(1);
                 let display_name = stored_meta
                     .as_ref()
                     .and_then(|m| {
-                        m.get("display_name")
-                            .or_else(|| m.get("email"))
-                            .and_then(|v| v.as_str())
+                        m.str_any(&["display_name", "email"])
                     })
                     .unwrap_or("ChatGPT")
                     .to_string();
@@ -1022,7 +960,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                         .is_some_and(|s| !s.trim().is_empty())
                     || stored_meta
                         .as_ref()
-                        .and_then(|m| m.get("authenticated").and_then(|v| v.as_bool()))
+                        .and_then(|m| m.bool_any(&["authenticated"]))
                         .unwrap_or(false);
 
                 match op.as_str() {
@@ -1051,9 +989,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                         if let Ok(Some(mut existing_conn)) =
                             store.get_module_record::<Value>("model_connection", &conn_id)
                         {
-                            let c_rev = existing_conn
-                                .get("revision")
-                                .and_then(|v| v.as_i64())
+                            let c_rev = existing_conn.i64_any(&["revision"])
                                 .unwrap_or(1)
                                 + 1;
                             if let Some(obj) = existing_conn.as_object_mut() {
@@ -1097,9 +1033,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                             .filter(|s| !s.trim().is_empty())
                         {
                             if let Ok(tok_json) = refresh_siwc_oauth_token(&rt) {
-                                if let Some(access) = tok_json
-                                    .get("access_token")
-                                    .and_then(Value::as_str)
+                                if let Some(access) = tok_json.str_any(&["access_token"])
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                 {
@@ -1110,9 +1044,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                                     let _ = vault.set_secret("siwc_access_token", access);
                                     refreshed_ok = true;
                                 }
-                                if let Some(new_rt) = tok_json
-                                    .get("refresh_token")
-                                    .and_then(Value::as_str)
+                                if let Some(new_rt) = tok_json.str_any(&["refresh_token"])
                                     .map(str::trim)
                                     .filter(|s| !s.is_empty())
                                 {
@@ -1451,12 +1383,10 @@ pub(super) fn upsert_siwc_model_connection_record(store: &Store, conn_snap: &Val
     let Some(conn) = conn_snap.pointer("/document/connection") else {
         return;
     };
-    let Some(conn_id) = conn.get("id").and_then(|v| v.as_str()) else {
+    let Some(conn_id) = conn.str_any(&["id"]) else {
         return;
     };
-    let rev = conn_snap
-        .get("revision")
-        .and_then(|v| v.as_i64())
+    let rev = conn_snap.i64_any(&["revision"])
         .unwrap_or(1);
     let mut rec = conn.clone();
     if let Some(obj) = rec.as_object_mut() {

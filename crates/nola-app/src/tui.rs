@@ -8,6 +8,7 @@
 //! - File/image attachments (`/attach`, `@<path>`, `/paste`), Tab completion,
 //!   command history, EN/ZH-Hans i18n, and full 35+ slash command parity.
 
+use crate::json_args::JsonValueExt;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
@@ -2439,7 +2440,7 @@ impl TuiApp {
     fn known_expert_names(&self) -> Vec<String> {
         let mut names = BTreeSet::new();
         for tpl in built_in_role_templates() {
-            if let Some(id) = tpl.get("id").and_then(|v| v.as_str()) {
+            if let Some(id) = tpl.str_any(&["id"]) {
                 names.insert(id.to_string());
             }
         }
@@ -2566,7 +2567,7 @@ impl TuiApp {
             .shell
             .list_jobs()
             .into_iter()
-            .filter(|j| j.get("running").and_then(|v| v.as_bool()).unwrap_or(false))
+            .filter(|j| j.bool_any(&["running"]).unwrap_or(false))
             .count();
         self.active_subagent_count() + active_jobs
     }
@@ -4161,10 +4162,7 @@ impl TuiApp {
                 }
                 if let Some(models) = c.pointer("/catalog/models").and_then(|v| v.as_array()) {
                     for m in models {
-                        let mid = m
-                            .get("model_id")
-                            .or_else(|| m.get("id"))
-                            .and_then(|v| v.as_str())
+                        let mid = m.str_any(&["model_id", "id"])
                             .unwrap_or("")
                             .trim()
                             .to_string();
@@ -4374,18 +4372,14 @@ impl TuiApp {
                                     .and_then(|v| v.as_array())
                                     .and_then(|arr| {
                                         arr.iter().find(|m| {
-                                            m.get("id")
-                                                .or_else(|| m.get("model_id"))
-                                                .and_then(|v| v.as_str())
+                                            m.str_any(&["id", "model_id"])
                                                 == Some(model_id)
                                         })
                                     });
                                 let context_window = crate::model_catalog::resolve_model_context_window(
                                     catalog_entry
                                         .and_then(|m| {
-                                            m.get("context_window")
-                                                .or_else(|| m.get("contextWindow"))
-                                                .and_then(|v| v.as_u64())
+                                            m.u64_any(&["context_window", "contextWindow"])
                                         })
                                         .or_else(|| {
                                             c.pointer("/connection/context_window")
@@ -4399,9 +4393,7 @@ impl TuiApp {
                                 );
                                 let max_output_tokens = catalog_entry
                                     .and_then(|m| {
-                                        m.get("max_output_tokens")
-                                            .or_else(|| m.get("maxOutputTokens"))
-                                            .and_then(|v| v.as_u64())
+                                        m.u64_any(&["max_output_tokens", "maxOutputTokens"])
                                     })
                                     .map(|v| v as usize);
                                 let parsed_caps = catalog_entry
@@ -5047,7 +5039,7 @@ impl TuiApp {
                         self.locale.t("Plan", "计划")
                     ));
                 }
-                if let Some(arr) = todos.get("todos").and_then(|v| v.as_array()) {
+                if let Some(arr) = todos.arr_any(&["todos"]) {
                     if !arr.is_empty() {
                         out.push_str(self.locale.t("\n\nTodos:", "\n\n待办清单："));
                         for t in arr {
@@ -6107,10 +6099,10 @@ impl TuiApp {
                         let lines: Vec<String> = list
                             .into_iter()
                             .map(|ds| {
-                                let id = ds.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                let id = ds.str_any(&["id"]).unwrap_or("");
                                 let kind =
-                                    ds.get("kind").and_then(|v| v.as_str()).unwrap_or("unknown");
-                                let name = ds.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                                    ds.str_any(&["kind"]).unwrap_or("unknown");
+                                let name = ds.str_any(&["name"]).unwrap_or(id);
                                 let location = ds
                                     .pointer("/configuration/location")
                                     .or_else(|| ds.get("location"))
@@ -9521,20 +9513,20 @@ fn print_entry_line_mode(entry: &TranscriptEntry, locale: TuiLocale) {
 
 fn extract_git_stdout(res: &nola_types::ToolExecutionResult) -> String {
     let val = res.payload.to_model_value();
-    if let Some(output) = val.get("output").and_then(|v| v.as_str()) {
+    if let Some(output) = val.str_any(&["output"]) {
         return output.to_owned();
     }
-    if let Some(s) = val.get("stdout").and_then(|v| v.as_str()) {
+    if let Some(s) = val.str_any(&["stdout"]) {
         if !s.is_empty() {
             return s.to_string();
         }
     }
-    if let Some(s) = val.get("stderr").and_then(|v| v.as_str()) {
+    if let Some(s) = val.str_any(&["stderr"]) {
         if !s.is_empty() {
             return s.to_string();
         }
     }
-    if let Some(s) = val.get("message").and_then(|v| v.as_str()) {
+    if let Some(s) = val.str_any(&["message"]) {
         return s.to_string();
     }
     res.payload.to_model_string()
@@ -10746,7 +10738,7 @@ pub(crate) fn detect_git_root_for_resume(workspace: &Path) -> Option<PathBuf> {
 /// can prefer real non-empty conversations over 0-message "New Conversation" shells.
 pub(crate) fn session_message_count(store: &Store, sid: &str) -> usize {
     if let Ok(Some(val)) = store.get_kv(&format!("session_state:{sid}")) {
-        if let Some(arr) = val.get("history").and_then(Value::as_array) {
+        if let Some(arr) = val.arr_any(&["history"]) {
             if !arr.is_empty() {
                 return arr.len();
             }
@@ -10859,18 +10851,13 @@ fn strip_leading_cd_prefix(cmd: &str) -> &str {
 
 fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
     let raw = match tool_name {
-        "bash" | "pty_exec" => args
-            .get("command")
-            .and_then(|v| v.as_str())
+        "bash" | "pty_exec" => args.str_any(&["command"])
             .unwrap_or("")
             .trim()
             .to_string(),
         "git" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            let path = args
-                .get("path")
-                .or_else(|| args.get("target"))
-                .and_then(|v| v.as_str())
+            let action = args.str_any(&["action"]).unwrap_or("");
+            let path = args.str_any(&["path", "target"])
                 .unwrap_or("");
             if path.is_empty() {
                 action.to_string()
@@ -10878,33 +10865,19 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
                 format!("{action} {path}")
             }
         }
-        "read_file" | "write_file" | "edit_file" | "delete_file" | "list_dir" => args
-            .get("path")
-            .or_else(|| args.get("file_path"))
-            .and_then(|v| v.as_str())
+        "read_file" | "write_file" | "edit_file" | "delete_file" | "list_dir" => args.str_any(&["path", "file_path"])
             .unwrap_or("")
             .to_string(),
-        "grep" | "glob" | "web_search" => args
-            .get("pattern")
-            .or_else(|| args.get("query"))
-            .and_then(|v| v.as_str())
+        "grep" | "glob" | "web_search" => args.str_any(&["pattern", "query"])
             .unwrap_or("")
             .to_string(),
-        "web_fetch" => args
-            .get("url")
-            .and_then(|v| v.as_str())
+        "web_fetch" => args.str_any(&["url"])
             .unwrap_or("")
             .to_string(),
         "spawn_agent" | "delegate_expert" => {
-            let role = args
-                .get("expert")
-                .or_else(|| args.get("role"))
-                .and_then(|v| v.as_str())
+            let role = args.str_any(&["expert", "role"])
                 .unwrap_or("subagent");
-            let task = args
-                .get("prompt")
-                .or_else(|| args.get("task"))
-                .and_then(|v| v.as_str())
+            let task = args.str_any(&["prompt", "task"])
                 .unwrap_or("");
             if task.is_empty() {
                 format!("@{role}")
@@ -10913,11 +10886,9 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
             }
         }
         "task_control" => {
-            let action = args
-                .get("action")
-                .and_then(|v| v.as_str())
+            let action = args.str_any(&["action"])
                 .unwrap_or("list");
-            let tid = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("");
+            let tid = args.str_any(&["task_id"]).unwrap_or("");
             if tid.is_empty() {
                 action.to_string()
             } else {
@@ -10926,9 +10897,7 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
         }
         "list_experts" => "saved experts".to_string(),
         "todo_write" => {
-            let count = args
-                .get("todos")
-                .and_then(|v| v.as_array())
+            let count = args.arr_any(&["todos"])
                 .map(|a| a.len())
                 .unwrap_or(0);
             format!("{count} todo(s)")
@@ -10942,9 +10911,7 @@ fn summarize_tool_args(tool_name: &str, args: &Value) -> String {
 
 fn format_approval_target(tool_name: &str, args: &Value) -> String {
     if matches!(tool_name, "bash" | "pty_exec") {
-        if let Some(cmd) = args
-            .get("command")
-            .and_then(|v| v.as_str())
+        if let Some(cmd) = args.str_any(&["command"])
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
@@ -10958,9 +10925,7 @@ fn format_approval_target(tool_name: &str, args: &Value) -> String {
 
 fn extract_session_grant_key(tool_name: &str, args: &Value) -> String {
     if matches!(tool_name, "bash" | "pty_exec") {
-        if let Some(cmd) = args
-            .get("command")
-            .and_then(|v| v.as_str())
+        if let Some(cmd) = args.str_any(&["command"])
             .map(strip_leading_cd_prefix)
             .filter(|s| !s.is_empty())
         {
@@ -10993,9 +10958,7 @@ fn extract_session_grant_key(tool_name: &str, args: &Value) -> String {
 
 fn extract_target_key(tool_name: &str, args: &Value) -> String {
     if matches!(tool_name, "bash" | "pty_exec") {
-        if let Some(cmd) = args
-            .get("command")
-            .and_then(|v| v.as_str())
+        if let Some(cmd) = args.str_any(&["command"])
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
@@ -11029,9 +10992,7 @@ fn extract_target_key(tool_name: &str, args: &Value) -> String {
                 .collect();
         }
     }
-    if let Some(cmd) = args
-        .get("command")
-        .and_then(|v| v.as_str())
+    if let Some(cmd) = args.str_any(&["command"])
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {

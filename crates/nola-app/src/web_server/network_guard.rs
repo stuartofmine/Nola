@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! SSRF / same-origin / LAN URL guards and real upstream model connection probing.
 
+use crate::json_args::JsonValueExt;
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
@@ -229,15 +230,9 @@ pub(super) fn validate_configured_endpoint_url(
 pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Value {
     let start = Instant::now();
     let cfg = load_active_config(store);
-    let conn_id = body
-        .get("connection_id")
-        .or_else(|| body.get("connectionId"))
-        .and_then(|v| v.as_str())
+    let conn_id = body.str_any(&["connection_id", "connectionId"])
         .unwrap_or("");
-    let model_id = body
-        .get("model_id")
-        .or_else(|| body.get("modelId"))
-        .and_then(|v| v.as_str())
+    let model_id = body.str_any(&["model_id", "modelId"])
         .unwrap_or("");
     let profile_id = body.get("profile_id").cloned().unwrap_or(Value::Null);
 
@@ -253,10 +248,7 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
                 .and_then(|(cid, _)| cfg.llm.connections.iter().find(|c| c.id == cid))
         });
 
-    let caller_endpoint = body
-        .get("endpoint")
-        .or_else(|| body.get("base_url"))
-        .and_then(|v| v.as_str())
+    let caller_endpoint = body.str_any(&["endpoint", "base_url"])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
@@ -291,7 +283,7 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
 
     let effective_proto = conn
         .and_then(|c| c.protocol.as_deref())
-        .or_else(|| body.get("protocol").and_then(|v| v.as_str()))
+        .or_else(|| body.str_any(&["protocol"]))
         .unwrap_or("openai_chat")
         .to_ascii_lowercase();
     let trimmed = base_url.trim_end_matches('/');
@@ -427,13 +419,10 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
                 if let Ok(parsed) = serde_json::from_slice::<Value>(&body_bytes) {
                     let mut listed_models: Vec<String> = Vec::new();
                     let mut has_model_list = false;
-                    if let Some(arr) = parsed.get("data").and_then(Value::as_array) {
+                    if let Some(arr) = parsed.arr_any(&["data"]) {
                         has_model_list = true;
                         for item in arr {
-                            if let Some(id) = item
-                                .get("id")
-                                .or_else(|| item.get("name"))
-                                .and_then(Value::as_str)
+                            if let Some(id) = item.str_any(&["id", "name"])
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
@@ -442,13 +431,10 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
                             }
                         }
                     }
-                    if let Some(arr) = parsed.get("models").and_then(Value::as_array) {
+                    if let Some(arr) = parsed.arr_any(&["models"]) {
                         has_model_list = true;
                         for item in arr {
-                            if let Some(id) = item
-                                .get("name")
-                                .or_else(|| item.get("id"))
-                                .and_then(Value::as_str)
+                            if let Some(id) = item.str_any(&["name", "id"])
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                             {
@@ -470,9 +456,7 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
                 }
             }
             if ok && !conn_id.is_empty() && !model_id.is_empty() {
-                let proto = body
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
+                let proto = body.str_any(&["protocol"])
                     .unwrap_or("chat_completions");
                 let cred_binding = body
                     .get("credential_binding")

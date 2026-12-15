@@ -19,7 +19,6 @@ export type ExecutionStageKind =
     | 'analyzing'
     | 'working';
 
-export type ExecutionStage = ExecutionStageKind;
 export type LiveNarrativeStage = ExecutionStageKind | 'draftingReply';
 
 export interface ToolCallStageGroup {
