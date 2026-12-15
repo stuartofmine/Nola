@@ -243,7 +243,10 @@
                 {/each}
             </ul>
         {:else if profiles && !error && !readError && !profileErrors.length}
-            <p class="empty">{t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')}</p>
+            <p class="empty">
+                <PrototypeIcon name="artifacts" size={24} />
+                {t($locale,usable ? 'plugin.empty' : 'plugin.noRuntime')}
+            </p>
         {/if}
     {/if}
     {#if busy}<p class="feedback" role="status">{t($locale,'plugin.working')}</p>{/if}
@@ -286,6 +289,18 @@
     label { display:grid;gap:.45rem;font-size:.93rem; }
     .form-actions { justify-content:flex-end; }
     .empty,.feedback { margin:.8rem 0; }
+    .library .empty { max-width: none; }
+    .empty {
+        display: grid;
+        justify-items: center;
+        text-align: center;
+        gap: 12px;
+        background: var(--surface);
+        box-shadow: var(--surface-shadow);
+        padding: 40px 20px;
+        border-radius: 15px;
+        border: 1px solid var(--group-edge);
+    }
     .feedback p { margin:.5rem 0; }
     .feedback [role="alert"] { color: var(--danger); }
 </style>

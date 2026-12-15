@@ -317,11 +317,10 @@ struct ChatBubble: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(unique.prefix(showsAllSources ? unique.count : 3).enumerated()), id: \.element.id) { index, reference in
-                    let hostLabel = reference.webURL?.host(percentEncoded: false)
+                    let hostLabel = reference.webURL?.host()
                     HStack(spacing: 8) {
                         Button {
-                            if let fileURL = reference.fileURL { openAttachmentPreview(fileURL) }
-                            else if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
+                            if let webURL = reference.webURL { UIApplication.shared.open(webURL, options: [:]) }
                             else { sourceDetails = reference }
                         } label: {
                             HStack(spacing: 8) {
@@ -330,7 +329,8 @@ struct ChatBubble: View {
                                     .monospacedDigit()
                                     .foregroundStyle(DesignTokens.secondaryContentColor)
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(reference.displayTitle)
+                                    Text(verbatim: reference.displayTitle)
+                                        .underline(hostLabel != nil)
                                         .font(.footnote.weight(.medium))
                                         .foregroundStyle(DesignTokens.contentColor)
                                         .lineLimit(1)
@@ -423,36 +423,17 @@ struct ChatBubble: View {
                     ExpertMentionText(
                         text: message.content,
                         mentions: message.expertMentions,
-                        mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0)
+                        mentionTint: Color(red: 0.58, green: 0.77, blue: 1.0),
+                        renderText: { AnyView(SelectableMessageText(value: $0, userBubble: true)) }
                     )
                         .font(.body)
                         .lineSpacing(IOSChatProseMetrics.lineSpacing)
                         .foregroundColor(DesignTokens.userBubbleForegroundColor)
                         .multilineTextAlignment(.leading)
-                        .textSelection(.enabled)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
                         .background(bubbleShape.fill(DesignTokens.userBubbleColor))
                         .opacity(message.includeInContext ? 1 : 0.82)
-                        .contentShape(bubbleShape)
-                        .contentShape(.contextMenuPreview, bubbleShape)
-                        .contextMenu {
-                            copyButton
-                            if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
-                                Button {
-                                    onQuote(copyableText)
-                                } label: {
-                                    Label(String(localized: "chat.message.quote"), systemImage: "quote.bubble")
-                                }
-                            }
-                            if readOnlyHistoryOwner == nil && sourceAllowsEditing && !ownerIsRunning {
-                                Button {
-                                    openMessageEditor()
-                                } label: {
-                                    Label(String(localized: "chat.message.edit"), systemImage: "square.and.pencil")
-                                }
-                            }
-                        }
                         .frame(maxWidth: 580, alignment: .trailing)
                 }
 
@@ -504,10 +485,14 @@ struct ChatBubble: View {
                         }
                     }
                 }
-                editMessageButton
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 2) {
+                    if !copyableText.isEmpty { copyButton }
+                    quoteButton
+                    editMessageButton
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
 
             }
         }
@@ -761,8 +746,7 @@ struct ChatBubble: View {
     }
 
     private func answerText(_ text: String, streaming: Bool) -> some View {
-        let markdown = ChatSmoothStreamingMarkdownView(content: text, isStreaming: streaming)
-            .textSelection(.enabled)
+        let markdown = ChatSmoothStreamingMarkdownView(content: text, isStreaming: streaming, showsActivity: false)
         return Group {
             if let fill = assistantBubbleFill {
                 let shape = RoundedRectangle(cornerRadius: DesignTokens.radius_message, style: .continuous)
@@ -963,6 +947,12 @@ struct ChatBubble: View {
             isActive: isStreaming,
             isRetrieving: isRetrieving
         )
+        // A sealed reasoning event can precede the first disclosed answer chunk.
+        let hasCanonicalText = message.canonicalParts.contains { if case .text = $0 { true } else { false } }
+        let hasStartedText = hasCanonicalText ? message.canonicalParts.contains { part in
+            guard case .text(let text) = part else { return false }
+            return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } : runtime.hasContent
         return HStack(alignment: .top, spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 if !message.includeInContext {
@@ -973,7 +963,14 @@ struct ChatBubble: View {
                 if runtime.showsWaiting || (isLatestAssistant && runtime.showsPhase) {
                     let phase = ChatTracePhasePresentation(phase: message.tracePhase)
                     if phase.showsDots {
-                        AppleReplyWaitingDots(label: Text(phase.label))
+                        HStack(spacing: 6) {
+                            Text(L10n.chatThinkingActive)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            AppleReplyWaitingDots(label: Text(phase.label))
+                                .accessibilityHidden(true)
+                        }
+                        .accessibilityIdentifier("chat.assistant.processing")
                     } else {
                         HStack(spacing: 9) {
                             ChatThinkingStatusIcon(isFinished: false)
@@ -1000,7 +997,7 @@ struct ChatBubble: View {
                     if !hasCanonicalReasoning && !thinkingText.isEmpty {
                         ChatThinkingProcessView(
                             text: thinkingText,
-                            isFinished: !runtime.isActive || message.thinkingFinished,
+                            isFinished: !runtime.isActive || hasStartedText,
                             isRetrieving: runtime.isRetrieving
                         )
                         .padding(.bottom, 4)
@@ -1015,18 +1012,14 @@ struct ChatBubble: View {
                             return true
                         }
                     })
-                    let hasStartedText = !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        || message.canonicalParts.contains { part in
-                            if case .text(let text) = part {
-                                return text.isDisclosed && !text.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            }
-                            return false
-                        }
                     ForEach(segments) { segment in
                         if segment.kind == .process {
                             let segmentIsLive = ChatExecutionProcessPolicy.isSegmentLive(
                                 segment, in: segments, runActive: runtime.isActive
-                            )
+                            ) || (runtime.isActive && !hasStartedText && segment.parts.allSatisfy {
+                                if case .reasoning = $0 { return true }
+                                return false
+                            })
                             ChatCanonicalExecutionProcess(parts: segment.parts,
                                 events: message.hostToolEvents, activities: message.traceActivities,
                                 isLive: segmentIsLive,
@@ -1045,7 +1038,7 @@ struct ChatBubble: View {
                 if message.canonicalParts.isEmpty && runtime.showsThinking {
                     ChatThinkingProcessView(
                         text: thinkingText,
-                        isFinished: !runtime.isActive || message.thinkingFinished,
+                        isFinished: !runtime.isActive || hasStartedText,
                         isRetrieving: runtime.isRetrieving
                     )
                     .padding(.bottom, 4)
@@ -1094,12 +1087,18 @@ struct ChatBubble: View {
                     .accessibilityIdentifier("chat.assistant.terminal")
                 }
 
-                let answer = message.canonicalParts.contains(where: { if case .text = $0 { true } else { false } }) ? "" : message.content
+                let answer = hasCanonicalText ? "" : message.content
                 if !answer.isEmpty {
                     answerText(answer, streaming: isStreaming)
                 }
 
-                if !isStreaming {
+                // The status and action row occupy the same slot, even while
+                // the markdown scheduler is settling the final chunk.
+                if isStreaming && hasStartedText {
+                    ChatStreamingActivityIndicator()
+                        .frame(height: 44)
+                        .padding(.top, 2)
+                } else if !isStreaming {
                     let hasRetry = onRetry != nil && !ownerIsRunning
                     if !copyableText.isEmpty || hasRetry {
                         assistantActionRow
@@ -1110,39 +1109,6 @@ struct ChatBubble: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .padding(.vertical, 8)
-            .contentShape(Rectangle())
-            .contextMenu {
-                if !isStreaming {
-                    if !copyableText.isEmpty {
-                        copyButton
-                        Button {
-                            showManualCopy = true
-                        } label: {
-                            Label(
-                                NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"),
-                                systemImage: "chevron.left.forwardslash.chevron.right"
-                            )
-                        }
-                        if readOnlyHistoryOwner == nil, let onQuote {
-                            Button {
-                                onQuote(copyableText)
-                            } label: {
-                                Label(String(localized: "chat.message.quote"), systemImage: "quote.bubble")
-                            }
-                        }
-                        ShareLink(item: copyableText) {
-                            Label(NSLocalizedString("chat.message.share", value: "Share", comment: "Share chat message"), systemImage: "square.and.arrow.up")
-                        }
-                    }
-                    if let onRetry, !ownerIsRunning {
-                        Button {
-                            onRetry()
-                        } label: {
-                            Label(retryActionTitle, systemImage: "arrow.clockwise")
-                        }
-                    }
-                }
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -1162,6 +1128,26 @@ struct ChatBubble: View {
         isCompletedLatestAssistant
             ? String(localized: "chat.message.regenerate", defaultValue: "Regenerate")
             : NSLocalizedString("common.retry", value: "Retry", comment: "Retry assistant response")
+    }
+
+    @ViewBuilder
+    private var quoteButton: some View {
+        if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
+            Button {
+                NolaHaptics.selection()
+                onQuote(copyableText)
+            } label: {
+                Image(systemName: "quote.bubble")
+                    .font(.body)
+                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.nolaTactileControl)
+            .disabled(isStreaming)
+            .accessibilityLabel(String(localized: "chat.message.quote"))
+            .accessibilityIdentifier("chat.message.quote.\(message.id.uuidString.lowercased())")
+        }
     }
 
     private var assistantActionRow: some View {
@@ -1185,22 +1171,7 @@ struct ChatBubble: View {
                 .accessibilityLabel(NSLocalizedString("chat.message.raw_output", value: "Raw Output", comment: "View raw markdown output"))
                 .accessibilityIdentifier("chat.message.raw.\(message.id.uuidString.lowercased())")
             }
-            if readOnlyHistoryOwner == nil, let onQuote, !copyableText.isEmpty {
-                Button {
-                    NolaHaptics.selection()
-                    onQuote(copyableText)
-                } label: {
-                    Image(systemName: "quote.bubble")
-                        .font(.body)
-                        .foregroundStyle(DesignTokens.secondaryContentColor)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.nolaTactileControl)
-                .disabled(isStreaming)
-                .accessibilityLabel(String(localized: "chat.message.quote"))
-                .accessibilityIdentifier("chat.message.quote.\(message.id.uuidString.lowercased())")
-            }
+            quoteButton
             if !copyableText.isEmpty {
                 ShareLink(item: copyableText) {
                     Image(systemName: "square.and.arrow.up")

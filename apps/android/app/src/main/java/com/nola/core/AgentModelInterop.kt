@@ -23,22 +23,6 @@ data class AgentParsedModelOutput(
 object AgentModelInterop {
     private val json = NolaJson.Lenient
 
-    fun stitchContinuation(accumulated: String, continuation: String): String? {
-        val input = buildJsonObject {
-            put("accumulated", accumulated)
-            put("continuation", continuation)
-        }
-        val bytes = AgentCoreNative.nativeStitchAgentModelContinuation(
-            input.toString().encodeToByteArray()
-        ) ?: return null
-        return runCatching {
-            json.parseToJsonElement(bytes.decodeToString())
-                .jsonObject["append"]
-                ?.jsonPrimitive
-                ?.content
-        }.getOrNull()
-    }
-
     fun parse(
         content: String,
         reasoning: String,

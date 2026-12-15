@@ -18,43 +18,25 @@ use crate::web_api::infer_model_capabilities;
 
 use super::network_guard::{is_local_or_lan_url, validate_configured_endpoint_url};
 
-pub(super) fn resolve_connection_api_key(conn: &ConnectionConfig) -> Option<String> {
-    conn.api_key_env
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|k| std::env::var(k).ok())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            conn.api_key.as_deref().and_then(|raw| {
-                if let Some(env_name) = raw.trim().strip_prefix("env:") {
-                    std::env::var(env_name.trim())
-                        .ok()
-                        .map(|v| v.trim().to_string())
-                        .filter(|v| !v.is_empty())
-                } else {
-                    let trimmed = raw.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_string())
-                }
-            })
-        })
-}
+use crate::config::resolve_connection_api_key;
+use crate::model_control::remote::load_enabled_selection_set;
 
 pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<String>, String> {
     let base = conn.endpoint.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("endpoint URL is empty".to_string());
     }
-    let proto = conn
-        .protocol
-        .as_deref()
-        .unwrap_or("openai_chat")
-        .trim()
-        .to_ascii_lowercase();
-    let is_anthropic = matches!(proto.as_str(), "anthropic" | "anthropic_messages");
-    let is_gemini = matches!(proto.as_str(), "gemini" | "google_gemini");
+    let protocol = conn.model_protocol();
+    let is_anthropic = protocol == nola_types::ModelProtocol::AnthropicMessages;
+    let is_gemini = protocol == nola_types::ModelProtocol::Gemini;
 
+    // A saved connection can point to the inference route itself.
+    let path = reqwest::Url::parse(base).map_err(|e| e.to_string())?;
+    let base = ["/chat/completions", "/responses", "/messages"]
+        .iter()
+        .find(|suffix| path.path().ends_with(**suffix))
+        .and_then(|suffix| base.strip_suffix(*suffix))
+        .unwrap_or(base);
     let url = if base.ends_with("/models") {
         base.to_string()
     } else if is_anthropic {
@@ -199,44 +181,16 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
     for conn in &cfg.llm.connections {
         seen_ids.insert(conn.id.clone());
         let rec_opt = model_conn_records.get(&conn.id);
-        let wire_proto = match conn.protocol.as_deref().unwrap_or("chat_completions") {
-            "anthropic" | "anthropic_messages" => "anthropic",
-            "responses" | "openai_responses" => "responses",
-            "siwc_responses" => "siwc_responses",
-            "gemini" | "google_gemini" => "gemini",
-            _ => "chat_completions",
-        };
+        let wire_proto = conn.model_protocol().as_str();
         let configured = connection_has_api_key(conn);
-        let saved_sel_enabled: Option<HashSet<String>> = store
-            .get_kv(&format!("model_conn_selections:{}", conn.id))
-            .ok()
-            .flatten()
-            .and_then(|v| v.arr_any(&["enabled"]).cloned())
-            .map(|arr| {
-                arr.into_iter()
-                    .filter_map(|x| x.as_str().map(ToString::to_string))
-                    .collect()
-            });
+        let saved_sel_enabled = load_enabled_selection_set(store, &conn.id);
         let mut catalog_models: Vec<Value> = Vec::new();
         let mut seen_models: HashSet<String> = HashSet::new();
         let mut capability_assessments: Vec<Value> = Vec::new();
         let mut seen_assess: HashSet<String> = HashSet::new();
         for m in &conn.models {
             seen_models.insert(m.id.clone());
-            let mut caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
-            let (resolved_reasoning, resolved_reasoning_levels) =
-                crate::model_catalog::resolve_reasoning_capability(
-                    m.capabilities.as_ref(),
-                    &conn.endpoint,
-                    &m.id,
-                    caps.reasoning,
-                    &caps.supported_reasoning_levels,
-                    false,
-                );
-            caps.reasoning = resolved_reasoning;
-            caps.stream_reasoning = resolved_reasoning;
-            caps.supports_reasoning_summary = resolved_reasoning;
-            caps.supported_reasoning_levels = resolved_reasoning_levels;
+            let caps = conn.model_capabilities(&m.id, Some(m), false);
             let mut modalities = vec!["text".to_string()];
             if caps.image_input {
                 modalities.push("image".to_string());
@@ -489,17 +443,7 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
             .and_then(|v| v.as_i64())
             .unwrap_or(now);
 
-        let saved_sel_enabled: Option<HashSet<String>> = store
-            .get_kv(&format!("model_conn_selections:{id}"))
-            .ok()
-            .flatten()
-            .and_then(|v| v.arr_any(&["enabled"]).cloned())
-            .map(|arr| {
-                arr.into_iter()
-                    .filter_map(|x| x.as_str().map(ToString::to_string))
-                    .collect()
-            });
-
+        let saved_sel_enabled = load_enabled_selection_set(store, id);
         let mut catalog_models: Vec<Value> = Vec::new();
         let mut capability_assessments: Vec<Value> = rec
             .get("capability_assessments")

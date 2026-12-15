@@ -135,16 +135,15 @@
             const result = await api<{ models: string[] }>(`/api/model-endpoints/${encodeURIComponent(group.endpoint.id)}/discover`, { method: 'POST' });
             if ((credentialGenerations[group.endpoint.id] ?? 0) !== credentialGeneration) return;
             const existing = new Set(group.models.map(model => model.modelName));
-            const available = result.models.filter(name => !existing.has(name));
+            if (!endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)) return;
+            const models = [...new Set(result.models.map(name => name.trim()).filter(Boolean))];
+            const available = models.filter(name => !existing.has(name));
             discoveredModels = { ...discoveredModels, [group.endpoint.id]: {
-                baseURL: group.endpoint.baseURL, wireProtocol: group.endpoint.wireProtocol, models: available,
+                baseURL: group.endpoint.baseURL, wireProtocol: group.endpoint.wireProtocol, models,
             } };
             discoveryNotice = t($locale, available.length ? 'remote.discovery_count' : 'remote.discovery_empty', { count: available.length });
         } catch (cause) {
             if ((credentialGenerations[group.endpoint.id] ?? 0) !== credentialGeneration) return;
-            discoveredModels = { ...discoveredModels, [group.endpoint.id]: {
-                baseURL: group.endpoint.baseURL, wireProtocol: group.endpoint.wireProtocol, models: [],
-            } };
             discoveryError = errorMessage(cause);
         } finally { discoveringEndpoint = ''; }
     }
@@ -294,7 +293,12 @@
 {#if catalogDirty && catalogError}<div class="notice error" role="alert">{modelValidationText($locale, catalogError)}</div>{/if}
 {#if selectionNotice}<p role="status">{selectionNotice}</p>{/if}
 {#if catalogWarning}<p class="notice error" role="alert">{t($locale, catalogWarning)}</p>{/if}
-{#if discoveryError}<p class="notice error" role="alert">{t($locale, 'remote.discovery_failed')}: {discoveryError}</p>{/if}
+{#if discoveryError}
+    <div class="notice error" role="alert">
+        {t($locale, 'remote.refresh_failed')}
+        <details><summary>{t($locale, 'a2ui.details')}</summary>{discoveryError}</details>
+    </div>
+{/if}
 {#if discoveryNotice}<p role="status">{discoveryNotice}</p>{/if}
 {#if !hostedInToolbar}
 <div class="catalog-actions">
@@ -353,18 +357,12 @@
                     <label class="inline-toggle"><input type="checkbox" role="switch" checked={group.endpoint.enabled} disabled={busy} aria-label={t($locale, 'remote.enable_endpoint')} onchange={event => setEndpointEnabled(group.endpoint.id, event.currentTarget.checked)} />{t($locale, 'remote.enable_endpoint')}</label>
                 {/if}
                 <div class="actions wide-actions">
-                    {#if group.models.some(model => model.provider === 'openai-compatible')}
-                        {@const position = editableGroups.findIndex(item => item.endpoint.id === group.endpoint.id)}
-                        <button type="button" aria-label={t($locale, 'remote.move_up')} title={t($locale, 'remote.move_up')} disabled={busy || position <= 0} onclick={() => mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, -1)}>↑</button>
-                        <button type="button" aria-label={t($locale, 'remote.move_down')} title={t($locale, 'remote.move_down')} disabled={busy || position >= editableGroups.length - 1} onclick={() => mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, 1)}>↓</button>
-                        <button type="button" class="danger" aria-label={t($locale, 'remote.delete_endpoint')} disabled={busy} onclick={() => mutateCatalog('delete_endpoint', group.endpoint.id, group.endpoint.name)}>{t($locale, 'remote.delete_endpoint')}</button>
-                    {/if}
                     <button type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={() => credentialEditor.open(group.endpoint.id, group.endpoint.name || '')}>{t($locale, 'remote.credentials')}</button>
                     <button type="button" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={() => editEndpoint(group.endpoint.id)}>{t($locale, 'remote.edit_endpoint')}</button>
                 </div>
-                <details class="compact-actions" use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
-                    <button type="button" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={event => { closeMenu(event.currentTarget); editEndpoint(group.endpoint.id); }}>{t($locale, 'remote.edit_endpoint')}</button>
-                    <button type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={event => { closeMenu(event.currentTarget); credentialEditor.open(group.endpoint.id, group.endpoint.name || ''); }}>{t($locale, 'remote.credentials')}</button>
+                <details class="compact-actions" class:sortable={group.models.some(model => model.provider === 'openai-compatible')} use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
+                    <button class="compact-only" type="button" aria-label={t($locale, 'remote.edit_endpoint')} disabled={busy || !group.endpoint.id} onclick={event => { closeMenu(event.currentTarget); editEndpoint(group.endpoint.id); }}>{t($locale, 'remote.edit_endpoint')}</button>
+                    <button class="compact-only" type="button" aria-label={t($locale, 'remote.credentials')} disabled={busy || credentialsBlocked} title={credentialsBlocked ? t($locale, 'remote.credentials_save_first') : undefined} onclick={event => { closeMenu(event.currentTarget); credentialEditor.open(group.endpoint.id, group.endpoint.name || ''); }}>{t($locale, 'remote.credentials')}</button>
                     {#if group.models.some(model => model.provider === 'openai-compatible')}
                         {@const position = editableGroups.findIndex(item => item.endpoint.id === group.endpoint.id)}
                         <button type="button" aria-label={t($locale, 'remote.move_up')} disabled={busy || position <= 0} onclick={event => { closeMenu(event.currentTarget); void mutateCatalog('move_endpoint', group.endpoint.id, group.endpoint.name, -1); }}>{t($locale, 'remote.move_up')}</button>
@@ -377,17 +375,18 @@
                 <p class="muted credentials-hint">{t($locale, 'remote.credentials_save_first')}</p>
             {/if}
             <div class="model-toolbar row between"><h3>{t($locale, 'remote.models')} <span class="muted">{group.models.length}</span></h3>
-                {#if group.models.some(model => model.provider === 'openai-compatible')}
-                    {@const discovered = discoveredModelsForEndpoint(discoveredModels[group.endpoint.id], group.endpoint)
-                        .filter(name => !group.models.some(model => model.modelName === name))}
+                {#if group.endpoint.baseURL && group.endpoint.id}
+                    {@const discovered = discoveredModelsForEndpoint(discoveredModels[group.endpoint.id], group.endpoint)}
+                    {@const savedNames = new Set(group.models.map(model => model.modelName))}
+                    {@const editable = group.models.some(model => model.provider === 'openai-compatible')}
                     <div class="actions">
                     {#if endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id) && discovered.length}
-                        <details class="discovered" use:dismissibleDisclosure><summary>{t($locale, 'remote.add_discovered')} ({discovered.length})</summary>
-                            <div class="discovered-list" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy} onclick={event => { closeMenu(event.currentTarget); creation?.open(group.endpoint, name); }}>{name}</button>{/each}</div>
+                        <details class="discovered" use:dismissibleDisclosure><summary>{t($locale, 'remote.models')} ({discovered.length})</summary>
+                            <div class="discovered-list" popover="manual" use:anchoredPopover>{#each discovered as name (name)}<button type="button" aria-label={name} disabled={busy || !editable || savedNames.has(name)} onclick={event => { closeMenu(event.currentTarget); creation?.open(group.endpoint, name); }}>{savedNames.has(name) ? '✓ ' : ''}{name}</button>{/each}</div>
                         </details>
                     {/if}
-                    <button type="button" aria-label={discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.discover')} disabled={busy || !!discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)} onclick={() => discover(group)}>{discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.discover')}</button>
-                    <button type="button" aria-label={t($locale, 'remote.add_model')} disabled={busy} onclick={() => creation?.open(group.endpoint)}>{t($locale, 'remote.add_model')}</button>
+                    <button type="button" aria-label={discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')} disabled={busy || !!discoveringEndpoint || !endpointDiscoveryMatchesSaved(savedCatalog, draftCatalog, group.endpoint.id)} onclick={() => discover(group)}>{discoveringEndpoint === group.endpoint.id ? t($locale, 'remote.discovering') : t($locale, 'remote.refresh_models')}</button>
+                    {#if editable}<button type="button" aria-label={t($locale, 'remote.add_model')} disabled={busy} onclick={() => creation?.open(group.endpoint)}>{t($locale, 'remote.add_model')}</button>{/if}
                 </div>{/if}
             </div>
             {#each group.models as model (model.id)}
@@ -406,19 +405,12 @@
                             <a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)}>{t($locale, 'modelTest.title')}</a>
                         {/if}
                         <button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={() => edit(model)} disabled={busy}>{t($locale, 'models.configure')}…</button>
-                        {#if model.provider === 'openai-compatible'}
-                            {@const members = group.models.filter(value => value.provider === 'openai-compatible')}
-                            {@const position = members.findIndex(value => value.id === model.id)}
-                            <button type="button" aria-label={t($locale, 'remote.move_up')} title={t($locale, 'remote.move_up')} disabled={busy || position <= 0} onclick={() => mutateCatalog('move_model', model.id, model.displayName || model.modelName, -1)}>↑</button>
-                            <button type="button" aria-label={t($locale, 'remote.move_down')} title={t($locale, 'remote.move_down')} disabled={busy || position >= members.length - 1} onclick={() => mutateCatalog('move_model', model.id, model.displayName || model.modelName, 1)}>↓</button>
-                            <button type="button" class="danger" aria-label={t($locale, 'remote.delete_model')} disabled={busy || members.length <= 1} onclick={() => mutateCatalog('delete_model', model.id, model.displayName || model.modelName)}>{t($locale, 'remote.delete_model')}</button>
-                        {/if}
-                    </div><details class="compact-actions" use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
-                        {#if canTest}<a class="button" href={'/model-test?profile=' + encodeURIComponent(model.id)} onclick={event => closeMenu(event.currentTarget)}>{t($locale, 'modelTest.title')}</a>{/if}
+                    </div><details class="compact-actions" class:sortable={model.provider === 'openai-compatible'} use:dismissibleDisclosure><summary>{t($locale, 'remote.more_actions')}</summary><div class="compact-menu" popover="manual" use:anchoredPopover>
+                        {#if canTest}<a class="button compact-only" href={'/model-test?profile=' + encodeURIComponent(model.id)} onclick={event => closeMenu(event.currentTarget)}>{t($locale, 'modelTest.title')}</a>{/if}
                         {#if model.provider === 'openai-compatible' && model.enabled && group.endpoint.enabled && model.capabilities.includes('chat') && primaryModelId !== model.id}
-                            <button type="button" onclick={event => { closeMenu(event.currentTarget); setModelAsDefault(model); }} disabled={busy}>{t($locale, 'remote.set_default')}</button>
+                            <button class="compact-only" type="button" onclick={event => { closeMenu(event.currentTarget); setModelAsDefault(model); }} disabled={busy}>{t($locale, 'remote.set_default')}</button>
                         {/if}
-                        <button type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={event => { closeMenu(event.currentTarget); void edit(model); }} disabled={busy}>{t($locale, 'models.configure')}…</button>
+                        <button class="compact-only" type="button" aria-label={`${t($locale, 'models.configure')}: ${model.displayName || model.modelName}`} onclick={event => { closeMenu(event.currentTarget); void edit(model); }} disabled={busy}>{t($locale, 'models.configure')}…</button>
                         {#if model.provider === 'openai-compatible'}
                             {@const members = group.models.filter(value => value.provider === 'openai-compatible')}
                             {@const position = members.findIndex(value => value.id === model.id)}
@@ -551,7 +543,7 @@
     .endpoint-summary::-webkit-details-marker { display: none; }
     .endpoint-summary::after { content: ''; width: 12px; height: 12px; flex: none; background: currentColor; opacity: .65; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform var(--motion-fast) ease; }
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); }
-    .endpoint-card[open] > summary { margin-bottom: 16px; }
+    .endpoint-card[open] > summary { margin-bottom: 6px; }
     .catalog-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:16px 0 }
     .sticky-save-bar {
         position: sticky;
@@ -606,9 +598,12 @@
     .endpoint-summary strong { min-width:0; overflow-wrap:anywhere; font-size:1rem; }
     .endpoint-summary > span { flex-shrink:0; font-size:.8125rem; }
     .endpoint-card,.model { container-type:inline-size }
-    .model { border-top:1px solid var(--border);padding:20px 0 }
+    .model { border-top: 1px solid var(--hairline); padding: 16px 0 6px; }
     .model .wide-actions button, .endpoint-head .wide-actions button { background:transparent; border-color:transparent; }
-    .model-toolbar { border-top:1px solid var(--border);padding-top:14px }
+    .endpoint-head { padding-bottom: 12px; }
+    .model-toolbar { border-top: 1px solid var(--hairline); padding-block: 12px; }
+    .model > .muted { font-size: 13px; margin: 4px 0; }
+    .model > .inline-toggle { margin-block: 8px 2px; }
     .model-toolbar h3 { font-size:1rem;margin:0;white-space:nowrap }
     .model-toolbar .actions { justify-content:flex-start }
     .inline-toggle { display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-size:.9rem }
@@ -627,6 +622,11 @@
     @keyframes menu-enter { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:translateY(0); } }
     .compact-menu button,.discovered-list button { text-align:start;overflow-wrap:anywhere }
     .discovered{position:relative}
+    .wide-actions { margin-inline-start: auto; align-items: center; }
+    .compact-actions.sortable { display: block; }
+    @container (width > 650px) {
+        .compact-menu .compact-only { display: none; }
+    }
     @container (max-width:650px) { .wide-actions { display:none } .compact-actions { display:block } }
     textarea { font:inherit;color:inherit;background:var(--input-bg);border:1px solid var(--input-border);border-radius:var(--radius-control);padding:10px 12px;resize:vertical }
     dialog { max-width:760px; padding:32px; }
@@ -651,7 +651,7 @@
     .endpoint-choice small { color: var(--muted); }
     .groups { display: grid; min-width: 0; gap: 12px; }
     .groups .routing-policy { margin: 0; font-size: 13px; line-height: 1.5; }
-    .mac-endpoint-card { border:1px solid var(--glass-rim);border-radius:var(--radius-card);background:var(--surface);padding:4px 18px;transition:border-color .15s ease }
+    .mac-endpoint-card { border:1px solid var(--group-edge);border-radius:var(--radius-card);background:var(--surface); box-shadow: var(--surface-shadow);padding:4px 18px;transition:border-color .15s ease }
     .mac-endpoint-card[open] { padding-bottom:16px }
     .mac-endpoint-summary { display:flex;align-items:center;gap:14px;padding:12px 0;min-height:60px }
     .endpoint-monogram { width:36px;height:36px;border-radius:10px;display:grid;place-items:center;font-weight:700;font-size:.9375rem;background:color-mix(in srgb, var(--accent) 12%, transparent);color:var(--accent);flex:none }

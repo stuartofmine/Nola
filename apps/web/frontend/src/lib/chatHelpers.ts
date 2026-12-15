@@ -1,3 +1,4 @@
+import { MAX_DOCUMENT_CHARS } from './documentLimits';
 import { localizedToolName, t, type Locale } from './i18n';
 import {
     parseV2Attachment,
@@ -154,6 +155,10 @@ export function formatToolInlinePreview(tc: V2ToolCall, summary: string): string
 export function formatPermissionReason(prompt: V2PermissionPrompt, currentLocale: Locale): string {
     const raw = (prompt.reason ?? '').trim();
     if (!raw) return t(currentLocale, 'chatPermission.ready');
+    const rule = raw.match(/^matched (?:Default|Project|ProjectLocal|User|CliOverride) rule for '(.+)'$/);
+    if (rule) {
+        return t(currentLocale, 'chatPermission.reasonRule', { detail: localizedToolName(currentLocale, rule[1]) });
+    }
     const lower = raw.toLowerCase();
     if (lower === 'computer control requires approval' || lower === 'workspace_auto profile requires approval for desktop control via computer') {
         return t(currentLocale, 'chatPermission.reasonComputerControl');
@@ -393,6 +398,7 @@ export async function processAttachmentFiles(
             const inferredMimeByExt: Record<string, string> = {
                 pdf: 'application/pdf',
                 docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                ppt: 'application/vnd.ms-powerpoint',
                 pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
                 xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                 xls: 'application/vnd.ms-excel',
@@ -413,8 +419,24 @@ export async function processAttachmentFiles(
                 const scans = await import('./pdfScan')
                     .then(({ scanPDF }) => scanPDF(file, parsed.ocrPages))
                     .catch(() => []);
-                incomplete = scans.length < parsed.ocrPages.length;
-                content = [content, ...scans].filter(Boolean).join('\n\n');
+                if (scans.length && parsed.pdfPlan) {
+                    const bytes = new TextEncoder().encode(JSON.stringify({ plan: parsed.pdfPlan, supplements: scans }));
+                    const merged = await parseV2Attachment({
+                        filename: file.name, mimeType, operation: 'merge_pdf_pages',
+                        dataBase64: bytesToBase64(bytes),
+                    }).catch(() => undefined);
+                    if (merged?.extracted) {
+                        content = merged.text;
+                        incomplete = merged.truncated;
+                    } else {
+                        incomplete = true;
+                    }
+                } else if (scans.length) {
+                    // Older Hosts lack a page plan. Preserve their text verbatim.
+                    content = [content, ...scans.map(scan => `[Page ${scan.page}]\n${scan.text}`)]
+                        .filter(Boolean).join('\n\n');
+                    incomplete = true;
+                }
             }
             if (!content.trim()) {
                 rejected.push(label);
@@ -422,8 +444,9 @@ export async function processAttachmentFiles(
             }
             // Preserve Unicode scalar boundaries at the conversation budget.
             const scalars = Array.from(content);
-            if (incomplete || scalars.length > 64_000) partial.push(label);
-            const parsedText = scalars.slice(0, 64_000).join('');
+            // Keep Core's extracted text available for turn-local read_file queries.
+            if (incomplete || scalars.length > MAX_DOCUMENT_CHARS) partial.push(label);
+            const parsedText = scalars.slice(0, MAX_DOCUMENT_CHARS).join('');
             added.push({ name: file.name, mimeType, text: parsedText });
         } catch {
             rejected.push(label);

@@ -69,12 +69,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.contentReceiver
@@ -186,7 +180,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -196,7 +189,6 @@ import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalConfiguration
 import com.nola.ui.components.nolaPageGutter
 import androidx.compose.ui.platform.LocalContext
@@ -1790,7 +1782,7 @@ internal fun ChatScreen(
                 }
             },
             onOpenModels = onOpenModels,
-            onLongPress = { actionMessageId = it.id },
+            onMessageActions = { actionMessageId = it.id },
             onResolveHostPermission = { request, allow, remember ->
                 if (hasCurrentDraftScope()) viewModel.resolvePermission(request, allow, remember)
             },
@@ -2523,17 +2515,16 @@ internal fun ChatScreen(
                         if (!isImportingAttachments && (trimmed.isNotBlank() || attachments.isNotEmpty())) {
                             scrollToBottomNonce += 1
                             viewModel.sendMessage(
-                                composeAttachmentPrompt(trimmed, attachments),
+                                trimmed,
                                 expertParticipantAgentIds = selectedExpertIds, inlineMentions = inlineMentions,
                                 messageMeta = attachmentMessageMeta(trimmed, attachments),
-                                attachments = attachments.mapNotNull { attachment ->
-                                    attachment.base64Data?.let { data ->
-                                        com.nola.domain.model.ModelAttachment(
-                                            name = attachment.name,
-                                            mimeType = attachment.mimeType,
-                                            base64Data = data,
-                                        )
-                                    }
+                                attachments = attachments.map { attachment ->
+                                    com.nola.domain.model.ModelAttachment(
+                                        name = attachment.name,
+                                        mimeType = attachment.mimeType,
+                                        base64Data = attachment.base64Data.orEmpty(),
+                                        text = attachment.content.takeIf { attachment.base64Data == null },
+                                    )
                                 },
                             )
                             // The owner store clears input only after submission
@@ -2670,7 +2661,7 @@ internal fun ChatTranscript(
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     onSuggestion: (String) -> Unit = {},
     onOpenModels: () -> Unit = {},
-    onLongPress: (ConversationMessage) -> Unit = {},
+    onMessageActions: ((ConversationMessage) -> Unit)? = null,
     onResolveHostPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onAllowAlwaysHostPermission: ((String) -> Unit)? = null,
     onResolveLocalPermission: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
@@ -3003,11 +2994,6 @@ internal fun ChatTranscript(
                         } else {
                             historicalThinking
                         },
-                        thinkingFinished = if (isActiveResponse) {
-                            state.thinkingFinished
-                        } else {
-                            historicalThinking.isNotEmpty()
-                        },
                         thinkingEnabled = state.currentParameters.enableThinking,
                         liveToolEvents = if (isActiveResponse) {
                             state.toolEvents.lastOrNull { event ->
@@ -3033,7 +3019,7 @@ internal fun ChatTranscript(
                         taskRecovery = taskRecovery,
                         onSendTaskGuidance = onSendTaskGuidance,
                         onCompactionSourceRequested = onCompactionSourceRequested,
-                        onLongPress = { onLongPress(message) },
+                        onMessageActions = onMessageActions?.let { show -> { show(message) } },
                         onResendEditedMessage = onResendEditedMessage,
                         onRegenerate = if (message.role == com.nola.domain.model.ChatRole.assistant &&
                             !isActiveResponse && !state.processingState.blocksInput &&
@@ -3301,25 +3287,6 @@ internal fun attachmentUrisFromClip(clip: ClipData?): List<Uri> = buildList {
     }
 }.distinct()
 
-private fun composeAttachmentPrompt(text: String, attachments: List<AndroidChatAttachment>): String {
-    if (attachments.isEmpty()) return text
-    val documentAttachments = attachments.filterNot { it.mimeType.startsWith("image/") }
-    if (documentAttachments.isEmpty()) return text
-    val attachmentBlock = documentAttachments.joinToString("\n\n") { attachment ->
-        """
-        <attachment name="${escapeAttachmentAttribute(attachment.name)}" type="${escapeAttachmentAttribute(attachment.typeLabel)}" size="${attachment.sizeLabel}">
-        ${attachment.content}
-        </attachment>
-        """.trimIndent()
-    }
-    return buildString {
-        if (text.isNotBlank()) appendLine(text)
-        appendLine()
-        appendLine("[User Attachments]")
-        append(attachmentBlock)
-    }
-}
-
 private const val MESSAGE_ATTACHMENTS_META_KEY = "nola.attachments"
 private const val MESSAGE_DISPLAY_TEXT_META_KEY = "nola.displayMessage"
 private const val MESSAGE_ATTACHMENTS_PAYLOAD_PREFIX = "nola-attachments-v1\n"
@@ -3431,14 +3398,6 @@ internal fun decodeMessageAttachments(meta: Map<String, String>?): List<MessageA
     }
     return emptyList()
 }
-
-private fun escapeAttachmentAttribute(value: String): String =
-    value
-        .replace("&", "&amp;")
-        .replace("\"", "&quot;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-
 
 @Composable
 internal fun expertMentionStyle(mentions: List<InlineExpertMention>): VisualTransformation {
@@ -4012,7 +3971,7 @@ internal fun ConversationExpertReplyBubble(reply: ChatViewModel.ConversationExpe
                 MessageBubble(message = reply.message, conversationId = reply.participant.contextConversationId,
                     contentPadding = PaddingValues(0.dp), assistantContainerColor = tint,
                     isActiveResponse = reply.isStreaming, isStreaming = reply.isStreaming,
-                    thinking = reply.thinking, thinkingFinished = reply.thinkingFinished, liveToolEvents = reply.toolEvents, uiPartContent = uiPartContent)
+                    thinking = reply.thinking, liveToolEvents = reply.toolEvents, uiPartContent = uiPartContent)
                 if (!reply.isStreaming && reply.state !in setOf("completed", "completed_with_warnings")) Text(label,
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (reply.text.isNotBlank()) {
@@ -4341,7 +4300,6 @@ fun MessageBubble(
     isRetryingModel: Boolean = false,
     isCompactingContext: Boolean = false,
     thinking: String = "",
-    thinkingFinished: Boolean = false,
     thinkingEnabled: Boolean = true,
     liveToolEvents: List<HostAgentToolEvent> = emptyList(),
     liveAnswerSources: List<AnswerSource> = emptyList(),
@@ -4354,7 +4312,7 @@ fun MessageBubble(
     taskRecovery: (suspend (AgentCoreTaskHandle, String, com.nola.data.local.UnknownEffectRecoveryDecision?, Boolean) -> Pair<UnknownEffectRecoveryPresentation?, Boolean>)? = null,
     onSendTaskGuidance: suspend (String, String) -> Boolean = { _, _ -> false },
     onCompactionSourceRequested: (CompactionSourceNavigator.Request) -> Unit = {},
-    onLongPress: (() -> Unit)? = null,
+    onMessageActions: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(horizontal = nolaPageGutter(), vertical = 6.dp),
     isConversationGenerating: Boolean = false,
     assistantContainerColor: Color? = null,
@@ -4387,7 +4345,8 @@ fun MessageBubble(
     val skillToolEventIds = skillRuns.mapTo(mutableSetOf()) { "core-skill:${it.runId}" }
     val visibleHostToolEvents = hostToolEvents.filterNot { it.id in skillToolEventIds }
     val hasCanonicalActivities = message.canonicalParts.any {
-        it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Reasoning
+        it is ConversationProjectionV1.Part.Tool ||
+            (it is ConversationProjectionV1.Part.Reasoning && thinkingEnabled && !it.summary.isNullOrBlank())
     }
     val hasCanonicalSources = message.canonicalParts.any {
         it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation || it is ConversationProjectionV1.Part.Attachment
@@ -4411,15 +4370,6 @@ fun MessageBubble(
         message.canonicalParts.all { it is ConversationProjectionV1.Part.Text }) {
         expertReplyBubbleWidth(visibleText, expertPadding)
     } else null
-    val hapticFeedback = LocalHapticFeedback.current
-    val latestLongPress by rememberUpdatedState(onLongPress)
-    val messageLongPress = remember(hapticFeedback) {
-        {
-            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-            latestLongPress?.invoke()
-            Unit
-        }
-    }
     val context = LocalContext.current
 
     CanonicalPartReaderBoundary(message.conversationId, message.id, message.canonicalParts) { onReadText ->
@@ -4427,18 +4377,7 @@ fun MessageBubble(
     Column(
         modifier = modifier
             .weight(1f)
-            .testTag(CHAT_MESSAGE_TEST_TAG_PREFIX + message.id)
-            .then(if (readOnlyHistory || onLongPress == null) Modifier else Modifier
-                .pointerInput(message.id) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                        held.consume()
-                        messageLongPress()
-                        waitForUpOrCancellation()?.consume()
-                    }
-                }
-                .semantics { onLongClick { messageLongPress(); true } }),
+            .testTag(CHAT_MESSAGE_TEST_TAG_PREFIX + message.id),
         horizontalAlignment = alignment
     ) {
         val replyAttribution = if (!isUser) message.replyAttribution?.takeUnless { it.isNola } else null
@@ -4517,15 +4456,17 @@ fun MessageBubble(
                         border = androidx.compose.foundation.BorderStroke(0.75.dp, NolaColors.userBubbleBorder),
                         shape = userBubbleShape,
                     ) {
-                        Text(
-                            text = styledUserText,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 15.5.sp,
-                                lineHeight = 23.sp,
-                            ),
-                            color = userTextColor,
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = styledUserText,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 23.sp,
+                                ),
+                                color = userTextColor,
+                            )
+                        }
                     }
                 }
             }
@@ -4626,7 +4567,8 @@ fun MessageBubble(
                         (thinkingEnabled && thinking.isNotEmpty()) ||
                         (
                             isStreaming &&
-                                message.text.isEmpty() &&
+                                executionAnswer(message.canonicalParts, message.text).isBlank() &&
+                                !isRetryingModel && !isCompactingContext &&
                                 visibleHostToolEvents.isEmpty() &&
                                 skillRuns.isEmpty() &&
                                 taskHandles.isEmpty()
@@ -4635,22 +4577,21 @@ fun MessageBubble(
                 ) {
                     ThinkingBlock(
                         thinking = if (thinkingEnabled) thinking else "",
-                        finished = !isStreaming || (thinkingFinished && message.text.isNotEmpty())
+                        finished = !isStreaming || executionAnswer(message.canonicalParts, message.text).isNotBlank()
                     )
                 }
                 if (message.canonicalParts.isNotEmpty()) {
                     val blocks = canonicalMessageBlocks(message.canonicalParts.filterNot { it is ConversationProjectionV1.Part.Source || it is ConversationProjectionV1.Part.Citation })
-                    val hasStreamingText = isStreaming && blocks.any {
-                        it is CanonicalMessageBlock.Part &&
-                            it.part is ConversationProjectionV1.Part.Text &&
-                            it.part.disclosedMarkdown.isNotBlank()
-                    }
+                    val hasStreamingText = isStreaming && executionAnswer(message.canonicalParts, message.text).isNotBlank()
                     blocks.forEach { block ->
-                        val blockIsLive = block is CanonicalMessageBlock.Activity && isActivityBlockLive(block, blocks, isStreaming)
-                        if (block is CanonicalMessageBlock.Activity && block.parts.none { part ->
+                        val blockIsLive = block is CanonicalMessageBlock.Activity && (
+                            isActivityBlockLive(block, blocks, isStreaming) ||
+                                (isStreaming && !hasStreamingText && block.parts.all { it is ConversationProjectionV1.Part.Reasoning })
+                        )
+                        if (block is CanonicalMessageBlock.Activity && (!hasCanonicalActivities || block.parts.none { part ->
                             part is ConversationProjectionV1.Part.Tool || (thinkingEnabled && part is ConversationProjectionV1.Part.Reasoning &&
                                 (!part.summary.isNullOrBlank() || part.partId == visibleReasoningPlaceholderId(block.parts, blockIsLive)))
-                        }) return@forEach
+                        })) return@forEach
                         key(block.key) {
                         Column(Modifier.testTag("chat.part.${block.key}")) { when (block) {
                             is CanonicalMessageBlock.Activity -> CanonicalActivityCards(
@@ -4696,7 +4637,7 @@ fun MessageBubble(
                         } }
                     } }
                 } else {
-                    if (visibleHostToolEvents.isNotEmpty()) HostToolTimeline(visibleHostToolEvents, Modifier.fillMaxWidth())
+                    if (visibleHostToolEvents.isNotEmpty()) HostToolTimeline(visibleHostToolEvents, Modifier.fillMaxWidth(), isLive = isStreaming)
                     if (skillRuns.isNotEmpty()) AgentCoreSkillRunList(skillRuns, Modifier.fillMaxWidth(), live = isStreaming)
                     if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
                         loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
@@ -4727,7 +4668,8 @@ fun MessageBubble(
         val copyText = if (isUser) visibleText else executionAnswer(message.canonicalParts, message.text)
         val canRegenerate = !isUser && !readOnlyHistory && onRegenerate != null && !isStreaming
         val canEditResend = isUser && !readOnlyHistory && onResendEditedMessage != null
-        if (copyText.isNotBlank() || canRegenerate || canEditResend) androidx.compose.foundation.layout.FlowRow(
+        val moreActions = onMessageActions?.takeUnless { readOnlyHistory || isStreaming }
+        if (copyText.isNotBlank() || canRegenerate || canEditResend || moreActions != null) androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.padding(top = if (isUser) 2.dp else 4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)
@@ -4758,6 +4700,15 @@ fun MessageBubble(
             }
             if (canEditResend) {
                 MessageEditAction(message, generating = isConversationGenerating, onResend = onResendEditedMessage)
+            }
+            if (moreActions != null) {
+                IconButton(
+                    onClick = moreActions,
+                    modifier = Modifier.size(48.dp).testTag("chat.message.more.${message.id}"),
+                ) {
+                    Icon(Icons.Filled.MoreHoriz, stringResource(R.string.common_more), Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
@@ -5181,6 +5132,8 @@ internal fun openAnswerSource(context: android.content.Context, source: AnswerSo
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(source.uri))
         context.startActivity(Intent.createChooser(intent, source.title))
+    }.onFailure {
+        android.widget.Toast.makeText(context, R.string.common_open_link_failed, android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -5672,7 +5625,8 @@ private fun AnswerContextFooter(message: ConversationMessage) {
 @Composable
 internal fun HostToolTimeline(
     events: List<HostAgentToolEvent>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLive: Boolean = false,
 ) {
     val presentation = hostToolActivityPresentation(events)
     // Appending streamed events must not reset the user's disclosure choice.
@@ -5719,9 +5673,10 @@ internal fun HostToolTimeline(
                         stringResource(R.string.chat_tool_activity_running_format, presentation.count)
                     HostToolVisualKind.Failed ->
                         stringResource(R.string.chat_tool_activity_failed_format, presentation.count)
-                    HostToolVisualKind.Neutral -> stringResource(R.string.chat_steps_count, presentation.count)
-                    HostToolVisualKind.Completed ->
-                        stringResource(R.string.chat_tool_activity_completed_format, presentation.count)
+                    HostToolVisualKind.Neutral -> if (isLive) stringResource(R.string.chat_thinking)
+                        else stringResource(R.string.chat_steps_count, presentation.count)
+                    HostToolVisualKind.Completed -> if (isLive) stringResource(R.string.chat_thinking)
+                        else stringResource(R.string.chat_tool_activity_completed_format, presentation.count)
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when (presentation.state) {

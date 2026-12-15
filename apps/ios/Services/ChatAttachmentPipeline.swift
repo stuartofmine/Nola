@@ -5,7 +5,6 @@
 
 import CryptoKit
 import Foundation
-import PDFKit
 import UIKit
 import UniformTypeIdentifiers
 
@@ -15,9 +14,7 @@ enum ChatAttachmentPipeline {
     // intact; larger files fail before they can be presented as ready.
     nonisolated private static let maximumFileBytes = 30 * 1024 * 1024
     nonisolated private static let maximumWebHostFileBytes = 80 * 1024 * 1024
-    nonisolated private static let maximumExtractedCharacters = 80_000
-    nonisolated private static let maximumPDFPages = 500
-    nonisolated private static let maximumOCRPages = 12
+    nonisolated private static let maximumExtractedCharacters = DocumentLimits.MAX_DOCUMENT_CHARS
 
     static func importFiles(
         from result: Result<[URL], Error>,
@@ -91,9 +88,16 @@ enum ChatAttachmentPipeline {
         ]))
     }
 
+    // Documents in the context editor are local references. Do not upload,
+    // index or cache a second copy of the source file.
+    static func contextDocument(from url: URL) async throws -> ChatAttachmentDraft {
+        try await parse(url: url, parserHost: nil, contextOnly: true)
+    }
+
     private static func parse(
         url: URL,
-        parserHost: ChatAttachmentParserHost?
+        parserHost: ChatAttachmentParserHost?,
+        contextOnly: Bool = false
     ) async throws -> ChatAttachmentDraft {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -101,7 +105,7 @@ enum ChatAttachmentPipeline {
         }
 
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey, .isRegularFileKey])
-        guard values.isRegularFile != false else {
+        guard values.isRegularFile == true else {
             throw AttachmentPipelineError.notARegularFile
         }
         if let fileSize = values.fileSize, fileSize > maximumFileBytes {
@@ -119,8 +123,12 @@ enum ChatAttachmentPipeline {
         let typeLabel = url.pathExtension.isEmpty
             ? (contentType?.localizedDescription ?? "File")
             : url.pathExtension.uppercased()
+        if contextOnly && contentType?.conforms(to: .image) == true {
+            throw AttachmentPipelineError.unreadableText
+        }
         let (digest, existedBefore) = try await Task.detached(priority: .userInitiated) {
             let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            if contextOnly { return (digest, false) }
             let existed = ChatAttachmentStorage.existingURL(digest: digest, filename: filename) != nil
             _ = try ChatAttachmentStorage.persist(data, digest: digest, filename: filename)
             return (digest, existed)
@@ -149,34 +157,28 @@ enum ChatAttachmentPipeline {
                 AppleDocumentExtraction.parse(data, name: filename, mime: mimeType)
             }.value
             try Task.checkCancellation()
-            if let parsed, parsed.extracted, !(parsed.format == "pdf" && parsed.truncated) {
+            if let parsed, parsed.extracted {
+                let warning = parsed.missingPages > 0
+                    ? String(format: localized("chat.attachment.warning.ocr_page_limit", "%d scanned pages were not OCR-processed."), parsed.missingPages)
+                    : truncationWarning(for: parsed.text, partial: parsed.truncated)
                 return ChatAttachmentDraft(
                     name: filename,
                     typeLabel: typeLabel,
                     sizeBytes: data.count,
-                    extractedContent: limited(parsed.text),
+                    extractedContent: parsed.text,
                     isImage: false,
                     extractionLabel: localized("chat.attachment.extraction.local_text", "Local text"),
                     contentDigest: digest,
-                    importWarning: truncationWarning(for: parsed.text, partial: parsed.truncated)
+                    importWarning: warning
                 )
             }
-            // Retain Vision for scanned pages and PDFKit for mixed or long PDFs.
-            if parsed?.format == "pdf" || isPDFData(data) {
-                return try await parsePDF(
-                    data: data,
-                    filename: filename,
-                    typeLabel: url.pathExtension.isEmpty ? "PDF" : typeLabel,
-                    mimeType: "application/pdf",
-                    digest: digest,
-                    parserHost: parserHost
-                )
-            }
-            if let parsed, parsed.status != "unsupported" {
+            let pdf = parsed?.format == "pdf" || data.starts(with: "%PDF-".utf8)
+            if !pdf, let parsed, parsed.status != "unsupported" {
                 throw AttachmentPipelineError.unreadableText
             }
-
-            guard let parserHost else { throw AttachmentPipelineError.unreadableText }
+            guard let parserHost else {
+                throw pdf ? AttachmentPipelineError.invalidPDF : AttachmentPipelineError.unreadableText
+            }
             let text = try await parseWithWebHost(
                 data: data,
                 filename: filename,
@@ -194,132 +196,11 @@ enum ChatAttachmentPipeline {
                 importWarning: truncationWarning(for: text)
             )
         } catch {
-            if !existedBefore {
+            if !contextOnly && !existedBefore {
                 ChatAttachmentStorage.remove(digest: digest, filename: filename)
             }
             throw error
         }
-    }
-
-    private static func parsePDF(
-        data: Data,
-        filename: String,
-        typeLabel: String,
-        mimeType: String,
-        digest: String,
-        parserHost: ChatAttachmentParserHost?
-    ) async throws -> ChatAttachmentDraft {
-        let pdfResult: (extracted: String, usedOCR: Bool, skippedOCRPages: Int, skippedPDFPages: Int, openedLocally: Bool) = await Task.detached(priority: .userInitiated) {
-            guard let document = PDFDocument(data: data) else {
-                return ("", false, 0, 0, false)
-            }
-
-            var sections: [String] = []
-            var usedOCR = false
-            var skippedOCRPages = 0
-            var ocrPageCount = 0
-            var extractedCharacterCount = 0
-
-            let pageLimit = min(document.pageCount, Self.maximumPDFPages)
-            for index in 0..<pageLimit {
-                guard let page = document.page(at: index) else { continue }
-                let selectableText = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !selectableText.isEmpty {
-                    sections.append("[Page \(index + 1)]\n\(selectableText)")
-                    extractedCharacterCount += selectableText.count
-                    if extractedCharacterCount >= Self.maximumExtractedCharacters { break }
-                    continue
-                }
-
-                guard ocrPageCount < Self.maximumOCRPages else {
-                    skippedOCRPages += 1
-                    continue
-                }
-                ocrPageCount += 1
-                if let recognized = try? AppleDocumentExtraction.recognizeText(on: page), !recognized.isEmpty {
-                    usedOCR = true
-                    sections.append("[Page \(index + 1), OCR]\n\(recognized)")
-                    extractedCharacterCount += recognized.count
-                    if extractedCharacterCount >= Self.maximumExtractedCharacters { break }
-                }
-            }
-
-            let skippedPDFPages = max(0, document.pageCount - pageLimit)
-            return (
-                extracted: sections.joined(separator: "\n\n"),
-                usedOCR: usedOCR,
-                skippedOCRPages: skippedOCRPages,
-                skippedPDFPages: skippedPDFPages,
-                openedLocally: true
-            )
-        }.value
-
-        var extracted = pdfResult.extracted
-        let usedOCR = pdfResult.usedOCR
-        let skippedOCRPages = pdfResult.skippedOCRPages
-        let skippedPDFPages = pdfResult.skippedPDFPages
-        if extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let parserHost {
-            do {
-                extracted = try await parseWithWebHost(
-                    data: data,
-                    filename: filename,
-                    mimeType: mimeType,
-                    parserHost: parserHost
-                )
-                return ChatAttachmentDraft(
-                    name: filename,
-                    typeLabel: typeLabel,
-                    sizeBytes: data.count,
-                    extractedContent: limited(extracted),
-                    isImage: false,
-                    extractionLabel: localized("chat.attachment.extraction.web_host", "Host parser"),
-                    contentDigest: digest,
-                    importWarning: truncationWarning(for: extracted)
-                )
-            } catch {
-                if !pdfResult.openedLocally {
-                    throw AttachmentPipelineError.invalidPDF
-                }
-                throw error
-            }
-        }
-
-        if !pdfResult.openedLocally {
-            throw AttachmentPipelineError.invalidPDF
-        }
-
-        guard !extracted.isEmpty else { throw AttachmentPipelineError.unreadableText }
-        let warning: String?
-        if skippedPDFPages > 0 {
-            warning = String(
-                format: localized("chat.attachment.warning.pdf_page_limit", "%d PDF pages were not processed."),
-                skippedPDFPages
-            )
-        } else if skippedOCRPages > 0 {
-            warning = String(
-                format: localized("chat.attachment.warning.ocr_page_limit", "%d scanned pages were not OCR-processed."),
-                skippedOCRPages
-            )
-        } else {
-            warning = truncationWarning(for: extracted)
-        }
-
-        return ChatAttachmentDraft(
-            name: filename,
-            typeLabel: typeLabel,
-            sizeBytes: data.count,
-            extractedContent: limited(extracted),
-            isImage: false,
-            extractionLabel: usedOCR
-                ? localized("chat.attachment.extraction.pdf_ocr", "PDF text + OCR")
-                : localized("chat.attachment.extraction.pdf_text", "PDF text"),
-            contentDigest: digest,
-            importWarning: warning
-        )
-    }
-
-    nonisolated private static func isPDFData(_ data: Data) -> Bool {
-        data.starts(with: Data("%PDF-".utf8))
     }
 
     private static func readData(from url: URL) async throws -> Data {

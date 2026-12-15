@@ -33,7 +33,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.Serializable
-import java.nio.charset.StandardCharsets
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -402,40 +401,26 @@ class MemoryProfileDataStore @Inject constructor(
 
     suspend fun getSnapshot(): ChatMemoryProfile = profile.first()
 
-    private fun isPersonalMemory(record: StructuredMemoryRecord): Boolean =
-        record.scope == "global" && record.owner == buildJsonObject {
-            put("kind", "profile"); put("profile_id", "local")
-        }
-
     private fun memoryLines(
         records: List<StructuredMemoryRecord>,
         namespace: String,
-    ): List<String> = records.filter { isPersonalMemory(it) && it.namespace == namespace }.map { it.content }
+    ): List<String> = records.filter { it.isProfileEntry(namespace) }.map { it.content }
 
     private fun reconciledProfileMemories(profile: ChatMemoryProfile): List<StructuredMemoryRecord> {
-        // Display namespaces are lossy (custom("personal") and personal look
-        // identical). Never deduplicate records outside this editor's scope.
-        val untouched = profile.memoryRecords.filter {
-            !isPersonalMemory(it) || (it.namespace != "long_term" && it.namespace != "user_preferences")
+        val remaining = mapOf(
+            "long_term" to profile.longTermMemory,
+            "user_preferences" to profile.userPreferences,
+        ).mapValues { (_, lines) -> lines.map(String::trim).toMutableList() }
+        // Match each occurrence once, preserving existing IDs and unrelated records.
+        val records = profile.memoryRecords.filter { record ->
+            val lines = remaining[record.namespace]
+            lines == null || !record.isProfileEntry(record.namespace) || lines.remove(record.content.trim())
+        }.toMutableList()
+        remaining.forEach { (namespace, lines) ->
+            val kind = if (namespace == "long_term") "reference" else "preference"
+            lines.filter(String::isNotEmpty).forEach { records.add(profileMemoryRecord(namespace, kind, it)) }
         }
-        val byLogicalKey = profile.memoryRecords.filter { record ->
-            isPersonalMemory(record) && when (record.namespace) {
-                "long_term" -> profile.longTermMemory.any { it.trim() == record.content.trim() }
-                "user_preferences" -> profile.userPreferences.any { it.trim() == record.content.trim() }
-                else -> false
-            }
-        }.associateBy {
-            "${it.namespace}|${it.kind}|${it.content.trim().lowercase()}"
-        }.toMutableMap()
-        fun append(lines: List<String>, namespace: String, kind: String) {
-            lines.map(String::trim).filter(String::isNotEmpty).distinct().forEach { content ->
-                val key = "$namespace|$kind|${content.lowercase()}"
-                byLogicalKey.putIfAbsent(key, profileMemoryRecord(namespace, kind, content))
-            }
-        }
-        append(profile.longTermMemory, "long_term", "reference")
-        append(profile.userPreferences, "user_preferences", "preference")
-        return untouched + byLogicalKey.values.toList()
+        return records
     }
 
     suspend fun getOrCreateResourcePrincipalId(): String = withContext(Dispatchers.IO) {
@@ -475,17 +460,20 @@ private data class ChatPreferences(
     val autoCompactTriggerPercent: Int,
 )
 
+internal fun StructuredMemoryRecord.isProfileEntry(target: String): Boolean =
+    namespace == target && scope == "global" && owner == buildJsonObject {
+        put("kind", "profile")
+        put("profile_id", "local")
+    }
+
 private fun profileMemoryRecord(
     namespace: String,
     kind: String,
     content: String,
     provenanceKind: String = "explicit_user",
 ): StructuredMemoryRecord {
-    val stableId = UUID.nameUUIDFromBytes(
-        "nola:android:profile:$namespace:$kind:${content.lowercase()}".toByteArray(StandardCharsets.UTF_8)
-    ).toString()
     return StructuredMemoryRecord(
-        id = stableId,
+        id = UUID.randomUUID().toString(),
         owner = kotlinx.serialization.json.buildJsonObject { put("kind", kotlinx.serialization.json.JsonPrimitive("profile")); put("profile_id", kotlinx.serialization.json.JsonPrimitive("local")) },
         namespace = namespace,
         kind = kind,

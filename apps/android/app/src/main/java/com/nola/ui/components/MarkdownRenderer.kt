@@ -76,6 +76,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import com.nola.data.local.CorePresentationPolicy
+import com.nola.ui.screen.chat.isExternalAnswerSource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import com.nola.R
@@ -95,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -114,7 +117,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import com.nola.agent.trace.streamingMarkdownProjection
 import com.nola.agent.trace.StreamingMarkdownProjectionCache
 
 /**
@@ -136,6 +138,7 @@ fun MarkdownRenderer(
     enableMermaid: Boolean = true,
     revealAppendedText: Boolean = false,
     streamInProgress: Boolean = revealAppendedText,
+    replyProse: Boolean = false,
 ) {
     val segments = remember(text, enableMermaid) {
         if (enableMermaid) splitMermaidSegments(text) else listOf(MarkdownSegment.Markdown(text))
@@ -143,6 +146,7 @@ fun MarkdownRenderer(
     if (segments.size == 1 && segments.first() is MarkdownSegment.Markdown) {
         MarkdownTextSegments(
             text = text,
+            replyProse = replyProse,
             revealAppendedText = revealAppendedText,
             streamInProgress = streamInProgress,
             modifier = modifier,
@@ -157,6 +161,7 @@ fun MarkdownRenderer(
                     if (segment.text.isNotBlank()) {
                         MarkdownTextSegments(
                             text = segment.text,
+                            replyProse = replyProse,
                             revealAppendedText = revealAppendedText,
                             streamInProgress = streamInProgress,
                             modifier = Modifier.fillMaxWidth(),
@@ -180,11 +185,38 @@ fun MarkdownRenderer(
 @Composable
 private fun MarkdownTextSegments(
     text: String,
+    replyProse: Boolean,
     modifier: Modifier,
     revealAppendedText: Boolean,
     streamInProgress: Boolean,
 ) {
-    val segments = remember(text) { streamingMarkdownProjection(text, complete = true).committedBlocks }
+    val cache = remember { StreamingMarkdownProjectionCache() }
+    val segments = remember(text, streamInProgress) {
+        val projection = cache.project(text, complete = !streamInProgress)
+        val tail = projection.mutableTail
+        val blocks = if (tail == null) projection.committedBlocks else
+            projection.committedBlocks + tail.copy(markdown = stabilizeStreamingMarkdownTail(tail.markdown))
+        if (blocks.size < 2) blocks else buildList {
+            // Keep code and tables native, but let TextView select across prose.
+            var index = 0
+            while (index < blocks.size) {
+                val first = blocks[index]
+                val start = index
+                while (index < blocks.size) {
+                    val source = blocks[index].markdown.trimStart()
+                    if (source.startsWith("```") || source.startsWith("~~~") ||
+                        hasEstablishedMarkdownTable(source.lines())) break
+                    index++
+                }
+                if (index == start) {
+                    add(first)
+                    index++
+                } else {
+                    add(first.copy(markdown = blocks.subList(start, index).joinToString("") { it.markdown }))
+                }
+            }
+        }
+    }
     // Always keep the same Column + key(segment.id) tree regardless of whether a
     // code block or table has appeared yet, so earlier prose blocks never unmount
     // and lose their measured height mid-stream.
@@ -206,6 +238,9 @@ private fun MarkdownTextSegments(
                     is MarkdownBlock.Table -> MarkdownTable(structured)
                     else -> RichMarkdownRenderer(
                         text = segment.markdown,
+                        textStyle = if (replyProse) MaterialTheme.typography.bodyLarge.copy(
+                            fontFamily = FontFamily.Serif, fontSize = 17.sp, lineHeight = 27.sp,
+                        ) else MaterialTheme.typography.bodyLarge,
                         revealAppendedText = revealAppendedText,
                         streamInProgress = streamInProgress,
                         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {
@@ -946,7 +981,6 @@ private data class MarkwonThemeKey(
     val textColor: Int,
     val linkColor: Int,
     val secondaryTextColor: Int,
-    val referenceTextSizePx: Int,
     val outlineColor: Int,
     val codeBackgroundColor: Int,
     val tableOddRowColor: Int,
@@ -954,10 +988,12 @@ private data class MarkwonThemeKey(
     val tableHeaderColor: Int,
 )
 
-internal fun isSafeHttpLinkDestination(destination: String): Boolean {
-    val trimmed = destination.trim()
-    return trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
+internal fun isSafeHttpLinkDestination(destination: String): Boolean = isExternalAnswerSource(destination)
+
+private fun referenceLabel(label: String, destination: String): String {
+    if (label.trim().lowercase() !in CorePresentationPolicy.genericLinkLabels ||
+        !isExternalAnswerSource(destination)) return label
+    return "$label (${java.net.URI(destination).host})"
 }
 
 /**
@@ -1000,6 +1036,14 @@ private object MarkwonCache {
         return Markwon.builder(context)
             .usePlugin(SoftBreakAddsNewLinePlugin.create())
             .usePlugin(object : AbstractMarkwonPlugin() {
+                override fun beforeRender(node: org.commonmark.node.Node) {
+                    node.accept(object : org.commonmark.node.AbstractVisitor() {
+                        override fun visit(link: org.commonmark.node.Link) {
+                            val label = link.firstChild as? org.commonmark.node.Text ?: return
+                            if (label.next == null) label.literal = referenceLabel(label.literal, link.destination)
+                        }
+                    })
+                }
                 override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
                         val viewContext = view.context
@@ -1034,10 +1078,11 @@ private object MarkwonCache {
                             object : io.noties.markwon.core.spans.LinkSpan(configuration.theme(), destination, configuration.linkResolver()) {
                                 override fun updateDrawState(paint: android.text.TextPaint) {
                                     super.updateDrawState(paint)
-                                    paint.color = key.secondaryTextColor
+                                    paint.color = key.linkColor
+                                    paint.isUnderlineText = true
                                     paint.isFakeBoldText = false
                                 }
-                            }, android.text.style.AbsoluteSizeSpan(key.referenceTextSizePx)
+                            }
                         )
                     }
                 }
@@ -1140,7 +1185,6 @@ private fun RichMarkdownRenderer(
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
     val linkColor = MaterialTheme.colorScheme.primary.toArgb()
     val secondaryTextColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
-    val referenceTextSizePx = with(LocalDensity.current) { MaterialTheme.typography.labelSmall.fontSize.toPx() }
     val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.62f).toArgb()
     val codeBackgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f).toArgb()
     val tableOddRowColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.12f).toArgb()
@@ -1163,7 +1207,6 @@ private fun RichMarkdownRenderer(
         textColor,
         linkColor,
         secondaryTextColor,
-        referenceTextSizePx,
         outlineColor,
         codeBackgroundColor,
         tableOddRowColor,
@@ -1176,7 +1219,6 @@ private fun RichMarkdownRenderer(
             textColor = textColor,
             linkColor = linkColor,
             secondaryTextColor = secondaryTextColor,
-            referenceTextSizePx = referenceTextSizePx.toInt(),
             outlineColor = outlineColor,
             codeBackgroundColor = codeBackgroundColor,
             tableOddRowColor = tableOddRowColor,
@@ -1188,7 +1230,10 @@ private fun RichMarkdownRenderer(
         MarkwonCache.getOrCreate(context, markwonThemeKey)
     }
     val renderKey = remember(normalizedText, markwonThemeKey, streamInProgress) {
-        Triple(normalizedText, markwonThemeKey, streamInProgress)
+        // Only formula spans have different interactions after streaming.
+        Triple(normalizedText, markwonThemeKey, streamInProgress && (
+            normalizedText.contains('$') || normalizedText.contains("\\(") || normalizedText.contains("\\[")
+        ))
     }
     val bodyLineHeightPx = with(density) { textStyle.lineHeight.toPx() }
     val measuredHeightModifier = if (measuredContentHeightPx > 0) {
@@ -1212,6 +1257,7 @@ private fun RichMarkdownRenderer(
                     android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                     android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
                 )
+                if (textStyle.fontFamily == FontFamily.Serif) typeface = android.graphics.Typeface.SERIF
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, bodyTextSizePx)
                 setTextColor(textColor)
                 setLinkTextColor(linkColor)
@@ -1341,6 +1387,8 @@ private class MeasuredMarkdownTextView(
 
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        // Selectable TextView handles both link taps and long-press selection.
+        if (isTextSelectable) return super.onTouchEvent(event)
         val spanned = text as? android.text.Spanned
         val hasLinks = spanned?.getSpans(0, spanned.length, android.text.style.ClickableSpan::class.java)
             ?.isNotEmpty() == true
@@ -1365,7 +1413,7 @@ private class MeasuredMarkdownTextView(
                 else -> if (pressedLinkSpan != null) return true
             }
         }
-        return if (isTextSelectable) super.onTouchEvent(event) else false
+        return false
     }
 
     fun renderMarkdown(
@@ -1404,7 +1452,20 @@ private class MeasuredMarkdownTextView(
             ?.filter { it.drawable.hasResult() }
             ?.associateBy { previous.getSpanStart(it) }
         currentRenderer = markwon
-        val rendered = if (formulas.isEmpty()) parsed else android.text.SpannableStringBuilder(parsed).apply {
+        // Markwon inserts a full blank line between paragraphs. Scale only
+        // that separator so copying and streaming offsets remain unchanged.
+        val compactBreaks = typeface == android.graphics.Typeface.SERIF && parsed.contains("\n\n")
+        val rendered = if (formulas.isEmpty() && !compactBreaks) parsed else android.text.SpannableStringBuilder(parsed).apply {
+            if (compactBreaks) {
+                for (index in 1 until parsed.length) {
+                    if (parsed[index] == '\n' && parsed[index - 1] == '\n') {
+                        setSpan(
+                            android.text.style.RelativeSizeSpan(0.32f),
+                            index, index + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                        )
+                    }
+                }
+            }
             for (formula in formulas) {
                 val start = getSpanStart(formula)
                 val cached = ready?.get(start)?.takeIf {
@@ -1429,15 +1490,14 @@ private class MeasuredMarkdownTextView(
             }
         }
         markwon.setParsedMarkdown(this, rendered)
-        // Markwon installs LinkMovementMethod which consumes all touch events,
-        // blocking Compose long-press on non-link prose. Clear movementMethod
-        // and handle link taps selectively in onTouchEvent.
-        movementMethod = null
-        isClickable = false
-        isLongClickable = false
+        // Markwon replaces the selection movement method on every render.
+        movementMethod = if (isTextSelectable) android.text.method.ArrowKeyMovementMethod.getInstance() else null
+        isClickable = isTextSelectable
+        isLongClickable = isTextSelectable
         pressedLinkSpan = null
         val next = text.toString()
-        if (revealAppendedText && android.animation.ValueAnimator.areAnimatorsEnabled() && next.startsWith(acceptedText)) {
+        if (revealAppendedText && (streamInProgress || acceptedText.isNotEmpty()) &&
+            android.animation.ValueAnimator.areAnimatorsEnabled() && next.startsWith(acceptedText)) {
             ink.removeAll { remaining(it, now) <= 0f }
             val start = acceptedText.length
             val precedingTime = ink.lastOrNull()?.time
@@ -1805,51 +1865,15 @@ fun SmoothStreamingMarkdownRenderer(
 ) {
     var hasStreamed by remember { mutableStateOf(isStreaming || revealOnFirstComposition) }
     LaunchedEffect(isStreaming) { if (isStreaming) hasStreamed = true }
-    val presentationInProgress = isStreaming
-    val projectionCache = remember { StreamingMarkdownProjectionCache() }
-    val projection = remember(text, presentationInProgress) {
-        projectionCache.project(text, complete = !presentationInProgress)
-    }
-    // Ordinary prose must remain visible while its Markdown block is mutable.
-    // Filtering it here made long answers arrive in abrupt paragraph-sized jumps.
-    val liveTail = projection.mutableTail
-    val renderBlocks = projection.committedBlocks + listOfNotNull(liveTail)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .semantics { streamingMarkdownPresentedText = text },
-    ) {
-        renderBlocks.forEach { block ->
-            key(block.id) {
-                StreamingMarkdownBlockRenderer(
-                    markdown = if (block.committed) {
-                        block.markdown
-                    } else {
-                        stabilizeStreamingMarkdownTail(block.markdown)
-                    },
-                    // Final Markdown normalization may turn the mutable tail into a
-                    // committed block. Never replay its entrance animation after the
-                    // user has already watched that text arrive.
-                    revealAppendedText = hasStreamed,
-                    streamInProgress = presentationInProgress,
-                    enableMermaid = block.committed && !presentationInProgress,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StreamingMarkdownBlockRenderer(
-    markdown: String,
-    revealAppendedText: Boolean,
-    streamInProgress: Boolean,
-    enableMermaid: Boolean,
-) {
-    // Native ink adapter only: accepted text and layout are never paced by animation.
-    MarkdownRenderer(text = markdown, modifier = Modifier.fillMaxWidth(), enableMermaid = enableMermaid,
-        revealAppendedText = revealAppendedText, streamInProgress = streamInProgress)
-
+    // Keep the same TextView, paragraph grouping and keys through the last frame.
+    MarkdownRenderer(
+        text = text,
+        modifier = modifier.semantics { streamingMarkdownPresentedText = text },
+        replyProse = true,
+        revealAppendedText = hasStreamed || isStreaming,
+        streamInProgress = isStreaming,
+        enableMermaid = !isStreaming,
+    )
 }
 
 internal fun stabilizeStreamingMarkdownTail(source: String): String {
@@ -2141,6 +2165,7 @@ private fun parseInlineLine(text: String): List<MarkdownInline> {
             result.add(MarkdownInline.Text(remaining.substring(0, pos)))
         }
 
+        var after = match.range.last + 1
         when {
             match.value.startsWith("`") -> {
                 result.add(MarkdownInline.Code(match.groupValues[1]))
@@ -2152,14 +2177,29 @@ private fun parseInlineLine(text: String): List<MarkdownInline> {
                 result.add(MarkdownInline.Strikethrough(match.groupValues[1]))
             }
             match.value.startsWith("[") -> {
-                result.add(MarkdownInline.Link(match.groupValues[1], match.groupValues[2]))
+                // The first closing parenthesis may belong to the URL itself.
+                val start = match.groups[2]!!.range.first
+                var depth = 1
+                var end = start
+                while (end < remaining.length && depth > 0) {
+                    when (remaining[end++]) {
+                        '(' -> depth++
+                        ')' -> depth--
+                    }
+                }
+                if (depth == 0) {
+                    after = end
+                    result.add(MarkdownInline.Link(match.groupValues[1], remaining.substring(start, end - 1)))
+                } else {
+                    result.add(MarkdownInline.Text(match.value))
+                }
             }
             else -> {
                 result.add(MarkdownInline.Italic(match.groupValues.getOrElse(1) { match.groupValues[2] }))
             }
         }
 
-        remaining = remaining.substring(match.range.last + 1)
+        remaining = remaining.substring(after)
     }
 
     if (result.isEmpty()) {
@@ -2186,35 +2226,8 @@ fun MarkdownHeading(block: MarkdownBlock.Heading) {
 @Composable
 fun MarkdownParagraph(block: MarkdownBlock.Paragraph) {
     val annotatedText = buildInlineAnnotatedString(block.inlines)
-    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    androidx.compose.foundation.text.ClickableText(
-        text = annotatedText,
-        style = MaterialTheme.typography.bodyMedium,
-        onClick = { offset ->
-            annotatedText.getStringAnnotations(tag = "URL", start = offset, end = offset)
-                .firstOrNull()
-                ?.let { annotation ->
-                    val parsed = runCatching { android.net.Uri.parse(annotation.item) }.getOrNull()
-                    if (parsed?.scheme?.lowercase() in setOf("http", "https")) {
-                        runCatching { uriHandler.openUri(annotation.item) }
-                            .onFailure {
-                                android.widget.Toast.makeText(
-                                    context,
-                                    context.getString(com.nola.R.string.chat_host_tool_status_failed),
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                    } else {
-                        android.widget.Toast.makeText(
-                            context,
-                            context.getString(com.nola.R.string.chat_host_tool_status_failed),
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-        }
-    )
+    // Text dispatches LinkAnnotation.Url directly, including accessibility actions.
+    Text(text = annotatedText, style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
@@ -2340,9 +2353,9 @@ fun MarkdownHR() {
 }
 
 @Composable
-private fun MarkdownTableCell(text: String, width: Int, header: Boolean) {
+private fun MarkdownTableCell(text: String, width: Dp, header: Boolean) {
     val normalized = remember(text) { normalizeHtmlLineBreaks(text) }
-    val modifier = Modifier.width(width.dp).padding(horizontal = 12.dp)
+    val modifier = Modifier.width(width).padding(horizontal = 12.dp)
     val style = if (header) {
         MaterialTheme.typography.labelMedium.copy(
             fontWeight = FontWeight.SemiBold,
@@ -2365,49 +2378,65 @@ private fun MarkdownTableCell(text: String, width: Int, header: Boolean) {
 @Composable
 fun MarkdownTable(block: MarkdownBlock.Table) {
     val scrollState = rememberScrollState()
-    val widths = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
-    val tableWidth = widths.sum().dp
+    val intrinsic = remember(block) { markdownTableColumnWidthsDp(block.header, block.rows) }
+    if (intrinsic.isEmpty()) return
+    val density = LocalDensity.current
     val shape = RoundedCornerShape(14.dp)
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f), shape)
-            .horizontalScroll(scrollState)
     ) {
-        // Header
-        Row(
-            modifier = Modifier
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
-                .padding(vertical = 10.dp)
-        ) {
-            widths.forEachIndexed { col, w ->
-                MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true)
-            }
-        }
-        androidx.compose.material3.HorizontalDivider(
-            modifier = Modifier.width(tableWidth),
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-        )
-        // Rows
-        block.rows.forEachIndexed { i, row ->
-            Row(
-                modifier = Modifier
-                    .padding(vertical = 9.dp)
-            ) {
-                widths.forEachIndexed { col, w ->
-                    MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false)
+        val viewport = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
+        // Allocate whole pixels so fractional densities cannot leave a seam
+        // or introduce a one-pixel scroll range on an otherwise fitting table.
+        val widths = remember(intrinsic, viewport, density) {
+            with(density) {
+                val pixels = intrinsic.map { it.dp.roundToPx() }
+                val extra = (viewport - pixels.sum()).coerceAtLeast(0)
+                pixels.mapIndexed { index, width ->
+                    val remainder = if (index < extra % pixels.size) 1 else 0
+                    (width + extra / pixels.size + remainder).toDp()
                 }
             }
-            if (i < block.rows.lastIndex) {
-                androidx.compose.material3.HorizontalDivider(
-                    modifier = Modifier.width(tableWidth),
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                )
+        }
+        val tableWidth = widths.fold(0.dp) { total, width -> total + width }
+        Column(modifier = Modifier.horizontalScroll(scrollState)) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+                    .padding(vertical = 10.dp)
+            ) {
+                widths.forEachIndexed { col, w ->
+                    MarkdownTableCell(block.header.getOrNull(col).orEmpty(), w, header = true)
+                }
+            }
+            androidx.compose.material3.HorizontalDivider(
+                modifier = Modifier.width(tableWidth),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+            )
+            // Rows
+            block.rows.forEachIndexed { i, row ->
+                Row(
+                    modifier = Modifier
+                        .padding(vertical = 9.dp)
+                ) {
+                    widths.forEachIndexed { col, w ->
+                        MarkdownTableCell(row.getOrNull(col).orEmpty(), w, header = false)
+                    }
+                }
+                if (i < block.rows.lastIndex) {
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.width(tableWidth),
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+                }
             }
         }
     }
@@ -2429,26 +2458,17 @@ fun buildInlineAnnotatedString(inlines: List<MarkdownInline>): AnnotatedString =
                 background = MaterialTheme.colorScheme.surfaceContainerHighest
             )) { append(inline.content) }
             is MarkdownInline.Link -> {
-                val linkStyle = SpanStyle(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    fontWeight = FontWeight.Normal,
-                    textDecoration = TextDecoration.Underline
-                )
-                val trimmedUrl = inline.url.trim()
-                val isSafeWebUrl = trimmedUrl.startsWith("http://", ignoreCase = true) ||
-                    trimmedUrl.startsWith("https://", ignoreCase = true)
-                if (isSafeWebUrl) {
-                    withLink(
-                        LinkAnnotation.Url(
-                            url = trimmedUrl,
-                            styles = TextLinkStyles(style = linkStyle)
-                        )
-                    ) {
-                        append(inline.text)
+                val destination = inline.url.trim()
+                if (isSafeHttpLinkDestination(destination)) {
+                    val linkStyle = SpanStyle(
+                        color = MaterialTheme.colorScheme.primary,
+                        textDecoration = TextDecoration.Underline,
+                    )
+                    withLink(LinkAnnotation.Url(destination, TextLinkStyles(style = linkStyle))) {
+                        append(referenceLabel(inline.text, destination))
                     }
                 } else {
-                    withStyle(linkStyle) { append(inline.text) }
+                    append(inline.text)
                 }
             }
             is MarkdownInline.SoftBreak -> append("\n")

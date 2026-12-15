@@ -6,7 +6,6 @@
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
-    import { parseDirectoryLines } from '../lib/agentAccessSettings';
     import { listV2WorkspaceDirectories, type V2WorkspaceDirectoryListing } from '../lib/v2Chat';
     import {
         DATA_TRUST_TIERS,
@@ -15,7 +14,7 @@
         TOOL_DOMAINS,
         TOOL_DOMAIN_DECISIONS,
         fetchSecurityPolicy,
-        parsePrefixLines,
+        parseUniqueLines,
         patchSecurityPolicy,
         revokeSecurityRule,
         trustTierBadgeMeta,
@@ -79,7 +78,7 @@
     });
     const prefixesDirty = $derived.by(() => {
         if (!policy) return false;
-        return JSON.stringify(parsePrefixLines(bashPrefixesDraft)) !== JSON.stringify(policy.bash_prefixes);
+        return JSON.stringify(parseUniqueLines(bashPrefixesDraft)) !== JSON.stringify(policy.bash_prefixes);
     });
 
     function syncDrafts(next: SecurityPolicySnapshot) {
@@ -192,7 +191,7 @@
     function addSharedRoot(path: string) {
         const trimmed = path.trim();
         if (!trimmed) return;
-        sharedRootsDraft = parseDirectoryLines([...sharedRootsDraft, trimmed].join('\n'));
+        sharedRootsDraft = parseUniqueLines([...sharedRootsDraft, trimmed].join('\n'));
         newRootDir = '';
     }
 
@@ -201,7 +200,7 @@
     }
 
     async function saveWorkspaceSettings() {
-        const cleanDirs = parseDirectoryLines(sharedRootsDraft.join('\n'));
+        const cleanDirs = parseUniqueLines(sharedRootsDraft.join('\n'));
         await applyPatch({
             default_workspace_dir: defaultWorkspaceDraft.trim(),
             allowed_dirs: cleanDirs,
@@ -270,7 +269,7 @@
     }
 
     async function saveBashPrefixes() {
-        await applyPatch({ bash_prefixes: parsePrefixLines(bashPrefixesDraft) });
+        await applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) });
     }
 
     async function loadDirectoryPicker(path?: string | null) {

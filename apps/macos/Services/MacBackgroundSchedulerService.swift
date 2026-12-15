@@ -10,6 +10,70 @@ enum MacBackgroundSchedulerService {
     static let plistName = "\(label).plist"
     private static let registrationIdentityKey = "nola.mac.backgroundScheduler.registrationIdentity"
 
+    private static var foregroundTimer: Timer?
+    private static var foregroundProcess: Process?
+
+    static func configure() {
+        guard MacProcessRuntimePolicy.allowsStartupIntegrations else { return }
+        foregroundTimer?.invalidate()
+        foregroundTimer = nil
+        // Publish the choice before launchd starts a separate preferences reader.
+        if let identifier = Bundle.main.bundleIdentifier {
+            CFPreferencesAppSynchronize(identifier as CFString)
+        }
+        registerIfNeeded()
+        if MacProcessRuntimePolicy.backgroundSchedulerEnabled,
+           MacProcessRuntimePolicy.allowsPersistentBackgroundSchedulerRegistration,
+           status == .enabled { return }
+
+        // Keep schedules working while the GUI is open without a persistent agent.
+        foregroundTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+            Task { @MainActor in tickIfRunning() }
+        }
+        tickIfRunning()
+    }
+
+    static func stopForeground() {
+        foregroundTimer?.invalidate()
+        foregroundTimer = nil
+        // The application registry terminates the owned tick along with other children.
+    }
+
+    @discardableResult
+    static func tickIfRunning() -> Bool {
+        guard foregroundTimer != nil else { return false }
+        if MacProcessRuntimePolicy.backgroundSchedulerEnabled,
+           MacProcessRuntimePolicy.allowsPersistentBackgroundSchedulerRegistration,
+           status == .enabled {
+            // Authorization can arrive later from System Settings.
+            stopForeground()
+            return false
+        }
+        guard foregroundProcess?.isRunning != true else { return true }
+        guard let host = Bundle.main.url(forAuxiliaryExecutable: "nola-runtime") else { return true }
+        let environment = MacAppEnvironment.shared
+        let process = Process()
+        process.executableURL = host
+        process.currentDirectoryURL = environment.scratchWorkspaceURL
+        process.arguments = ["scheduler", "tick"]
+        process.environment = environment.launchAgentEnvironment(projectURL: environment.scratchWorkspaceURL)
+        process.environment?["NOLA_MAC_SCHEDULER_OWNER"] = "worker"
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.terminationHandler = { child in
+            MacOwnedChildProcessRegistry.shared.unregister(child)
+        }
+        do {
+            try process.run()
+            foregroundProcess = process
+            MacOwnedChildProcessRegistry.shared.register(process)
+            if !process.isRunning { MacOwnedChildProcessRegistry.shared.unregister(process) }
+        } catch {
+            record(.warn, "Foreground scheduler failed to start", error: error)
+        }
+        return true
+    }
+
     static var status: SMAppService.Status {
         SMAppService.agent(plistName: plistName).status
     }
@@ -19,7 +83,9 @@ enum MacBackgroundSchedulerService {
             .appendingPathComponent("Contents/Library/LaunchAgents", isDirectory: true)
             .appendingPathComponent(plistName)
         let service = SMAppService.agent(plistName: plistName)
-        guard MacProcessRuntimePolicy.allowsPersistentBackgroundSchedulerRegistration else {
+        // A development build must never unregister the installed app's job.
+        guard MacProcessRuntimePolicy.allowsPersistentBackgroundSchedulerRegistration else { return }
+        guard MacProcessRuntimePolicy.backgroundSchedulerEnabled else {
             unregisterStaleService(service)
             return
         }
@@ -28,8 +94,7 @@ enum MacBackgroundSchedulerService {
             unregisterStaleService(service)
             return
         }
-        guard let appURL = Bundle.main.executableURL,
-              FileManager.default.isExecutableFile(atPath: appURL.path),
+        guard let appURL = MacBackgroundHelper.executable(in: .main),
               let hostURL = Bundle.main.url(forAuxiliaryExecutable: "nola-runtime"),
               FileManager.default.isExecutableFile(atPath: hostURL.path) else {
             record(.warn, "Background scheduler runtime is incomplete")

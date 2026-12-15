@@ -294,6 +294,16 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
     public var accessRevision: UInt64
     public var accessGrants: [AgentCoreResourceGrant]
     /// IMAP account username (email address) when `kind == .imap`.
+    nonisolated static let imapService = "com.nola.datasource.imap"
+    var imapCredentialVersion: UUID?
+    var imapAccount: String {
+        guard let version = imapCredentialVersion else { return id.uuidString }
+        return "\(id.uuidString).\(version.uuidString)"
+    }
+    func matchesIMAPLogin(server: String, username: String?) -> Bool {
+        kind == .imap && url == server.trimmingCharacters(in: .whitespacesAndNewlines)
+            && imapUsername == username?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     public var imapUsername: String?
     /// IMAP mailbox / label (e.g. `INBOX`) when `kind == .imap`.
     public var imapMailbox: String?
@@ -332,6 +342,7 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         case accessOwnerID
         case accessRevision
         case accessGrants
+        case imapCredentialVersion
         case imapUsername
         case imapMailbox
     }
@@ -408,6 +419,7 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         self.accessOwnerID = try container.decodeIfPresent(String.self, forKey: .accessOwnerID)
         self.accessRevision = try container.decode(UInt64.self, forKey: .accessRevision)
         self.accessGrants = try container.decode([AgentCoreResourceGrant].self, forKey: .accessGrants)
+        imapCredentialVersion = try container.decodeIfPresent(UUID.self, forKey: .imapCredentialVersion)
         self.imapUsername = try container.decodeIfPresent(String.self, forKey: .imapUsername)
         self.imapMailbox = try container.decodeIfPresent(String.self, forKey: .imapMailbox)
     }
@@ -442,6 +454,7 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         try container.encodeIfPresent(accessOwnerID, forKey: .accessOwnerID)
         try container.encode(accessRevision, forKey: .accessRevision)
         try container.encode(accessGrants, forKey: .accessGrants)
+        try container.encodeIfPresent(imapCredentialVersion, forKey: .imapCredentialVersion)
         try container.encodeIfPresent(imapUsername, forKey: .imapUsername)
         try container.encodeIfPresent(imapMailbox, forKey: .imapMailbox)
     }
@@ -586,8 +599,8 @@ extension URLFetcherService {
                 preferredFormat ?? .html,
                 preview,
                 url.hasDirectoryPath
-                    ? "已读取本地文件夹中的 \(preview.count) 个文本条目"
-                    : "已读取本地文件：\(url.lastPathComponent)"
+                    ? (preview.isEmpty ? nil : String(format: NSLocalizedString("sources.folder.count", comment: "Folder preview count"), preview.count))
+                    : String(format: NSLocalizedString("sources.file.read", comment: "File preview"), url.lastPathComponent)
             )
         }
 
@@ -970,7 +983,7 @@ public final class URLFetcherService: ObservableObject {
     /// Remove a source
     /// Commit an editor submission before publishing it or reporting success.
     @MainActor
-    public func saveSource(_ source: URLDataSource) async throws -> URLDataSource {
+    public func saveSource(_ source: URLDataSource, imapPassword: String = "") async throws -> URLDataSource {
         guard URL(string: source.url) != nil else { throw URLFetcherError.invalidURL }
         var (prepared, _) = validatedScheduleFields(for: source)
         if let previous = sources.first(where: { $0.id == source.id }) {
@@ -990,13 +1003,52 @@ public final class URLFetcherService: ObservableObject {
             }
             prepared = sourceOwnedByLocalPrincipal(prepared)
         }
+        let oldSource = sources.first { $0.id == source.id }
+        if prepared.kind == .imap && imapPassword.isEmpty {
+            guard let oldSource, oldSource.matchesIMAPLogin(server: prepared.url, username: prepared.imapUsername),
+                  oldSource.imapAccount == prepared.imapAccount else {
+                throw URLFetcherError.parseError(message: NSLocalizedString("editor.imap.password",
+                    tableName: "CanonicalDataSourceEditor", comment: "IMAP app password required"))
+            }
+        }
+        if prepared.kind != .imap {
+            prepared.imapCredentialVersion = nil
+            prepared.imapUsername = nil
+            prepared.imapMailbox = nil
+        }
+        let rotating = prepared.kind == .imap && !imapPassword.isEmpty
+        if rotating { prepared.imapCredentialVersion = UUID() }
         let submission = prepared
         let committed: URLDataSource = try await withCheckedThrowingContinuation { continuation in
             persistenceQueue.async { [self] in
                 do {
-                    let record = try commitSource(submission, expectedRevision: submission.canonicalRevision)
+                    // Each revision owns a unique account. The canonical CAS switches the reference.
+                    if rotating, !KeychainService.save(service: URLDataSource.imapService,
+                        account: submission.imapAccount, value: Data(imapPassword.utf8)) {
+                        throw URLFetcherError.parseError(message: NSLocalizedString("sources.imap.save_failed", comment: "Keychain write failed"))
+                    }
+                    let record: IOSCanonicalDataSource
+                    do {
+                        record = try commitSource(submission, expectedRevision: submission.canonicalRevision)
+                    } catch {
+                        // A response can fail to decode after the write. Never remove a live secret.
+                        if rotating, let records = try? applicationRuntime?.listDataSources(),
+                           !records.contains(where: { $0.configuration.secretReferences.contains("datasource:" + submission.imapAccount) }) {
+                            KeychainService.delete(service: URLDataSource.imapService, account: submission.imapAccount)
+                        }
+                        throw error
+                    }
                     guard let projection = record.iosURLSource else {
                         throw IOSApplicationRuntimeError.invalidResponse
+                    }
+                    if rotating {
+                        guard projection.imapAccount == submission.imapAccount,
+                              record.configuration.secretReferences.contains("datasource:" + submission.imapAccount) else {
+                            throw IOSApplicationRuntimeError.invalidResponse
+                        }
+                    }
+                    if let oldSource, oldSource.kind == .imap, rotating || projection.kind != .imap {
+                        KeychainService.delete(service: URLDataSource.imapService, account: oldSource.imapAccount)
                     }
                     continuation.resume(returning: projection)
                 } catch {
@@ -1022,6 +1074,9 @@ public final class URLFetcherService: ObservableObject {
                     continuation.resume(with: result)
                 }
             } catch { continuation.resume(throwing: error) }
+        }
+        if let deleted = sources.first(where: { $0.id == id }), deleted.kind == .imap {
+            KeychainService.delete(service: URLDataSource.imapService, account: deleted.imapAccount)
         }
         publishSourceDeletion(id: id)
     }
@@ -1445,19 +1500,6 @@ public final class URLFetcherService: ObservableObject {
             events.append(event)
         }
 
-        if events.isEmpty {
-            return [
-                RawEvent(
-                    id: "\(source.id.uuidString):\(folderURL.path)",
-                    source: .url,
-                    title: source.name,
-                    date: nil,
-                    notes: "文件夹中暂未发现可读取的文本文件。",
-                    metadata: localMetadata(for: folderURL, source: source, relativePath: folderURL.lastPathComponent)
-                )
-            ]
-        }
-
         return events
     }
 
@@ -1480,11 +1522,22 @@ public final class URLFetcherService: ObservableObject {
     }
 
     private func localTextPreview(from fileURL: URL, maxBytes: Int = 64_000) throws -> String {
+        let properties = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard properties.isRegularFile == true, properties.isSymbolicLink != true else {
+            throw CocoaError(.fileReadUnsupportedScheme)
+        }
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
-        let data = try handle.read(upToCount: maxBytes) ?? Data()
+        // Finish only the scalar crossing the boundary. Strict decoding still rejects
+        // malformed interior bytes and incomplete sequences at physical EOF.
+        let bytes = try handle.read(upToCount: maxBytes + 3) ?? Data()
+        var end = min(bytes.count, maxBytes)
+        while end < bytes.count, end < maxBytes + 3, bytes[end] & 0xC0 == 0x80 {
+            end += 1
+        }
+        let data = bytes.prefix(end)
         guard let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
-            throw URLFetcherError.parseError(message: "文件不是可读取的 UTF-8 文本：\(fileURL.lastPathComponent)")
+            throw URLFetcherError.parseError(message: String(format: NSLocalizedString("sources.file.invalid_utf8", comment: "Unreadable file"), fileURL.lastPathComponent))
         }
         return String(text.prefix(12_000))
     }

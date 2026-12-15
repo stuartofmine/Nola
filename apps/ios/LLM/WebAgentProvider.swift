@@ -3878,8 +3878,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             "language": Locale.current.identifier,
         ]
         if !input.attachments.isEmpty {
-            payload["attachments"] = input.attachments.map {
-                ["name": $0.name, "mimeType": $0.mimeType, "data_base64": $0.base64Data]
+            payload["attachments"] = input.attachments.map { attachment -> [String: String] in
+                if let text = attachment.text {
+                    return ["name": attachment.name, "mimeType": attachment.mimeType, "text": text]
+                }
+                return ["name": attachment.name, "mimeType": attachment.mimeType, "data_base64": attachment.base64Data]
             }
         }
         if let selected = input.selectedExperts, !selected.isEmpty {

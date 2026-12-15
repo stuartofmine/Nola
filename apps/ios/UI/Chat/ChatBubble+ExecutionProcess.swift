@@ -247,6 +247,7 @@ nonisolated struct IOSMessagePartReadingKey: Hashable {
 nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, Sendable {
     case reading
     case searching
+    case toolLookup
     case editing
     case git
     case command
@@ -266,6 +267,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
             .replacingOccurrences(of: ".", with: "_")
             .replacingOccurrences(of: ":", with: "_")
             .replacingOccurrences(of: "/", with: "_")
+        if normalized == "tool_search" || normalized == "find_tools" { return .toolLookup }
         let tokens = Set(normalized.split(separator: "_").map(String.init))
 
         if tokens.contains("compact") || tokens.contains("compacted") || tokens.contains("compacting")
@@ -336,6 +338,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     var iconName: String {
         switch self {
         case .reading: return "doc.text"
+        case .toolLookup: return "wrench.and.screwdriver"
         case .searching: return "magnifyingglass"
         case .editing: return "pencil.line"
         case .git: return "arrow.triangle.branch"
@@ -351,7 +354,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     }
 
     var activeNarrativeKey: String {
-        self == .analyzing ? "chat.thinking.process" : "chat.execution.stage.\(rawValue).active"
+        self == .analyzing ? "chat.thinking.active" : "chat.execution.stage.\(rawValue).active"
     }
 
     var groupHeaderKey: String {
@@ -365,6 +368,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     private var defaultActiveNarrative: String {
         switch self {
         case .reading: return "Reading files…"
+        case .toolLookup: return "Finding tools…"
         case .searching: return "Searching codebase…"
         case .editing: return "Editing files…"
         case .git: return "Checking Git state…"
@@ -374,7 +378,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
         case .savingMemory: return "Saving memories…"
         case .delegating: return "Coordinating sub-tasks…"
         case .compacting: return "Compacting context…"
-        case .analyzing: return "Thinking process"
+        case .analyzing: return "Thinking"
         case .working: return "Working on step…"
         }
     }
@@ -382,6 +386,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     private var defaultGroupHeader: String {
         switch self {
         case .reading: return "Reading"
+        case .toolLookup: return "Find tools"
         case .searching: return "Searching"
         case .editing: return "Editing"
         case .git: return "Git"
@@ -399,6 +404,7 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
     private var defaultCompletedCountFormat: String {
         switch self {
         case .reading: return "Read %d"
+        case .toolLookup: return "Tool searches %d"
         case .searching: return "Searched %d"
         case .editing: return "Edited %d"
         case .git: return "Git %d"
@@ -455,9 +461,8 @@ nonisolated enum IOSExecutionStage: String, CaseIterable, Equatable, Hashable, S
             if hasStartedText {
                 return draftingNarrative(bundle: bundle)
             }
-            // The separate count stays visible while the next step is unknown.
             if !stages.isEmpty {
-                return NSLocalizedString("chat.execution_process", bundle: bundle, value: "Execution process", comment: "Ordered reasoning and tools")
+                return NSLocalizedString("chat.thinking.active", bundle: bundle, value: "Thinking", comment: "Between tool calls")
             }
             let fallbackStage: IOSExecutionStage = hasReasoning ? .analyzing : .working
             return fallbackStage.activeNarrative(bundle: bundle)
@@ -500,7 +505,7 @@ enum ChatExecutionProcessPolicy {
                 return active
             }
             return (hasReasoning || !containsTools)
-                ? L10n.chatThinkingShort
+                ? L10n.chatThinkingActive
                 : NSLocalizedString("chat.processing", value: "Processing", comment: "Run remains active between steps")
         }
         return (hasReasoning || !containsTools)
@@ -644,7 +649,9 @@ struct ChatCanonicalExecutionProcess: View {
 
     private var collapsedNarrative: String {
         // Reasoning is a disclosure, not an executed tool or a plan.
-        if hasReasoning && toolStages.isEmpty { return L10n.chatThinkingProcess }
+        if hasReasoning && toolStages.isEmpty {
+            return isLive && !hasStartedText ? L10n.chatThinkingActive : L10n.chatThinkingProcess
+        }
         return IOSExecutionStage.collapsedNarrative(
             stages: toolStages,
             activeStage: activeStage,
@@ -737,7 +744,7 @@ struct ChatCanonicalExecutionProcess: View {
                                 DisclosureGroup {
                                     ChatBoundedReasoningScrollView(text: summary, maxHeight: 200)
                                 } label: {
-                                    Label(L10n.chatThinkingShort, systemImage: "sparkles")
+                                    Label(L10n.chatThinkingProcess, systemImage: "sparkles")
                                         .font(.footnote)
                                         .foregroundStyle(.secondary)
                                 }
@@ -836,7 +843,7 @@ struct ChatCanonicalExecutionProcess: View {
 
                 Spacer(minLength: 4)
 
-                if stepCount > 0 {
+                if !isLive && stepCount > 0 {
                     Text(IOSExecutionStage.stepCountLabel(stepCount))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -1105,7 +1112,7 @@ struct ChatThinkingProcessView: View {
         if isFinished {
             return L10n.chatThinkingProcess
         }
-        return L10n.chatThinkingShort
+        return L10n.chatThinkingActive
     }
 
     var body: some View {

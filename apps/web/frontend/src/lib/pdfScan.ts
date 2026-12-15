@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Only loaded for pages Core could not read. All workers and language data
 // are bundled with the client, including offline and LAN deployments.
+import { MAX_PDF_OCR_PAGES } from './documentLimits';
 import { getDocument, GlobalWorkerOptions } from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { createWorker, OEM, PSM } from 'tesseract.js';
@@ -27,7 +28,7 @@ function startOCR(): ReturnType<typeof createWorker> {
     });
 }
 
-export async function scanPDF(file: File, pages: number[]): Promise<string[]> {
+export async function scanPDF(file: File, pages: number[]): Promise<{ page: number; text: string }[]> {
     GlobalWorkerOptions.workerSrc = pdfWorker;
     const task = getDocument({
         data: await file.arrayBuffer(),
@@ -35,13 +36,13 @@ export async function scanPDF(file: File, pages: number[]): Promise<string[]> {
         canvasMaxAreaInBytes: 24_000_000,
         useSystemFonts: false,
     });
-    const sections: string[] = [];
+    const sections: { page: number; text: string }[] = [];
     let worker: Awaited<ReturnType<typeof createWorker>> | undefined;
     try {
         const pdf = await task.promise;
         worker = await startOCR();
         await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
-        for (const number of pages.slice(0, 12)) {
+        for (const number of pages.slice(0, MAX_PDF_OCR_PAGES)) {
             const canvas = document.createElement('canvas');
             try {
                 const page = await pdf.getPage(number);
@@ -53,7 +54,7 @@ export async function scanPDF(file: File, pages: number[]): Promise<string[]> {
                 canvas.height = Math.ceil(viewport.height);
                 await page.render({ canvas, viewport }).promise;
                 const { data } = await worker.recognize(canvas);
-                if (data.text.trim()) sections.push(`[Page ${number}]\n${data.text.trim()}`);
+                if (data.text.trim()) sections.push({ page: number, text: data.text.trim() });
             } catch {
                 // Keep all other pages, including Core's selectable text.
             } finally {

@@ -350,7 +350,7 @@
                     {#if showRaw && !isStreamingMessage}
                         <pre class="raw-output"><code>{msg.content}</code></pre>
                     {:else}
-                        <Markdown source={msg.content} streaming={streaming && isLast} />
+                        <Markdown prose source={msg.content} streaming={streaming && isLast} />
                     {/if}
                 {:else if isStreamingMessage && !msg.reasoning && !msg.toolCalls?.length && !msg.uiSurfaces?.length && !msg.expertReplies?.length}
                     {@const phase = normalizeBackendStage(liveTurn?.stage)}
@@ -377,7 +377,9 @@
                 {#each visibleSources as src, idx (src.url)}
                     <li>
                         <span>[{idx + 1}]</span>
-                        <a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">{src.title}</a>
+                        <a href={src.url} title={src.url} target="_blank" rel="noopener noreferrer">
+                            {src.title}{#if src.title !== src.host && !src.title.startsWith(src.host + ' · ')} · <bdi>{src.host}</bdi>{/if}
+                        </a>
                     </li>
                 {/each}
             </ol>

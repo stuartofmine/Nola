@@ -69,7 +69,6 @@ pub(crate) mod i18n;
 use i18n::{slash_command_description, TuiLocale};
 
 const MAX_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_DOC_ATTACHMENT_CHARS: usize = 32_000;
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const SLASH_COMMANDS: &[&str] = &[
@@ -1713,12 +1712,11 @@ fn load_file_attachment(workspace: &Path, raw_path: &str) -> Result<PendingAttac
             filename
         )
     })?;
-    let truncated: String = extracted.chars().take(MAX_DOC_ATTACHMENT_CHARS).collect();
     Ok(PendingAttachment {
-        display_name: format!("{filename} ({} chars)", truncated.chars().count()),
+        display_name: format!("{filename} ({} chars)", extracted.chars().count()),
         kind: AttachmentKind::Document {
             filename,
-            text: truncated,
+            text: extracted,
         },
     })
 }
@@ -3184,7 +3182,7 @@ impl TuiApp {
         let mut all_attachments = std::mem::take(&mut self.pending_attachments);
         all_attachments.extend(inline_atts);
 
-        let mut final_prompt = raw_prompt.clone();
+        let mut input = crate::turn_attachments::TurnAttachments::default();
         let mut media_attachments = Vec::new();
         let mut attached_labels = Vec::new();
 
@@ -3193,9 +3191,7 @@ impl TuiApp {
             match att.kind {
                 AttachmentKind::Image(m) => media_attachments.push(m),
                 AttachmentKind::Document { filename, text } => {
-                    final_prompt.push_str(&format!(
-                        "\n\n<attached_file name=\"{filename}\">\n{text}\n</attached_file>"
-                    ));
+                    input.add_document(&filename, text);
                 }
             }
         }
@@ -3311,9 +3307,10 @@ impl TuiApp {
         };
 
         self.ctx.locale = self.locale.code();
+        let mut ctx = self.ctx.clone();
+        let final_prompt = input.render(&raw_prompt, self.registry.get("read_file").map(|_| &mut ctx));
         if self.interactive {
             let engine = Arc::clone(&self.engine);
-            let ctx = self.ctx.clone();
             let tx = self.worker_tx.clone();
             let prompt_copy = raw_prompt;
             let rt = crate::shared_conversation_runtime();
@@ -3384,7 +3381,7 @@ impl TuiApp {
                 Arc::clone(&self.cancel),
             );
             let res = self.engine.run_with_media(
-                &self.ctx,
+                &ctx,
                 &final_prompt,
                 media_attachments,
                 run_cfg,
@@ -7040,7 +7037,7 @@ impl TuiApp {
                         display_name: format!("clipboard.txt ({preview_len} chars)"),
                         kind: AttachmentKind::Document {
                             filename: "clipboard.txt".to_string(),
-                            text: text.chars().take(MAX_DOC_ATTACHMENT_CHARS).collect(),
+                            text: text.chars().take(nola_tools::binary_docs::MAX_DOCUMENT_CHARS).collect(),
                         },
                     });
                     self.push_system(self.locale.fmt(

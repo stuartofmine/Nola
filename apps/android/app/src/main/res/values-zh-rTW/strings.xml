@@ -96,7 +96,7 @@
     <string name="chat_add_model_cta">新增模型</string>
     <string name="chat_placeholder_ready">Nola 已就緒。請在「模型」中設定 LLM 端點以開始對話。</string>
     <string name="chat_placeholder_configure_model">請在「模型」中設定 LLM 端點以啟用對話。</string>
-    <string name="chat_thinking">思考中...</string>
+    <string name="chat_thinking">思考中</string>
     <string name="chat_formula_preview">[公式]</string>
     <string name="chat_processing">Nola 正在處理中</string>
     <string name="chat_attachment_default_name">附件</string>

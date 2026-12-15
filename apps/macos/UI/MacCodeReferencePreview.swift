@@ -15,7 +15,17 @@ enum MacFilePreviewPolicy {
     nonisolated static func allowsLocalRead(sourceOwner: AppleConversationSourceOwner?, isLocalExecutionHost: Bool, url: URL) -> Bool {
         sourceOwner == .local && isLocalExecutionHost && isLocalFileURL(url)
     }
+    // Launch Services may assign Markdown an editor-specific type that
+    // doesn't conform to public.text. Never ask Quick Look to interpret it.
+    nonisolated static func isMarkdown(_ url: URL) -> Bool {
+        switch url.pathExtension.lowercased() {
+        case "md", "markdown", "mdown", "mkd", "mkdn", "mdwn": return true
+        default: return false
+        }
+    }
+
     nonisolated static func usesDocumentPreview(_ url: URL) -> Bool {
+        guard !isMarkdown(url) else { return false }
         guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
         return !type.conforms(to: .text) && !type.conforms(to: .sourceCode)
     }
@@ -312,27 +322,11 @@ extension EnvironmentValues {
     }
 }
 
-private struct MacFileReferenceLinkModifier: ViewModifier {
-    @Environment(\.macOpenFileReference) private var openFileReference
-    @Environment(\.macFileReferenceBaseURL) private var workspaceURL
-
-    func body(content: Content) -> some View {
-        content.environment(
-            \.openURL,
-            OpenURLAction { url in
-                guard let reference = MacCodeReferenceParser.parse(url, relativeTo: workspaceURL) else {
-                    return .systemAction
-                }
-                openFileReference(reference)
-                return .handled
-            }
-        )
-    }
-}
-
 extension View {
-    func macFileReferenceLinks() -> some View {
-        modifier(MacFileReferenceLinkModifier())
+    func macMarkdownWebLinks() -> some View {
+        environment(\.openURL, OpenURLAction { url in
+            AppleInlineReferenceStyle.safeWebURL(url) == nil ? .discarded : .systemAction
+        })
     }
 }
 
@@ -656,6 +650,7 @@ struct MacCodeReferenceInspector: View {
     @State private var isLoading = true
     @State private var copied = false
     @State private var wrapsLines = true
+    @State private var showMarkdown = false
     @State private var manualCopy = ""
     @State private var showsManualCopy = false
     @State private var scopedURL: URL?
@@ -724,15 +719,27 @@ struct MacCodeReferenceInspector: View {
 
             Spacer(minLength: 10)
             if let document {
-                Button {
-                    wrapsLines.toggle()
-                } label: {
-                    Image(systemName: "arrow.turn.down.left")
+                if MacFilePreviewPolicy.isMarkdown(reference.url) {
+                    Picker(String(localized: "Preview"), selection: $showMarkdown) {
+                        Text(String(localized: "Preview")).tag(true)
+                        Text(String(localized: "mac.file.markdownSource", defaultValue: "Source")).tag(false)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .accessibilityIdentifier("mac-markdown-preview-mode")
                 }
-                .macToolbarIcon(isActive: wrapsLines)
-                .help(wrapsLines ? String(localized: "Disable Line Wrapping") : String(localized: "Wrap Lines"))
-                .accessibilityLabel(wrapsLines ? String(localized: "Disable Line Wrapping") : String(localized: "Wrap Lines"))
-                .accessibilityValue(wrapsLines ? String(localized: "Enabled") : String(localized: "Disabled"))
+                if !showMarkdown {
+                    Button {
+                        wrapsLines.toggle()
+                    } label: {
+                        Image(systemName: "arrow.turn.down.left")
+                    }
+                    .macToolbarIcon(isActive: wrapsLines)
+                    .help(wrapsLines ? String(localized: "Disable Line Wrapping") : String(localized: "Wrap Lines"))
+                    .accessibilityLabel(wrapsLines ? String(localized: "Disable Line Wrapping") : String(localized: "Wrap Lines"))
+                    .accessibilityValue(wrapsLines ? String(localized: "Enabled") : String(localized: "Disabled"))
+                }
 
                 Button {
                     NSPasteboard.general.clearContents()
@@ -764,7 +771,7 @@ struct MacCodeReferenceInspector: View {
                         manualCopy = reference.url.path; showsManualCopy = true
                     }
                 }
-                Button(String(localized: "Open File"), systemImage: "arrow.up.forward.app") {
+                Button(String(localized: "Open with Default App"), systemImage: "arrow.up.forward.app") {
                     NSWorkspace.shared.open(reference.url)
                 }
                 Divider()
@@ -808,6 +815,16 @@ struct MacCodeReferenceInspector: View {
             MacNativeDocumentPreview(url: reference.url)
                 .id(reference.url)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let document, showMarkdown {
+            ScrollView {
+                MacMarkdownView(markdown: document.text, isStreaming: false, animatesAppends: false)
+                    .environment(\.macFileReferenceBaseURL, document.url.deletingLastPathComponent())
+                    .textSelection(.enabled)
+                    .padding(24)
+                    .frame(maxWidth: 860, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("mac-markdown-preview")
         } else if let document {
             MacCodeReferenceDocumentView(
                 document: document,
@@ -868,6 +885,10 @@ struct MacCodeReferenceInspector: View {
                 try MacCodeReferenceLoader.load(reference)
             }.value
             guard !Task.isCancelled else { return }
+            // Line links must land on their source line. Avoid rich layout
+            // on first paint for large documents; the picker still works.
+            showMarkdown = MacFilePreviewPolicy.isMarkdown(reference.url)
+                && reference.line == nil && value.byteCount <= 256 * 1024
             document = value
         } catch {
             guard !Task.isCancelled else { return }
@@ -882,7 +903,7 @@ struct MacCodeReferenceInspector: View {
         case "py": return "chevron.left.forwardslash.chevron.right"
         case "js", "ts", "jsx", "tsx": return "curlybraces"
         case "json", "yaml", "yml", "toml": return "text.alignleft"
-        case "md": return "text.document"
+        case _ where MacFilePreviewPolicy.isMarkdown(reference.url): return "text.document"
         case "pdf": return "doc.richtext"
         case "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg": return "photo"
         default: return "doc.text"

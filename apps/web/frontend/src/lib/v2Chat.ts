@@ -1,3 +1,4 @@
+import { MAX_PDF_ATTACHMENT_PAGES } from './documentLimits';
 import { reasoningOptions, type ReasoningConfiguration } from './modelProfiles';
 import {
     api,
@@ -817,7 +818,7 @@ export async function getV2Conversation(id: string, signal?: AbortSignal): Promi
     return parseChatConversation(await api(`${conversationUrl(id)}?header_only=true`, { signal }));
 }
 
-export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
+async function loadChatModels(signal?: AbortSignal) {
     const [remoteRes, localRes] = await Promise.allSettled([
         api<{
             profiles?: Array<{
@@ -843,49 +844,61 @@ export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelC
         }>('/api/local-models', { signal }),
     ]);
 
+    const profiles = remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles)
+        ? remoteRes.value.profiles
+        : [];
+    const models = localRes.status === 'fulfilled' && Array.isArray(localRes.value.models)
+        ? localRes.value.models
+        : [];
+    return {
+        remote: profiles.filter(profile =>
+            profile.enabled !== false &&
+            profile.endpoint?.enabled !== false &&
+            (!profile.capabilities || profile.capabilities.includes('chat')),
+        ),
+        local: models.filter(model => model.installed === true),
+    };
+}
+
+export async function hasConfiguredChatModel(signal?: AbortSignal): Promise<boolean> {
+    const { remote, local } = await loadChatModels(signal);
+    return remote.length > 0 || local.length > 0;
+}
+
+export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
+    const { remote, local } = await loadChatModels(signal);
     const choices: V2ModelChoice[] = [];
     const seen = new Set<string>();
 
-    if (remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles)) {
-        for (const p of remoteRes.value.profiles) {
-            if (
-                !p.id ||
-                p.enabled === false ||
-                p.endpoint?.enabled === false ||
-                (p.capabilities && !p.capabilities.includes('chat'))
-            ) {
-                continue;
-            }
-            const id = String(p.id);
-            if (seen.has(id)) continue;
-            seen.add(id);
-            choices.push({
-                id,
-                displayName: String(p.displayName || p.modelName || p.id),
-                modelName: String(p.modelName || p.id),
-                endpointId: String(p.endpoint?.id || ''),
-                efforts: p.reasoning?.control === 'effort' ? reasoningOptions(p.reasoning, p.endpoint?.wireProtocol ?? '') : [],
-                selected: p.selected === true,
-                source: 'remote',
-            });
-        }
+    for (const p of remote) {
+        if (!p.id) continue;
+        const id = String(p.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        choices.push({
+            id,
+            displayName: String(p.displayName || p.modelName || p.id),
+            modelName: String(p.modelName || p.id),
+            endpointId: String(p.endpoint?.id || ''),
+            efforts: p.reasoning?.control === 'effort' ? reasoningOptions(p.reasoning, p.endpoint?.wireProtocol ?? '') : [],
+            selected: p.selected === true,
+            source: 'remote',
+        });
     }
 
-    if (localRes.status === 'fulfilled' && Array.isArray(localRes.value.models)) {
-        for (const m of localRes.value.models) {
-            if (!m.id || m.installed !== true) continue;
-            const id = String(m.id);
-            if (seen.has(id)) continue;
-            seen.add(id);
-            choices.push({
-                id,
-                displayName: String(m.displayName || m.name || m.id),
-                modelName: String(m.name || m.id),
-                endpointId: String(m.runtime || 'local'),
-                selected: m.selected === true,
-                source: 'local',
-            });
-        }
+    for (const m of local) {
+        if (!m.id) continue;
+        const id = String(m.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        choices.push({
+            id,
+            displayName: String(m.displayName || m.name || m.id),
+            modelName: String(m.name || m.id),
+            endpointId: String(m.runtime || 'local'),
+            selected: m.selected === true,
+            source: 'local',
+        });
     }
 
     return choices;
@@ -1314,24 +1327,30 @@ export async function setV2ConversationDataSource(
     });
 }
 
+interface PdfPlan {
+    pages: string[];
+    limited: boolean;
+}
+
 export async function parseV2Attachment(
-    payload: { filename: string; mimeType: string; dataBase64: string },
+    payload: { filename: string; mimeType: string; dataBase64: string; operation?: 'merge_pdf_pages' },
     signal?: AbortSignal,
-): Promise<{ text: string; extracted: boolean; truncated: boolean; ocrPages: number[] }> {
-    const res = await api<{ text?: string; content?: string; extracted?: boolean; truncated?: boolean; ocr_pages?: number[] }>('/api/attachments/parse', {
+): Promise<{ text: string; extracted: boolean; truncated: boolean; ocrPages: number[]; pdfPlan?: PdfPlan }> {
+    const res = await api<{ text?: string; content?: string; extracted?: boolean; truncated?: boolean; ocr_pages?: number[]; pdf_plan?: PdfPlan }>('/api/attachments/parse', {
         method: 'POST',
         body: JSON.stringify({
             filename: payload.filename,
             mimeType: payload.mimeType,
             dataBase64: payload.dataBase64,
+            operation: payload.operation,
         }),
         signal,
     });
     const text = typeof res.text === 'string' ? res.text : typeof res.content === 'string' ? res.content : '';
     const ocrPages = Array.isArray(res.ocr_pages)
-        ? res.ocr_pages.filter(page => Number.isInteger(page) && page > 0 && page <= 50)
+        ? res.ocr_pages.filter(page => Number.isInteger(page) && page > 0 && page <= MAX_PDF_ATTACHMENT_PAGES)
         : [];
-    return { text, extracted: res.extracted !== false && text.trim().length > 0, truncated: res.truncated === true, ocrPages };
+    return { text, extracted: res.extracted !== false && text.trim().length > 0, truncated: res.truncated === true, ocrPages, pdfPlan: res.pdf_plan };
 }
 
 export async function cancelV2Turn(conversationId: string): Promise<void> {
@@ -1461,27 +1480,6 @@ export async function submitV2UiInteraction(
             },
         };
     }
-}
-
-export async function hasConfiguredChatModel(signal?: AbortSignal): Promise<boolean> {
-    const [remote, local] = await Promise.allSettled([
-        api<{ profiles?: Array<{ enabled?: boolean; endpoint?: { enabled?: boolean }; capabilities?: string[] }> }>(
-            '/api/model-profiles',
-            { signal },
-        ),
-        api<{ models?: Array<{ installed?: boolean }> }>('/api/local-models', { signal }),
-    ]);
-    const hasRemote =
-        remote.status === 'fulfilled' &&
-        Array.isArray(remote.value.profiles) &&
-        remote.value.profiles.some(
-            p => p.enabled !== false && p.endpoint?.enabled !== false && (!p.capabilities || p.capabilities.includes('chat')),
-        );
-    const hasLocal =
-        local.status === 'fulfilled' &&
-        Array.isArray(local.value.models) &&
-        local.value.models.some(m => m.installed === true);
-    return hasRemote || hasLocal;
 }
 
 export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
@@ -3218,6 +3216,10 @@ export async function getV2BrowserState(signal?: AbortSignal): Promise<V2Browser
 }
 
 export type V2ConversationPhase = 'idle' | 'running' | 'waiting_interaction' | 'cancelling' | 'failed';
+
+export function isActiveConversationPhase(phase: V2ConversationPhase): boolean {
+    return phase === 'running' || phase === 'waiting_interaction' || phase === 'cancelling';
+}
 
 export interface V2ConversationControlState {
     draft_text: string;

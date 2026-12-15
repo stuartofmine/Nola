@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.core
 
+import com.nola.domain.model.documentAttachments
 import com.nola.data.local.AndroidApplicationRuntime
 import com.nola.domain.model.ModelAttachment
 import com.nola.domain.model.ModelInput
@@ -259,6 +260,8 @@ internal object AndroidCoreAgentTurnRunner {
             descriptor.userContentJson?.let { put("user_content_json", it) }
             if (effectiveSystemPrompt.isNotBlank()) put("system_prompt", effectiveSystemPrompt)
             if (mediaJson.isNotEmpty()) put("media", mediaJson)
+            val documents = request.attachments.documentAttachments()
+            if (documents.isNotEmpty()) put("attachments", documents)
             put("resume", !isEditedResend)
             if (isEditedResend) {
                 put("is_edited_resend", true)

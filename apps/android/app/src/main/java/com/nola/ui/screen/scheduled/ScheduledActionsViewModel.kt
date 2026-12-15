@@ -32,17 +32,11 @@ data class ScheduledActionsUiState(
 )
 
 @HiltViewModel
-class ScheduledActionsViewModel internal constructor(
+class ScheduledActionsViewModel @Inject constructor(
     private val repo: ScheduledActionRepository,
-    private val schedule: suspend (ScheduledActionEntity) -> Unit,
-    private val cancel: suspend (String) -> Unit,
+    private val scheduler: ScheduledActionScheduler,
 ) : ViewModel() {
-    @Inject constructor(repo: ScheduledActionRepository, scheduler: ScheduledActionScheduler) :
-        this(
-            repo,
-            schedule = { action -> withContext(Dispatchers.IO) { scheduler.schedule(action) } },
-            cancel = { id -> withContext(Dispatchers.IO) { scheduler.cancel(id) } },
-        )
+    private suspend fun cancel(id: String) = withContext(Dispatchers.IO) { scheduler.cancel(id) }
 
     private val _uiState = MutableStateFlow(ScheduledActionsUiState())
     val uiState: StateFlow<ScheduledActionsUiState> = _uiState.asStateFlow()
@@ -79,35 +73,30 @@ class ScheduledActionsViewModel internal constructor(
     }
 
     fun save(action: ScheduledActionEntity, onSaved: () -> Unit = {}) {
-        if (_uiState.value.savingActionId != null) return
+        if (_uiState.value.savingActionId != null || action.id in _uiState.value.busyActionIds) return
         // Set synchronously before launching, so a second tap cannot enqueue another write.
         _uiState.update { it.copy(savingActionId = action.id, saveErrorMessage = null, savePersistedBeforeFailure = false) }
         viewModelScope.launch {
             var persisted = false
-            val previous = runCatching { repo.getById(action.id) }.getOrNull()
             try {
-                repo.create(action)
-                persisted = true
-                try {
-                    if (action.enabled) {
-                        schedule(action)
-                    } else {
-                        cancel(action.id)
-                    }
-                } catch (error: Throwable) {
-                    val rolledBack = withContext(NonCancellable) {
-                        runCatching {
-                            if (previous != null) {
-                                repo.create(previous)
-                            } else {
-                                repo.delete(action.id)
-                            }
-                        }.isSuccess
-                    }
-                    if (rolledBack) {
+                val previous = repo.getById(action.id)
+                val replace = withContext(Dispatchers.IO) { scheduler.prepare(action) }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    repo.create(action)
+                    persisted = true
+                    try {
+                        replace()
+                    } catch (error: Throwable) {
+                        if (previous == null) {
+                            repo.delete(action.id)
+                            scheduler.cancel(action.id)
+                        } else {
+                            repo.create(previous)
+                            scheduler.schedule(previous)
+                        }
                         persisted = false
+                        throw error
                     }
-                    throw error
                 }
                 _uiState.update { it.copy(savingActionId = null) }
                 onSaved()
@@ -130,7 +119,8 @@ class ScheduledActionsViewModel internal constructor(
             } catch (error: Throwable) {
                 if (existing != null) {
                     withContext(NonCancellable) {
-                        runCatching { repo.create(existing) }
+                        repo.create(existing)
+                        withContext(Dispatchers.IO) { scheduler.schedule(existing) }
                     }
                 }
                 throw error
@@ -140,26 +130,24 @@ class ScheduledActionsViewModel internal constructor(
 
     fun toggle(id: String, enabled: Boolean, onToggled: () -> Unit = {}) {
         mutate(id) {
-            repo.setEnabled(id, enabled)
-            val action = repo.getById(id)
-            try {
-                if (enabled && action != null) {
-                    schedule(action.copy(enabled = true))
-                } else {
-                    cancel(id)
+            val previous = requireNotNull(repo.getById(id))
+            val replace = withContext(Dispatchers.IO) { scheduler.prepare(previous.copy(enabled = enabled)) }
+            withContext(NonCancellable + Dispatchers.IO) {
+                repo.setEnabled(id, enabled)
+                try {
+                    replace()
+                } catch (error: Throwable) {
+                    repo.setEnabled(id, previous.enabled)
+                    scheduler.schedule(previous)
+                    throw error
                 }
-            } catch (error: Throwable) {
-                withContext(NonCancellable) {
-                    runCatching { repo.setEnabled(id, !enabled) }
-                }
-                throw error
             }
             onToggled()
         }
     }
 
     private fun mutate(id: String, operation: suspend () -> Unit) {
-        if (id in _uiState.value.busyActionIds) return
+        if (id == _uiState.value.savingActionId || id in _uiState.value.busyActionIds) return
         _uiState.update {
             it.copy(
                 errorMessage = null,

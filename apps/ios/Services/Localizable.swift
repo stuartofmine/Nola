@@ -369,7 +369,7 @@ extension L10n {
     public static let chatAIThinking = string("chat.ai_thinking")
     public static let chatRetrievalInProgress = string("chat.retrieval_in_progress")
 
-    public static let chatThinkingShort = string("chat.thinking.short")
+    public static let chatThinkingActive = string("chat.thinking.active")
     public static let chatThinkingProcess = string("chat.thinking.process")
     public static let chatEmptySubtitle = string("chat.empty.subtitle")
     public static let chatInputPlaceholder = string("chat.input.placeholder")

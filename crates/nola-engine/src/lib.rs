@@ -6,6 +6,7 @@
 //! - Two-tier compaction (Tier-1 zero-cost micro-compaction committing partial savings -> Tier-2 summary)
 //! - Parallel read-only tool batches + clean loop guard + cancellation safety.
 
+mod attachment_history;
 pub mod atif;
 pub mod catalog;
 pub mod compaction;

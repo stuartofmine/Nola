@@ -240,6 +240,7 @@ extension ChatManager {
         )
         logger.log(.info, "ChatManager", "Processing message", metadata: [
             "provider": model.isLocal ? "local" : "cloud",
+            "conversationId": generationConversationId?.uuidString ?? "",
             "messageLength": String(message.count)
         ])
         
@@ -388,7 +389,7 @@ extension ChatManager {
             }
 
             logger.log(.debug, "ChatManager", ">>> Entering Core-routed chat mode", metadata: [
-                "inputPreview": String(message.prefix(320)),
+                "conversationId": generationConversationId?.uuidString ?? "",
                 "inputLength": String(message.count)
             ])
 
@@ -526,7 +527,8 @@ extension ChatManager {
             let input = makeInput()
 
             logger.log(.debug, "ChatManager", ">>> Starting generateSummaryStream", metadata: [
-                "messageLength": String(message.count),
+                "conversationId": generationConversationId?.uuidString ?? "",
+            "messageLength": String(message.count),
                 "promptLength": String(promptToSend.count),
                 "model": model.name,
                 "streamOutput": String(streamOutputEnabled),
@@ -568,7 +570,6 @@ extension ChatManager {
                         self.retrievalInProgress = false
                     }
                     logger.log(.debug, "ChatManager", "Stream first chunk", metadata: [
-                        "preview": String(chunk.prefix(80)),
                         "bytes": String(chunk.count)
                     ])
                 }
@@ -604,7 +605,6 @@ extension ChatManager {
                         if !firstResponseLogged, !cleanedLeading.isEmpty {
                             firstResponseLogged = true
                             logger.log(.info, "ChatManager", "First streamed response", metadata: [
-                                "preview": String(cleanedLeading.prefix(20)),
                                 "bytes": String(cleanedLeading.count)
                             ])
                         }
@@ -625,7 +625,6 @@ extension ChatManager {
                         if !firstResponseLogged {
                             firstResponseLogged = true
                             logger.log(.info, "ChatManager", "First streamed response", metadata: [
-                                "preview": String(responseDelta.prefix(20)),
                                 "bytes": String(responseDelta.count)
                             ])
                         }
@@ -1117,8 +1116,7 @@ extension ChatManager {
 
             // Publish final result and preserve any thinking content collected
             if currentConversationId == generationConversationId { self.currentResponse = finalClean }
-            logger.log(.info, "ChatManager", "Final response preview", metadata: [
-                "preview": String(finalClean.prefix(40)),
+            logger.log(.info, "ChatManager", "Final response", metadata: [
                 "bytes": String(finalClean.count)
             ])
             if currentConversationId == generationConversationId {
@@ -1226,19 +1224,10 @@ extension ChatManager {
                 self.processingState = .error(error.localizedDescription)
             }
 
-            // Enhanced error logging with type information
-            var errorMeta: [String: String] = ["error": error.localizedDescription]
-            if let nolaErr = error as? NolaError {
-                errorMeta["errorType"] = "NolaError"
-                errorMeta["errorDetail"] = "\(nolaErr)"
-            } else if let urlErr = error as? URLError {
-                errorMeta["errorType"] = "URLError"
-                errorMeta["errorCode"] = "\(urlErr.code.rawValue)"
-            } else {
-                errorMeta["errorType"] = String(describing: type(of: error))
-            }
-            self.logger.log(.error, "ChatManager", ">>> Message processing failed",
-                           metadata: errorMeta)
+            self.logger.log(.error, "ChatManager", "Message processing failed", metadata: [
+                "errorCode": String((error as NSError).code),
+                "conversationId": generationConversationId?.uuidString ?? ""
+            ])
             throw error
         }
     }
@@ -1556,6 +1545,7 @@ extension ChatManager {
                 userContentJSON: userContentJSON,
                 systemPrompt: systemPrompt,
                 media: mediaPayloads,
+                documents: attachments.filter { $0.text != nil }.map(\.corePayload),
                 systemBlocks: systemBlocks,
                 route: route,
                 deviceTools: deviceTools,

@@ -124,7 +124,6 @@ nonisolated struct MacCoreEvidencePart: Hashable, Sendable {
 nonisolated struct MacAssistantSourceReference: Codable, Hashable, Identifiable, Sendable {
     enum Destination: Hashable, Sendable {
         case web(URL)
-        case file(URL, line: Int?)
         case memory(recordID: String)
     }
 
@@ -146,10 +145,7 @@ nonisolated struct MacAssistantSourceReference: Codable, Hashable, Identifiable,
     var fallbackTitle: String? = nil
 
     var domain: String? {
-        guard let url = safeWebURL else { return nil }
-        let host = url.host(percentEncoded: false) ?? url.host
-        guard let host, !host.isEmpty else { return nil }
-        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        safeWebURL?.host()
     }
 
     var displayTitle: String {
@@ -158,19 +154,13 @@ nonisolated struct MacAssistantSourceReference: Codable, Hashable, Identifiable,
         if !trimmed.isEmpty { return trimmed }
         if let fallbackTitle, !fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return fallbackTitle }
         if let domain { return domain }
-        if case .file(let url, _) = destination { return url.lastPathComponent }
         return uri
     }
 
     var destination: Destination? {
         if let memoryRecordID { return .memory(recordID: memoryRecordID) }
         if let url = safeWebURL { return .web(url) }
-        guard let url = URL(string: uri), url.isFileURL else { return nil }
-        let host = url.host(percentEncoded: false) ?? url.host
-        guard host == nil || host?.isEmpty == true || host == "localhost" else { return nil }
-        let standardized = url.standardizedFileURL
-        guard standardized.path.hasPrefix("/") else { return nil }
-        return .file(standardized, line: lineStart.flatMap(Int.init(exactly:)))
+        return nil
     }
 
     var isMemoryReference: Bool { memoryRecordID != nil }
@@ -184,15 +174,7 @@ nonisolated struct MacAssistantSourceReference: Codable, Hashable, Identifiable,
     }
 
     private var safeWebURL: URL? {
-        guard let url = URL(string: uri),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.host != nil,
-              url.user == nil,
-              url.password == nil else {
-            return nil
-        }
-        return url
+        AppleInlineReferenceStyle.safeWebURL(uri)
     }
 }
 

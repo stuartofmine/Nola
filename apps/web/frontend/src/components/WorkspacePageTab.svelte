@@ -67,4 +67,18 @@
         .page-tab :global(.tabs[role=tablist] > button),
         .page-tab :global(.data-tabs > button) { min-height: 30px; padding-block: 4px; }
     }
+    .page-tab :global(.management-content) {
+        padding-block: 20px 36px;
+        gap: 18px;
+    }
+    .page-tab :global(.management-content .card) {
+        border-radius: 15px;
+        border-color: var(--group-edge);
+    }
+    @media (min-width: 761px) and (pointer: fine) {
+        .page-tab :global(.management-content button:not([role=tab])),
+        .page-tab :global(.management-content .button) {
+            --control-hit-size: 32px;
+        }
+    }
 </style>

@@ -26,16 +26,12 @@ class StreamingMarkdownProjectionCache {
     private var previousSource = ""
     private var previousCommittedLength = 0
 
-    internal var lastParsedCharacterCount: Int = 0
-        private set
-
     fun project(markdown: String, complete: Boolean): StreamingMarkdownProjection {
         val canReuse = markdown.length >= previousCommittedLength && markdown.regionMatches(
             thisOffset = 0, other = previousSource, otherOffset = 0, length = previousCommittedLength,
         )
         val prefix = if (canReuse) previous.committedBlocks else emptyList()
         val offset = if (canReuse) previousCommittedLength else 0
-        lastParsedCharacterCount = markdown.length - offset
         // Retain the open-tail partition even after completion. If an accepted
         // correction or continuation arrives, its paragraph keeps the same owner.
         val live = partitionMarkdown(markdown.substring(offset), offset, prefix)
@@ -44,11 +40,6 @@ class StreamingMarkdownProjectionCache {
         previousCommittedLength = markdown.length - live.mutableTail?.markdown.orEmpty().length
         return if (complete) live.settle() else live
     }
-}
-
-fun streamingMarkdownProjection(markdown: String, complete: Boolean): StreamingMarkdownProjection {
-    val live = partitionMarkdown(markdown, 0, emptyList())
-    return if (complete) live.settle() else live
 }
 
 private fun StreamingMarkdownProjection.settle(): StreamingMarkdownProjection =

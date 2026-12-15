@@ -78,14 +78,15 @@ internal object CoreRemoteLlmClient {
                 put("samplingParameters", config.executionCapabilities.samplingParameters)
                 put("streamReasoning", true)
             }
-            put("messages", JsonArray(input.providerMessages()))
+            put("messages", JsonArray(input.copy(attachments = emptyList()).providerMessages()))
             if (input.attachments.isNotEmpty()) {
                 put("attachments", buildJsonArray {
                     input.attachments.forEach { att ->
                         add(buildJsonObject {
                             put("name", att.name)
                             put("mime_type", att.mimeType)
-                            put("base64_data", att.base64Data)
+                            att.text?.let { put("text", it) }
+                            if (att.base64Data.isNotBlank()) put("base64_data", att.base64Data)
                         })
                     }
                 })

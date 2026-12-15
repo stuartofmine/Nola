@@ -178,9 +178,10 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MacBackgroundSchedulerService.stopForeground()
         // stopAll also owns the managed sharing server during application exit.
+        MacApplicationServiceSupervisor.shared.stopOwnedProcesses(permanently: true)
         MacMLXOpenAIService.shared.stop()
-        MacApplicationServiceSupervisor.shared.stopOwnedProcesses()
         MacOwnedChildProcessRegistry.shared.stopAll()
         if ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] == nil {
             MacChromeMessagingService.shared.stop()
@@ -188,27 +189,27 @@ final class NolaMacApplicationDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
-struct NolaMacApp: App {
-    @NSApplicationDelegateAdaptor(NolaMacApplicationDelegate.self)
-    private var applicationDelegate
-    private let conversationRepository: MacCanonicalConversationRepository
-    private let localAgentRuntime: any MacLocalAgentRuntime
-    private let remoteHost: MacRemoteHostService
-    private let inspectorDependencies: MacInspectorDependencies
+nonisolated enum MacBackgroundHelper {
+    static func executable(in bundle: Bundle) -> URL? {
+        let url = bundle.bundleURL.appendingPathComponent("Contents/Helpers/NolaHelper.app/Contents/MacOS/NolaHelper")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }
+}
 
-    init() {
-        // Chrome launches this executable as a Native Messaging adapter, not
-        // as an interactive application. Dispatch before constructing any
-        // canonical repositories, agent runtimes or startup integrations.
-        // Browser transport must not depend on the chat service opening its
-        // Store successfully, and must not recursively warm up the bridge.
-        if CommandLine.arguments.contains("--nola-chrome-native-host") {
-            NSApplication.shared.setActivationPolicy(.prohibited)
-            exit(MacChromeNativeHostProcess.run())
+@main
+enum NolaMacEntryPoint {
+    @MainActor
+    static func main() {
+        // Older Chrome launchers and cached launchd jobs may still point here.
+        // Replace this process before SwiftUI creates NSApplication.
+        if let mode = CommandLine.arguments.dropFirst().first,
+           mode == "--nola-chrome-native-host" || mode == "--nola-background-scheduler-tick" {
+            guard let helper = MacBackgroundHelper.executable(in: .main) else { exit(127) }
+            var arguments = [strdup(helper.path), strdup(mode), nil]
+            _ = arguments.withUnsafeMutableBufferPointer { execv(helper.path, $0.baseAddress!) }
+            exit(126)
         }
         if CommandLine.arguments.contains("--nola-register-background-scheduler") {
-            NSApplication.shared.setActivationPolicy(.prohibited)
             MacBackgroundSchedulerService.registerIfNeeded()
             switch MacBackgroundSchedulerService.status {
             case .enabled, .requiresApproval:
@@ -219,26 +220,88 @@ struct NolaMacApp: App {
                 exit(1)
             }
         }
-        if CommandLine.arguments.contains("--nola-background-scheduler-tick") {
-            NSApplication.shared.setActivationPolicy(.prohibited)
-            guard let hostURL = Bundle.main.url(forAuxiliaryExecutable: "nola-runtime") else {
-                exit(127)
+        // Legacy one-shot jobs must not start the GUI or its services.
+        if CommandLine.arguments.contains("--nola-background-scheduler-run") {
+            let automationOccurrences: [MacAutomationOccurrence] = {
+                guard let marker = CommandLine.arguments.firstIndex(of: "--automation-occurrences"),
+                      CommandLine.arguments.indices.contains(marker + 1) else { return [] }
+                return CommandLine.arguments[marker + 1]
+                    .split(separator: ",")
+                    .compactMap { raw in
+                        let fields = raw.split(separator: "@", maxSplits: 1)
+                        guard fields.count == 2,
+                              let id = UUID(uuidString: String(fields[0])),
+                              let seconds = Int64(fields[1]) else { return nil }
+                        return MacAutomationOccurrence(
+                            automationID: id,
+                            occurrenceKey: "scheduled:\(seconds)",
+                            trigger: "schedule",
+                            scheduledForMs: seconds * 1_000
+                        )
+                    }
+            }()
+            let refreshWebSources = CommandLine.arguments.contains("--refresh-web-sources")
+            let goalSessionIDs: Set<String> = {
+                guard let marker = CommandLine.arguments.firstIndex(of: "--goal-session-ids"),
+                      CommandLine.arguments.indices.contains(marker + 1) else { return [] }
+                return Set(CommandLine.arguments[marker + 1]
+                    .split(separator: ",")
+                    .map(String.init)
+                    .filter { !$0.isEmpty })
+            }()
+            Task { @MainActor in
+                var succeeded = true
+                if refreshWebSources {
+                    let store = MacWebSourceStore.shared
+                    await store.refreshDueSources()
+                    succeeded = succeeded && store.errorMessage == nil
+                }
+                succeeded = await MacAutomationStore.shared.runScheduledAutomations(
+                    occurrences: automationOccurrences
+                ) && succeeded
+                succeeded = await MacBackgroundGoalRunner.run(sessionIDs: goalSessionIDs)
+                    && succeeded
+                exit(succeeded ? 0 : 1)
             }
-            let process = Process()
-            process.executableURL = hostURL
-            process.arguments = ["scheduler", "tick"]
-            process.environment = MacAppEnvironment.shared.launchAgentEnvironment(
-                projectURL: MacAppEnvironment.shared.scratchWorkspaceURL
-            )
-            do {
-                try process.run()
-                process.waitUntilExit()
-                exit(process.terminationStatus)
-            } catch {
-                NSLog("Nola background scheduler tick failed: %@", error.localizedDescription)
-                exit(126)
-            }
+            RunLoop.main.run()
+            exit(1)
         }
+        if let marker = CommandLine.arguments.firstIndex(of: "--nola-background-refresh-web-source"),
+           CommandLine.arguments.indices.contains(marker + 1),
+           let sourceID = UUID(uuidString: CommandLine.arguments[marker + 1]) {
+            Task { @MainActor in
+                let store = MacWebSourceStore.shared
+                guard let source = store.sources.first(where: { $0.id == sourceID }) else {
+                    exit(2)
+                }
+                await store.refresh(source, synchronizeSchedule: false)
+                let failed = store.sources.first(where: { $0.id == sourceID })?.lastError != nil
+                exit(failed ? 1 : 0)
+            }
+            RunLoop.main.run()
+            exit(1)
+        }
+        if CommandLine.arguments.contains("--nola-background-refresh-data") {
+            Task { @MainActor in
+                await MacPlatformDataService.shared.refresh(synchronizeAutomations: false)
+                exit(MacPlatformDataService.shared.automationContextError == nil ? 0 : 1)
+            }
+            RunLoop.main.run()
+            exit(1)
+        }
+        NolaMacApp.main()
+    }
+}
+
+struct NolaMacApp: App {
+    @NSApplicationDelegateAdaptor(NolaMacApplicationDelegate.self)
+    private var applicationDelegate
+    private let conversationRepository: MacCanonicalConversationRepository
+    private let localAgentRuntime: any MacLocalAgentRuntime
+    private let remoteHost: MacRemoteHostService
+    private let inspectorDependencies: MacInspectorDependencies
+
+    init() {
         conversationRepository = MacCanonicalConversationRepository(store: MacApplicationPort.shared)
         localAgentRuntime = MacAgentHostRuntime.shared
         remoteHost = MacRemoteHostService.shared
@@ -283,80 +346,12 @@ struct NolaMacApp: App {
                     : "development",
             ]
         )
-        if CommandLine.arguments.contains("--nola-background-scheduler-run") {
-            NSApplication.shared.setActivationPolicy(.prohibited)
-            let automationOccurrences: [MacAutomationOccurrence] = {
-                guard let marker = CommandLine.arguments.firstIndex(of: "--automation-occurrences"),
-                      CommandLine.arguments.indices.contains(marker + 1) else { return [] }
-                return CommandLine.arguments[marker + 1]
-                    .split(separator: ",")
-                    .compactMap { raw in
-                        let fields = raw.split(separator: "@", maxSplits: 1)
-                        guard fields.count == 2,
-                              let id = UUID(uuidString: String(fields[0])),
-                              let seconds = Int64(fields[1]) else { return nil }
-                        return MacAutomationOccurrence(
-                            automationID: id,
-                            occurrenceKey: "scheduled:\(seconds)",
-                            trigger: "schedule",
-                            scheduledForMs: seconds * 1_000
-                        )
-                    }
-            }()
-            let refreshWebSources = CommandLine.arguments.contains("--refresh-web-sources")
-            let goalSessionIDs: Set<String> = {
-                guard let marker = CommandLine.arguments.firstIndex(of: "--goal-session-ids"),
-                      CommandLine.arguments.indices.contains(marker + 1) else { return [] }
-                return Set(CommandLine.arguments[marker + 1]
-                    .split(separator: ",")
-                    .map(String.init)
-                    .filter { !$0.isEmpty })
-            }()
-            Task { @MainActor in
-                var succeeded = true
-                if refreshWebSources {
-                    let store = MacWebSourceStore.shared
-                    await store.refreshDueSources()
-                    succeeded = succeeded && store.errorMessage == nil
-                }
-                succeeded = await MacAutomationStore.shared.runScheduledAutomations(
-                    occurrences: automationOccurrences
-                ) && succeeded
-                succeeded = await MacBackgroundGoalRunner.run(sessionIDs: goalSessionIDs)
-                    && succeeded
-                exit(succeeded ? 0 : 1)
-            }
-            return
-        }
-        if let marker = CommandLine.arguments.firstIndex(of: "--nola-background-refresh-web-source"),
-           CommandLine.arguments.indices.contains(marker + 1),
-           let sourceID = UUID(uuidString: CommandLine.arguments[marker + 1]) {
-            NSApplication.shared.setActivationPolicy(.prohibited)
-            Task { @MainActor in
-                let store = MacWebSourceStore.shared
-                guard let source = store.sources.first(where: { $0.id == sourceID }) else {
-                    exit(2)
-                }
-                await store.refresh(source, synchronizeSchedule: false)
-                let failed = store.sources.first(where: { $0.id == sourceID })?.lastError != nil
-                exit(failed ? 1 : 0)
-            }
-            return
-        }
-        if CommandLine.arguments.contains("--nola-background-refresh-data") {
-            NSApplication.shared.setActivationPolicy(.prohibited)
-            Task { @MainActor in
-                await MacPlatformDataService.shared.refresh(synchronizeAutomations: false)
-                exit(MacPlatformDataService.shared.automationContextError == nil ? 0 : 1)
-            }
-            return
-        }
         UNUserNotificationCenter.current().delegate = MacNotificationRouter.shared
         let isVisualSnapshot = ProcessInfo.processInfo.environment["NOLA_CAPTURE_UI"] != nil
         if MacProcessRuntimePolicy.allowsStartupIntegrations,
            !isVisualSnapshot {
             Task { @MainActor in
-                MacBackgroundSchedulerService.registerIfNeeded()
+                MacBackgroundSchedulerService.configure()
             }
         }
     }
@@ -828,6 +823,7 @@ struct MacSettingsView: View {
     @StateObject private var defaultChatModel = MacDefaultChatModelPresentation()
     @Environment(\.openURL) private var openURL
     @AppStorage("nola.mac.settings.category") private var selectedCategory = MacSettingsCategory.general
+    @AppStorage(MacProcessRuntimePolicy.backgroundSchedulerKey) private var scheduleAfterQuit = MacProcessRuntimePolicy.backgroundSchedulerDefault
     @State private var launchAtLogin = MacLaunchAtLoginService.isEnabled
     @State private var sendShortcut = MacAssistantPreferences.sendShortcut
     @State private var initialSection = MacAssistantPreferences.initialSection
@@ -3119,6 +3115,45 @@ struct MacSettingsView: View {
         switch category {
         case .general:
             Section { AppleAppearancePicker() }
+            Section(macSettingsText("mac.settings.section.startup", "Startup")) {
+                Toggle(macSettingsText("mac.settings.launch_at_login", "Launch Nola at login"), isOn: $launchAtLogin)
+                    .toggleStyle(.macSwitch)
+                    .onChange(of: launchAtLogin) { _, enabled in
+                        do {
+                            try MacLaunchAtLoginService.setEnabled(enabled)
+                        } catch {
+                            launchAtLogin = MacLaunchAtLoginService.isEnabled
+                            settingsError = error.localizedDescription
+                        }
+                    }
+                Toggle(isOn: Binding(
+                    get: { scheduleAfterQuit },
+                    set: { enabled in
+                        scheduleAfterQuit = enabled
+                        MacBackgroundSchedulerService.configure()
+                        guard enabled else { return }
+                        switch MacBackgroundSchedulerService.status {
+                        case .enabled: break
+                        case .requiresApproval:
+                            settingsError = macSettingsText("mac.settings.schedule_after_quit.approval", "Allow Nola to run in the background in System Settings.")
+                            SMAppService.openSystemSettingsLoginItems()
+                        default:
+                            scheduleAfterQuit = false
+                            settingsError = macSettingsText("mac.settings.schedule_after_quit.unavailable", "Background scheduling requires an installed, signed copy of Nola.")
+                        }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(macSettingsText("mac.settings.schedule_after_quit", "Run scheduled tasks after quitting"))
+                        Text(macSettingsText("mac.settings.schedule_after_quit.detail", "macOS checks for due tasks every minute. Browser control and sharing stop when you quit."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.macSwitch)
+            }
+
             Section(macSettingsText("mac.settings.section.interaction", "Input & Navigation")) {
                 Picker(
                     macSettingsText("mac.settings.send_shortcut", "Send message with"),
@@ -3159,18 +3194,6 @@ struct MacSettingsView: View {
             }
             notificationSettingsSections
             Section { AppleSoftwareUpdateSection() }
-            Section(macSettingsText("mac.settings.section.startup", "Startup")) {
-                Toggle(macSettingsText("mac.settings.launch_at_login", "Launch Nola at login"), isOn: $launchAtLogin)
-                    .toggleStyle(.macSwitch)
-                    .onChange(of: launchAtLogin) { _, enabled in
-                        do {
-                            try MacLaunchAtLoginService.setEnabled(enabled)
-                        } catch {
-                            launchAtLogin = MacLaunchAtLoginService.isEnabled
-                            settingsError = error.localizedDescription
-                        }
-                    }
-            }
         case .providers:
             Section(macSettingsText("mac.settings.section.provider", "API Providers")) {
                 Text(macSettingsText(
@@ -3878,49 +3901,6 @@ private struct MacSettingsSidebarRow: View {
         }
         .animation(MacDesignTokens.Motion.responsive, value: isSelected)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct MacSettingsDestinationCard: View {
-    let title: String
-    let symbol: String
-    let tint: Color
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(alignment: .center, spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 30, height: 30)
-                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-            .background(
-                isHovered ? MacDesignColor.hover : Color.primary.opacity(0.025),
-                in: RoundedRectangle(cornerRadius: 11)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 11)
-                    .stroke(isHovered ? tint.opacity(0.28) : MacDesignColor.borderSubtle, lineWidth: 0.5)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 11))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: MacDesignTokens.Motion.hover)) {
-                isHovered = hovering
-            }
-        }
     }
 }
 

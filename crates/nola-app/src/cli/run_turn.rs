@@ -1312,6 +1312,7 @@ pub(super) fn execute_agent_turn(
 
     let cloud = caller.discloses_externally(&route);
     nola_modules::custom_tools::apply_active_toolsets(store, &mut registry, &active_toolsets);
+    let attachment_reads = !is_external_backend_override && registry.get("read_file").is_some();
     let mut engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
         .with_source_delivery_check(crate::check_source_delivery);
     if let Some(ref rec) = atif_recorder {
@@ -1351,7 +1352,15 @@ pub(super) fn execute_agent_turn(
     }
     // Inject saved ExpertPeer directory and resolve any @expert mentions or selected_experts
     // so Nola immediately recognizes user-created experts without probing SQLite or files.
-    append_expert_and_host_context_blocks(store, prompt, overrides.as_ref(), &mut frozen_blocks);
+    let mut input = crate::turn_attachments::TurnAttachments::prepare(
+        Vec::new(),
+        overrides.as_ref().map_or(&[][..], |ov| ov.attachments.as_slice()),
+        !is_external_backend_override && route.capabilities.native_pdf_input,
+        true,
+    );
+    append_expert_and_host_context_blocks(
+        store, prompt, overrides.as_ref(), &mut frozen_blocks, &mut input,
+    );
     if !opts.allowed_dirs.is_empty()
         || !opts.skill_dirs.is_empty()
         || opts.no_skills
@@ -1625,7 +1634,7 @@ pub(super) fn execute_agent_turn(
                 now_ms(),
             );
         }
-        let effective_prompt = format_turn_prompt_with_attachments(prompt, overrides.as_ref());
+        let effective_prompt = input.render(prompt, attachment_reads.then_some(&mut ctx));
         let mut journal_pub = crate::daemon::live_journal::LiveJournalPublisher::new(
             run_state,
             source_host_id.clone(),
@@ -2138,9 +2147,9 @@ pub(super) fn execute_agent_turn(
             nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
         )
         .map_err(|err| err.to_string())?;
-    let effective_prompt = format_turn_prompt_with_attachments(prompt, overrides.as_ref());
+    let effective_prompt = input.render(prompt, attachment_reads.then_some(&mut ctx));
     let res = engine
-        .run(&ctx, &effective_prompt, run_cfg, |ev| {
+        .run_with_media(&ctx, &effective_prompt, input.media, run_cfg, |ev| {
             if let AgentEvent::SessionStarted { ref session_id, .. } = ev {
                 if !session_id.trim().is_empty() {
                     live_session_id = session_id.clone();
@@ -2299,6 +2308,7 @@ pub(super) fn append_expert_and_host_context_blocks(
     prompt: &str,
     overrides: Option<&HostRunOverrides>,
     frozen_blocks: &mut Vec<nola_types::FrozenSystemBlock>,
+    input: &mut crate::turn_attachments::TurnAttachments,
 ) {
     let raw_experts: Vec<Value> = store
         .list_module_records::<Value>("expert_peer")
@@ -2432,8 +2442,16 @@ pub(super) fn append_expert_and_host_context_blocks(
                 _ => String::new(),
             };
             if !content_text.is_empty() {
-                let char_budget = if kind == "attachment" { 64_000 } else { 4_000 };
-                let clipped: String = content_text.chars().take(char_budget).collect();
+                // Legacy Mac sends extracted user files alongside privileged context.
+                if kind == "attachment" && comp.get("context_source_id").is_none() {
+                    input.add_document(title, content_text);
+                    continue;
+                }
+                let clipped = if kind == "attachment" {
+                    crate::turn_attachments::document_context(&content_text, None)
+                } else {
+                    content_text.chars().take(4_000).collect()
+                };
                 let text = format!("[{title}]\n{clipped}");
                 if let Some(source) = comp.get("context_source_id") {
                     if let Some(source_id) = source.as_str().filter(|s| !s.is_empty()) {
@@ -2454,42 +2472,6 @@ pub(super) fn append_expert_and_host_context_blocks(
                 text: ctx_parts.join("\n\n"),
             });
         }
-    }
-}
-
-pub(super) fn format_turn_prompt_with_attachments(
-    prompt: &str,
-    overrides: Option<&HostRunOverrides>,
-) -> String {
-    let Some(ov) = overrides else {
-        return prompt.to_string();
-    };
-    if ov.attachments.is_empty() {
-        return prompt.to_string();
-    }
-    let mut lines = Vec::new();
-    for att in &ov.attachments {
-        let name = att.str_or(&["name"], "file");
-        let path = att.str_or(&["path"], "");
-        let mime = att.str_or(&["mime_type"], "application/octet-stream");
-        if !path.is_empty() {
-            lines.push(format!("- {name} ({mime}): {path}"));
-        }
-    }
-    if lines.is_empty() {
-        return prompt.to_string();
-    }
-    let trimmed = prompt.trim_end();
-    if trimmed.is_empty() {
-        format!(
-            "[Attached files — inspect directly with read_file]\n{}",
-            lines.join("\n")
-        )
-    } else {
-        format!(
-            "{trimmed}\n\n[Attached files — inspect directly with read_file]\n{}",
-            lines.join("\n")
-        )
     }
 }
 

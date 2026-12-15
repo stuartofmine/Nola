@@ -17,6 +17,7 @@ pub mod external_agents;
 pub mod model;
 pub mod modules;
 pub mod policy;
+pub mod presentation;
 pub mod tool;
 
 pub use budget::*;

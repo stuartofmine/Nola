@@ -3774,6 +3774,19 @@ pub fn classify_approval_metadata_for_profile(
 
     let allow_session_grant =
         !is_sensitive && !is_dangerous_shell && !is_protected_meta && !cautious_blocks_escalation_grant;
+    // Describe the operation without echoing typed text or script bodies.
+    let target_preview = if tool_lc == "browser" {
+        let mut parts = vec![arg_str(args, "action").unwrap_or("browser").to_owned()];
+        for key in ["target", "ref", "selector", "x", "y", "key", "submit", "tab_index"] {
+            if let Some(v) = args.get(key).filter(|v| v.is_string() || v.is_number() || v.is_boolean()) {
+                parts.push(format!("{key}={v}"));
+            }
+        }
+        parts.extend(target_preview);
+        Some(parts.join(" · ").chars().take(240).collect::<String>())
+    } else {
+        target_preview
+    };
     ApprovalMetadata {
         risk_level: if is_sensitive || is_destructive_or_outbound {
             "high"

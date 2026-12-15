@@ -372,38 +372,3 @@ data class AgentCorePendingPermissionRequest(
     val evaluation: JsonElement,
     @SerialName("permission_instructions") val permissionInstructions: List<AgentPermissionInstruction> = emptyList(),
 )
-
-@Serializable
-data class AgentCoreDispatchResponse(
-    val ok: Boolean,
-    val events: List<JsonObject> = emptyList(),
-    val snapshot: AgentCoreSnapshot,
-    val error: String? = null
-)
-
-@Serializable
-data class AgentCoreContextPlanInput(
-    @SerialName("context_window_tokens") val contextWindowTokens: Int?,
-    @SerialName("token_threshold") val tokenThreshold: Int? = null,
-    @SerialName("prompt_token_limit") val promptTokenLimit: Int? = null,
-    @SerialName("reserved_output_tokens") val reservedOutputTokens: Int = 16_384,
-    @SerialName("estimated_tokens") val estimatedTokens: Int,
-    @SerialName("message_count") val messageCount: Int,
-    @SerialName("threshold_percent") val thresholdPercent: Int = 60,
-    @SerialName("keep_recent_messages") val keepRecentMessages: Int = 8,
-    @SerialName("min_messages_before_compaction") val minMessagesBeforeCompaction: Int = 4,
-    @SerialName("adaptive_long_history") val adaptiveLongHistory: Boolean = true
-)
-
-@Serializable
-data class AgentCoreContextPlan(
-    @SerialName("should_compact") val shouldCompact: Boolean,
-    @SerialName("hard_limit_reached") val hardLimitReached: Boolean,
-    @SerialName("trigger_tokens") val triggerTokens: Int,
-    @SerialName("prompt_token_limit") val promptTokenLimit: Int,
-    @SerialName("target_tokens") val targetTokens: Int,
-    @SerialName("keep_recent_messages") val keepRecentMessages: Int,
-    @SerialName("archive_message_count") val archiveMessageCount: Int,
-    @SerialName("usage_percent") val usagePercent: Double? = null,
-    val reason: String
-)

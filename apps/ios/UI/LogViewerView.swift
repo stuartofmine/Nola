@@ -16,7 +16,9 @@ import SwiftUI
 
 struct LogViewerView: View {
     @State private var logText: String = ""
-    @State private var fileSizeBytes: Int64 = 0
+    @State private var readError: String?
+    @State private var writeError: String?
+    @State private var actionError: String?
     @State private var isLoading: Bool = true
     @State private var hasLoaded: Bool = false
     @State private var sharedLog: SharedLog?
@@ -59,7 +61,11 @@ struct LogViewerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             Divider()
-            if !hasLoaded && isLoading {
+            if let writeError { Text(writeError).font(.caption).foregroundStyle(.red) }
+            if let actionError { Text(actionError).font(.caption).foregroundStyle(.red) }
+            if let readError {
+                ContentUnavailableView { Label(readError, systemImage: "exclamationmark.triangle") }
+            } else if !hasLoaded && isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if logText.isEmpty {
@@ -98,12 +104,14 @@ struct LogViewerView: View {
         )
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    sharePreview()
+                Menu {
+                    Button("logs.results") { Task { await share(displayedLogText) } }
+                        .disabled(displayedLogText.isEmpty)
+                    Button("logs.all") { Task { await exportAll() } }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .disabled(displayedLogText.isEmpty)
+                .disabled(isLoading)
                 .accessibilityLabel(NSLocalizedString("settings.logs.share", value: "Share logs", comment: "Share logs action"))
 
                 Button(role: .destructive) {
@@ -111,13 +119,15 @@ struct LogViewerView: View {
                 } label: {
                     Image(systemName: "trash")
                 }
-                .disabled(logText.isEmpty)
+                .disabled(isLoading)
                 .accessibilityLabel(NSLocalizedString("settings.logs.clear", value: "Clear logs", comment: "Clear logs action"))
             }
         }
         .safeAreaInset(edge: .bottom) {
             HStack {
-                Text("settings.logs.footer.size_format".localized(DisplayFormatters.byteSize(fileSizeBytes)))
+                Text("logs.range".localized(
+                    String(displayedLogText.split(whereSeparator: \Character.isNewline).count),
+                    String(logText.split(whereSeparator: \Character.isNewline).count), "100", "250 000"))
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
@@ -167,35 +177,65 @@ struct LogViewerView: View {
         ) {
             Button(NSLocalizedString("settings.logs.clear", value: "Clear logs", comment: "Clear logs action"), role: .destructive) {
                 Task {
-                    await LogFileStore.shared.clear()
+                    isLoading = true
+                    actionError = nil
+                    do { try await LogFileStore.shared.clear() }
+                    catch { actionError = String(localized: "logs.clearFailed") + " " + LogFileStore.reason(error) }
                     searchText = ""
                     await reload()
                 }
             }
             Button(L10n.cancel, role: .cancel) { }
         } message: {
-            Text(NSLocalizedString("settings.logs.clear.confirm.message", value: "This permanently removes the local diagnostic log file.", comment: "Clear logs confirmation message"))
+            Text("logs.confirm")
         }
     }
 
     private func reload() async {
-        await MainActor.run { isLoading = true }
-        let text = await LogFileStore.shared.readLastLines(maxLines: 100, maxBytes: 250_000)
-        let size = await LogFileStore.shared.currentFileSizeBytes()
-        await MainActor.run {
-            logText = text
-            fileSizeBytes = size
-            isLoading = false
-            hasLoaded = true
+        isLoading = true
+        let store = LogFileStore.shared
+        do {
+            let snapshot = try await Task.detached(priority: .utility) {
+                try store.snapshot(at: store.logFileURL(), maxLines: 100, maxBytes: 250_000)
+            }.value
+            logText = snapshot.text.split(whereSeparator: \Character.isNewline).map { line in
+                guard line.first == "[", let end = line.firstIndex(of: "]") else { return String(line) }
+                return "[" + DiagnosticText.local(String(line.dropFirst()[..<end])) + String(line[end...])
+            }.joined(separator: "\n")
+            readError = nil
+            writeError = snapshot.writeError
+        } catch {
+            logText = ""
+            readError = LogFileStore.reason(error)
+            writeError = store.writeError
         }
+        isLoading = false
+        hasLoaded = true
     }
 
-    private func sharePreview() {
+    private func exportAll() async {
+        isLoading = true
+        defer { isLoading = false }
+        actionError = nil
+        do {
+            let text = try await Task.detached(priority: .utility) {
+                let store = LogFileStore.shared
+                return try store.export(at: store.logFileURL())
+            }.value
+            guard !text.isEmpty else { actionError = L10n.settingsLogsEmptyTitle; return }
+            await share(text)
+        } catch { actionError = LogFileStore.reason(error) }
+    }
+
+    private func share(_ text: String) async {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("NolaLogs-\(UUID())")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             let url = directory.appendingPathComponent("Nola-Diagnostics.txt")
-            try displayedLogText.write(to: url, atomically: true, encoding: .utf8)
+            // Both the visible snapshot and archive export are already sanitized by the store.
+            try await Task.detached(priority: .utility) {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+            }.value
             sharedLog = SharedLog(url: url)
         } catch {
             try? FileManager.default.removeItem(at: directory)

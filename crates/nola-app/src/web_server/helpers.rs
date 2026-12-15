@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 
 use crate::config::{load_active_config, resolve_model_route};
 use crate::web_api::{
-    ensure_source_store_epoch, load_conversation_knowledge, memory_item_to_record_with_store,
+    ensure_source_store_epoch, load_conversation_knowledge, project_memory,
     ms_to_rfc3339,
 };
 
@@ -154,34 +154,18 @@ pub(super) fn run_automation_bash_script_with_timeout(
 pub(super) fn filter_superseded_memories(
     store: &Store,
     items: Vec<MemoryItem>,
-) -> (Vec<Value>, Vec<MemoryItem>) {
-    let projected: Vec<(Value, MemoryItem)> = items
-        .into_iter()
-        .filter(MemoryItem::eligible_for_context_recall)
-        .map(|item| {
-            let rec = memory_item_to_record_with_store(store, &item);
-            (rec, item)
-        })
-        .collect();
-    let mut superseded_ids: HashSet<String> = HashSet::new();
-    for (rec, _) in &projected {
-        if let Some(arr) = rec.arr_any(&["supersedes"]) {
-            for id in arr.iter().filter_map(|v| v.as_str()) {
-                if !id.trim().is_empty() {
-                    superseded_ids.insert(id.to_string());
-                }
-            }
+) -> Result<(Vec<Value>, Vec<MemoryItem>), nola_store::StoreError> {
+    let now = now_ms();
+    let mut projected = Vec::new();
+    let mut superseded_ids = HashSet::new();
+    for item in items.into_iter().filter(MemoryItem::eligible_for_context_recall) {
+        if let Some(record) = project_memory(store, &item, Some(now))? {
+            superseded_ids.extend(record.arr_any(&["supersedes"]).into_iter().flatten()
+                .filter_map(Value::as_str).filter(|id| !id.trim().is_empty()).map(str::to_owned));
+            projected.push((record, item));
         }
     }
-    let mut active_records = Vec::new();
-    let mut active_items = Vec::new();
-    for (rec, item) in projected {
-        if !superseded_ids.contains(&item.id) {
-            active_records.push(rec);
-            active_items.push(item);
-        }
-    }
-    (active_records, active_items)
+    Ok(projected.into_iter().filter(|(_, item)| !superseded_ids.contains(&item.id)).unzip())
 }
 
 pub(super) fn extract_hybrid_device_tool_specs(body: &Value) -> Vec<(ToolSpec, String)> {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_entry_duplicate">此条目已存在。</string>
+    <string name="schedule_future_required">请选择未来的执行时间。</string>
+    <string name="model_unlisted_file">未列入清单的模型文件 · %1$s (%2$s)</string>
+</resources>

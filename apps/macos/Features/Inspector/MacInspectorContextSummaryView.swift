@@ -195,107 +195,11 @@ struct MacInspectorContextSummaryView: View {
             .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium))
             .foregroundStyle(.secondary)
 
-            if model.promptCacheUsage != nil || model.contextMeasurement != nil || model.promptCacheStatusText != nil {
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let usage = model.promptCacheUsage {
-                            if let read = usage.read_tokens, let input = usage.input_tokens {
-                                Text("\(read.formatted()) / \(input.formatted()) tokens")
-                                    .font(.system(size: MacDesignTokens.Typography.inspectorCaption))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.tertiary)
-                            }
-                            if usage.unreported_requests > 0 {
-                                Text(String(localized: "Based on reported requests; some requests did not report cache usage.", table: "Chat"))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if let measurement = model.contextMeasurement {
-                            Text("\(String(localized: "Request", table: "Permissions")): \(measurement.requestID)")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if let cacheStatus = model.promptCacheStatusText {
-                            Divider().opacity(0.45)
-                            HStack(spacing: 7) {
-                                Image(systemName: "bolt.horizontal.circle")
-                                    .foregroundStyle(MacDesignColor.brand)
-                                Text(String(localized: "Prompt cache", table: "Chat"))
-                                Spacer(minLength: 8)
-                                Text(cacheStatus)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium))
-
-                            if let measurement = model.promptCacheMeasurement {
-                                Text("\(String(localized: "Request", table: "Permissions")): \(measurement.requestID)")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if let attempt = measurement.attemptID {
-                                    Text("\(String(localized: "Attempt", table: "Permissions")): \(attempt)")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-
-                            if model.promptCacheReadTokens != nil || model.promptCacheWriteTokens != nil {
-                                HStack(spacing: 12) {
-                                    if let readTokens = model.promptCacheReadTokens {
-                                        Label(readTokens.formatted(), systemImage: "arrow.down")
-                                            .accessibilityLabel(String(localized: "Cache read", table: "Chat"))
-                                    }
-                                    if let writeTokens = model.promptCacheWriteTokens {
-                                        Label(writeTokens.formatted(), systemImage: "arrow.up")
-                                            .accessibilityLabel(String(localized: "Cache write", table: "Chat"))
-                                    }
-                                    Spacer()
-                                }
-                                .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                            }
-
-                            if !model.promptCacheFragmentChanges.isEmpty {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    ForEach(
-                                        Array(model.promptCacheFragmentChanges.prefix(4).enumerated()),
-                                        id: \.offset
-                                    ) { _, change in
-                                        HStack(spacing: 8) {
-                                            Text(change.fragmentId)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                            Spacer(minLength: 8)
-                                            Text(promptCacheChangeLabel(change.kind))
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    if model.promptCacheFragmentChanges.count > 4 {
-                                        Text(
-                                            String(
-                                                format: String(localized: "%lld more changes", table: "Chat"),
-                                                Int64(model.promptCacheFragmentChanges.count - 4)
-                                            )
-                                        )
-                                        .foregroundStyle(.tertiary)
-                                    }
-                                }
-                                .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium, design: .monospaced))
-                            }
-                        }
-                    }
-                    .padding(.top, 6)
-                } label: {
-                    Label(String(localized: "Diagnostics"), systemImage: "stethoscope")
-                        .font(.system(size: 12.5, weight: .medium))
-                }
-                .disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "mac-inspector-context-details"))
+            if let usage = model.promptCacheUsage, usage.unreported_requests > 0 {
+                Text(String(localized: "Based on reported requests; some requests did not report cache usage.", table: "Chat"))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 3)
@@ -396,13 +300,5 @@ struct MacInspectorContextSummaryView: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("mac-inspector-cache-hit-rate")
-    }
-
-    private func promptCacheChangeLabel(_ kind: String) -> String {
-        switch kind {
-        case "added": return String(localized: "Added", table: "Chat")
-        case "removed": return String(localized: "Removed", table: "Chat")
-        default: return String(localized: "Changed", table: "Chat")
-        }
     }
 }

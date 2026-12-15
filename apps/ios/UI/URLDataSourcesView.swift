@@ -765,7 +765,6 @@ private struct RunNowFeedback {
 }
 
 struct AddURLDataSourceSheet: View {
-    private static let imapKeychainService = "com.nola.datasource.imap"
 
     private struct IMAPProviderPreset: Identifiable {
         let id: String
@@ -829,7 +828,7 @@ struct AddURLDataSourceSheet: View {
             return trimmed.isEmpty ? "INBOX" : trimmed
         }())
         let savedSecret = existingSource.flatMap { source in
-            KeychainService.read(service: Self.imapKeychainService, account: source.id.uuidString)
+            KeychainService.read(service: URLDataSource.imapService, account: source.imapAccount)
         }
         _hasSavedImapPassword = State(initialValue: (savedSecret?.isEmpty == false))
         _detectedFormat = State(initialValue: existingSource?.format)
@@ -1049,6 +1048,9 @@ struct AddURLDataSourceSheet: View {
                 }
                 
                 // Preview / description
+                    if selectedKind == .folder && displayedContract?.validationState == .verifiedEmpty {
+                        Text("sources.folder.empty").foregroundStyle(.secondary)
+                    }
                     if !previewEvents.isEmpty || !sourceDescriptionText.isEmpty {
                         Section(header: Text(NSLocalizedString("url_sources.preview.title", value: "Verified preview", comment: "Validated data source preview title"))) {
                         if !sourceDescriptionText.isEmpty {
@@ -1105,7 +1107,7 @@ struct AddURLDataSourceSheet: View {
                             Text(actionButtonLabel)
                         }
                     }
-                    .disabled(!canAdd || isSaving)
+                    .disabled(!canAdd || isSaving || isValidating)
                     .accessibilityIdentifier("data.center.editor.save")
                 }
             }
@@ -1114,7 +1116,9 @@ struct AddURLDataSourceSheet: View {
                     initialEditorSnapshot = editorSnapshot
                 }
             }
+            .onChange(of: imapUsername) { _, _ in imapAppPassword = "" }
             .onChange(of: url) { _, newValue in
+                imapAppPassword = ""
                 if newValue != pickedLocalURL?.absoluteString {
                     pickedLocalURL = nil
                     pickedSecurityBookmarkData = nil
@@ -1130,6 +1134,7 @@ struct AddURLDataSourceSheet: View {
                 previewEvents = []
             }
             .onChange(of: selectedKind) { _, newKind in
+                imapAppPassword = ""
                 // Validation may infer the kind; editable controls are frozen
                 // while that owned operation publishes its preview/result.
                 guard !isValidating else { return }
@@ -1235,7 +1240,7 @@ struct AddURLDataSourceSheet: View {
         .accessibilityIdentifier("data.center.editor.imap.mailbox")
 
         SecureField(
-            hasSavedImapPassword
+            canReuseImapPassword
                 ? NSLocalizedString("editor.imap.password_saved", tableName: "CanonicalDataSourceEditor", value: "Saved in encrypted Vault (leave blank to keep)", comment: "IMAP saved password placeholder")
                 : NSLocalizedString("editor.imap.password", tableName: "CanonicalDataSourceEditor", value: "App password (stored in Vault)", comment: "IMAP app password field"),
             text: $imapAppPassword
@@ -1328,13 +1333,17 @@ struct AddURLDataSourceSheet: View {
         return existingSource?.validationContract
     }
     
+    private var canReuseImapPassword: Bool {
+        hasSavedImapPassword && existingSource?.matchesIMAPLogin(server: url, username: imapUsername) == true
+    }
+
     private var canAdd: Bool {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
 
         if selectedKind == .imap {
             guard !imapUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-            return !imapAppPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasSavedImapPassword
+            return !imapAppPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || canReuseImapPassword
         }
 
         // Add mode always requires an explicit successful validation.
@@ -1455,7 +1464,6 @@ struct AddURLDataSourceSheet: View {
             source.imapUsername = imapUsername.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedMailbox = imapMailbox.trimmingCharacters(in: .whitespacesAndNewlines)
             source.imapMailbox = trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox
-            persistIMAPAppPasswordIfProvided(for: sourceID)
         }
         // Use the shared ChatManager's selected model by default; keep per-source override if needed later
         if let modelName = container.chatManager?.getCurrentModel()?.name {
@@ -1490,7 +1498,6 @@ struct AddURLDataSourceSheet: View {
             updated.imapUsername = imapUsername.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedMailbox = imapMailbox.trimmingCharacters(in: .whitespacesAndNewlines)
             updated.imapMailbox = trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox
-            persistIMAPAppPasswordIfProvided(for: updated.id)
         }
         if let bookmark = makeSecurityScopedBookmarkIfNeeded() {
             updated.securityBookmarkData = bookmark
@@ -1499,20 +1506,15 @@ struct AddURLDataSourceSheet: View {
         commitEditorSource(updated, using: fetcher)
     }
 
-    private func persistIMAPAppPasswordIfProvided(for id: UUID) {
-        let trimmedPassword = imapAppPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPassword.isEmpty, let data = trimmedPassword.data(using: .utf8) else { return }
-        KeychainService.save(service: Self.imapKeychainService, account: id.uuidString, value: data)
-    }
-
     private func commitEditorSource(_ source: URLDataSource, using fetcher: URLFetcherService) {
         guard !isSaving else { return }
         isSaving = true
         errorMessage = nil
+        let password = imapAppPassword.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
             defer { isSaving = false }
             do {
-                let committed = try await fetcher.saveSource(source)
+                let committed = try await fetcher.saveSource(source, imapPassword: password)
                 container.scheduler.scheduleNextRefresh()
                 onSaved?(committed)
                 dismiss()

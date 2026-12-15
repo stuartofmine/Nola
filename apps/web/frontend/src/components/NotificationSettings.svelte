@@ -12,11 +12,15 @@
     let busy = $state(false), prefsBusy = $state(false), error = $state('');
     let tested = $state(false);
     let disposed = false;
+    let invalidRate = $state(false);
     async function loadPrefs() {
+        if (prefsBusy) return;
+        prefsBusy = true;
         try {
             const loaded = await fetchCoreNotificationPreferences();
             if (!disposed) prefs = loaded;
         } catch { /* Optional when offline or unauthenticated. */ }
+        finally { if (!disposed) prefsBusy = false; }
     }
     async function updatePrefs(patch: Record<string, unknown>) {
         if (prefsBusy) return;
@@ -30,6 +34,18 @@
         } finally {
             if (!disposed) prefsBusy = false;
         }
+    }
+    async function saveRate(input: HTMLInputElement, key: 'cooldown_secs' | 'max_alerts_per_minute') {
+        if (!prefs || prefsBusy) return;
+        const value = input.valueAsNumber;
+        if (!input.reportValidity() || !Number.isInteger(value)) {
+            input.value = String(prefs[key]);
+            invalidRate = true;
+            return;
+        }
+        invalidRate = false;
+        if (value !== prefs[key]) await updatePrefs({ [key]: value });
+        if (!disposed) input.value = String(prefs[key]);
     }
     function refresh() {
         if (disposed) return;
@@ -86,7 +102,7 @@
     {#if status.permission === 'denied'}<p class="muted">{t($locale, 'settings.notifications.deniedHint')}</p>{/if}
     {#if error}<p role="alert" class="error">{t($locale, error)}</p>{/if}
     <label><input type="checkbox" role="switch" checked={status.enabled} onchange={change} disabled={busy || (!status.enabled && (!status.supported || status.permission === 'denied'))} />{t($locale, 'settings.notifications.enable')}</label>
-    <div class="actions"><button type="button" disabled={busy} onclick={() => { refresh(); void loadPrefs(); }}>{t($locale, 'models.reload')}</button><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button></div>
+    <div class="actions"><button type="button" disabled={busy || prefsBusy} onclick={() => { refresh(); void loadPrefs(); }}>{t($locale, 'models.reload')}</button><button type="button" disabled={busy || status.permission !== 'granted'} onclick={test}>{t($locale, 'settings.notifications.test')}</button></div>
     {#if tested}<p role="status">{t($locale, 'settings.notifications.testSent')}</p>{/if}
 
     {#if prefs}
@@ -134,7 +150,8 @@
                 {t($locale, 'settings.notifications.quietHours')} ({String(prefs.quiet_hours.start_hour).padStart(2, '0')}:00–{String(prefs.quiet_hours.end_hour).padStart(2, '0')}:00)
             </label>
             {#if prefs.quiet_hours.enabled}
-                <div class="rate-grid">
+                {#if invalidRate}<p role="alert" class="error">{t($locale, 'settings.notifications.invalidRate')}</p>{/if}
+            <div class="rate-grid">
                     <label class="num-field">
                         <span>{t($locale, 'settings.notifications.quietStart')}</span>
                         <select
@@ -161,6 +178,7 @@
                     </label>
                 </div>
             {/if}
+            {#if invalidRate}<p role="alert" class="error">{t($locale, 'settings.notifications.invalidRate')}</p>{/if}
             <div class="rate-grid">
                 <label class="num-field">
                     <span>{t($locale, 'settings.notifications.cooldownSecs')}</span>
@@ -170,7 +188,9 @@
                         max="3600"
                         value={prefs.cooldown_secs}
                         disabled={prefsBusy}
-                        onchange={e => void updatePrefs({ cooldown_secs: Number(e.currentTarget.value) || 60 })}
+                        required
+                        step="1"
+                        onchange={e => void saveRate(e.currentTarget, 'cooldown_secs')}
                     />
                 </label>
                 <label class="num-field">
@@ -181,7 +201,9 @@
                         max="20"
                         value={prefs.max_alerts_per_minute}
                         disabled={prefsBusy}
-                        onchange={e => void updatePrefs({ max_alerts_per_minute: Number(e.currentTarget.value) || 2 })}
+                        required
+                        step="1"
+                        onchange={e => void saveRate(e.currentTarget, 'max_alerts_per_minute')}
                     />
                 </label>
             </div>

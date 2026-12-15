@@ -424,21 +424,6 @@ object AndroidSecurityPolicyCodec {
 }
 
 @Composable
-fun PermissionsAndDataScreen(
-    onLoadPolicy: suspend () -> Result<AndroidSecurityPolicyState>,
-    onPatchPolicy: suspend (JsonObject) -> Result<AndroidSecurityPolicyState>,
-    onRevokeRule: suspend (String?) -> Result<AndroidSecurityPolicyState>,
-    modifier: Modifier = Modifier,
-) {
-    PermissionsAndDataSection(
-        onLoadPolicy = onLoadPolicy,
-        onPatchPolicy = onPatchPolicy,
-        onRevokeRule = onRevokeRule,
-        modifier = modifier,
-    )
-}
-
-@Composable
 fun PermissionsAndDataSection(
     onLoadPolicy: suspend () -> Result<AndroidSecurityPolicyState>,
     onPatchPolicy: suspend (JsonObject) -> Result<AndroidSecurityPolicyState>,

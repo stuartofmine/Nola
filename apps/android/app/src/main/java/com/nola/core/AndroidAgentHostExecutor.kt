@@ -159,81 +159,13 @@ class AndroidAgentHostExecutor(
             ?.toIntOrNull()
             ?.coerceIn(1, 20)
             ?: 8
-        val ranked = memoryProfileDataStore.recallProfileMemories(query, 50).map { Triple(0, it.confidence, it) }
-        val records = ranked.mapNotNull { (_, _, memory) ->
-            val retention = when (memory.retention.trim().lowercase()) {
-                "persistent", "permanent" -> AgentCoreMemoryRetention(mode = "permanent")
-                "session" -> AgentCoreMemoryRetention(mode = "session")
-                "until_superseded" -> AgentCoreMemoryRetention(mode = "until_superseded")
-                "expires_at" -> memory.expiresAt?.let {
-                    AgentCoreMemoryRetention(
-                        mode = "expires_at",
-                        expiresAt = Instant.ofEpochMilli(it).toString(),
-                    )
-                }
-                else -> null
-            } ?: return@mapNotNull null
-            AgentCoreMemoryRecord(
-                id = memory.id,
-                owner = memory.owner,
-                namespace = when (memory.namespace) {
-                    "global", "personal" -> AgentCoreMemoryNamespace(kind = "personal")
-                    "workspace" -> AgentCoreMemoryNamespace(kind = "workspace")
-                    "conversation" -> AgentCoreMemoryNamespace(kind = "conversation")
-                    else -> AgentCoreMemoryNamespace(kind = "custom", name = memory.namespace)
-                },
-                scope = when (memory.scope) {
-                    "turn" -> AgentCoreMemoryScope.TURN
-                    "conversation" -> AgentCoreMemoryScope.CONVERSATION
-                    else -> AgentCoreMemoryScope.GLOBAL
-                },
-                kind = when (memory.kind) {
-                    "preference" -> AgentCoreMemoryKind.PREFERENCE
-                    "identity" -> AgentCoreMemoryKind.IDENTITY
-                    "decision" -> AgentCoreMemoryKind.DECISION
-                    "project" -> AgentCoreMemoryKind.PROJECT
-                    "feedback" -> AgentCoreMemoryKind.FEEDBACK
-                    "reference" -> AgentCoreMemoryKind.REFERENCE
-                    else -> AgentCoreMemoryKind.OTHER
-                },
-                content = memory.content,
-                tags = memory.tags,
-                confidence = memory.confidence.toFloat(),
-                importance = 0.5f,
-                sensitivity = memory.sensitivity,
-                retention = retention,
-                supersedes = memory.supersedes,
-                provenance = AgentCoreMemoryProvenance(
-                    kind = when (memory.provenanceKind) {
-                        "explicit_user" -> AgentCoreMemoryProvenanceKind.EXPLICIT_USER
-                        "agent_inference" -> AgentCoreMemoryProvenanceKind.AGENT_INFERENCE
-                        "tool_result" -> AgentCoreMemoryProvenanceKind.TOOL_RESULT
-                        "imported" -> AgentCoreMemoryProvenanceKind.IMPORTED
-                        "synced" -> AgentCoreMemoryProvenanceKind.SYNCED
-                        else -> AgentCoreMemoryProvenanceKind.OTHER
-                    },
-                    source = memory.sourceReference?.takeIf(String::isNotBlank)
-                        ?: "android://memory/${memory.id}",
-                    observedAt = memory.observedAt?.let { Instant.ofEpochMilli(it).toString() },
-                ),
-            )
-        }
-        val plan = checkNotNull(AgentCoreMemorySelection.select(
-            AgentCoreMemorySelectionInput(
-                policy = AgentCoreMemoryPolicy(
-                    longTermEnabled = true,
-                    automaticExtractionEnabled = true,
-                    searchLimit = limit,
-                    minimumConfidence = 0.5f,
-                    maximumAgeDays = 365,
-                ),
-                records = records,
+        val plan = checkNotNull(
+            AgentCoreMemorySelection.selectProfile(
+                memories = memoryProfileDataStore.recallProfileMemories(query, 50),
                 mode = AgentCoreMemoryRecallMode.ON_DEMAND,
-                allowedNamespaces = records.map { it.namespace }.distinct(),
-                includeSessionRetention = false,
-                now = Instant.now().toString(),
+                limit = limit,
             )
-        )) { "The memory engine is unavailable. Rebuild or update Nola before retrying." }
+        )
         return buildJsonObject {
             put("type", "memory_search_result")
             put("query", query)
@@ -795,18 +727,6 @@ internal object AndroidMobileWebGuard {
         "class=\"[^\"]*result__snippet[^\"]*\"[^>]*>(.*?)</(?:a|div|span)>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
-    private val rssItemRegex = Regex(
-        "<item\\b[^>]*>(.*?)</item>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
-    private val rssLinkRegex = Regex(
-        "<link\\b[^>]*>(.*?)</link>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
-    private val rssDescRegex = Regex(
-        "<description\\b[^>]*>(.*?)</description>",
-        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-    )
 
     fun validatePublicUrl(raw: String, resolveDns: Boolean = false): URL {
         val trimmed = raw.trim()
@@ -922,27 +842,6 @@ internal object AndroidMobileWebGuard {
                 ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
                 .orEmpty()
             out.add(SearchHit(title = title, url = resolvedUrl, snippet = snippet))
-        }
-        return out
-    }
-
-    fun parseBingRss(xml: String, limit: Int): List<SearchHit> {
-        val out = ArrayList<SearchHit>(limit)
-        for (match in rssItemRegex.findAll(xml)) {
-            if (out.size >= limit) break
-            val block = match.groupValues[1]
-            val title = titleRegex.find(block)?.groupValues?.getOrNull(1)
-                ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
-                .orEmpty()
-            val link = rssLinkRegex.find(block)?.groupValues?.getOrNull(1)
-                ?.let { decodeEntities(it).trim() }
-                .orEmpty()
-            val snippet = rssDescRegex.find(block)?.groupValues?.getOrNull(1)
-                ?.let { normalizeWhitespace(decodeEntities(htmlTagRegex.replace(it, " "))) }
-                .orEmpty()
-            if (title.isEmpty()) continue
-            if (runCatching { validatePublicUrl(link, resolveDns = false) }.isFailure) continue
-            out.add(SearchHit(title = title, url = link, snippet = snippet))
         }
         return out
     }

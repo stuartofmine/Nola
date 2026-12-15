@@ -36,25 +36,6 @@ class RoomCoordinator @Inject constructor(
             ?.takeIf { it.isNotBlank() }
     }
 
-    suspend fun cancel(submission: RoomSubmission, remoteHostId: String? = null) {
-        val remoteHost = resolveRemoteHostId(submission, explicitRemoteHostId = remoteHostId)
-        val operation = submission.input.submissionId.lowercase()
-        if (remoteHost == null) {
-            withContext(Dispatchers.IO) {
-                runtime.execute(buildJsonObject {
-                    put("type", "auxiliary_invocation"); put("command", buildJsonObject {
-                        put("type", "cancel"); put("operation_id", operation); put("at_ms", System.currentTimeMillis())
-                    })
-                })
-            }
-            return
-        }
-        val host = prefs.webHostIdentity.first()
-        require(host == remoteHost)
-        api.auxiliaryCommand(prefs.webHostBaseUrl.first(), prefs.webHostToken.first(), "cancel", buildJsonObject {
-            put("expected_host_id", host); put("operation_id", operation); put("attempt_id", "$operation:physical")
-        }, prefs.webHostCertificateSha256.first())
-    }
     private suspend fun localRoute(room:AgentRoomSnapshot,submission:RoomSubmission):RoomSubmission {
         val frozen=models.captureSummarySnapshot()
         val operation=submission.input.submissionId.lowercase();val attempt="$operation:physical"

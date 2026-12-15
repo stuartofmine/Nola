@@ -605,7 +605,9 @@ struct MacModelConnectionsView: View {
                     selectedConnectionID = snapshot.id
                     discoverModels(for: snapshot)
                 } label: {
-                    Label(String(localized: "Discover models", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
+                    Label(snapshot.document.catalog == nil
+                        ? String(localized: "Discover models", table: "ModelCenter")
+                        : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
                 }
             }
             if connection.source != "nola_chatgpt" {
@@ -867,7 +869,9 @@ struct MacModelConnectionsView: View {
                         Button {
                             discoverModels(for: snapshot)
                         } label: {
-                            Label(String(localized: "Discover models", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
+                            Label(snapshot.document.catalog == nil
+                                ? String(localized: "Discover models", table: "ModelCenter")
+                                : String(localized: "Refresh", table: "ModelCenter"), systemImage: "arrow.triangle.2.circlepath")
                         }
                         .buttonStyle(.nolaProminent)
                         .disabled(busy)

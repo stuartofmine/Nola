@@ -20,7 +20,6 @@ public final class DataManager {
     private let logger: Logger
     private let localJSONStorage: LocalJSONStorage?
     private var applicationRuntime: IOSApplicationRuntime?
-    private var conversationStore: ConversationStore?
     private var promptTemplates: PromptTemplateService?
     
     public init(logger: Logger, localJSONStorage: LocalJSONStorage? = nil) {
@@ -30,55 +29,59 @@ public final class DataManager {
 
     func attachCanonicalServices(
         applicationRuntime: IOSApplicationRuntime,
-        conversationStore: ConversationStore?,
+        conversationStore _: ConversationStore?,
         promptTemplates: PromptTemplateService?
     ) {
         self.applicationRuntime = applicationRuntime
-        self.conversationStore = conversationStore
         self.promptTemplates = promptTemplates
     }
     
     // MARK: - Export Data
     
-    /// Export all user data to JSON format off the main actor.
+    nonisolated struct Export: Sendable {
+        let data: Data
+        let partial: Bool
+    }
+
     @MainActor
-    public func exportDataAsync() async -> Data? {
-        let customTemplates = promptTemplates?.templates.filter { !$0.isBuiltIn } ?? []
-        let runs: [LocalJSONStorage.ScheduledActionRunRecord] = (try? localJSONStorage?.getScheduledActionRuns(limit: 500)) ?? []
+    func prepareExport() async -> Export? {
+        let templates = promptTemplates?.templates.filter { !$0.isBuiltIn }
         let runtime = applicationRuntime
-        let convStore = conversationStore
+        let storage = localJSONStorage
         let logger = self.logger
         return await Task.detached(priority: .userInitiated) {
-            Self.buildExportData(
-                logger: logger,
-                runtime: runtime,
-                conversationStore: convStore,
-                customTemplates: customTemplates,
-                scheduledActionRuns: runs
-            )
+            Self.buildExportData(logger: logger, runtime: runtime, storage: storage, templates: templates)
         }.value
     }
 
-    /// Export all user data to JSON format
+    @MainActor
+    public func exportDataAsync() async -> Data? {
+        await prepareExport()?.data
+    }
+
     public func exportData() -> Data? {
-        let customTemplates = promptTemplates?.templates.filter { !$0.isBuiltIn } ?? []
-        let runs: [LocalJSONStorage.ScheduledActionRunRecord] = (try? localJSONStorage?.getScheduledActionRuns(limit: 500)) ?? []
-        return Self.buildExportData(
-            logger: logger,
-            runtime: applicationRuntime,
-            conversationStore: conversationStore,
-            customTemplates: customTemplates,
-            scheduledActionRuns: runs
-        )
+        Self.buildExportData(logger: logger, runtime: applicationRuntime, storage: localJSONStorage,
+                             templates: promptTemplates?.templates.filter { !$0.isBuiltIn })?.data
     }
 
     private nonisolated static func buildExportData(
-        logger: Logger,
-        runtime: IOSApplicationRuntime?,
-        conversationStore: ConversationStore?,
-        customTemplates: [PromptTemplate],
-        scheduledActionRuns: [LocalJSONStorage.ScheduledActionRunRecord]
-    ) -> Data? {
+        logger: Logger, runtime: IOSApplicationRuntime?, storage: LocalJSONStorage?, templates: [PromptTemplate]?
+    ) -> Export? {
+        var issues: [String: String] = [:]
+        var totals: [String: Int] = [:]
+        var counts: [String: Int] = [:]
+        let customTemplates = templates ?? []
+        if templates == nil { issues["promptTemplates"] = "unavailable" }
+        var scheduledActionRuns: [LocalJSONStorage.ScheduledActionRunRecord] = []
+        do {
+            guard let storage else { throw IOSApplicationRuntimeError.applicationUnavailable }
+            let runs = try storage.scheduledRuns(limit: Int.max, actionId: nil, exporting: true)
+            scheduledActionRuns = runs.records
+            totals["scheduledActionRuns"] = runs.total
+            if runs.total != runs.records.count { issues["scheduledActionRuns"] = "missing_receipts" }
+        } catch {
+            issues["scheduledActionRuns"] = "read_failed"
+        }
         logger.log(.info, "DataManager", NSLocalizedString("autogen.DataManager.b2556e9c", comment: "AUTOGEN"))
         
         var exportData: [String: Any] = [:]
@@ -130,6 +133,7 @@ public final class DataManager {
                     return dict
                 }
             } catch {
+                issues["urlDataSources"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical data sources", metadata: ["error": error.localizedDescription])
             }
 
@@ -142,25 +146,59 @@ public final class DataManager {
                         "createdAt": iso.string(from: Date(timeIntervalSince1970: TimeInterval(conv.createdAtMs) / 1000)),
                         "updatedAt": iso.string(from: Date(timeIntervalSince1970: TimeInterval(conv.updatedAtMs) / 1000))
                     ]
-                    if let uuid = UUID(uuidString: conv.id),
-                       let messages = try? conversationStore?.getMessages(conversationId: uuid, limit: 10_000) {
-                        dict["messages"] = messages.map { message -> [String: Any] in
-                            [
-                                "id": message.id.uuidString,
-                                "role": message.role.rawValue,
-                                "text": message.text,
-                                "createdAt": iso.string(from: message.createdAt)
-                            ]
+                    let key = "messages/" + conv.id
+                    var pages: [[[String: Any]]] = []
+                    var cursor: Int64?
+                    var sequence: UInt64?
+                    var count = 0
+                    do {
+                        while true {
+                            let page = try runtime.loadConversationProjectionWindowV1(
+                                id: conv.id, beforeOrdinal: cursor, limit: 500, contentByteLimit: Int.max)
+                            guard let total = Int(exactly: page.totalMessageCount),
+                                  sequence == nil || sequence == page.eventSequence,
+                                  totals[key] == nil || totals[key] == total else {
+                                throw IOSApplicationRuntimeError.invalidResponse
+                            }
+                            totals[key] = total
+                            sequence = page.eventSequence
+                            let messages = page.projection.messages
+                            pages.append(messages.map { message -> [String: Any] in
+                                let text = message.parts.compactMap { part -> String? in
+                                    switch part {
+                                    case .text(let value): return value.isDisclosed ? value.markdown : nil
+                                    case .uiAction(let value): return value.summary
+                                    case .historical(_, _, let value): return value.timelineText
+                                    default: return nil
+                                    }
+                                }.joined(separator: "\n\n")
+                                let id = UUID(uuidString: message.messageID)
+                                    ?? IOSCanonicalMessageIdentity.stableUUID(for: message.messageID)
+                                return ["id": id.uuidString, "role": message.role.rawValue, "text": text,
+                                        "createdAt": iso.string(from: Date(timeIntervalSince1970: Double(message.createdAtMs) / 1000))]
+                            })
+                            count += messages.count
+                            guard page.hasMore else { break }
+                            guard let next = page.beforeOrdinal, next < (cursor ?? Int64.max), !messages.isEmpty else {
+                                throw IOSApplicationRuntimeError.invalidResponse
+                            }
+                            cursor = next
                         }
+                        if count != totals[key] { issues[key] = "count_mismatch" }
+                    } catch {
+                        issues[key] = "read_failed_or_changed"
                     }
+                    counts[key] = count
+                    dict["messages"] = pages.reversed().flatMap { $0 }
                     return dict
                 }
             } catch {
+                issues["conversations"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical conversations", metadata: ["error": error.localizedDescription])
             }
 
             do {
-                let memories = try runtime.listMemories().filter { $0.deletedAtMs == nil }
+                let memories = try runtime.listMemories(limit: Int.max).filter { $0.deletedAtMs == nil }
                 exportData["memories"] = memories.map { item -> [String: Any] in
                     var dict: [String: Any] = [
                         "id": item.id,
@@ -177,6 +215,7 @@ public final class DataManager {
                     return dict
                 }
             } catch {
+                issues["memories"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical memories", metadata: ["error": error.localizedDescription])
             }
 
@@ -195,6 +234,7 @@ public final class DataManager {
                     ]
                 }
             } catch {
+                issues["skills"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical skills", metadata: ["error": error.localizedDescription])
             }
 
@@ -210,31 +250,13 @@ public final class DataManager {
                     ]
                 }
             } catch {
+                issues["mcpServers"] = "read_failed"
                 logger.log(.warn, "DataManager", "Failed to export canonical MCP servers", metadata: ["error": error.localizedDescription])
             }
-        } else if let urlSourcesData = defaults.data(forKey: "urlDataSources"),
-           let urlSources = try? {
-               let d = JSONDecoder()
-               d.dateDecodingStrategy = .iso8601
-               return try d.decode([URLDataSource].self, from: urlSourcesData)
-           }() {
-            let exportableSources = urlSources.map { source -> [String: Any] in
-                var dict: [String: Any] = [
-                    "id": source.id.uuidString,
-                    "name": source.name,
-                    "url": source.url,
-                    "format": source.format.rawValue,
-                    "enabled": source.enabled
-                ]
-                if let lastFetch = source.lastFetchDate {
-                    dict["lastFetchDate"] = iso.string(from: lastFetch)
-                }
-                if let error = source.lastError {
-                    dict["lastError"] = error
-                }
-                return dict
+        } else {
+            for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers"] {
+                issues[key] = "unavailable"
             }
-            exportData["urlDataSources"] = exportableSources
         }
 
         if !customTemplates.isEmpty {
@@ -285,6 +307,14 @@ public final class DataManager {
             exportData["scheduledActionRuns"] = exportableRuns
         }
         
+        for key in ["urlDataSources", "conversations", "memories", "skills", "mcpServers", "promptTemplates", "scheduledActionRuns"] {
+            let count = (exportData[key] as? [[String: Any]])?.count ?? 0
+            counts[key] = count
+            if issues[key] == nil { totals[key] = count }
+        }
+        exportData["exportReport"] = ["partial": !issues.isEmpty, "errors": issues,
+                                      "totals": totals, "exported": counts] as [String: Any]
+
         // Export notification settings
         var notificationSettings: [String: Any] = [:]
         if let lastScheduled = defaults.object(forKey: "lastScheduledTime") as? Date {
@@ -307,7 +337,7 @@ public final class DataManager {
             // Try to serialize to catch any remaining issues
             let jsonData = try JSONSerialization.data(withJSONObject: exportData, options: [.prettyPrinted, .sortedKeys])
             logger.log(.info, "DataManager", NSLocalizedString("autogen.DataManager.76d44f70", comment: "AUTOGEN"), metadata: ["size": "\(jsonData.count) bytes"])
-            return jsonData
+            return Export(data: jsonData, partial: !issues.isEmpty)
         } catch let error as NSError {
             logger.log(.error, "DataManager", NSLocalizedString("autogen.DataManager.c2dd674e", comment: "AUTOGEN"), metadata: [
                 "error": error.localizedDescription,
@@ -378,6 +408,7 @@ public final class DataManager {
         
         // Clear Keychain (API credentials)
         clearKeychain(logger: logger)
+        _ = IOSPairedHostRoster.clearAll()
 
         // Clear file-backed local storage (journals/reminders/tasks/scheduled-action runs)
         do {
@@ -547,6 +578,7 @@ public final class DataManager {
             "nola.cloud-model",
             "nola.web-host.token",
             "com.nola.web-host.identity",
+            "com.nola.datasource.imap",
             "nola.bing"
         ]
 

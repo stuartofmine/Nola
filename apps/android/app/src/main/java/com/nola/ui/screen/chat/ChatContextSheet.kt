@@ -3,7 +3,6 @@ package com.nola.ui.screen.chat
 import androidx.activity.compose.BackHandler
 import com.nola.ui.components.DiscardChangesDialog
 
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -72,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -345,25 +345,19 @@ fun ChatContextScreen(
             noticeMessage = null
         }
     }
+    val activeConversation by rememberUpdatedState(conversationId)
+    var documentOwner by rememberSaveable { mutableStateOf<String?>(null) }
     val documentPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val owner = documentOwner
+        documentOwner = null
+        if (uri == null || owner != activeConversation) return@rememberLauncherForActivityResult
         scope.launch {
             errorMessage = null
             try {
-                val (name, content) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val maxBytes = MAX_DOCUMENT_CHARS * 4
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                        readBoundedBytes(input, maxBytes)
-                    } ?: throw java.io.IOException(context.getString(R.string.chat_document_import_failed))
-                    val text = bytes.toString(Charsets.UTF_8).take(MAX_DOCUMENT_CHARS)
-                    val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
-                    } ?: uri.lastPathSegment ?: context.getString(R.string.chat_imported_document)
-                    displayName to text
-                }
+                val (name, content) = AndroidAttachmentImportCoordinator(context).contextDocument(uri)
+                if (owner != activeConversation) return@launch
                 onDocumentAdd(
                     UploadedContent(
                         name = name,
@@ -1069,7 +1063,16 @@ fun ChatContextScreen(
                         }
                     }
                     Spacer(Modifier.height(NolaSpacing.sm))
-                    TextButton(onClick = { documentPicker.launch(arrayOf("text/*", "application/json")) }) {
+                    TextButton(onClick = {
+                        documentOwner = conversationId
+                        documentPicker.launch(arrayOf(
+                            "text/*", "application/json", "application/pdf",
+                            "application/msword", "application/vnd.ms-powerpoint",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        ))
+                    }) {
                         Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(stringResource(R.string.chat_import_text_document))
@@ -1403,22 +1406,6 @@ private fun dataSourcePolicyLabel(policy: DataSourceAccessPolicy): String = when
     DataSourceAccessPolicy.ConversationOptIn -> stringResource(R.string.data_sources_policy_conversation)
     DataSourceAccessPolicy.AskWhenRelevant -> stringResource(R.string.data_sources_policy_ask)
     DataSourceAccessPolicy.Blocked -> stringResource(R.string.data_sources_policy_blocked)
-}
-
-private const val MAX_DOCUMENT_CHARS = 200_000
-
-internal fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray {
-    if (maxBytes <= 0) return ByteArray(0)
-    val out = java.io.ByteArrayOutputStream()
-    val buffer = ByteArray(minOf(8_192, maxBytes))
-    var remaining = maxBytes
-    while (remaining > 0) {
-        val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-        if (read <= 0) break
-        out.write(buffer, 0, read)
-        remaining -= read
-    }
-    return out.toByteArray()
 }
 
 internal data class ContextDonutBreakdown(

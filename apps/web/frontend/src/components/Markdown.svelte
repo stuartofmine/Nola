@@ -1,16 +1,30 @@
 <script lang="ts">
+    import { genericLinkLabels } from '../lib/corePresentationPolicy';
     import { MediaQuery } from 'svelte/reactivity';
     import { untrack, setContext, tick, onDestroy } from 'svelte';
     import { STREAMING_TEXT_SELECTION, captureTextSelection } from '../lib/streamingText';
     import StreamingText from './StreamingText.svelte';
     import MermaidDiagram from './MermaidDiagram.svelte';
     import SvgDiagram from './SvgDiagram.svelte';
-    import { StreamingMarkdownCache, highlightCode, isInlineReferenceLink, renderMathExpression, serializeTableToMarkdown } from '../lib/markdown';
+    import { StreamingMarkdownCache, highlightCode, inlineText, isInlineReferenceLink, renderMathExpression, serializeTableToMarkdown } from '../lib/markdown';
     import type { InlineNode, MarkdownBlock } from '../lib/markdown';
     import { locale, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
     import { pushToast } from '../lib/toast';
-    let { source, streaming = false, initialText = '' }: { source: string; streaming?: boolean; initialText?: string } = $props();
+    let { source, streaming = false, initialText = '', prose = false }: { source: string; prose?: boolean; streaming?: boolean; initialText?: string } = $props();
+    function proseScript(nodes: readonly InlineNode[]): 'ja' | 'ko' | undefined {
+        if (!prose) return;
+        for (const node of nodes) {
+            if (node.kind === 'text') {
+                const match = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.exec(node.text);
+                if (match) return /\p{Script=Hangul}/u.test(match[0]) ? 'ko' : 'ja';
+            } else if ('children' in node) {
+                const script = proseScript(node.children);
+                if (script) return script;
+            }
+        }
+    }
+
     const narrow = new MediaQuery('(max-width: 600px)');
     let wrapOverrides = $state<Record<string, boolean>>({});
     let container: HTMLDivElement;
@@ -129,7 +143,10 @@
         {:else if node.kind === 'del'}<del>{@render inlines(node.children, live)}</del>
         {:else if node.kind === 'br'}<br />
         {:else if node.kind === 'link'}
-            {#if node.href}<a class:inline-reference={isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title} target="_blank" rel="noopener noreferrer">{@render inlines(node.children, live)}</a>
+            {#if node.href}
+                {@const label = inlineText(node.children).trim().toLowerCase()}
+                {@const host = genericLinkLabels.includes(label) ? new URL(node.href).host : ''}
+                <a class:inline-reference={!host && isInlineReferenceLink(node.href, node.children)} href={node.href} title={node.title ? `${node.href} · ${node.title}` : node.href} target="_blank" rel="noopener noreferrer">{@render inlines(node.children, live)}{#if host} (<bdi>{host}</bdi>){/if}</a>
             {:else}{@render inlines(node.children, live)}{/if}
         {:else if node.kind === 'image'}
             {#if node.href}<a class="markdown-image-link" href={node.href} target="_blank" rel="noopener noreferrer" aria-label={t($locale, 'shell.markdown.image', { label: node.text || t($locale, 'shell.markdown.view_image') })}><img class="markdown-image" src={node.href} alt={node.text || t($locale, 'shell.markdown.view_image')} loading="lazy" /></a>
@@ -142,8 +159,8 @@
     {#each nodes as node, blockIndex (blockKey(node, scope, blockIndex))}
         {@const bKey = blockKey(node, scope, blockIndex)}
         {@const blockLive = live}
-        {#if node.kind === 'paragraph'}<p>{@render inlines(node.children, blockLive)}</p>
-        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`}>{@render inlines(node.children, blockLive)}</svelte:element>
+        {#if node.kind === 'paragraph'}<p data-script={proseScript(node.children)}>{@render inlines(node.children, blockLive)}</p>
+        {:else if node.kind === 'heading'}<svelte:element this={`h${Math.min(6, Math.max(1, node.depth))}`} data-script={proseScript(node.children)}>{@render inlines(node.children, blockLive)}</svelte:element>
         {:else if node.kind === 'hr'}<hr />
         {:else if node.kind === 'quote'}<blockquote>{@render renderBlocks(node.children, blockLive, `${bKey}.q`)}</blockquote>
         {:else if node.kind === 'code'}
@@ -198,7 +215,7 @@
     {/each}
 {/snippet}
 
-<div class="markdown" bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false, 's')}{@render renderBlocks(snapshot.tailBlocks, streaming, 't')}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
+<div class="markdown" class:prose bind:this={container}>{@render renderBlocks(snapshot.stableBlocks, false, 's')}{@render renderBlocks(snapshot.tailBlocks, streaming, 't')}{#if copyNotice}<p class="copy-notice" role="status">{t($locale, copyNotice)}</p>{/if}</div>
 {#if expandedTable}
     <dialog bind:this={tableDialog} class="table-modal" onclose={closeTableModal} onclick={e => { if (e.target === tableDialog) closeTableModal(); }}>
         <div class="table-modal-head">
@@ -219,6 +236,22 @@
 
 <style>
     .markdown { min-width: 0; line-height: 1.625; overflow-wrap: anywhere; }
+    .markdown.prose {
+        --paper-font: "Times New Roman", "Liberation Serif", Times, "Songti SC", SimSun, "Noto Serif CJK SC", serif;
+    }
+    .markdown.prose:lang(zh-Hant), .markdown.prose:lang(zh-TW) {
+        --paper-font: "Times New Roman", "Liberation Serif", Times, "Songti TC", PMingLiU, "Noto Serif CJK TC", serif;
+    }
+    .markdown.prose:lang(ja), .markdown.prose :global([data-script="ja"]) {
+        --paper-font: "Times New Roman", "Liberation Serif", Times, "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", "Noto Serif JP", serif;
+    }
+    .markdown.prose:lang(ko), .markdown.prose :global([data-script="ko"]) {
+        --paper-font: "Times New Roman", "Liberation Serif", Times, "Nanum Myeongjo", "AppleMyungjo", Batang, "Noto Serif CJK KR", "Noto Serif KR", serif;
+    }
+    .markdown.prose :global(:is(p, h1, h2, h3, h4, h5, h6)), .markdown.prose :global(li::marker) {
+        font-family: var(--paper-font);
+    }
+    .markdown.prose :global(p:not(.copy-notice)) { font-size: 1.0625rem; line-height: 1.65; }
     .markdown > :global(:first-child) { margin-top: 0; }
     .markdown > :global(:last-child) { margin-bottom: 0; }
     .markdown :global(p) { margin: 12px 0; }
@@ -237,10 +270,10 @@
     .code-block { margin: 1em 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
     .code-header { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 4px 8px 4px 12px; background: var(--canvas); border-bottom: 1px solid var(--border); font-size: .85em; color: var(--muted); }
     .code-header span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .code-header button[aria-pressed] { display: grid; place-items: center; background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); }
+    .code-header button { display: grid; place-items: center; background: transparent; border-color: transparent; box-shadow: none; color: var(--muted); padding: 3px 8px; min-width: 44px; }
     .code-header button[aria-pressed="true"] { color: var(--content); background: var(--composer-pill-hover-bg); }
     .markdown pre.wrapped, .markdown pre.wrapped code { white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
-    .code-header button { padding: 3px 8px; min-height: max(32px, var(--control-hit-size)); min-width: 44px; }
+    .code-header button, .table-header button, .table-modal-head button { min-height: max(32px, var(--control-hit-size, 32px)); }
     pre { margin: 0; padding: 12px; overflow: auto; max-height: 480px; white-space: pre; line-height: 1.5; tab-size: 4; background: var(--surface); }
     .markdown pre code { padding: 0; background: none; border: 0; border-radius: 0; }
     .markdown {
@@ -421,7 +454,7 @@
     .table-actions { display: flex; align-items: center; gap: 4px; }
     .table-header button, .table-modal-head button {
         padding: 3px 10px;
-        min-height: 26px;
+        box-shadow: none;
         border-radius: 999px;
         border: 1px solid transparent;
         background: transparent;
@@ -431,9 +464,8 @@
         cursor: pointer;
         transition: background-color 140ms ease, color 140ms ease;
     }
-    .table-header button:hover, .table-modal-head button:hover {
+    .code-header button:hover, .table-header button:hover, .table-modal-head button:hover {
         color: var(--content);
-        background: var(--composer-pill-hover-bg);
     }
     .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
     table {
@@ -473,7 +505,7 @@
     .table-modal-body th, .table-modal-body td { max-width: 520px; }
     hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; }
     .copy-notice { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
-    @media (pointer: coarse) { .code-header button { min-height: 44px; } }
+    @media (pointer: coarse) { .code-header button, .table-header button, .table-modal-head button { min-height: 44px; } }
     @media (max-width: 760px) {
         .markdown { line-height: 1.8; }
         .markdown :global(p) { margin: 0.75em 0; }

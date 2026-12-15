@@ -31,6 +31,7 @@ struct ModelsView: View {
     @State private var detailTarget: ModelInfo? = nil
     @State private var parameterTarget: ModelInfo? = nil
     @State private var protocolTarget: ModelInfo? = nil
+    @State private var refreshCatalogOnOpen = false
     @State private var capabilityTarget: ModelInfo? = nil
     @State private var modelTestTarget: ModelInfo? = nil
     @State private var deleteTarget: ModelInfo? = nil
@@ -331,7 +332,7 @@ struct ModelsView: View {
             }
             .sheet(item: $protocolTarget) { model in
                 NavigationStack {
-                    IOSModelProtocolEditor(model: model, service: IOSModelConnectionService(application: container.applicationRuntime)) { configured in
+                    IOSModelProtocolEditor(model: model, service: IOSModelConnectionService(application: container.applicationRuntime), refreshOnOpen: refreshCatalogOnOpen) { configured in
                         container.chatManager.selectModel(configured)
                         reloadModels()
                         onConfigured?(configured)
@@ -721,7 +722,17 @@ struct ModelsView: View {
                             .accessibilityIdentifier("model.capabilities.\(model.id)")
 
                             if model.wireProtocol == .chatCompletions || model.wireProtocol == .responses || model.wireProtocol == .anthropic {
-                                Button { protocolTarget = model } label: {
+                                Button {
+                                    refreshCatalogOnOpen = true
+                                    protocolTarget = model
+                                } label: {
+                                    Label(NSLocalizedString("model.chatgpt.refresh", comment: ""), systemImage: "arrow.clockwise")
+                                }
+                                .accessibilityIdentifier("model.refresh.\(model.id)")
+                                Button {
+                                    refreshCatalogOnOpen = false
+                                    protocolTarget = model
+                                } label: {
                                     Label(NSLocalizedString("model.connections.protocol", comment: "Protocol"), systemImage: "arrow.triangle.branch")
                                 }
                                 .accessibilityIdentifier("model.protocol.\(model.id)")
@@ -1047,7 +1058,8 @@ struct WebHostConfigurationView: View {
     @State private var hostURL: String
     @State private var hasEditedHostURL = false
     @State private var accessToken: String
-    @State private var isConnecting = false
+    @State private var verificationID: UUID?
+    private var isConnecting: Bool { verificationID != nil }
     @State private var verifiedAddress: String?
     @State private var pairingToForget: URL?
     @State private var pasteboardReady = false
@@ -1108,6 +1120,7 @@ struct WebHostConfigurationView: View {
     }
 
     private func switchToProfile(_ profile: IOSPairedHostProfile) {
+        guard !isConnecting else { return }
         hostURL = profile.baseURLString
         hasEditedHostURL = false
         accessToken = ""
@@ -1596,6 +1609,7 @@ struct WebHostConfigurationView: View {
                 LabeledContent {
                     if presentsPasteControl && pasteboardReady {
                         PasteButton(payloadType: String.self) { values in
+                            guard !isConnecting else { return }
                             guard let text = values.first, let setup = AppleHostConnectionSetup.decode(text) else {
                                 errorMessage = NSLocalizedString("model.web_host.invalid_setup", value: "Copy Connection Setup from Nola on the host, then paste it here.", comment: "Invalid host setup")
                                 return
@@ -1769,6 +1783,7 @@ struct WebHostConfigurationView: View {
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
+        .disabled(isConnecting)
         .navigationTitle(embedded ? L10n.modelsTitle : NSLocalizedString("model.web_host.title", value: "Host connection", comment: "Web Host configuration title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1882,6 +1897,7 @@ struct WebHostConfigurationView: View {
             reloadRoster()
         }
         .onChange(of: existingModel?.baseURL) { oldValue, newValue in
+            guard !isConnecting else { return }
             let previousBaseline = oldValue ?? ""
             if !hasEditedHostURL || hostURL == previousBaseline {
                 hostURL = newValue ?? ""
@@ -1969,16 +1985,21 @@ struct WebHostConfigurationView: View {
             return ModelSelectionManager.pairedWebHostIdentity(for: url)
         }()
         connectionField = nil
-        isConnecting = true
+        let submittedAddress = hostURL
+        let submittedToken = accessToken
+        let attempt = UUID()
+        verificationID = attempt
         connectionTask = Task { @MainActor in
             var committed = false
             defer {
                 if !committed {
                     NolaTailcatTransport.unregisterTransient(origin: url)
                 }
-                isConnecting = false
-                connectionTask = nil
-                onVerificationChanged(nil)
+                if verificationID == attempt {
+                    verificationID = nil
+                    connectionTask = nil
+                    onVerificationChanged(nil)
+                }
             }
             do {
                 if let draftHostID, !draftHostID.isEmpty {
@@ -2013,6 +2034,7 @@ struct WebHostConfigurationView: View {
                 if let setup = importedSetup, AppleHostConnectionSetup.sameOrigin(setup.origin, url), setup.hostID != identity {
                     throw WebHostPairingFailure.identityChanged
                 }
+                guard verificationID == attempt, hostURL == submittedAddress, accessToken == submittedToken else { return }
                 try ModelSelectionManager.saveVerifiedHostPairing(identity, token: token, for: url)
                 NolaTailcatTransport.register(baseURL: url, token: token, hostID: identity, certificatePin: nil)
                 NolaTailcatTransport.unregisterTransient(origin: url)
@@ -2044,7 +2066,7 @@ struct WebHostConfigurationView: View {
                 accessToken = ""
                 connectionField = nil
                 hasEditedHostURL = false
-                verifiedAddress = hostURL
+                verifiedAddress = submittedAddress
                 onConnected(model, identity)
                 if !embedded { dismiss() }
             } catch {

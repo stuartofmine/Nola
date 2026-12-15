@@ -7,9 +7,6 @@ const val DATA_SOURCE_MINIMUM_AGE_MINUTES = 1
 const val DATA_SOURCE_MAXIMUM_AGE_MINUTES = 10_080
 const val ANDROID_HEALTH_DATA_SOURCE_ID = "health:android"
 
-fun isHealthDataSourceSelected(selectedDataSourceIds: Collection<String>): Boolean =
-    ANDROID_HEALTH_DATA_SOURCE_ID in selectedDataSourceIds
-
 @Serializable
 enum class DataSourceAccessPolicy {
     DefaultEnabled,
@@ -101,15 +98,6 @@ data class CustomDataSourceConfig(
 ) {
     val isUsable: Boolean
         get() = enabled && lastError == null && validationContract?.isUsable == true && cachedContent.isNotBlank()
-
-    fun needsRefresh(now: Long = System.currentTimeMillis()): Boolean {
-        val lastRead = lastSuccessfulReadAt ?: return true
-        val maximumAgeMillis = maximumAgeMinutes.coerceIn(
-            DATA_SOURCE_MINIMUM_AGE_MINUTES,
-            DATA_SOURCE_MAXIMUM_AGE_MINUTES
-        ) * 60_000L
-        return now - lastRead >= maximumAgeMillis
-    }
 }
 
 @Serializable
@@ -192,25 +180,6 @@ data class UnifiedDataSource(
     val connectionState: UnifiedDataSourceConnectionState = UnifiedDataSourceConnectionState.Ready,
     val lastSyncedAt: Long? = null,
     val metadata: Map<String, String> = emptyMap()
-)
-
-@Serializable
-data class DataSourceSnapshot(
-    val dataSourceId: String,
-    val itemCount: Int = 0,
-    val tokenEstimate: Int = 0,
-    val capturedAt: Long = System.currentTimeMillis(),
-    val cursor: String? = null,
-    val summary: String? = null
-)
-
-@Serializable
-data class ContextPack(
-    val id: String,
-    val dataSourceIds: List<String>,
-    val snapshots: List<DataSourceSnapshot> = emptyList(),
-    val tokenEstimate: Int = snapshots.sumOf { it.tokenEstimate },
-    val createdAt: Long = System.currentTimeMillis()
 )
 
 object DataSourceCatalogBuilder {

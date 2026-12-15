@@ -564,17 +564,7 @@ export function isCapabilityAllowed(
     return !access.blocked.includes(group);
 }
 
-export function toggleCapabilityBlocked(
-    blocked: readonly ConversationCapabilityGroup[],
-    group: ConversationCapabilityGroup,
-): ConversationCapabilityGroup[] {
-    if (blocked.includes(group)) {
-        return blocked.filter(item => item !== group);
-    }
-    return [...blocked, group];
-}
-
-export function parsePrefixLines(value: string): string[] {
+export function parseUniqueLines(value: string): string[] {
     const seen = new Set<string>();
     const out: string[] = [];
     for (const line of value.split('\n')) {

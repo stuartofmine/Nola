@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // File Overview:
-// - Purpose: Host permission resume identity and typed decision payloads.
+// - Purpose: Typed host permission decision payloads.
 
 package com.nola.ui.screen.chat
 
 import com.nola.domain.model.HostAgentPermissionRequest
-
-internal fun hostPermissionResumeConversationId(conversationId: String?): String? =
-    conversationId?.takeIf { it.isNotBlank() }
 
 internal fun hostPermissionDecisionPayload(
     request: HostAgentPermissionRequest,

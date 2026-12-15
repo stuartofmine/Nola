@@ -1487,32 +1487,6 @@ private struct MacChromeExtensionManagerView: View {
     }
 }
 
-private struct MacExtensionRow: View {
-    let item: MacExtensionItem
-
-    var body: some View {
-        HStack(spacing: 9) {
-            Image(systemName: item.kind.symbol)
-                .foregroundStyle(item.source == .connectedHost ? MacDesignColor.warning : Color.accentColor)
-                .frame(width: 17)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                Text(item.detail.isEmpty ? item.source.title : item.detail)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 5)
-            Circle()
-                .fill(item.isEnabled ? MacDesignColor.success : Color.secondary.opacity(0.35))
-                .frame(width: 6, height: 6)
-        }
-        .padding(.vertical, 2)
-    }
-}
-
 private struct MacExtensionDetail: View {
     let item: MacExtensionItem
     let store: MacApplicationPort

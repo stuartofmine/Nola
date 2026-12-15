@@ -603,10 +603,6 @@ class AndroidAgentTurnService @Inject constructor(
         return loadAndroidCanonicalTerminalSeal(descriptor, seal.getValue("core_session_id").jsonPrimitive.content) { raw }
     }
 
-    /** Recovery does not require an active/current model selection. */
-    suspend fun captureRecoveryModel(descriptor: AndroidCanonicalTurnDescriptor): AndroidTurnModelSnapshot =
-        recoverModel(AndroidCanonicalAgentRuntime(applicationRuntime, descriptor).loadExactRunInvocation())
-
     suspend fun captureModel(
         model: com.nola.domain.model.ModelInfo,
         parameters: com.nola.domain.model.ModelParameters,
@@ -839,13 +835,6 @@ class AndroidAgentTurnService @Inject constructor(
         val profileId = modelService.currentProfileId
         return captureModel(com.nola.domain.model.ModelInfo(id, id, source, profileId = profileId),
             modelParametersStore.loadParameters(profileId ?: id))
-    }
-
-    suspend fun runPendingMemoryWorkers(
-        sessionId: String,
-        maximumJobCount: Int = 2,
-    ): Int {
-        return runPendingMemoryWorkersReport(sessionId, maximumJobCount).completed
     }
 
     suspend fun runPendingMemoryWorkersReport(

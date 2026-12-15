@@ -96,7 +96,7 @@
     <string name="chat_add_model_cta">모델 추가</string>
     <string name="chat_placeholder_ready">Nola가 준비되었습니다. 대화를 시작하려면 모델에서 LLM 엔드포인트를 설정하세요.</string>
     <string name="chat_placeholder_configure_model">대화를 사용하려면 모델에서 LLM 엔드포인트를 설정하세요.</string>
-    <string name="chat_thinking">사고 중...</string>
+    <string name="chat_thinking">사고 중</string>
     <string name="chat_formula_preview">[수식]</string>
     <string name="chat_processing">Nola가 처리 중입니다</string>
     <string name="chat_attachment_default_name">첨부 파일</string>

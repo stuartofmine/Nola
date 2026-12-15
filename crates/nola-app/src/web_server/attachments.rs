@@ -6,12 +6,9 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use nola_modules::ModulesSuite;
-use nola_types::{sha256_hex, MediaAttachment};
 use serde_json::{json, Value};
 
 use crate::config::default_home_dir;
-
-use super::auth::{base64_decode, base64_encode};
 
 pub(super) fn is_sensitive_data_source_record(suite: &ModulesSuite, record: &Value) -> bool {
     let kind_lc = record
@@ -259,15 +256,11 @@ pub(super) fn probe_and_attach_data_source_validation(
         .unwrap_or(if ok { "verified" } else { "failed" });
     let raw_sample = probe.get("preview").and_then(|v| v.as_str()).unwrap_or("");
     let sample = redact_secrets_in_text(raw_sample);
-    let record_count = probe
-        .get("messageCount")
-        .or_else(|| probe.get("itemCount"))
-        .or_else(|| probe.get("tableCount"))
-        .or_else(|| probe.get("entryCount"))
-        .or_else(|| probe.get("bytesRead"))
-        .or_else(|| probe.get("sizeBytes"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(if ok { 1 } else { 0 })
+    // A file or HTTP document is one resource regardless of its byte length.
+    let record_count = ["messageCount", "itemCount", "tableCount", "entryCount"]
+        .iter()
+        .find_map(|key| probe.get(*key)?.as_u64())
+        .unwrap_or(u64::from(ok))
         .min(9_007_199_254_740_991);
     let err_msg = probe
         .get("error")
@@ -295,63 +288,8 @@ pub(super) fn probe_and_attach_data_source_validation(
     (ok, probe)
 }
 
-/// Decode `att.dataUrl` (`data:<mime>;base64,<b64>`) or `att.data_base64` into a `MediaAttachment`.
-pub(super) fn decode_attachment_media(att: &Value) -> Option<MediaAttachment> {
-    let filename = att
-        .get("name")
-        .or_else(|| att.get("filename"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("attachment")
-        .to_string();
-
-    let (mime_type, raw_b64) = if let Some(data_url) = att
-        .get("dataUrl")
-        .or_else(|| att.get("data_url"))
-        .and_then(|v| v.as_str())
-    {
-        let rest = data_url.strip_prefix("data:")?;
-        let (meta, payload) = rest.split_once(',')?;
-        let mime = meta
-            .split(';')
-            .next()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("application/octet-stream");
-        if !meta.to_ascii_lowercase().contains(";base64") {
-            return None;
-        }
-        (mime.trim().to_string(), payload.trim().to_string())
-    } else {
-        let b64 = att
-            .get("data_base64")
-            .or_else(|| att.get("base64"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())?;
-        let mime = att
-            .get("mimeType")
-            .or_else(|| att.get("mime_type"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("image/png")
-            .to_string();
-        (mime, b64.trim().to_string())
-    };
-
-    let raw_bytes = base64_decode(&raw_b64).ok()?;
-    if raw_bytes.is_empty() {
-        return None;
-    }
-    let digest = sha256_hex(&raw_bytes);
-    let normalized_b64 = base64_encode(&raw_bytes);
-    Some(MediaAttachment {
-        mime_type,
-        filename,
-        bytes_base64: normalized_b64,
-        sha256: digest,
-        raw_bytes_len: raw_bytes.len(),
-    })
-}
-
-pub(super) fn parse_attachment_payload(filename: &str, mime_type: &str, bytes: &[u8]) -> Value {
-    let mut result = nola_tools::parse_document(filename, mime_type, bytes).into_json();
+pub(super) fn parse_attachment_payload(filename: &str, mime_type: &str, bytes: &[u8], operation: Option<&str>) -> Value {
+    let mut result = nola_tools::binary_docs::parse_document_input(filename, mime_type, bytes, operation).into_json();
     // Keep both text keys for existing Host clients. A failed parse must never
     // masquerade as a document containing a synthetic binary description.
     result["ok"] = json!(true);
@@ -360,4 +298,77 @@ pub(super) fn parse_attachment_payload(filename: &str, mime_type: &str, bytes: &
     result["bytes"] = json!(bytes.len());
     result["content"] = result["text"].clone();
     result
+}
+
+pub(super) enum SourceWrite {
+    Create,
+    Patch(String),
+    Validate(String),
+}
+
+/// Keep the target id, path checks, credential handling and probe result identical
+/// across HTTP writes. A standalone validation never accepts request overrides.
+pub(super) fn save_data_source(
+    suite: &ModulesSuite,
+    store: &nola_store::Store,
+    body: &Value,
+    operation: SourceWrite,
+) -> Result<(u16, Value), String> {
+    use crate::json_args::JsonValueExt;
+    use crate::web_api::normalize_data_source_record;
+
+    let validate_only = matches!(operation, SourceWrite::Validate(_));
+    let mut source = match operation {
+        SourceWrite::Create => normalize_data_source_record(body),
+        SourceWrite::Patch(id) | SourceWrite::Validate(id) => {
+            let mut record = suite.get_record::<Value>("data_source", &id)
+                .map_err(|e| e.to_string())?;
+            if record.is_none() {
+                record = suite.list_records::<Value>("data_source").map_err(|e| e.to_string())?
+                    .into_iter().find(|v| v.str_any(&["id"]) == Some(id.as_str()));
+            }
+            if validate_only && record.is_none() {
+                return Ok((404, json!({"ok": false, "error": "data_source_not_found", "id": id})));
+            }
+            let mut raw = record.unwrap_or_else(|| json!({}));
+            if !validate_only {
+                if let (Some(dst), Some(src)) = (raw.as_object_mut(), body.as_object()) {
+                    for (key, value) in src {
+                        if key == "metadata" {
+                            if let (Some(Value::Object(meta)), Some(patch)) = (dst.get_mut(key), value.as_object()) {
+                                meta.extend(patch.clone());
+                                continue;
+                            }
+                        }
+                        dst.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            raw["id"] = json!(id);
+            normalize_data_source_record(&raw)
+        }
+    };
+    if is_sensitive_data_source_record(suite, &source) {
+        return Ok((400, json!({
+            "ok": false, "error": "sensitive_local_path_forbidden",
+            "message": "access to sensitive local path is forbidden"
+        })));
+    }
+    let id = source["id"].as_str().unwrap_or_default().to_owned();
+    if !validate_only {
+        let keys = &["secret", "password", "appPassword", "app_password"];
+        if let Some(secret) = body.str_non_empty(keys)
+            .or_else(|| body.get("metadata")?.str_non_empty(keys))
+        {
+            let path = crate::config::resolve_vault_path_for_store(store);
+            nola_store::Vault::open(path)
+                .and_then(|vault| vault.set_secret(&nola_modules::data_sources::data_source_vault_key(&id), secret))
+                .map_err(|e| e.to_string())?;
+            source["metadata"]["hasSecret"] = json!(true);
+        }
+    }
+    let (ok, probe) = probe_and_attach_data_source_validation(suite, &id, &mut source);
+    let source = normalize_data_source_record(&source);
+    suite.upsert_record("data_source", &id, &source).map_err(|e| e.to_string())?;
+    Ok((200, json!({"source": source, "tested": true, "ok": ok, "probe": probe})))
 }

@@ -47,7 +47,7 @@ internal class InformationOverviewViewModel @Inject constructor(
                 withContext(Dispatchers.IO) {
                     val knowledgeConvs = conversations.getAllConversations()
                         .filter { it.agentRoomOwner == null && it.hasKnowledgeContent() }
-                    val memories = runtime.listMemories(limit = 1000)
+                    val memories = runtime.listMemories()
                     val sources = runtime.listDataSources()
                     val attentionCount = sources.count {
                         !it.lastError.isNullOrBlank() || (it.enabled && it.lastSuccessfulReadAt == null)

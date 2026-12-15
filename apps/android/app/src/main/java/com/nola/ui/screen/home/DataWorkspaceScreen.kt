@@ -1309,6 +1309,7 @@ private fun DataSourceEditorDialog(
             ) {
                 item {
                     OutlinedTextField(
+                        enabled = !validating,
                         value = name,
                         onValueChange = {
                             name = it
@@ -1401,6 +1402,7 @@ private fun DataSourceEditorDialog(
                 }
                 item {
                     OutlinedTextField(
+                        enabled = !validating,
                         value = location,
                         onValueChange = {
                             location = it
@@ -1430,6 +1432,7 @@ private fun DataSourceEditorDialog(
                 if (kind == UnifiedDataSourceKind.Imap) {
                     item {
                         OutlinedTextField(
+                            enabled = !validating,
                             value = imapUsername,
                             onValueChange = {
                                 imapUsername = it
@@ -1444,6 +1447,7 @@ private fun DataSourceEditorDialog(
                     }
                     item {
                         OutlinedTextField(
+                            enabled = !validating,
                             value = imapMailbox,
                             onValueChange = {
                                 imapMailbox = it
@@ -1457,6 +1461,7 @@ private fun DataSourceEditorDialog(
                     }
                     item {
                         OutlinedTextField(
+                            enabled = !validating,
                             value = imapAppPassword,
                             onValueChange = {
                                 imapAppPassword = it
@@ -1520,6 +1525,7 @@ private fun DataSourceEditorDialog(
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .selectable(
+                                    enabled = !validating,
                                     selected = policy == candidate,
                                     onClick = {
                                         policy = candidate
@@ -1532,6 +1538,7 @@ private fun DataSourceEditorDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
+                                enabled = !validating,
                                 selected = policy == candidate,
                                 onClick = null,
                                 colors = com.nola.ui.components.nolaRadioButtonColors(),
@@ -1548,6 +1555,7 @@ private fun DataSourceEditorDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .toggleable(
+                                enabled = !validating,
                                 value = allowCloud,
                                 role = Role.Switch,
                                 onValueChange = {
@@ -1562,11 +1570,12 @@ private fun DataSourceEditorDialog(
                             Text(stringResource(R.string.data_sources_editor_cloud), style = MaterialTheme.typography.bodyMedium)
                             Text(stringResource(R.string.data_sources_editor_cloud_hint), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        NolaSwitch(checked = allowCloud, onCheckedChange = null)
+                        NolaSwitch(enabled = !validating, checked = allowCloud, onCheckedChange = null)
                     }
                 }
                 item {
                     OutlinedTextField(
+                        enabled = !validating,
                         value = maxAge,
                         onValueChange = {
                             maxAge = it.filter(Char::isDigit).take(5)

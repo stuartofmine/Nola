@@ -641,8 +641,7 @@ extension ChatManager {
             } catch {
                 // Admission may already be committed. Preserve that exact Run;
                 // never retry it as a fresh composer submission.
-                self.logger.log(.warn, "ChatManager", "Queued successor requires recovery",
-                    metadata: ["conversationId": conversationID.uuidString, "error": error.localizedDescription])
+                self.logger.recovery("queued_successor", error: error, owner: conversationID.uuidString)
                 self.processingState = .error(error.localizedDescription)
             }
         }

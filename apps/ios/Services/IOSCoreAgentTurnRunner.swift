@@ -263,6 +263,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         userContentJSON: String? = nil,
         systemPrompt: String,
         media: [[String: Any]] = [],
+        documents: [[String: String]] = [],
         systemBlocks: [[String: Any]] = [],
         route: [String: Any],
         deviceTools: [[String: Any]],
@@ -302,6 +303,7 @@ nonisolated enum IOSCoreAgentTurnRunner {
         if !systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             req["system_prompt"] = systemPrompt
         }
+        if !documents.isEmpty { req["attachments"] = documents }
         if !media.isEmpty {
             req["media"] = media
         }

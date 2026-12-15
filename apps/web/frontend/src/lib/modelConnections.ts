@@ -6,8 +6,6 @@ export type CapabilityAssessment = {model_id: string; protocol: string; evidence
 export type ConnectionSnapshot = {revision: number; probe_credential_bindings?: Record<string,string>; document: {format_version: number; connection: Connection; catalog: {observed_at_ms: number; models: CatalogModel[]} | null; capability_assessments?: CapabilityAssessment[] | null}};
 export type ConnectionInventory = {connections: ConnectionSnapshot[]; accounts: {revision: number; account: {id: string; display_name: string; source: string; state: string}}[];
     selections: {connection_id: string; catalog_key: string; enabled: boolean; selected: boolean}[]};
-export type ImportPlan = {plan_id: string; expires_at_ms: number; candidates: {candidate_id: string; connection: Connection; models: CatalogModel[]; credential_status: string; issue: string | null; existing_revision: number | null}[]};
-export type ImportResult = {candidate_id: string; connection_id: string | null; status: string; error: string | null};
 export const loadConnections = (signal?: AbortSignal) => api<ConnectionInventory>('/api/model-connections', {signal});
 export function modelProbeConfirmation(snapshot: ConnectionSnapshot, model: CatalogModel, accountRevision: number | null, requestID: string, acknowledged: boolean) {
     const connection = snapshot.document.connection;

@@ -55,11 +55,6 @@ internal fun AndroidApplicationRuntime.loadPreparedEditedResend(target: String):
     return if (result == JsonNull) null else Json.decodeFromJsonElement<AndroidPreparedEditedResend>(result)
 }
 
-internal fun AndroidApplicationRuntime.prepareEditedResend(input: AndroidPrepareEditedResend): AndroidPreparedEditedResend =
-    Json.decodeFromJsonElement(execute(buildJsonObject {
-        put("type", "prepare_edited_resend"); put("input", Json.encodeToJsonElement(input))
-    }))
-
 /** Stable IDs and owner witnesses are checked again at the native admission boundary. */
 internal fun AndroidPreparedEditedResend.requireIdentity() {
     require(input.operationId == runId && input.targetConversationId != input.sourceConversationId &&

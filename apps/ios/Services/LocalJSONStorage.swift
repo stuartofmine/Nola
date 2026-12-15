@@ -396,7 +396,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
         }
     }
 
-    private func loadScheduledActionRunMetadata() throws -> [String: ScheduledActionRunRecord] {
+    nonisolated private func loadScheduledActionRunMetadata() throws -> [String: ScheduledActionRunRecord] {
         guard FileManager.default.fileExists(atPath: scheduledActionRunsPath.path) else { return [:] }
         let data = try Data(contentsOf: scheduledActionRunsPath)
         return try decoder.decode([String: ScheduledActionRunRecord].self, from: data)
@@ -404,16 +404,20 @@ public final class LocalJSONStorage: @unchecked Sendable {
 
     /// Fetch run records (optionally filtered), newest-first.
     public func getScheduledActionRuns(limit: Int? = nil, actionId: String? = nil) throws -> [ScheduledActionRunRecord] {
+        try scheduledRuns(limit: limit, actionId: actionId, exporting: false).records
+    }
+
+    nonisolated func scheduledRuns(limit: Int?, actionId: String?, exporting: Bool) throws -> (records: [ScheduledActionRunRecord], total: Int) {
         return try queue.sync {
             let requestedLimit = max(1, limit ?? 500)
-            let metadataByRunID = (try? loadScheduledActionRunMetadata()) ?? [:]
-            let definitionsByID = Dictionary(
-                uniqueKeysWithValues: ((try? applicationRuntime.listAutomationDefinitions()) ?? []).map { ($0.id, $0) }
-            )
-            let all: [ScheduledActionRunRecord] = try applicationRuntime.listAutomationRuns(
+            let metadataByRunID = exporting ? try loadScheduledActionRunMetadata() : (try? loadScheduledActionRunMetadata()) ?? [:]
+            let definitions = exporting ? try applicationRuntime.listAutomationDefinitions() : (try? applicationRuntime.listAutomationDefinitions()) ?? []
+            let definitionsByID = Dictionary(uniqueKeysWithValues: definitions.map { ($0.id, $0) })
+            let runs = try applicationRuntime.listAutomationRuns(
                 automationID: actionId?.isEmpty == false ? actionId : nil,
                 limit: requestedLimit
-            ).compactMap { run -> ScheduledActionRunRecord? in
+            )
+            let all = try runs.compactMap { run -> ScheduledActionRunRecord? in
                 let observation = try applicationRuntime.observeAutomationExecution(occurrenceID: run.id)
                 guard let receipt = observation.receipt else { return nil }
                 let status: ScheduledActionRunRecord.Status
@@ -473,9 +477,9 @@ public final class LocalJSONStorage: @unchecked Sendable {
             }()
             let sorted = filtered.sorted { $0.startedAt > $1.startedAt }
             if let l = limit, l >= 0, sorted.count > l {
-                return Array(sorted.prefix(l))
+                return (Array(sorted.prefix(l)), runs.count)
             }
-            return sorted
+            return (sorted, runs.count)
         }
     }
 

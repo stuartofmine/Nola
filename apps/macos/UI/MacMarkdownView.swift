@@ -9,6 +9,57 @@ import SwiftMath
 
 enum MacMarkdownTypography {
     static let bodySize: CGFloat = 16
+    private static let bodyFonts = Dictionary(uniqueKeysWithValues: Script.allCases.map {
+        ($0, proseFont(size: 17, script: $0))
+    })
+    static let secondaryFont = proseFont(size: secondaryBodySize)
+
+    private enum Script: CaseIterable {
+        case simplified, traditional, japanese, korean
+
+        static func resolve(_ text: String) -> Script {
+            // Kana and Hangul disambiguate shared Han characters in a paragraph.
+            for scalar in text.unicodeScalars {
+                switch scalar.value {
+                case 0x3041...0x3096, 0x30A1...0x30FA, 0xFF66...0xFF9D: return .japanese
+                case 0xAC00...0xD7A3, 0x1100...0x11FF, 0x3131...0x318E: return .korean
+                default: continue
+                }
+            }
+            switch Bundle.main.preferredLocalizations.first ?? "" {
+            case "ja": return .japanese
+            case "ko": return .korean
+            case "zh-Hant", "zh-TW", "zh-HK": return .traditional
+            default: return .simplified
+            }
+        }
+    }
+
+    static func bodyFont(_ text: String) -> Font {
+        bodyFonts[.resolve(text)] ?? .system(size: 17, design: .serif)
+    }
+
+    static func proseFont(size: CGFloat, bold: Bool = false, text: String = "") -> Font {
+        proseFont(size: size, bold: bold, script: .resolve(text))
+    }
+
+    private static func proseFont(size: CGFloat, bold: Bool = false, script: Script) -> Font {
+        let name = bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT"
+        let face: String
+        switch script {
+        case .japanese: face = bold ? "HiraMinProN-W6" : "HiraMinProN-W3"
+        case .korean: face = bold ? "NanumMyeongjoBold" : "NanumMyeongjo"
+        case .traditional: face = bold ? "STSongti-TC-Bold" : "STSongti-TC-Regular"
+        case .simplified: face = bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular"
+        }
+        let cascade = [face, "AppleMyungjo"].compactMap { NSFont(name: $0, size: size)?.fontDescriptor }
+        let descriptor = NSFontDescriptor(name: name, size: size).addingAttributes([.cascadeList: cascade])
+        guard let font = NSFont(descriptor: descriptor, size: size) else {
+            return .system(size: size, weight: bold ? .bold : .regular, design: .serif)
+        }
+        return Font(font)
+    }
+
     static let lineSpacing: CGFloat = 6
     static let blockSpacing: CGFloat = 14
     static let listItemSpacing: CGFloat = 8
@@ -173,7 +224,7 @@ enum MacInlineMarkdownCache {
             ? "\(mode.rawValue):\(source)" as NSString : nil
         if let key, let entry = entries.object(forKey: key) { return entry.value }
 
-        var markdown = MacMarkdownFileLinkifier.linkify(MacMarkdownMath.lineBreaks(source))
+        var markdown = MacMarkdownMath.lineBreaks(source)
         switch mode {
         case .literal:
             break
@@ -198,7 +249,7 @@ enum MacInlineMarkdownCache {
         for run in Array(value.runs) where run.inlinePresentationIntent?.contains(.code) == true {
             value[run.range].font = .system(size: MacMarkdownTypography.inlineCodeSize, design: .monospaced)
         }
-        value = AppleInlineReferenceStyle.applying(to: value, color: Color("NolaTextSecondary"))
+        value = AppleInlineReferenceStyle.applying(to: value, color: .accentColor)
         if let key {
             entries.setObject(
                 Entry(value), forKey: key,
@@ -809,19 +860,25 @@ struct MacMarkdownView: View {
     var body: some View {
         let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
         VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
-            ForEach(presentation.buffer.renderBlocks(settleTail: !presentation.snapshot.isStreaming)) { block in
-                MacMarkdownDocumentView(
-                    source: block.isMutableTail ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown) : block.markdown,
-                    cacheable: !block.isMutableTail,
-                    repairsIncompleteInlineSyntax: block.isMutableTail,
-                    animatesAppends: animatesAppends,
-                    animatesInitialContent: hasMounted || animatesInitialContent,
-                    suppressReveal: suppressReveal)
-                .equatable()
+            if !presentation.snapshot.isStreaming {
+                MacMarkdownDocumentView(source: presentation.snapshot.content, cacheable: true,
+                    repairsIncompleteInlineSyntax: false, animatesAppends: false,
+                    animatesInitialContent: false, suppressReveal: true)
+            } else {
+                ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
+                    MacMarkdownDocumentView(
+                        source: block.isMutableTail ? AppleStreamingMarkdownTailNormalizer.stabilize(block.markdown) : block.markdown,
+                        cacheable: !block.isMutableTail,
+                        repairsIncompleteInlineSyntax: block.isMutableTail,
+                        animatesAppends: animatesAppends,
+                        animatesInitialContent: hasMounted || animatesInitialContent,
+                        suppressReveal: suppressReveal)
+                    .equatable()
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .macFileReferenceLinks()
+        .macMarkdownWebLinks()
         .onChange(of: inputSnapshot) { _, next in
             presentation.submit(next)
         }
@@ -848,7 +905,7 @@ struct MacAssistantPresentationView: View {
                 switch group.content {
                 case .phrases(let phrases):
                     MacMarkdownView(markdown: phrases.map(\.text).joined(),
-                        isStreaming: !contentIsFinal, animatesAppends: animateNewNodes,
+                        isStreaming: !contentIsFinal, animatesAppends: animateNewNodes && !contentIsFinal,
                         animatesInitialContent: !phrases.allSatisfy { previouslyRevealedNodeIDs.contains($0.id) },
                         suppressReveal: suppressReveal)
                 case .block(let node):
@@ -857,11 +914,11 @@ struct MacAssistantPresentationView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .macFileReferenceLinks()
+        .macMarkdownWebLinks()
     }
 
     private var renderGroups: [MacAssistantRenderGroup] {
-        MacAssistantRenderGroup.make(from: nodes)
+        MacAssistantRenderGroup.make(from: nodes, settled: contentIsFinal)
     }
 
     private func inlineText(_ source: String) -> Text {
@@ -873,7 +930,7 @@ struct MacAssistantPresentationView: View {
         switch node.kind {
         case .phrase:
             inlineText(node.text)
-                .font(.system(size: MacMarkdownTypography.bodySize))
+                .font(MacMarkdownTypography.bodyFont(node.text))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
         case .markdownBlock:
             // A live structured node is still mutable. Rendering it with the
@@ -881,7 +938,7 @@ struct MacAssistantPresentationView: View {
             // Markdown delimiters until the next transport delta arrives.
             // Keep structure native from its first visible frame and repair
             // only the renderer's transient copy; canonical text is untouched.
-            MacMarkdownView(markdown: node.text, isStreaming: !contentIsFinal, animatesAppends: animateNewNodes,
+            MacMarkdownView(markdown: node.text, isStreaming: !contentIsFinal, animatesAppends: animateNewNodes && !contentIsFinal,
                             animatesInitialContent: !previouslyRevealedNodeIDs.contains(node.id),
                             suppressReveal: suppressReveal)
         case .code(let language):
@@ -950,7 +1007,7 @@ struct MacAssistantRenderGroup: Identifiable {
         }
     }
 
-    static func make(from nodes: [MacAssistantTextNode]) -> [MacAssistantRenderGroup] {
+    static func make(from nodes: [MacAssistantTextNode], settled: Bool = false) -> [MacAssistantRenderGroup] {
         var groups: [MacAssistantRenderGroup] = []
         var phrases: [MacAssistantTextNode] = []
         var phraseBlockID: UUID?
@@ -963,9 +1020,9 @@ struct MacAssistantRenderGroup: Identifiable {
         }
 
         for node in nodes {
-            if node.kind == .phrase {
-                if let phraseBlockID, phraseBlockID != node.blockID { flushPhrases() }
-                phraseBlockID = node.blockID
+            if node.kind == .phrase || (settled && node.kind == .markdownBlock) {
+                if !settled, let phraseBlockID, phraseBlockID != node.blockID { flushPhrases() }
+                phraseBlockID = phraseBlockID ?? node.blockID
                 phrases.append(node)
             } else {
                 flushPhrases()
@@ -992,12 +1049,29 @@ private struct MacMarkdownDocumentView: View, Equatable {
     var suppressReveal = false
     var parsedBlocks: [MacMarkdownTextBlock]? = nil
 
+    // One native text run lets a drag selection span consecutive paragraphs.
+    private var joinedParagraphs: [MacMarkdownTextBlock] {
+        var result: [MacMarkdownTextBlock] = []
+        var paragraphs: [String] = []
+        func flush() {
+            guard !paragraphs.isEmpty else { return }
+            result.append(.paragraph(paragraphs.joined(separator: "\n\n")))
+            paragraphs.removeAll(keepingCapacity: true)
+        }
+        for block in blocks {
+            if case .paragraph(let text) = block { paragraphs.append(text) }
+            else { flush(); result.append(block) }
+        }
+        flush()
+        return result
+    }
+
     private var blocks: [MacMarkdownTextBlock] {
         parsedBlocks ?? MacMarkdownTextBlockCache.parse(source, cacheable: cacheable)
     }
 
     var body: some View {
-        let snapshot = blocks
+        let snapshot = repairsIncompleteInlineSyntax ? blocks : joinedParagraphs
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(snapshot.enumerated()), id: \.offset) { index, block in
                 blockView(block)
@@ -1024,7 +1098,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         switch block {
         case .heading(let level, let text):
             inlineText(text)
-                .font(.system(size: MacMarkdownTypography.headingSize(level), weight: .semibold))
+                .font(MacMarkdownTypography.proseFont(size: MacMarkdownTypography.headingSize(level), bold: true, text: text))
                 .frame(maxWidth: MacDesignTokens.Layout.chatProseMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, level <= 2 ? 3 : 1)
@@ -1032,14 +1106,14 @@ private struct MacMarkdownDocumentView: View, Equatable {
 
         case .paragraph(let text):
             inlineText(text)
-                .font(.system(size: MacMarkdownTypography.bodySize))
+                .font(MacMarkdownTypography.bodyFont(text))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .frame(maxWidth: MacDesignTokens.Layout.chatProseMaxWidth, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .listItem(let marker, let children):
             HStack(alignment: .top, spacing: 7) {
-                Text(marker).font(.system(size: MacMarkdownTypography.bodySize))
+                Text(marker).font(MacMarkdownTypography.bodyFont(marker))
                     .foregroundStyle(.secondary).frame(minWidth: 22, alignment: .trailing)
                 nested(children)
             }
@@ -1051,7 +1125,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
 
         case .quote(let children):
             nested(children)
-                .font(.system(size: MacMarkdownTypography.secondaryBodySize))
+                .font(MacMarkdownTypography.secondaryFont)
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1121,7 +1195,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
                 .frame(width: 22, alignment: .trailing)
 
             inlineText(text)
-                .font(.system(size: MacMarkdownTypography.bodySize))
+                .font(MacMarkdownTypography.bodyFont(text))
                 .lineSpacing(MacMarkdownTypography.lineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1158,11 +1232,11 @@ private struct MacMarkdownDocumentView: View, Equatable {
                 }
             }
         }
-        // The viewport is bounded, not the table. Forcing the Grid to the
-        // viewport width made horizontal scrolling inert and crushed long
-        // evidence/code columns into unreadable vertical strips.
-        .fixedSize(horizontal: true, vertical: true)
-        .frame(width: widths.reduce(0, +), alignment: .topLeading)
+        // Grow the actual columns to fill the scroll viewport. Intrinsic widths
+        // remain the lower bound so a wide table can still scroll horizontally.
+        .containerRelativeFrame(.horizontal, alignment: .leading) { viewport, _ in
+            max(viewport, widths.reduce(0, +))
+        }
     }
 
     private func tableCell(
@@ -1184,8 +1258,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 14)
             .padding(.vertical, isHeader ? 9 : 10.5)
-            .frame(width: width, alignment: .topLeading)
-            .frame(minHeight: 36, alignment: .topLeading)
+            .frame(minWidth: width, maxWidth: .infinity, minHeight: 36, alignment: .topLeading)
             .gridCellAnchor(.topLeading)
             .background {
                 if isHeader {
@@ -1210,147 +1283,6 @@ private struct MacMarkdownDocumentView: View, Equatable {
             return Array(row.prefix(count))
         }
         return row + Array(repeating: "", count: count - row.count)
-    }
-}
-
-enum MacMarkdownFileLinkifier {
-    // Compiled once; linkify runs on every render pass.
-    private static let inlineCodeRegex: NSRegularExpression = {
-        // Pattern is a compile-time constant; failure is a programmer error.
-        try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
-    }()
-
-    static func linkify(_ source: String) -> String {
-        let regex = inlineCodeRegex
-        var result = source
-        let matches = regex.matches(
-            in: source,
-            range: NSRange(source.startIndex..<source.endIndex, in: source)
-        )
-        for match in matches.reversed() {
-            guard match.numberOfRanges == 2,
-                  let wholeRange = Range(match.range(at: 0), in: result),
-                  let pathRange = Range(match.range(at: 1), in: result) else {
-                continue
-            }
-            if wholeRange.lowerBound > result.startIndex,
-               result[result.index(before: wholeRange.lowerBound)] == "[" {
-                continue
-            }
-            let rawPath = String(result[pathRange])
-            guard let linked = linkDestination(for: rawPath) else {
-                continue
-            }
-            let escapedLabel = linked.label
-                .replacingOccurrences(of: "[", with: "\\[")
-                .replacingOccurrences(of: "]", with: "\\]")
-            result.replaceSubrange(
-                wholeRange,
-                with: "[\(escapedLabel)](\(linked.destination))"
-            )
-        }
-        return result
-    }
-
-    private static func linkDestination(for rawPath: String) -> (label: String, destination: String)? {
-        if rawPath.hasPrefix("/") || rawPath.hasPrefix("~/") {
-            let expandedPath = NSString(string: rawPath).expandingTildeInPath
-            let (pathPart, fragment) = splitFragment(expandedPath)
-            var fileURL = URL(fileURLWithPath: pathPart)
-            if let fragment, var components = URLComponents(url: fileURL, resolvingAgainstBaseURL: false) {
-                components.fragment = fragment
-                if let urlWithFragment = components.url {
-                    fileURL = urlWithFragment
-                }
-            }
-            guard let reference = MacCodeReferenceParser.parse(fileURL) else {
-                return nil
-            }
-            let hasExtensionOrLine = !reference.url.pathExtension.isEmpty || reference.line != nil
-            // Syntax-only validation: never hit the filesystem from the render path.
-            // Existence is verified when the user clicks the link.
-            guard hasExtensionOrLine else {
-                return nil
-            }
-            var destination = reference.url.absoluteString
-            if let locationFragment = fragmentString(line: reference.line, column: reference.column) {
-                destination += "#\(locationFragment)"
-            }
-            return (formattedLabel(for: reference), destination)
-        }
-
-        // Workspace-relative paths: require a slash, no scheme, no whitespace, and either
-        // a file extension or an explicit line reference. Never hit the filesystem here.
-        guard rawPath.contains("/"),
-              !rawPath.contains("://"),
-              !rawPath.hasPrefix("//"),
-              !rawPath.hasPrefix("-"),
-              !rawPath.contains(where: \.isWhitespace) else {
-            return nil
-        }
-        let trimmed = rawPath.hasPrefix("./") ? String(rawPath.dropFirst(2)) : rawPath
-        guard !trimmed.isEmpty,
-              trimmed.contains("/"),
-              !trimmed.hasPrefix("/"),
-              !trimmed.contains("..") else {
-            return nil
-        }
-        let (pathPart, fragment) = splitFragment(trimmed)
-        var syntheticURL = URL(fileURLWithPath: "/" + pathPart)
-        if let fragment, var components = URLComponents(url: syntheticURL, resolvingAgainstBaseURL: false) {
-            components.fragment = fragment
-            if let urlWithFragment = components.url {
-                syntheticURL = urlWithFragment
-            }
-        }
-        guard let reference = MacCodeReferenceParser.parse(syntheticURL) else {
-            return nil
-        }
-        let ext = reference.url.pathExtension
-        let hasValidExtension = !ext.isEmpty
-            && ext.count <= 12
-            && ext.contains(where: \.isLetter)
-            && ext.allSatisfy { $0.isLetter || $0.isNumber }
-        guard reference.line != nil || hasValidExtension else {
-            return nil
-        }
-        let relativePath = String(reference.url.path.dropFirst())
-        guard !relativePath.isEmpty, relativePath.contains("/") else {
-            return nil
-        }
-        var components = URLComponents()
-        components.path = relativePath
-        components.fragment = fragmentString(line: reference.line, column: reference.column)
-        guard let destination = components.string, !destination.isEmpty else {
-            return nil
-        }
-        return (formattedLabel(for: reference), destination)
-    }
-
-    private static func splitFragment(_ value: String) -> (path: String, fragment: String?) {
-        guard let hashIndex = value.lastIndex(of: "#"),
-              hashIndex > value.startIndex else {
-            return (value, nil)
-        }
-        let fragment = String(value[value.index(after: hashIndex)...])
-        guard !fragment.isEmpty else { return (value, nil) }
-        return (String(value[..<hashIndex]), fragment)
-    }
-
-    private static func fragmentString(line: Int?, column: Int?) -> String? {
-        guard let line else { return nil }
-        if let column {
-            return "L\(line)C\(column)"
-        }
-        return "L\(line)"
-    }
-
-    private static func formattedLabel(for reference: MacCodeReference) -> String {
-        var label = reference.url.lastPathComponent
-        if let target = reference.targetDescription {
-            label += ":\(target.dropFirst())"
-        }
-        return label
     }
 }
 
@@ -1549,6 +1481,21 @@ enum MacMarkdownParser {
     }
 }
 
+private struct MarkdownToolbarButtonStyle: ButtonStyle {
+    var copied = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(copied ? MacDesignColor.success :
+                (colorScheme == .dark ? Color.white.opacity(0.8) : Color.black.opacity(0.68)))
+            .padding(.horizontal, 6)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.55 : 1)
+    }
+}
+
 private struct MacTableBlockView<GridContent: View>: View {
     let headers: [String]
     let rows: [[String]]
@@ -1597,8 +1544,7 @@ private struct MacTableBlockView<GridContent: View>: View {
                     )
                     .font(.system(size: 10.5, weight: .medium))
                 }
-                .buttonStyle(MacActionButtonStyle())
-                .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+                .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
 
                 Button {
                     isExpanded = true
@@ -1643,12 +1589,12 @@ private struct MacTableBlockView<GridContent: View>: View {
                         )
                         .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(MacActionButtonStyle())
-                    .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+                    .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
 
                     Button(String(localized: "Close")) {
                         isExpanded = false
                     }
+                    .buttonStyle(MarkdownToolbarButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 16)
@@ -1659,8 +1605,8 @@ private struct MacTableBlockView<GridContent: View>: View {
 
                 ScrollView([.horizontal, .vertical], showsIndicators: true) {
                     makeGrid(520)
-                        .padding(16)
                 }
+                .padding(16)
             }
             .frame(minWidth: 820, idealWidth: 1040, minHeight: 420, idealHeight: 620)
         }
@@ -1761,8 +1707,7 @@ struct MacMermaidBlockView: View {
                             )
                             .font(.system(size: 10.5, weight: .medium))
                         }
-                        .buttonStyle(MacActionButtonStyle())
-                        .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+                        .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 3)
@@ -1824,12 +1769,12 @@ struct MacMermaidBlockView: View {
                         )
                         .font(.system(size: 12, weight: .medium))
                     }
-                    .buttonStyle(MacActionButtonStyle())
-                    .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+                    .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
 
                     Button(String(localized: "Close")) {
                         isExpanded = false
                     }
+                    .buttonStyle(MarkdownToolbarButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 }
                 .padding(.horizontal, 16)
@@ -2007,8 +1952,7 @@ private struct MacCodeBlockView: View {
                         .font(.system(size: 10.5, weight: .medium))
                         .contentTransition(.symbolEffect(.replace))
                 }
-                .buttonStyle(MacActionButtonStyle())
-                .foregroundStyle(copied ? MacDesignColor.success : Color.secondary)
+                .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 4)

@@ -13,6 +13,8 @@
 // - APIs:
 //   - none
 //
+importScripts("page-state.js", "scroll.js");
+
 const HOST_NAME = "com.nola.native_browser";
 const ownedTabIds = new Map();
 const ownerCommandTails = new Map();
@@ -869,20 +871,18 @@ async function interact(kind, args) {
           message: error?.message || String(error), recovery: "Inspect the page before deciding whether to repeat the action." } };
     }
   }
-  const injected = await chrome.scripting.executeScript({
+  if (kind !== "scroll") throw new Error("Unsupported interaction");
+  const [entry] = await chrome.scripting.executeScript({
     target: { tabId: tab.id },
-    func: safePageInteraction,
-    args: [kind, args || {}],
+    func: scrollPage,
+    args: [args],
   });
-  const results = Array.isArray(injected) ? injected.map((entry) => entry && entry.result).filter(Boolean) : [];
-  const handled = results.find((result) => result && result.ok && result.handled);
-  if (!handled) {
-    const failed = results.find((result) => result && result.error);
-    throw new Error((failed && failed.error) || `No ${kind} target found`);
-  }
-  await sleep(intArg(args || {}, "wait_after_ms", kind === "click" ? 500 : 350, 0, 5000));
+  const scroll = entry?.result;
+  if (!scroll?.ok) throw new Error(scroll?.error || "Scroll failed");
+  await sleep(intArg(args, "wait_after_ms", 150, 0, 5000));
   const result = await captureAfterAction({ tabId: tab.id, screenshot: args.screenshot !== false });
-  return annotateActionResult(kind, before, result);
+  const receipt = annotateActionResult(kind, before, result);
+  return { ...receipt, scroll, action_verified: scroll.moved, action_warning: scroll.warning || "" };
 }
 
 async function captureAfterAction(options) {
@@ -899,7 +899,7 @@ function actionStateFingerprint(state) {
   if (!state) return "";
   const controls = (Array.isArray(state.interactive_elements) ? state.interactive_elements : [])
     .slice(0, 100)
-    .map((item) => `${item.selector || ""}|${item.text || ""}|${item.checked}|${item.disabled}`)
+    .map((item) => `${item.selector || JSON.stringify(item.rect)}|${item.text || ""}|${item.checked}|${item.disabled}`)
     .join("\n");
   return [
     state.final_url || state.url || "",
@@ -1260,9 +1260,16 @@ async function evaluateCondition(tab, args) {
       detail: `${visible} visible match(es), ${total} total`,
     };
   }
-  const capture = await captureState({ tabId: tab.id, screenshot: false });
-  const visibleText = capture.visible_text || "";
-  const found = matchesText(visibleText, target.expected, target.matchMode);
+  // wait_for searches document text, including content below the viewport.
+  const frames = await chrome.scripting.executeScript({
+    target: { tabId: tab.id, allFrames: true },
+    args: [normalizeMatchText(target.expected).toLocaleLowerCase(), target.matchMode],
+    func: (needle, mode) => {
+      const text = (document.body?.innerText || "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
+      return mode === "exact" ? text === needle : text.includes(needle);
+    },
+  });
+  const found = frames.some(frame => frame.result === true);
   return {
     kind: target.kind,
     expected: target.expected,
@@ -1824,14 +1831,22 @@ async function captureState(options = {}) {
     mergedVisibleTexts.push(text);
     if (mergedVisibleTexts.join("\n\n").length >= 200_000) break;
   }
-  const mergedVisibleText = (mergedVisibleTexts.join("\n\n") || String(bestState.visibleText || "")).slice(0, 200_000);
+  const encoder = new TextEncoder();
+  let mergedVisibleText = (mergedVisibleTexts.join("\n\n") || String(bestState.visibleText || "")).slice(0, 6000);
+  while (encoder.encode(JSON.stringify(mergedVisibleText)).length > 6800) {
+    mergedVisibleText = mergedVisibleText.slice(0, Math.floor(mergedVisibleText.length * 0.85));
+  }
+  let remainingBytes = 13400;
   const mergedInteractive = [];
   const seen = new Set();
   for (const state of results) {
     const items = Array.isArray(state.interactiveElements) ? state.interactiveElements : [];
     for (const item of items) {
-      const key = `${item.selector || ""}|${item.text || ""}|${item.label || ""}|${item.tag || ""}|${item.role || ""}`;
+      const key = `${item.selector || JSON.stringify(item.rect)}|${item.text || ""}|${item.label || ""}|${item.tag || ""}|${item.role || ""}`;
       if (seen.has(key)) continue;
+      const bytes = encoder.encode(JSON.stringify(item)).length + 1;
+      if (bytes > remainingBytes) continue;
+      remainingBytes -= bytes;
       seen.add(key);
       mergedInteractive.push(item);
       if (mergedInteractive.length >= 200) break;
@@ -1864,9 +1879,9 @@ async function captureState(options = {}) {
   }
   return {
     ok: true,
-    url: tab.url || "",
-    final_url: tab.url || "",
-    title: tab.title || state.title || "",
+    url: (tab.url || "").slice(0, 512),
+    final_url: (tab.url || "").slice(0, 512),
+    title: (tab.title || state.title || "").slice(0, 160),
     scroll_x: Number(state.scrollX || 0),
     scroll_y: Number(state.scrollY || 0),
     visible_text: state.visibleText || "",
@@ -2471,107 +2486,6 @@ function findInteractionTarget(args, editableOnly) {
   return resolveInteractionTarget(args, editableOnly).target;
 }
 
-function collectPageState(limit) {
-  const cssEscape = (value) => {
-    if (window.CSS && CSS.escape) return CSS.escape(String(value));
-    return String(value).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
-  };
-  const attrEscape = (value) => String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  const isVisible = (el) => {
-    const style = window.getComputedStyle(el);
-    const rect = el.getBoundingClientRect();
-    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
-  };
-  const textOf = (el) => {
-    const value = (el.type !== "password" && el.value) || el.innerText || el.getAttribute("aria-label") ||
-      el.getAttribute("placeholder") || el.getAttribute("title") || "";
-    return String(value).replace(/\s+/g, " ").trim().slice(0, 120);
-  };
-  const selectorOf = (el) => {
-    if (el.id) return `#${cssEscape(el.id)}`;
-    const tag = el.tagName.toLowerCase();
-    const name = el.getAttribute("name");
-    if (name) return `${tag}[name="${attrEscape(name)}"]`;
-    const aria = el.getAttribute("aria-label");
-    if (aria) return `${tag}[aria-label="${attrEscape(aria)}"]`;
-    const parts = [];
-    let node = el;
-    for (let depth = 0; node && node.nodeType === 1 && node !== document.body && depth < 5; depth += 1) {
-      const nodeTag = node.tagName.toLowerCase();
-      let index = 1;
-      let sibling = node.previousElementSibling;
-      while (sibling) {
-        if (sibling.tagName.toLowerCase() === nodeTag) index += 1;
-        sibling = sibling.previousElementSibling;
-      }
-      parts.unshift(`${nodeTag}:nth-of-type(${index})`);
-      node = node.parentElement;
-    }
-    return parts.length ? `body > ${parts.join(" > ")}` : tag;
-  };
-  const maxElements = Math.min(Math.max(Number(limit) || 80, 1), 80);
-  const interactiveElements = Array.from(document.querySelectorAll(
-    "a, button, input, textarea, select, summary, [role='button'], [role='link'], [contenteditable='true'], [tabindex]:not([tabindex='-1'])"
-  ))
-    .filter(isVisible)
-    .slice(0, maxElements)
-    .map((el, index) => {
-      const tag = el.tagName.toLowerCase();
-      const rect = el.getBoundingClientRect();
-      const item = {
-        element_index: index + 1,
-        tag,
-        selector: selectorOf(el),
-        rect: {
-          x: Math.round(rect.left + rect.width / 2),
-          y: Math.round(rect.top + rect.height / 2),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        },
-      };
-      const text = textOf(el);
-      if (text) item.text = text;
-      if (tag === "a") {
-        const href = el.getAttribute("href");
-        if (href && !href.startsWith("javascript:")) item.href = href.slice(0, 160);
-      }
-      const role = el.getAttribute("role");
-      if (role) item.role = role;
-      const type = el.getAttribute("type");
-      if (type) item.type = type;
-      const name = el.getAttribute("name");
-      if (name) item.name = name;
-      const label = el.getAttribute("aria-label") || el.getAttribute("placeholder");
-      if (label && label !== text) item.label = label.slice(0, 120);
-      if (typeof el.checked === "boolean") item.checked = el.checked;
-      if (typeof el.disabled === "boolean" && el.disabled) item.disabled = true;
-      const ariaChecked = el.getAttribute("aria-checked");
-      if (ariaChecked) item.ariaChecked = ariaChecked;
-      const ariaDisabled = el.getAttribute("aria-disabled");
-      if (ariaDisabled) item.ariaDisabled = ariaDisabled;
-      return item;
-    });
-  const textCandidates = [
-    document.body && document.body.innerText ? document.body.innerText : "",
-    document.documentElement && document.documentElement.innerText ? document.documentElement.innerText : "",
-    document.querySelector("[role='main']") ? document.querySelector("[role='main']").innerText || "" : "",
-    document.querySelector("main") ? document.querySelector("main").innerText || "" : "",
-  ];
-  const visibleText = (textCandidates
-    .map((text) => String(text || "").replace(/\s+/g, " ").trim())
-    .sort((a, b) => b.length - a.length)[0] || "").slice(0, 4000);
-  return {
-    title: document.title || "",
-    scrollX: Math.round(window.scrollX || 0),
-    scrollY: Math.round(window.scrollY || 0),
-    visibleText,
-    // State observations need visible text and controls. Detailed markup is
-    // available through the scoped, redacted DOM snapshot action.
-    pageHtml: "",
-    interactiveElements,
-  };
-}
-
 function collectDomSnapshot(args) {
   args = args || {};
   const cssEscape = (value) => {
@@ -3128,594 +3042,4 @@ function collectAccessibilitySnapshot(args) {
     truncated,
     nodes,
   };
-}
-
-function safePageInteraction(kind, args) {
-  try {
-    pageInteraction(kind, args || {});
-    return { ok: true, handled: true };
-  } catch (error) {
-    return {
-      ok: false,
-      handled: false,
-      error: String(error && error.message ? error.message : error),
-    };
-  }
-  // chrome.scripting serializes this function alone, not its outer module.
-  // Keep the implementation inside the injected closure.
-  function pageInteraction(kind, args) {
-  const findVisible = (nodes) => Array.from(nodes || []).find((el) => {
-    const style = window.getComputedStyle(el);
-    const rect = el.getBoundingClientRect();
-    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
-  });
-  const intArg = (source, key, defaultValue, low, high) => {
-    const raw = source && source[key] !== undefined && source[key] !== null && source[key] !== "" ? source[key] : defaultValue;
-    const value = Number.parseInt(String(raw), 10);
-    if (!Number.isFinite(value)) throw new Error(`${key} must be an integer`);
-    if (value < low || value > high) throw new Error(`${key} must be between ${low} and ${high}`);
-    return value;
-  };
-  const mouseButtonName = (button) => {
-    const value = String(button || "left");
-    if (value === "right" || value === "middle") return value;
-    return "left";
-  };
-  const mouseButtonNumber = (button) => {
-    if (button === "right") return 2;
-    if (button === "middle") return 1;
-    return 0;
-  };
-  const mouseButtonMask = (button) => {
-    if (button === "right") return 2;
-    if (button === "middle") return 4;
-    return 1;
-  };
-  const modifierState = () => {
-    const aliases = { Command: "Meta", Cmd: "Meta", Option: "Alt" };
-    const raw = Array.isArray(args.modifiers) ? args.modifiers : [];
-    const values = new Set(raw.map((item) => aliases[String(item || "").trim()] || String(item || "").trim()));
-    return {
-      altKey: values.has("Alt"),
-      ctrlKey: values.has("Control"),
-      metaKey: values.has("Meta"),
-      shiftKey: values.has("Shift"),
-    };
-  };
-  const bySelector = (selector) => {
-    if (!selector) return null;
-    const nodes = document.querySelectorAll(selector);
-    return findVisible(nodes);
-  };
-  const byText = (text) => {
-    const needle = String(text || "").trim().toLowerCase();
-    if (!needle) return null;
-    const nodes = document.querySelectorAll(
-      "button, a, summary, label, mat-checkbox, mat-radio-button, [role='button'], [role='link'], " +
-        "[role='checkbox'], [role='radio'], input[type='button'], input[type='submit']"
-    );
-    return findVisible(Array.from(nodes).filter((el) => {
-      const value = (el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").toLowerCase();
-      return value.includes(needle);
-    }));
-  };
-  const byDragText = (text) => {
-    const needle = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (!needle) return null;
-    const selectors = [
-      "button",
-      "a",
-      "summary",
-      "label",
-      "[draggable='true']",
-      "[role]",
-      "li",
-      "tr",
-      "[class*='card' i]",
-      "[class*='item' i]",
-      "[class*='row' i]",
-      "div",
-      "span",
-    ];
-    const nodes = Array.from(document.querySelectorAll(selectors.join(","))).filter((el) => {
-      const value = String(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .toLowerCase();
-      return value.includes(needle);
-    });
-    nodes.sort((a, b) => {
-      const ar = a.getBoundingClientRect();
-      const br = b.getBoundingClientRect();
-      return ar.width * ar.height - br.width * br.height;
-    });
-    return findVisible(nodes);
-  };
-  const byLabel = (label) => {
-    const needle = String(label || "").trim().toLowerCase();
-    if (!needle) return null;
-    const labels = Array.from(document.querySelectorAll("label"));
-    for (const labelEl of labels) {
-      if (!String(labelEl.innerText || "").toLowerCase().includes(needle)) continue;
-      const forId = labelEl.getAttribute("for");
-      if (forId) {
-        const target = document.getElementById(forId);
-        if (target) return target;
-      }
-      const nested = labelEl.querySelector("input, textarea, [contenteditable='true']");
-      if (nested) return nested;
-    }
-    const fields = document.querySelectorAll("input, textarea, [contenteditable='true']");
-    return findVisible(Array.from(fields).filter((el) => {
-      const value = `${el.getAttribute("aria-label") || ""} ${el.getAttribute("placeholder") || ""}`.toLowerCase();
-      return value.includes(needle);
-    }));
-  };
-  const bySelectLabel = (label) => {
-    const needle = String(label || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (!needle) return null;
-    const labels = Array.from(document.querySelectorAll("label"));
-    for (const labelEl of labels) {
-      const labelText = String(labelEl.innerText || labelEl.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (!labelText.includes(needle)) continue;
-      const forId = labelEl.getAttribute("for");
-      if (forId) {
-        const target = document.getElementById(forId);
-        if (target && target.tagName && target.tagName.toLowerCase() === "select") return target;
-      }
-      const nested = labelEl.querySelector("select");
-      if (nested) return nested;
-    }
-    const selects = Array.from(document.querySelectorAll("select"));
-    return findVisible(
-      selects.filter((el) => {
-        const value = String(
-          el.getAttribute("aria-label") ||
-            el.getAttribute("name") ||
-            el.getAttribute("title") ||
-            ""
-        )
-          .replace(/\s+/g, " ")
-          .trim()
-          .toLowerCase();
-        return value.includes(needle);
-      })
-    );
-  };
-  const byCheckLabel = (label) => {
-    const needle = String(label || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (!needle) return null;
-    const labels = Array.from(document.querySelectorAll("label"));
-    for (const labelEl of labels) {
-      const labelText = String(labelEl.innerText || labelEl.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (!labelText.includes(needle)) continue;
-      const forId = labelEl.getAttribute("for");
-      if (forId) {
-        const target = document.getElementById(forId);
-        if (target) return target;
-      }
-      const nested = labelEl.querySelector(
-        "input[type='checkbox'], input[type='radio'], [role='checkbox'], [role='radio'], [role='switch']"
-      );
-      if (nested) return nested;
-      return labelEl;
-    }
-    const controls = Array.from(
-      document.querySelectorAll(
-        "input[type='checkbox'], input[type='radio'], [role='checkbox'], [role='radio'], [role='switch'], mat-checkbox, mat-radio-button"
-      )
-    );
-    return findVisible(
-      controls.filter((el) => {
-        const value = String(
-          el.getAttribute("aria-label") ||
-            el.getAttribute("name") ||
-            el.getAttribute("title") ||
-            el.innerText ||
-            el.textContent ||
-            ""
-        )
-          .replace(/\s+/g, " ")
-          .trim()
-          .toLowerCase();
-        return value.includes(needle);
-      })
-    );
-  };
-  const byCoords = () => {
-    if (args.x === undefined || args.y === undefined) return null;
-    return document.elementFromPoint(Number(args.x), Number(args.y));
-  };
-  const keyboardEvent = (type, key) => {
-    const normalized = key.split("+").pop();
-    const keyCodes = {
-      Enter: 13,
-      Tab: 9,
-      Escape: 27,
-      Backspace: 8,
-      Delete: 46,
-      Space: 32,
-      ArrowUp: 38,
-      ArrowDown: 40,
-      ArrowLeft: 37,
-      ArrowRight: 39,
-      Home: 36,
-      End: 35,
-      PageUp: 33,
-      PageDown: 34,
-    };
-    const event = new KeyboardEvent(type, {
-      key: normalized,
-      code: normalized === " " || normalized === "Space" ? "Space" : normalized,
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      ctrlKey: key.includes("Control+"),
-      metaKey: key.includes("Meta+"),
-      shiftKey: key.includes("Shift+"),
-      altKey: key.includes("Alt+"),
-    });
-    const keyCode = keyCodes[normalized] || (normalized.length === 1 ? normalized.toUpperCase().charCodeAt(0) : 0);
-    Object.defineProperty(event, "keyCode", { get: () => keyCode });
-    Object.defineProperty(event, "which", { get: () => keyCode });
-    return event;
-  };
-  const setNativeValue = (el, value) => {
-    const prototype = Object.getPrototypeOf(el);
-    const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, "value") : null;
-    if (descriptor && typeof descriptor.set === "function") descriptor.set.call(el, value);
-    else el.value = value;
-  };
-  const dispatchInput = (el) => {
-    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText" }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-  const dispatchSelectChange = (el) => {
-    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-  };
-  const centerOf = (el) => {
-    const rect = el.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(window.innerWidth - 1, rect.left + rect.width / 2)),
-      y: Math.max(0, Math.min(window.innerHeight - 1, rect.top + rect.height / 2)),
-    };
-  };
-  const dispatchMouse = (el, type, point, optionsOverride = {}) => {
-    const button = mouseButtonName(optionsOverride.button || args.button);
-    const activeButton = optionsOverride.active === true || ["pointerdown", "mousedown"].includes(type);
-    const options = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      clientX: point.x,
-      clientY: point.y,
-      screenX: window.screenX + point.x,
-      screenY: window.screenY + point.y,
-      button: mouseButtonNumber(button),
-      buttons: activeButton ? mouseButtonMask(button) : 0,
-      detail: Number(optionsOverride.detail || 0),
-      ...modifierState(),
-    };
-    if (type.startsWith("pointer")) {
-      options.pointerType = "mouse";
-      options.isPrimary = true;
-    }
-    const EventClass = window.PointerEvent && type.startsWith("pointer") ? PointerEvent : MouseEvent;
-    el.dispatchEvent(new EventClass(type, options));
-  };
-  const dispatchDragEvent = (el, type, point, dataTransfer) => {
-    const options = {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      view: window,
-      clientX: point.x,
-      clientY: point.y,
-      screenX: window.screenX + point.x,
-      screenY: window.screenY + point.y,
-      dataTransfer,
-    };
-    try {
-      el.dispatchEvent(new DragEvent(type, options));
-    } catch (_error) {
-      const event = new Event(type, { bubbles: true, cancelable: true, composed: true });
-      Object.assign(event, { clientX: point.x, clientY: point.y, dataTransfer });
-      el.dispatchEvent(event);
-    }
-  };
-  const clickLikeUser = (target) => {
-    target.scrollIntoView({ block: "center", inline: "center" });
-    const point = args.x !== undefined && args.y !== undefined ? { x: Number(args.x), y: Number(args.y) } : centerOf(target);
-    const hit = document.elementFromPoint(point.x, point.y) || target;
-    const clickTarget = hit.closest("label, button, a, [role='button'], [role='checkbox'], [role='radio'], mat-checkbox, mat-radio-button") || hit;
-    const button = mouseButtonName(args.button);
-    const clicks = intArg(args, "clicks", 1, 1, 3);
-    const modifiers = modifierState();
-    const hasModifiers = modifiers.altKey || modifiers.ctrlKey || modifiers.metaKey || modifiers.shiftKey;
-    for (const type of ["pointerover", "mouseover", "mousemove"]) {
-      dispatchMouse(clickTarget, type, point, { button: "left" });
-    }
-    for (let clickIndex = 1; clickIndex <= clicks; clickIndex += 1) {
-      for (const type of ["pointerdown", "mousedown"]) {
-        dispatchMouse(clickTarget, type, point, { button, active: true, detail: clickIndex });
-      }
-      if (typeof clickTarget.focus === "function") clickTarget.focus({ preventScroll: true });
-      for (const type of ["pointerup", "mouseup"]) {
-        dispatchMouse(clickTarget, type, point, { button, detail: clickIndex });
-      }
-      if (button === "right") dispatchMouse(clickTarget, "contextmenu", point, { button, detail: clickIndex });
-      else if (button === "middle") dispatchMouse(clickTarget, "auxclick", point, { button, detail: clickIndex });
-      else dispatchMouse(clickTarget, "click", point, { button, detail: clickIndex });
-      if (button === "left" && clickIndex === 2) {
-        dispatchMouse(clickTarget, "dblclick", point, { button, detail: clickIndex });
-      }
-    }
-    if (button === "left" && clicks === 1 && !hasModifiers && typeof clickTarget.click === "function") clickTarget.click();
-  };
-  const hoverLikeUser = (target) => {
-    target.scrollIntoView({ block: "center", inline: "center" });
-    const point = args.x !== undefined && args.y !== undefined ? { x: Number(args.x), y: Number(args.y) } : centerOf(target);
-    const hit = document.elementFromPoint(point.x, point.y) || target;
-    const hoverTarget = hit.closest("button, a, summary, label, [role], mat-checkbox, mat-radio-button") || hit;
-    for (const type of ["pointerover", "mouseover", "mouseenter", "pointermove", "mousemove"]) {
-      dispatchMouse(hoverTarget, type, point);
-    }
-  };
-  const setNativeChecked = (el, checked) => {
-    const prototype = Object.getPrototypeOf(el);
-    const descriptor = prototype ? Object.getOwnPropertyDescriptor(prototype, "checked") : null;
-    if (descriptor && typeof descriptor.set === "function") descriptor.set.call(el, checked);
-    else el.checked = checked;
-  };
-  const dispatchChecked = (el) => {
-    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-  };
-  const checkedState = (target) => {
-    const control =
-      target.matches && target.matches("input[type='checkbox'], input[type='radio']")
-        ? target
-        : target.querySelector && target.querySelector("input[type='checkbox'], input[type='radio']");
-    if (control && typeof control.checked === "boolean") return { kind: "input", checked: Boolean(control.checked), control };
-    const ariaTarget =
-      target.matches && target.matches("[role='checkbox'], [role='radio'], [role='switch']")
-        ? target
-        : target.closest && target.closest("[role='checkbox'], [role='radio'], [role='switch']");
-    if (ariaTarget && ariaTarget.getAttribute("aria-checked") !== null) {
-      return { kind: "aria", checked: ariaTarget.getAttribute("aria-checked") === "true", control: ariaTarget };
-    }
-    return { kind: "unknown", checked: false, control: target };
-  };
-  const setCheckedLikeUser = (target) => {
-    target.scrollIntoView({ block: "center", inline: "center" });
-    const desired = args.checked !== false;
-    let state = checkedState(target);
-    if (state.kind === "input") {
-      if (state.checked !== desired) {
-        setNativeChecked(state.control, desired);
-        dispatchChecked(state.control);
-      }
-      return;
-    }
-    if (state.checked !== desired) {
-      clickLikeUser(state.control || target);
-      state = checkedState(target);
-    }
-    if (state.kind === "aria" && state.checked !== desired) {
-      state.control.setAttribute("aria-checked", desired ? "true" : "false");
-      dispatchChecked(state.control);
-    }
-  };
-  const selectOptionLikeUser = (target) => {
-    const select =
-      target && target.tagName && target.tagName.toLowerCase() === "select"
-        ? target
-        : target && target.querySelector
-          ? target.querySelector("select")
-          : null;
-    if (!select) throw new Error("Target is not a native select element");
-    if (select.disabled || select.getAttribute("aria-disabled") === "true") throw new Error("Select element is disabled");
-    select.scrollIntoView({ block: "center", inline: "center" });
-    if (typeof select.focus === "function") select.focus({ preventScroll: true });
-
-    const options = Array.from(select.options || []);
-    if (!options.length) throw new Error("Select element has no options");
-    const resolvedOptionLabel =
-      args.option_label !== undefined && args.option_label !== null && String(args.option_label).trim() !== ""
-        ? args.option_label
-        : (args.selector && args.label !== undefined && args.label !== null && String(args.label).trim() !== ""
-          ? args.label
-          : undefined);
-    let option = null;
-    if (args.value !== undefined && args.value !== null && String(args.value).trim() !== "") {
-      const value = String(args.value);
-      option = options.find((item) => item.value === value);
-      if (!option) throw new Error(`No option value matched: ${value}`);
-    } else if (resolvedOptionLabel !== undefined) {
-      const label = String(resolvedOptionLabel).replace(/\s+/g, " ").trim().toLowerCase();
-      option =
-        options.find((item) => String(item.label || item.textContent || "").replace(/\s+/g, " ").trim().toLowerCase() === label) ||
-        options.find((item) => String(item.label || item.textContent || "").replace(/\s+/g, " ").trim().toLowerCase().includes(label));
-      if (!option) throw new Error(`No option label matched: ${resolvedOptionLabel}`);
-    } else if (args.index !== undefined && args.index !== null && args.index !== "") {
-      const index = Number(args.index);
-      if (!Number.isInteger(index) || index < 0 || index >= options.length) throw new Error("option index is out of range");
-      option = options[index];
-    } else {
-      throw new Error("Missing option target");
-    }
-
-    if (select.multiple) {
-      option.selected = true;
-    } else {
-      for (const item of options) item.selected = false;
-      option.selected = true;
-      setNativeValue(select, option.value);
-    }
-    dispatchSelectChange(select);
-  };
-  const dragPoint = (kind) => {
-    const selector = String(args[`${kind}_selector`] || "").trim();
-    const text = String(args[`${kind}_text`] || "").trim();
-    const xKey = kind === "source" ? "start_x" : "end_x";
-    const yKey = kind === "source" ? "start_y" : "end_y";
-    let target = null;
-    if (selector) target = bySelector(selector);
-    else if (text) target = byDragText(text);
-    if (target) {
-      target.scrollIntoView({ block: "center", inline: "center" });
-      return { ...centerOf(target), target };
-    }
-    if (args[xKey] !== undefined && args[yKey] !== undefined) {
-      const point = { x: Number(args[xKey]), y: Number(args[yKey]) };
-      return { ...point, target: document.elementFromPoint(point.x, point.y) || document.body };
-    }
-    throw new Error(`No drag ${kind} target found`);
-  };
-  const dragLikeUser = () => {
-    const start = dragPoint("source");
-    const end = dragPoint("target");
-    const steps = intArg(args, "steps", 12, 1, 100);
-    const source = document.elementFromPoint(start.x, start.y) || start.target || document.body;
-    const target = document.elementFromPoint(end.x, end.y) || end.target || document.body;
-    const dataTransfer = typeof DataTransfer === "function" ? new DataTransfer() : null;
-    for (const type of ["pointerover", "mouseover", "mousemove", "pointerdown", "mousedown"]) {
-      dispatchMouse(source, type, start);
-    }
-    dispatchDragEvent(source, "dragstart", start, dataTransfer);
-    for (let step = 1; step <= steps; step += 1) {
-      const ratio = step / steps;
-      const point = {
-        x: start.x + (end.x - start.x) * ratio,
-        y: start.y + (end.y - start.y) * ratio,
-      };
-      const hit = document.elementFromPoint(point.x, point.y) || target;
-      dispatchMouse(hit, "pointermove", point);
-      dispatchMouse(hit, "mousemove", point);
-      dispatchDragEvent(hit, "dragover", point, dataTransfer);
-    }
-    dispatchDragEvent(target, "drop", end, dataTransfer);
-    for (const type of ["pointerup", "mouseup"]) {
-      dispatchMouse(target, type, end);
-    }
-    dispatchDragEvent(source, "dragend", end, dataTransfer);
-  };
-
-  if (kind === "hover") {
-    const target = bySelector(args.selector) || byText(args.text) || byCoords();
-    if (!target) throw new Error("No hover target found");
-    hoverLikeUser(target);
-    return;
-  }
-
-  if (kind === "click") {
-    const target = bySelector(args.selector) || byText(args.text) || byCoords();
-    if (!target) throw new Error("No clickable target found");
-    clickLikeUser(target);
-    return;
-  }
-
-  if (kind === "drag") {
-    dragLikeUser();
-    return;
-  }
-
-  if (kind === "type_text") {
-    let activeEl = document.activeElement;
-    while (activeEl && activeEl.shadowRoot && activeEl.shadowRoot.activeElement) {
-      activeEl = activeEl.shadowRoot.activeElement;
-    }
-    const target = bySelector(args.selector) || byLabel(args.label) || byCoords() || activeEl;
-    if (!target) throw new Error("No editable target found");
-    target.scrollIntoView({ block: "center", inline: "center" });
-    target.focus();
-    const text = String(args.text || "");
-    if (target.isContentEditable) {
-      if (args.clear_first) target.innerText = "";
-      target.innerText += text;
-      dispatchInput(target);
-    } else if ("value" in target) {
-      const previous = String(target.value || "");
-      setNativeValue(target, args.clear_first ? "" : previous);
-      target.focus();
-      if (args.clear_first && typeof target.select === "function") target.select();
-      else if (!args.clear_first && typeof target.setSelectionRange === "function") {
-        try { target.setSelectionRange(previous.length, previous.length); } catch (_e) {}
-      }
-      let inserted = false;
-      if (typeof document.execCommand === "function") {
-        inserted = document.execCommand("insertText", false, text);
-      }
-      if (!inserted) setNativeValue(target, `${target.value || ""}${text}`);
-      dispatchInput(target);
-    } else {
-      throw new Error("Target is not editable");
-    }
-    if (args.press_enter) {
-      let formSubmitted = false;
-      const form = target.form;
-      const onSubmit = () => { formSubmitted = true; };
-      if (form) form.addEventListener("submit", onSubmit, { capture: true, once: true });
-      try {
-        const kd = keyboardEvent("keydown", "Enter");
-        const notPrevented = target.dispatchEvent(kd);
-        target.dispatchEvent(keyboardEvent("keyup", "Enter"));
-        if (notPrevented && !kd.defaultPrevented && !formSubmitted && form && typeof form.requestSubmit === "function") {
-          form.requestSubmit();
-        }
-      } finally {
-        if (form) form.removeEventListener("submit", onSubmit, { capture: true });
-      }
-    }
-    return;
-  }
-
-  if (kind === "select_option") {
-    const target = bySelector(args.selector) || bySelectLabel(args.label);
-    if (!target) throw new Error("No native select target found");
-    selectOptionLikeUser(target);
-    return;
-  }
-
-  if (kind === "set_checked") {
-    const target = bySelector(args.selector) || byCheckLabel(args.label) || byCoords();
-    if (!target) throw new Error("No checkbox, radio, or switch target found");
-    setCheckedLikeUser(target);
-    return;
-  }
-
-  if (kind === "press_key") {
-    const key = String(args.key || "");
-    const target = document.activeElement || document.body;
-    target.dispatchEvent(keyboardEvent("keydown", key.split("+").pop()));
-    target.dispatchEvent(keyboardEvent("keyup", key.split("+").pop()));
-    return;
-  }
-
-  if (kind === "scroll") {
-    const hasDeltaX = args.delta_x !== undefined && args.delta_x !== null && args.delta_x !== "";
-    const hasDeltaY = args.delta_y !== undefined && args.delta_y !== null && args.delta_y !== "";
-    if (hasDeltaX || hasDeltaY) {
-      const dx = hasDeltaX ? Number(args.delta_x) : 0;
-      const dy = hasDeltaY ? Number(args.delta_y) : 0;
-      window.scrollBy({
-        left: Number.isFinite(dx) ? dx : 0,
-        top: Number.isFinite(dy) ? dy : 0,
-        behavior: "instant",
-      });
-    } else {
-      const direction = String(args.direction || "down");
-      const amount = Number(args.amount || 800);
-      if (direction === "top") window.scrollTo({ top: 0, behavior: "instant" });
-      else if (direction === "bottom") window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
-      else if (direction === "left" || direction === "right") {
-        window.scrollBy({ top: 0, left: direction === "left" ? -amount : amount, behavior: "instant" });
-      } else {
-        window.scrollBy({ top: direction === "up" ? -amount : amount, left: 0, behavior: "instant" });
-      }
-    }
-  }
-  }
 }

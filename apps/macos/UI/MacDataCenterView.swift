@@ -906,7 +906,7 @@ private struct MacDataSourceCard: View {
                             ProgressView().controlSize(.small)
                                 .accessibilityLabel(macDataCenterText("mac.data_center.permission.requesting", "Requesting access…"))
                         } else {
-                            Text(macDataCenterText("mac.data_center.permission.continue", "Continue"))
+                            Text(macDataCenterText("mac.data_center.permission.request", "Request access"))
                         }
                     }
                         .buttonStyle(.nolaProminent)

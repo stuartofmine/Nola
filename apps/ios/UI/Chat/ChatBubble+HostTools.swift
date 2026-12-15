@@ -214,6 +214,12 @@ struct HostToolEventCard: View {
 
     private var displayName: String {
         if let tool = canonicalTool {
+            if event.containsSensitiveData && tool.capabilityID == "tool_search" {
+                return localizedHostToolDisplayName(tool.capabilityID)
+            }
+            if let title = tool.localizedActionTitle {
+                return HostAgentToolEvent.redactSensitiveContent(title)
+            }
             if let title = AppleToolDisplayName.localized(tool.capabilityID, title: tool.title) { return title }
             if !tool.title.isEmpty { return tool.title }
         }
@@ -310,7 +316,7 @@ struct HostToolEventCard: View {
     }
 
     private var summary: String {
-        if let summary = canonicalTool?.summary { return HostAgentToolEvent.redactSensitiveContent(summary) }
+        if let summary = canonicalTool?.localizedResultSummary ?? canonicalTool?.summary { return HostAgentToolEvent.redactSensitiveContent(summary) }
         if isFilePayloadEvent {
             return resourceSummary.isEmpty ? displayName : resourceSummary
         }
@@ -385,12 +391,12 @@ struct HostToolEventCard: View {
             let origin = tool.origin
             Text([origin.kind, origin.providerTitle, origin.providerId, origin.namespace].compactMap { $0 }.joined(separator: " · "))
                 .font(.caption2).foregroundStyle(.secondary)
-            if let summary = tool.summary, !details.result.isEmpty, summary != details.result, summary != tool.outputPreview {
+            if let summary = tool.localizedResultSummary ?? tool.summary, !details.result.isEmpty, summary != details.result, tool.summary != tool.outputPreview {
                 toolTextBlock(title: String(localized: "chat.host_tool.summary"),
                               text: HostAgentToolEvent.redactSensitiveContent(summary),
                               identifier: "chat.assistant.tool.summary.\(event.id)")
             }
-            if let preview = tool.outputPreview, tool.output != nil, preview != details.result {
+            if let preview = tool.localizedResultSummary ?? tool.outputPreview, tool.output != nil, preview != details.result {
                 toolTextBlock(title: NSLocalizedString("chat.host_tool.preview", value: "Preview", comment: "Independent tool preview"),
                               text: preview, identifier: "chat.assistant.tool.preview.\(event.id)")
             }
@@ -412,7 +418,7 @@ struct HostToolEventCard: View {
                 if !event.containsSensitiveData {
                     let resultTitle = String(localized: "chat.host_tool.result")
                     let inputTitle = String(localized: "chat.host_tool.args")
-                    let fallback = canonicalTool?.summary.map { HostAgentToolEvent.redactSensitiveContent($0) } ?? event.redactedDisplay
+                    let fallback = (canonicalTool?.localizedResultSummary ?? canonicalTool?.summary).map { HostAgentToolEvent.redactSensitiveContent($0) } ?? event.redactedDisplay
                     let output = details.result.isEmpty ? fallback : details.result
                     AppleToolPayload(outputTitle: resultTitle, inputTitle: inputTitle,
                                      hasOutput: !output.isEmpty, hasInput: !details.arguments.isEmpty) {
@@ -439,7 +445,7 @@ struct HostToolEventCard: View {
                     Label(NSLocalizedString("chat.host_tool.sensitive_result_hidden", value: "结果可能包含账号、OAuth、Token 或 Secret，敏感内容和截图已在 iOS 端隐藏。", comment: "Sensitive result hidden warning"), systemImage: "lock.shield")
                         .font(.caption2)
                         .foregroundColor(DesignTokens.warningColor)
-                } else if let screenshotURL = event.screenshotURL {
+                } else if let screenshotURL = AppleInlineReferenceStyle.safeWebURL(event.screenshotURL) {
                     if event.isComputerTool {
                         Label(NSLocalizedString("chat.host_tool.computer_screenshot_hint", value: "这是宿主机桌面的截图，不是当前 iPhone 屏幕。", comment: "Computer-use screenshot hint"), systemImage: "display")
                             .font(.caption2)
@@ -458,7 +464,7 @@ struct HostToolEventCard: View {
                     .foregroundColor(DesignTokens.warningColor)
                 }
 
-                if !event.containsSensitiveData, let finalURL = event.finalURL {
+                if !event.containsSensitiveData, let finalURL = AppleInlineReferenceStyle.safeWebURL(event.finalURL) {
                     Link(destination: finalURL) {
                         Label(finalURL.absoluteString, systemImage: "link")
                             .font(.caption)
@@ -466,7 +472,7 @@ struct HostToolEventCard: View {
                     }
                 }
 
-                if !event.containsSensitiveData, let downloadURL = event.downloadURL {
+                if !event.containsSensitiveData, let downloadURL = AppleInlineReferenceStyle.safeWebURL(event.downloadURL) {
                     Link(destination: downloadURL) {
                         Label(downloadLabel, systemImage: "arrow.down.circle")
                             .font(.caption)
@@ -681,6 +687,7 @@ enum ChatToolTextPresentation {
 
 
 func localizedHostToolDisplayName(_ rawName: String) -> String {
+    if rawName == "tool_search" { return NSLocalizedString("chat.execution.stage.toolLookup.group", comment: "Find tools") }
     if let label = AppleToolDisplayName.localized(rawName) { return label }
     let normalized = rawName
         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -846,7 +853,7 @@ struct ChatToolDetailProjection: Equatable {
         if let canonicalTool {
             arguments = HostAgentToolEvent.redactSensitiveContent(canonicalTool.input.displayText)
             result = HostAgentToolEvent.redactSensitiveContent(
-                canonicalTool.output?.displayText ?? canonicalTool.outputPreview ?? ""
+                canonicalTool.output?.displayText ?? canonicalTool.localizedResultSummary ?? canonicalTool.outputPreview ?? ""
             )
             resources = canonicalTool.affectedResources.map { resource in
                 Resource(uri: resource.uri,
@@ -1017,10 +1024,7 @@ struct ChatArtifactImagePreview: View {
 
     private var remoteImageURL: URL? {
         let trimmed = uri.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else { return nil }
-        return url
+        return AppleInlineReferenceStyle.safeWebURL(trimmed)
     }
 
     var body: some View {
@@ -1060,3 +1064,45 @@ struct ChatArtifactImagePreview: View {
     }
 }
 
+
+private extension IOSConversationProjectionV1.ToolPart {
+    var isAutomationList: Bool {
+        capabilityID == "automation_manage"
+            && ["list", "ls", "get"].contains(input.jsonObject?["action"]?.jsonString?.lowercased() ?? "")
+    }
+
+    var localizedActionTitle: String? {
+        if isAutomationList { return NSLocalizedString("chat.action.listAutomations", comment: "List automations") }
+        guard capabilityID == "tool_search" else { return nil }
+        let label = NSLocalizedString("chat.execution.stage.toolLookup.group", comment: "Find tools")
+        guard let query = input.jsonObject?["query"]?.jsonString, !query.isEmpty else { return label }
+        return label + " · " + query
+    }
+
+    var localizedResultSummary: String? {
+        guard state == .completed || state == .sealed, capabilityID == "tool_search" || isAutomationList else { return nil }
+        let result = output?.jsonObject
+        var count = result?["count"]?.jsonNumber.flatMap { Int(exactly: $0) }
+        var activated = result?["activate_names"]?.jsonArray?.count
+        // Persisted v2 tool parts can carry only the Core-generated preview.
+        if let preview = summary ?? outputPreview {
+            let words = preview.split(separator: " ", maxSplits: 2)
+            if words.count == 3, let number = Int(words[1]), number >= 0 {
+                if isAutomationList, words[0] == "Listed", words[2] == "automation(s)" {
+                    count = count ?? number
+                } else if capabilityID == "tool_search", words[0] == "Found",
+                          words[2].hasPrefix("tools matching '"), words[2].hasSuffix(")"),
+                          let suffix = words[2].range(of: "' (activated ", options: .backwards),
+                          let n = Int(words[2][suffix.upperBound...].dropLast()), n >= 0 {
+                    count = count ?? number
+                    activated = activated ?? n
+                }
+            }
+        }
+        guard let count, count >= 0 else { return nil }
+        let key = isAutomationList ? "chat.action.automationCount" : "chat.action.toolCount"
+        let label = String(format: NSLocalizedString(key, comment: "Result count"), count)
+        guard !isAutomationList, let activated else { return label }
+        return label + " · " + String(format: NSLocalizedString("chat.action.activatedCount", comment: "Activated tools"), activated)
+    }
+}

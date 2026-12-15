@@ -59,7 +59,7 @@
                 {/if}
             </header>
             <div class="expert-reply-body">
-                <Markdown source={reply.content} />
+                <Markdown prose source={reply.content} />
                 {#if reply.error}<p class="expert-reply-error">{reply.error}</p>{/if}
             </div>
         </section>

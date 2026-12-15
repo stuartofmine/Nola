@@ -384,6 +384,10 @@ fn trim_model_history(
         return Ok(());
     }
     history.truncate(cut);
+    // Editing or branching must also discard the removed turns' private bodies.
+    if let Some(docs) = state.get_mut("attachment_documents").and_then(Value::as_array_mut) {
+        docs.retain(|doc| doc["history_index"].as_u64().is_some_and(|index| index < cut as u64));
+    }
     conn.execute(
         "UPDATE kv SET value_json=?2,updated_at_ms=?3 WHERE key=?1",
         params![key, serde_json::to_string(&state)?, now_ms()],

@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n';
 
-const keys = ['title', 'noDetails', 'scope', 'inactive', 'ready', 'submitting', 'accepted', 'unknown', 'rejected', 'expired', 'invalid', 'deny', 'return', 'allowConversation', 'allowOnce', 'allowAlways', 'allowAlwaysPrefix', 'guidance', 'guidanceHint', 'saveGuidance', 'instructionLimit', 'retrySame', 'refresh', 'cautiousRequiresApproval', 'overwriteRequiresApproval', 'highRisk', 'reasonComputerControl', 'reasonDeleteFile', 'reasonOutsideWorkspace', 'reasonMutatingMcp', 'reasonNetworkTool', 'reasonDestructiveGit', 'reasonDangerousShell', 'reasonProtectedMetadata', 'reasonSandboxEscalation', 'reasonRequireEscalated', 'reasonSensitiveFile', 'reasonOutboundSend', 'reasonSwitchWorkspace'] as const;
+const keys = ['title', 'noDetails', 'scope', 'inactive', 'ready', 'submitting', 'accepted', 'unknown', 'rejected', 'expired', 'invalid', 'deny', 'return', 'allowConversation', 'allowOnce', 'allowAlways', 'allowAlwaysPrefix', 'guidance', 'guidanceHint', 'saveGuidance', 'instructionLimit', 'retrySame', 'refresh', 'cautiousRequiresApproval', 'overwriteRequiresApproval', 'highRisk', 'reasonComputerControl', 'reasonDeleteFile', 'reasonOutsideWorkspace', 'reasonMutatingMcp', 'reasonNetworkTool', 'reasonDestructiveGit', 'reasonDangerousShell', 'reasonProtectedMetadata', 'reasonSandboxEscalation', 'reasonRequireEscalated', 'reasonSensitiveFile', 'reasonOutboundSend', 'reasonSwitchWorkspace', 'reasonRule'] as const;
 const translations: Record<Locale, string[]> = {
     'zh-Hans': [
         '工具权限确认', '缺少可安全显示的调用详情，暂不能批准。', '决定仅针对当前工具请求。最终权限和执行结果由 Core 确认。',
@@ -24,6 +24,7 @@ const translations: Record<Locale, string[]> = {
         '访问敏感文件或凭据（{detail}）需要你的确认。',
         '通过 {tool} 向外部发送内容需要你的确认。',
         '切换当前工作区到 {path}（将授予此目录的读写权限）。',
+        '权限规则要求确认后才能执行“{detail}”。',
     ],
     en: [
         'Tool permission', 'Safe call details are unavailable. Approval is disabled.', 'This decision applies to this tool request. Core confirms final authorization and execution.',
@@ -47,6 +48,7 @@ const translations: Record<Locale, string[]> = {
         'Accessing sensitive file or secret ({detail}) requires your confirmation.',
         'Sending data externally via {tool} requires your confirmation.',
         'Switch active workspace to {path} (grants read/write access inside this directory).',
+        'A permission rule requires confirmation for “{detail}”.',
     ],
     de: [
         'Werkzeugberechtigung', 'Sicher anzeigbare Aufrufdetails fehlen. Genehmigung deaktiviert.', 'Die Entscheidung gilt für diese Werkzeuganfrage. Core bestätigt Berechtigung und Ausführung.',
@@ -70,6 +72,7 @@ const translations: Record<Locale, string[]> = {
         'Der Zugriff auf sensible Dateien oder Zugangsdaten ({detail}) erfordert deine Bestätigung.',
         'Das externe Senden über {tool} erfordert deine Bestätigung.',
         'Aktiven Arbeitsbereich auf {path} umstellen (gewährt Lese-/Schreibzugriff in diesem Verzeichnis).',
+        'Eine Berechtigungsregel erfordert eine Bestätigung für „{detail}“.',
     ],
     es: [
         'Permiso de herramienta', 'No hay detalles seguros de la llamada. Aprobación desactivada.', 'La decisión corresponde a esta solicitud. Core confirma la autorización y ejecución finales.',
@@ -93,6 +96,7 @@ const translations: Record<Locale, string[]> = {
         'El acceso a un archivo sensible o credencial ({detail}) requiere tu confirmación.',
         'El envío externo mediante {tool} requiere tu confirmación.',
         'Cambiar el espacio de trabajo activo a {path} (otorga acceso de lectura/escritura en este directorio).',
+        'Una regla de permisos requiere confirmación para «{detail}».',
     ],
     fr: [
         'Autorisation de l’outil', 'Les détails sûrs de l’appel sont indisponibles. Approbation désactivée.', 'Cette décision concerne cette demande. Core confirme l’autorisation et l’exécution finales.',
@@ -116,6 +120,7 @@ const translations: Record<Locale, string[]> = {
         'L’accès à un fichier sensible ou à un identifiant ({detail}) nécessite votre confirmation.',
         'L’envoi externe via {tool} nécessite votre confirmation.',
         'Basculer l’espace de travail actif vers {path} (accorde l’accès en lecture/écriture à ce répertoire).',
+        'Une règle d’autorisation exige une confirmation pour « {detail} ».',
     ],
     ja: [
         'ツールの権限確認', '安全に表示できる呼び出し詳細がありません。承認できません。', 'この判断は現在のツール要求に適用されます。最終的な権限と実行結果は Core が確認します。',
@@ -139,6 +144,7 @@ const translations: Record<Locale, string[]> = {
         '機密ファイルまたは認証情報（{detail}）へのアクセスには確認が必要です。',
         '{tool} を使った外部への送信には確認が必要です。',
         'アクティブなワークスペースを {path} に切り替えます（このディレクトリ内の読み書き権限を付与します）。',
+        '権限ルールにより「{detail}」には確認が必要です。',
     ],
     ru: [
         'Разрешение инструмента', 'Безопасные сведения о вызове недоступны. Одобрение отключено.', 'Решение относится к этому запросу. Core подтверждает итоговое разрешение и выполнение.',
@@ -162,6 +168,7 @@ const translations: Record<Locale, string[]> = {
         'Доступ к конфиденциальному файлу или учётным данным ({detail}) требует подтверждения.',
         'Отправка данных вовне через {tool} требует подтверждения.',
         'Переключить активную рабочую область на {path} (предоставляет права чтения и записи в этой папке).',
+        'Правило доступа требует подтверждения для «{detail}».',
     ],
     'zh-Hant': [
         '工具權限確認', '缺少可安全顯示的呼叫詳情，目前無法核准。', '此決定僅適用於目前的工具請求。最終授權與執行結果由 Core 確認。',
@@ -185,6 +192,7 @@ const translations: Record<Locale, string[]> = {
         '存取敏感檔案或憑證（{detail}）需要你的確認。',
         '透過 {tool} 向外部傳送內容需要你的確認。',
         '切換目前工作區至 {path}（將授予此目錄的讀寫權限）。',
+        '權限規則要求確認後才能執行「{detail}」。',
     ],
     ko: [
         '도구 권한', '안전하게 표시할 수 있는 호출 세부 정보가 없어 승인할 수 없습니다.', '이 결정은 현재 도구 요청에 적용됩니다. 최종 권한 승인 및 실행은 Core가 확인합니다.',
@@ -208,6 +216,7 @@ const translations: Record<Locale, string[]> = {
         '민감한 파일 또는 자격 증명({detail})에 접근하려면 확인이 필요합니다.',
         '{tool}을(를) 통해 외부로 전송하려면 확인이 필요합니다.',
         '활성 작업 공간을 {path}(으)로 전환합니다(이 디렉터리의 읽기/쓰기 권한 부여).',
+        '권한 규칙에 따라 “{detail}” 실행 전 확인이 필요합니다.',
     ],
 };
 export const chatPermissionMessages: Record<Locale, Record<string, string>> = Object.fromEntries(

@@ -252,9 +252,6 @@ object CompactionSourceNavigator {
         }?.id
     }
 
-    fun mergeOlder(older: List<ConversationMessage>, loaded: List<ConversationMessage>): List<ConversationMessage> =
-        (older + loaded).distinctBy { it.meta?.get("nola.canonicalMessageID") ?: it.id }
-
     fun mergeFetchedOlderPages(
         pagesNewestToOldest: List<List<ConversationMessage>>,
         current: List<ConversationMessage>,

@@ -600,7 +600,7 @@ private fun ConversationListRow(
 }
 
 private val headingMarker = Regex("""(?m)^[ \t]*(?:#{1,6}|>|[-+*])[ \t]+""")
-private val markdownLink = Regex("""!?\[([^\]]+)\]\([^)]+\)""")
+private val markdownLink = Regex(com.nola.data.local.CorePresentationPolicy.excerptLinkPattern)
 private val pairedMarkers = Regex("""(\*\*|`+|~~)(.+?)\1""")
 private val excerptWhitespace = Regex("""\s+""")
 

@@ -203,45 +203,6 @@ nonisolated struct MacRemoteModelConfiguration: Codable, Hashable, Identifiable,
     }
 }
 
-nonisolated enum MacRemoteModelOrdering {
-    static func primaryChatModelID(in endpoints: [MacRemoteEndpointConfiguration]) -> String? {
-        var selected: MacRemoteModelConfiguration?
-        for endpoint in endpoints where endpoint.isEnabled {
-            for model in endpoint.models where model.isEnabled && model.capabilities.contains(.chat) {
-                if selected.map({ model.priority > $0.priority }) ?? true {
-                    selected = model
-                }
-            }
-        }
-        return selected?.id
-    }
-
-    static func moving(
-        _ models: [MacRemoteModelConfiguration],
-        draggedID: String,
-        onto targetID: String
-    ) -> [MacRemoteModelConfiguration]? {
-        guard let sourceIndex = models.firstIndex(where: { $0.id == draggedID }),
-              let targetIndex = models.firstIndex(where: { $0.id == targetID })
-        else { return nil }
-        guard sourceIndex != targetIndex else { return reindexed(models) }
-        var reordered = models
-        let moved = reordered.remove(at: sourceIndex)
-        reordered.insert(moved, at: min(targetIndex, reordered.count))
-        return reindexed(reordered)
-    }
-
-    /// Ordering only breaks ties between equal-priority models. Reordering the
-    /// presentation must never silently change the user's routing priorities.
-    static func reindexed(_ models: [MacRemoteModelConfiguration]) -> [MacRemoteModelConfiguration] {
-        models.enumerated().map { index, original in
-            var model = original
-            model.order = index
-            return model
-        }
-    }
-}
-
 nonisolated struct MacRemoteEndpointConfiguration: Hashable, Identifiable, Sendable {
     var wireProtocol: MacModelWireProtocol = .chatCompletions {
         didSet {
@@ -338,87 +299,6 @@ nonisolated struct MacRemoteModelFallback: Hashable, Sendable {
 nonisolated struct MacRemoteModelRoutePlan: Sendable {
     let primary: MacAppleChatConfiguration
     let fallbacks: [MacRemoteModelFallback]
-}
-
-nonisolated enum MacRemoteModelRoutePresentation {
-    static func retryAttempt(from detail: String) -> Int {
-        guard let range = detail.range(of: "attempt="),
-              let attempt = Int(detail[range.upperBound...].prefix { $0.isNumber }) else { return 1 }
-        return max(1, attempt)
-    }
-
-    static func retryReason(from detail: String) -> String {
-        guard let range = detail.range(of: " reason=") else { return detail }
-        let reason = detail[range.upperBound...]
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return reason.isEmpty ? detail : reason
-    }
-
-    static func status(
-        for plan: MacRemoteModelRoutePlan,
-        failedCandidateIndex: Int,
-        fallsBack: Bool,
-        failureMessage: String
-    ) -> (title: String, detail: String) {
-        let targets = [targetLabel(
-            endpointName: plan.primary.endpointName,
-            endpoint: plan.primary.baseURL.absoluteString,
-            model: plan.primary.model
-        )] + plan.fallbacks.map {
-            targetLabel(endpointName: $0.endpointName, endpoint: $0.endpoint, model: $0.model)
-        }
-        let isFallback = fallsBack
-        let failedIndex = max(0, failedCandidateIndex)
-        let nextIndex = isFallback ? failedIndex + 1 : failedIndex
-        let failed = targets.indices.contains(failedIndex) ? targets[failedIndex] : targets[0]
-        let next = targets.indices.contains(nextIndex) ? targets[nextIndex] : nil
-        let title = isFallback ? String(localized: "Model fallback") : String(localized: "Model retry")
-        var lines = [
-            "\(String(localized: "Failed model")): \(failed)",
-            "\(String(localized: "Failure reason")): \(failureMessage)",
-        ]
-        if let next {
-            let label = isFallback ? String(localized: "Falling back to") : String(localized: "Retrying with")
-            lines.append("\(label): \(next)")
-        }
-        return (title, lines.joined(separator: "\n"))
-    }
-
-    static func failureStatus(
-        for plan: MacRemoteModelRoutePlan,
-        candidateIndex: Int,
-        errorDetail: String
-    ) -> (title: String, detail: String) {
-        let targets = targetLabels(for: plan)
-        let target = targets.indices.contains(candidateIndex)
-            ? targets[candidateIndex]
-            : targets[0]
-        return (
-            String(localized: "Model request failed"),
-            [
-                "\(String(localized: "Failed model")): \(target)",
-                "\(String(localized: "Failure reason")): \(errorDetail)",
-            ].joined(separator: "\n")
-        )
-    }
-
-    private static func targetLabels(for plan: MacRemoteModelRoutePlan) -> [String] {
-        [targetLabel(
-            endpointName: plan.primary.endpointName,
-            endpoint: plan.primary.baseURL.absoluteString,
-            model: plan.primary.model
-        )] + plan.fallbacks.map {
-            targetLabel(endpointName: $0.endpointName, endpoint: $0.endpoint, model: $0.model)
-        }
-    }
-
-    private static func targetLabel(endpointName: String?, endpoint: String, model: String) -> String {
-        let configuredName = endpointName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let provider = !configuredName.isEmpty
-            ? configuredName
-            : (URL(string: endpoint)?.host ?? endpoint)
-        return "\(provider) · \(model)"
-    }
 }
 
 nonisolated enum MacRemoteModelRoutingError: LocalizedError {

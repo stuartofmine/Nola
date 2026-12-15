@@ -954,7 +954,7 @@ impl ToolHandler for AutomationManageTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "automation_manage",
-            "Create, list, enable/disable, or delete scheduled Automations.",
+            "Create, list, enable/disable, or delete recurring scheduled Automations. A five-field cron repeats indefinitely. For a one-time request explain this limitation and ask before creating any recurring job. Never simulate a one-time run with an annual schedule or self-deletion.",
             json!({
                 "type": "object",
                 "properties": {

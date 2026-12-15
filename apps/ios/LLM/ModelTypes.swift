@@ -117,7 +117,17 @@ nonisolated public struct ModelInput: Codable, Hashable {
         public let mimeType: String
         public let base64Data: String
 
-        public init(name: String, mimeType: String, base64Data: String) {
+        public let text: String?
+
+        var corePayload: [String: String] {
+            var fields = ["name": name, "mime_type": mimeType]
+            if let text { fields["text"] = text }
+            if !base64Data.isEmpty { fields["base64_data"] = base64Data }
+            return fields
+        }
+
+        public init(name: String, mimeType: String, base64Data: String, text: String? = nil) {
+            self.text = text
             self.name = name
             self.mimeType = mimeType
             self.base64Data = base64Data

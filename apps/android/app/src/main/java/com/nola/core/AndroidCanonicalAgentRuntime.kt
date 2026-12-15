@@ -212,10 +212,6 @@ class AndroidCanonicalAgentRuntime(
 
     fun executeCompactionCommand(command: JsonObject): JsonObject = store.execute(command).jsonObject
 
-    fun evaluateCompactionMaintenance(facts: JsonObject): JsonObject = store.execute(buildJsonObject {
-        put("type", "evaluate_compaction_maintenance"); put("facts", facts)
-    }).jsonObject
-
     init { require(effectLeaseMilliseconds in 1..EFFECT_LEASE_MILLISECONDS) }
     private var coreConfig: JsonObject? = null
     private var invocationConfigDigest: String? = null

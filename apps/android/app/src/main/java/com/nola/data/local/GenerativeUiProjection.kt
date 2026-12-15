@@ -105,14 +105,6 @@ data class UiRemoteInteractionResult(
 
 private val uiJson = NolaJson.WireWithNulls
 
-fun AndroidApplicationRuntime.listUiSurfaces(conversationId: String): List<UiSnapshot> {
-    val result = executeQuery(buildJsonObject {
-        put("type", "list_ui_surfaces")
-        put("conversation_id", conversationId)
-    })
-    return uiJson.decodeFromString(result.toString())
-}
-
 fun AndroidApplicationRuntime.readUiSurfaceRevision(identity: UiSurfaceIdentity, revision: Long): UiSnapshot? {
     require(revision > 0)
     val result = executeQuery(buildJsonObject {

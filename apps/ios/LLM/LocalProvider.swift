@@ -235,7 +235,7 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
                 )
             }
         } catch {
-            Logger.shared.log("Generation failed: \(error.localizedDescription)", level: .error)
+            Logger.shared.log("Generation failed", level: .error, metadata: ["errorCode": String((error as NSError).code)])
             throw error
         }
         
@@ -282,7 +282,7 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
             }
             return enableThinking ? resp : ChatThinkingParser.splitThinkingBlocks(from: resp).response
         } catch {
-            Logger.shared.log("LocalProvider.chat failed: \(error)", level: .error)
+            Logger.shared.log("LocalProvider.chat failed", level: .error, metadata: ["errorCode": String((error as NSError).code)])
             throw error
         }
     }
@@ -443,7 +443,7 @@ public final class LocalProvider: LLMClient, LLMAgentCapabilityProviding {
             Logger.shared.log("Successfully parsed \(output.items.count) items", level: .info)
             return output
         } catch {
-            Logger.shared.log("Failed to parse JSON: \(error.localizedDescription)", level: .error)
+            Logger.shared.log("Failed to parse JSON", level: .error, metadata: ["errorCode": String((error as NSError).code)])
             throw NolaError.invalidResponse(reason: "Failed to decode ModelOutput: \(error.localizedDescription)")
         }
     }

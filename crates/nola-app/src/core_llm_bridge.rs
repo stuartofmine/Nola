@@ -14,8 +14,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use nola_llm::{is_image_input_unsupported_error, CallParams, LlmClient, LlmError};
+use crate::turn_attachments::{push_unique_media, validated_media, TurnAttachments};
 use nola_types::{
-    sha256_hex, FrozenSystemBlock, GenerationParams, HistoryMessage, MediaAttachment,
+    FrozenSystemBlock, GenerationParams, HistoryMessage, MediaAttachment,
     ModelCapabilities, ModelProtocol, ModelRouteConfig, ModelStopReason, ModelStreamDelta,
     ModelToolCall, ProviderContinuation, StructuredModelRequest, ToolModelPayload, ToolSchema,
 };
@@ -90,25 +91,6 @@ fn is_image_mime(mime: &str) -> bool {
     lower.starts_with("image/")
 }
 
-pub(crate) fn make_attachment(name: String, mime_type: String, base64_data: String) -> MediaAttachment {
-    let trimmed = base64_data.trim();
-    let padding = trimmed.bytes().rev().take(2).filter(|&b| b == b'=').count();
-    let raw_bytes_len = trimmed.len().saturating_mul(3) / 4;
-    let raw_bytes_len = raw_bytes_len.saturating_sub(padding);
-    let sha = sha256_hex(trimmed.as_bytes());
-    MediaAttachment {
-        mime_type,
-        filename: if name.is_empty() {
-            "attachment".into()
-        } else {
-            name
-        },
-        raw_bytes_len,
-        bytes_base64: trimmed.to_string(),
-        sha256: sha,
-    }
-}
-
 fn parse_data_url_image(url: &str, idx: usize) -> Option<MediaAttachment> {
     let rest = url.strip_prefix("data:")?;
     let (meta, b64) = rest.split_once(";base64,")?;
@@ -117,11 +99,7 @@ fn parse_data_url_image(url: &str, idx: usize) -> Option<MediaAttachment> {
         return None;
     }
     let ext = mime.rsplit('/').next().unwrap_or("png");
-    Some(make_attachment(
-        format!("image_{idx}.{ext}"),
-        mime.to_string(),
-        b64.to_string(),
-    ))
+    validated_media(&format!("image_{idx}.{ext}"), mime, b64)
 }
 
 fn parse_continuation_value(
@@ -416,34 +394,24 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         }
     }
 
-    // Attach top-level attachments onto the trailing User message (creating one if needed).
-    if let Some(atts) = obj.arr_any(&["attachments"]) {
-        let mut parsed_atts = Vec::new();
-        for att in atts {
-            let Some(aobj) = att.as_object() else { continue };
-            let name = aobj.str_or(&["name", "filename"], "attachment")
-                .to_string();
-            let mime = aobj.str_or(&["mime_type", "mimeType"], "application/octet-stream")
-                .to_string();
-            let b64 = aobj.str_or(&["base64_data", "base64Data", "bytes_base64"], "")
-                .to_string();
-            if !b64.is_empty() {
-                parsed_atts.push(make_attachment(name, mime, b64));
+    // Direct streams have no tool executor. Inline documents rather than
+    // handing the provider a read_file reference it cannot resolve.
+    if let Some(atts) = obj.arr_any(&["attachments"]).filter(|items| !items.is_empty()) {
+        let input = TurnAttachments::prepare(Vec::new(), atts, route.capabilities.native_pdf_input, false);
+        if let Some(HistoryMessage::User { content, media }) = history
+            .iter_mut()
+            .rev()
+            .find(|m| matches!(m, HistoryMessage::User { .. }))
+        {
+            *content = input.render(content, None);
+            for item in input.media {
+                push_unique_media(media, item);
             }
-        }
-        if !parsed_atts.is_empty() {
-            if let Some(HistoryMessage::User { media, .. }) = history
-                .iter_mut()
-                .rev()
-                .find(|m| matches!(m, HistoryMessage::User { .. }))
-            {
-                media.extend(parsed_atts);
-            } else {
-                history.push(HistoryMessage::User {
-                    content: String::new(),
-                    media: parsed_atts,
-                });
-            }
+        } else {
+            history.push(HistoryMessage::User {
+                content: input.render("", None),
+                media: input.media,
+            });
         }
     }
 

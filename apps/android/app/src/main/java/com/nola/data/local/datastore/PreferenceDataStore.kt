@@ -41,7 +41,6 @@ class PreferenceDataStore @Inject constructor(
         private val KEY_ONBOARDING_RUNTIME_CHOICE = stringPreferencesKey("onboarding_runtime_choice")
         private val KEY_ONBOARDING_PLANNED_SOURCES = stringPreferencesKey("onboarding_planned_sources")
         private val KEY_BACKEND_BASE_URL = stringPreferencesKey("backend_base_url")
-        private val KEY_BACKEND_USER_ID = stringPreferencesKey("backend_user_id")
         private val KEY_WEB_HOST_BASE_URL = stringPreferencesKey("web_host_base_url")
         private val KEY_WEB_HOST_ID = stringPreferencesKey("web_host_id")
         private val KEY_WEB_HOST_CERTIFICATE_SHA256 = stringPreferencesKey("web_host_certificate_sha256")
@@ -106,28 +105,12 @@ class PreferenceDataStore @Inject constructor(
         it[KEY_HAS_COMPLETED_ONBOARDING] ?: false
     }
 
-    val onboardingRuntimeChoice: Flow<String> = context.preferenceDataStore.data.map {
-        it[KEY_ONBOARDING_RUNTIME_CHOICE] ?: "automatic"
-    }
-
-    val onboardingPlannedSources: Flow<Set<String>> = context.preferenceDataStore.data.map {
-        it[KEY_ONBOARDING_PLANNED_SOURCES]
-            ?.split(',')
-            ?.filter(String::isNotBlank)
-            ?.toSet()
-            ?: setOf("documents")
-    }
-
     val backendBaseUrl: Flow<String> = context.preferenceDataStore.data.map {
         it[KEY_BACKEND_BASE_URL] ?: ""
     }
 
     val backendAccessToken: Flow<String> = context.preferenceDataStore.data.map {
         secureTokenStore.readBackendAccessToken() ?: ""
-    }
-
-    val backendUserId: Flow<String> = context.preferenceDataStore.data.map {
-        it[KEY_BACKEND_USER_ID] ?: ""
     }
 
     val webHostBaseUrl: Flow<String> = context.preferenceDataStore.data.map {
@@ -190,24 +173,6 @@ class PreferenceDataStore @Inject constructor(
             it[KEY_ONBOARDING_RUNTIME_CHOICE] = runtimeChoice
             it[KEY_ONBOARDING_PLANNED_SOURCES] = selectedSources.sorted().joinToString(",")
             it[KEY_HAS_COMPLETED_ONBOARDING] = true
-        }
-    }
-
-    suspend fun saveBackendConfig(baseUrl: String, token: String, userId: String) {
-        require(token.isNotBlank()) { "Backend access token is required" }
-        check(secureTokenStore.saveBackendAccessToken(token.trim())) {
-            "Unable to store backend access token in Android Keystore"
-        }
-        context.preferenceDataStore.edit {
-            it[KEY_BACKEND_BASE_URL] = baseUrl
-            it[KEY_BACKEND_USER_ID] = userId
-        }
-    }
-
-    suspend fun clearBackendConfig() {
-        secureTokenStore.deleteBackendAccessToken()
-        context.preferenceDataStore.edit {
-            it.remove(KEY_BACKEND_USER_ID)
         }
     }
 
@@ -295,50 +260,6 @@ class PreferenceDataStore @Inject constructor(
 
     suspend fun activeWebHostProfileId(): String? = hostConfigurationMutex.withLock {
         readAndMigrateRosterLocked().activeHostId
-    }
-
-    suspend fun upsertWebHost(
-        profile: SavedWebHostProfile,
-        token: String,
-        makeActive: Boolean = true,
-    ): SavedWebHostProfile = hostConfigurationMutex.withLock {
-        val normalized = normalizeWebHostBaseUrl(profile.address)
-        val normalizedToken = token.trim()
-        val normalizedCertificate = normalizeCertificateSha256(profile.pin)
-            ?: throw IllegalArgumentException("Invalid SHA-256 certificate fingerprint")
-        require(normalizedToken.isNotEmpty()) { "Web Host token is required" }
-        require(isAllowedWebHostTransport(normalized)) { "Public Web Host addresses require HTTPS" }
-        require(normalizedCertificate.isEmpty() || normalized.startsWith("https://", ignoreCase = true)) {
-            "Certificate pinning requires HTTPS"
-        }
-        val current = readAndMigrateRosterLocked()
-        val (nextState, saved) = upsertWebHostInRoster(
-            state = current,
-            profile = profile.copy(
-                address = normalized,
-                pin = normalizedCertificate,
-                lastConnectedAtMs = if (profile.lastConnectedAtMs > 0L) profile.lastConnectedAtMs else System.currentTimeMillis(),
-            ),
-            makeActive = makeActive,
-        )
-        check(secureTokenStore.saveWebHostTokenForHost(saved.id, normalizedToken)) {
-            "Unable to store Web Host token in Android Keystore"
-        }
-        if (makeActive) {
-            check(secureTokenStore.saveWebHostToken(normalizedToken)) {
-                "Unable to store active Web Host token in Android Keystore"
-            }
-        }
-        context.preferenceDataStore.edit { prefs ->
-            prefs[KEY_WEB_HOST_ROSTER] = encodeWebHostRoster(nextState.hosts)
-            if (makeActive) {
-                if (prefs[KEY_WEB_HOST_BASE_URL] != saved.address || prefs[KEY_WEB_HOST_CERTIFICATE_SHA256].orEmpty() != saved.pin) {
-                    clearHostGrantsAndDefault(prefs)
-                }
-                applyActiveHostToLegacyKeys(prefs, saved)
-            }
-        }
-        saved
     }
 
     internal suspend fun selectActiveWebHost(id: String): WebHostConfiguration? = hostConfigurationMutex.withLock {

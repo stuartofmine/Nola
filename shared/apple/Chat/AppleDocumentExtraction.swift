@@ -14,10 +14,59 @@ nonisolated struct AppleDocumentExtraction: Decodable, Sendable {
     let extracted: Bool
     let truncated: Bool
 
+    private struct Plan: Codable, Sendable {
+        let pages: [String]
+        let limited: Bool
+    }
+    private struct Supplement: Encodable {
+        let page: Int
+        let text: String
+    }
+    private struct Recovery: Encodable {
+        let plan: Plan
+        let supplements: [Supplement]
+    }
+    private let pdf_plan: Plan?
+    private let ocr_pages: [Int]?
+    var missingPages: Int { ocr_pages?.count ?? 0 }
+
     static func parse(_ data: Data, name: String, mime: String) -> Self? {
+        let base = decode(data, metadata: ["name": name, "mime": mime])
+        guard base?.format == "pdf" || data.starts(with: "%PDF-".utf8),
+              base?.pdf_plan != nil || base?.extracted != true,
+              !Task.isCancelled, let pdf = PDFDocument(data: data) else { return base }
+        let count = min(pdf.pageCount, DocumentLimits.MAX_PDF_ATTACHMENT_PAGES)
+        let plan = base?.pdf_plan ?? Plan(
+            pages: Array(repeating: "", count: count), limited: count < pdf.pageCount
+        )
+        var supplements = [Supplement]()
+        var attempts = 0
+        var remaining = DocumentLimits.MAX_DOCUMENT_CHARS
+        for index in plan.pages.indices where plan.pages[index].isEmpty {
+            guard !Task.isCancelled, remaining > 0 else { break }
+            guard index < count, let page = pdf.page(at: index) else { continue }
+            var text = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if text.isEmpty, attempts < DocumentLimits.MAX_PDF_OCR_PAGES {
+                attempts += 1
+                text = (try? recognizeText(on: page)) ?? ""
+            }
+            guard !text.isEmpty else { continue }
+            // Keep one extra scalar so Core can report clipping precisely.
+            let bounded = String(text.unicodeScalars.prefix(remaining + 1))
+            remaining -= bounded.unicodeScalars.count
+            supplements.append(Supplement(page: index + 1, text: bounded))
+        }
+        guard !Task.isCancelled, !supplements.isEmpty,
+              let bytes = try? JSONEncoder().encode(Recovery(plan: plan, supplements: supplements)),
+              let merged = decode(bytes, metadata: ["operation": "merge_pdf_pages"]),
+              merged.format == "pdf", merged.extracted else { return base }
+        return merged
+    }
+
+    private static func decode(_ data: Data, metadata: [String: String]) -> Self? {
         #if canImport(NolaCore)
         guard !data.isEmpty,
-              let meta = try? JSONEncoder().encode(["name": name, "mime": mime]) else { return nil }
+              let meta = try? JSONEncoder().encode(metadata) else { return nil }
         let result = meta.withUnsafeBytes { metadata in
             data.withUnsafeBytes { bytes in
                 nola_core_extract_document_json(

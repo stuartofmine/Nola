@@ -100,7 +100,7 @@
     <string name="chat_add_model_cta">Add model</string>
     <string name="chat_placeholder_ready">Nola is ready. Configure an LLM endpoint in Models to start chatting.</string>
     <string name="chat_placeholder_configure_model">Configure an LLM endpoint in Models to enable chat.</string>
-    <string name="chat_thinking">Thinking...</string>
+    <string name="chat_thinking">Thinking</string>
     <string name="chat_formula_preview">[Formula]</string>
     <string name="chat_processing">Nola is processing</string>
     <string name="chat_attachment_default_name">Attachment</string>

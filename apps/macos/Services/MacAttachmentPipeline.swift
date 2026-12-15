@@ -4,7 +4,6 @@
 
 import AppKit
 import Foundation
-import PDFKit
 import UniformTypeIdentifiers
 import os
 
@@ -53,9 +52,7 @@ actor MacAttachmentPipeline {
     static let shared = MacAttachmentPipeline()
 
     private let maxFileBytes: Int64 = 30 * 1_024 * 1_024
-    private let maxExtractedCharacters = 300_000
-    private let maxPDFPages = 500
-    private let maxPDFOCRPages = 12
+    private let maxExtractedCharacters = DocumentLimits.MAX_DOCUMENT_CHARS
 
     func extract(_ url: URL) async throws -> MacAttachmentExtraction {
         let accessing = url.startAccessingSecurityScopedResource()
@@ -79,10 +76,8 @@ actor MacAttachmentPipeline {
         )
         try Task.checkCancellation()
         let extracted: (text: String, method: String)
-        if let parsed, parsed.extracted, !(parsed.format == "pdf" && parsed.truncated) {
+        if let parsed, parsed.extracted {
             extracted = (parsed.text, parsed.format)
-        } else if parsed?.format == "pdf" || ext == "pdf" {
-            extracted = try await extractPDF(url)
         } else if ["rtfd", "doc", "rtf"].contains(ext) {
             extracted = (try await extractAttributedDocument(url, extension: ext), ext)
         } else if parsed?.status == "unsupported" {
@@ -98,35 +93,6 @@ actor MacAttachmentPipeline {
             method: extracted.method,
             byteCount: byteCount
         )
-    }
-
-    private func extractPDF(_ url: URL) async throws -> (text: String, method: String) {
-        guard let document = PDFDocument(url: url) else { throw MacAttachmentPipelineError.unreadable }
-        var pages: [String] = []
-        var characters = 0
-        var ocrPages = 0
-        let pageLimit = min(document.pageCount, maxPDFPages)
-        for index in 0..<pageLimit {
-            try Task.checkCancellation()
-            guard let pdfPage = document.page(at: index) else { continue }
-            var text = pdfPage.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            var usedOCR = false
-            if text.isEmpty, ocrPages < maxPDFOCRPages {
-                ocrPages += 1
-                text = (try? AppleDocumentExtraction.recognizeText(on: pdfPage)) ?? ""
-                usedOCR = !text.isEmpty
-            }
-            guard !text.isEmpty else { continue }
-            let page = "[Page \(index + 1)\(usedOCR ? ", OCR" : "")]\n\(text)"
-            pages.append(page)
-            characters += page.count
-            if characters >= maxExtractedCharacters { break }
-        }
-        let wasPageLimited = document.pageCount > pageLimit
-        let method = ocrPages > 0
-            ? (wasPageLimited ? "PDF text + OCR (first \(pageLimit) pages)" : "PDF text + OCR")
-            : (wasPageLimited ? "PDF text (first \(pageLimit) pages)" : "PDF text")
-        return (pages.joined(separator: "\n\n"), method)
     }
 
     private func extractAttributedDocument(_ url: URL, extension ext: String) async throws -> String {

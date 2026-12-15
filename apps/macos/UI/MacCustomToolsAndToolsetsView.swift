@@ -4,6 +4,7 @@
 //   and managing Nola Custom Tools & Toolsets backed by Rust Core commands.
 
 import AppKit
+import Observation
 import SwiftUI
 
 private func macToolsText(_ key: String, _ fallback: String) -> String {
@@ -102,15 +103,15 @@ struct MacCustomToolsAndToolsetsView: View {
             switch sheet {
             case .createToolset(let original):
                 MacCreateToolsetSheet(original: original, directory: directory, customTools: customTools) { newToolset in
-                    Task { await createToolset(newToolset) }
+                    try await createToolset(newToolset)
                 }
             case .importToolset:
                 MacImportToolsetSheet { bundle in
-                    Task { await importToolset(bundle) }
+                    try await importToolset(bundle)
                 }
             case .createCustomTool:
                 MacCreateCustomToolSheet { tool, secret in
-                    Task { await createCustomTool(tool, secret: secret) }
+                    try await createCustomTool(tool, secret: secret)
                 }
             case .testCustomTool(let tool):
                 MacTestCustomToolSheet(tool: tool)
@@ -571,18 +572,14 @@ struct MacCustomToolsAndToolsetsView: View {
     }
 
     @MainActor
-    private func createToolset(_ toolset: AppleToolsetDef) async {
-        do {
-            _ = try await Task.detached(priority: .userInitiated) {
-                let port = MacApplicationPort.shared
-                return try toolset.id.isEmpty ? port.createToolset(toolset) : port.updateToolset(id: toolset.id, toolset: toolset)
-            }.value
-            noticeMessage = toolset.id.isEmpty ? macToolsText("tools.notice.toolset_created", "Toolset created.") : nil
-            errorMessage = nil
-            await reloadAll()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    private func createToolset(_ toolset: AppleToolsetDef) async throws {
+        _ = try await Task.detached(priority: .userInitiated) {
+            let port = MacApplicationPort.shared
+            return try toolset.id.isEmpty ? port.createToolset(toolset) : port.updateToolset(id: toolset.id, toolset: toolset)
+        }.value
+        noticeMessage = toolset.id.isEmpty ? macToolsText("tools.notice.toolset_created", "Toolset created.") : nil
+        errorMessage = nil
+        await reloadAll()
     }
 
     @MainActor
@@ -620,31 +617,23 @@ struct MacCustomToolsAndToolsetsView: View {
     }
 
     @MainActor
-    private func importToolset(_ bundle: AppleToolsetExportBundle) async {
-        do {
-            _ = try await Task.detached(priority: .userInitiated) {
-                try MacApplicationPort.shared.importToolset(bundle: bundle)
-            }.value
-            noticeMessage = macToolsText("tools.notice.toolset_imported", "Toolset imported.")
-            errorMessage = nil
-            await reloadAll()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    private func importToolset(_ bundle: AppleToolsetExportBundle) async throws {
+        _ = try await Task.detached(priority: .userInitiated) {
+            try MacApplicationPort.shared.importToolset(bundle: bundle)
+        }.value
+        noticeMessage = macToolsText("tools.notice.toolset_imported", "Toolset imported.")
+        errorMessage = nil
+        await reloadAll()
     }
 
     @MainActor
-    private func createCustomTool(_ tool: AppleCustomToolDef, secret: String?) async {
-        do {
-            _ = try await Task.detached(priority: .userInitiated) {
-                try MacApplicationPort.shared.createCustomTool(tool, secret: secret)
-            }.value
-            noticeMessage = macToolsText("tools.notice.tool_created", "Custom tool created.")
-            errorMessage = nil
-            await reloadAll()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+    private func createCustomTool(_ tool: AppleCustomToolDef, secret: String?) async throws {
+        _ = try await Task.detached(priority: .userInitiated) {
+            try MacApplicationPort.shared.createCustomTool(tool, secret: secret)
+        }.value
+        noticeMessage = macToolsText("tools.notice.tool_created", "Custom tool created.")
+        errorMessage = nil
+        await reloadAll()
     }
 
     @MainActor
@@ -679,13 +668,52 @@ struct MacCustomToolsAndToolsetsView: View {
 
 // MARK: - Create Toolset Sheet
 
+@MainActor
+@Observable
+private final class MacToolSubmission {
+    private(set) var isSaving = false
+    var failure: String?
+
+    func run(_ dismiss: DismissAction, save: @escaping @MainActor () async throws -> Void) {
+        guard !isSaving else { return }
+        isSaving = true
+        failure = nil
+        Task {
+            defer { isSaving = false }
+            do {
+                try await save()
+                dismiss()
+            } catch {
+                failure = String(localized: "error.storage.save_failed") + "\n" + error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder var status: some View {
+        if isSaving {
+            ProgressView().controlSize(.small)
+        } else if let failure {
+            ScrollView {
+                Text(verbatim: failure)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 48)
+            .padding(.horizontal)
+        }
+    }
+}
+
 private struct MacCreateToolsetSheet: View {
     let original: AppleToolsetDef?
     let directory: AppleToolsetsListResponse?
     let customTools: [AppleCustomToolDef]
-    let onCreate: (AppleToolsetDef) -> Void
+    let onCreate: @MainActor (AppleToolsetDef) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var submission = MacToolSubmission()
     @State private var name = ""
     @State private var description = ""
     @State private var activationMode: AppleToolsetActivationMode = .onDemand
@@ -744,6 +772,7 @@ private struct MacCreateToolsetSheet: View {
 
             Divider()
 
+            submission.status
             HStack {
                 Spacer()
                 Button(macToolsText("tools.action.create", "Create")) {
@@ -765,14 +794,15 @@ private struct MacCreateToolsetSheet: View {
                         toolset.enabled = original.enabled
                         toolset.createdAtMs = original.createdAtMs
                     }
-                    onCreate(toolset)
-                    dismiss()
+                    submission.run(dismiss) { [toolset] in try await onCreate(toolset) }
                 }
                 .buttonStyle(.nolaProminent)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(16)
         }
+        .disabled(submission.isSaving)
+        .interactiveDismissDisabled(submission.isSaving)
         .frame(width: 500, height: 520)
         .task {
             guard let original else { return }
@@ -791,11 +821,11 @@ private struct MacCreateToolsetSheet: View {
 // MARK: - Import Toolset Sheet
 
 private struct MacImportToolsetSheet: View {
-    let onImport: (AppleToolsetExportBundle) -> Void
+    let onImport: @MainActor (AppleToolsetExportBundle) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var submission = MacToolSubmission()
     @State private var rawJSON = ""
-    @State private var parseError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -813,31 +843,25 @@ private struct MacImportToolsetSheet: View {
 
             TextEditor(text: $rawJSON)
                 .font(.system(size: 12, design: .monospaced))
-                .frame(minHeight: 240)
+                .frame(minHeight: 140)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(MacDesignColor.borderSubtle, lineWidth: 1)
                 )
 
-            if let parseError {
-                Text(parseError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
+            submission.status
             HStack {
                 Spacer()
                 Button(macToolsText("tools.action.import", "Import")) {
                     do {
                         guard let data = rawJSON.data(using: .utf8) else {
-                            parseError = macToolsText("tools.error.invalid_json", "Invalid JSON input.")
+                            submission.failure = macToolsText("tools.error.invalid_json", "Invalid JSON input.")
                             return
                         }
                         let bundle = try JSONDecoder().decode(AppleToolsetExportBundle.self, from: data)
-                        onImport(bundle)
-                        dismiss()
+                        submission.run(dismiss) { try await onImport(bundle) }
                     } catch {
-                        parseError = error.localizedDescription
+                        submission.failure = macToolsText("tools.error.invalid_json", "Invalid JSON input.") + "\n" + error.localizedDescription
                     }
                 }
                 .buttonStyle(.nolaProminent)
@@ -845,6 +869,8 @@ private struct MacImportToolsetSheet: View {
             }
         }
         .padding(18)
+        .disabled(submission.isSaving)
+        .interactiveDismissDisabled(submission.isSaving)
         .frame(width: 520, height: 420)
     }
 }
@@ -852,9 +878,10 @@ private struct MacImportToolsetSheet: View {
 // MARK: - Create Custom Tool Sheet
 
 private struct MacCreateCustomToolSheet: View {
-    let onCreate: (AppleCustomToolDef, String?) -> Void
+    let onCreate: @MainActor (AppleCustomToolDef, String?) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var submission = MacToolSubmission()
     @State private var name = ""
     @State private var displayName = ""
     @State private var description = ""
@@ -880,7 +907,6 @@ private struct MacCreateCustomToolSheet: View {
     @State private var sqliteMaxRows = 100
     // Shared
     @State private var timeoutSecs = 30
-    @State private var validationError: String?
 
     private let httpMethods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
     private let domains = ["external", "network", "process", "data", "filesystem", "system"]
@@ -963,17 +989,12 @@ private struct MacCreateCustomToolSheet: View {
                         .font(.system(size: 11.5, design: .monospaced))
                         .frame(minHeight: 80)
                 }
-
-                if let validationError {
-                    Text(validationError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
             }
             .formStyle(.grouped)
 
             Divider()
 
+            submission.status
             HStack {
                 Spacer()
                 Button(macToolsText("tools.action.create", "Create")) {
@@ -984,6 +1005,8 @@ private struct MacCreateCustomToolSheet: View {
             }
             .padding(16)
         }
+        .disabled(submission.isSaving)
+        .interactiveDismissDisabled(submission.isSaving)
         .frame(width: 560, height: 640)
     }
 
@@ -994,7 +1017,7 @@ private struct MacCreateCustomToolSheet: View {
         do {
             schema = try AppleCustomToolJSONValue.parse(parametersSchemaJSON)
         } catch {
-            validationError = macToolsText("tools.error.invalid_json", "Invalid JSON input.")
+            submission.failure = macToolsText("tools.error.invalid_json", "Invalid JSON input.")
             return
         }
 
@@ -1042,8 +1065,7 @@ private struct MacCreateCustomToolSheet: View {
             domain: domain
         )
         let secret = vaultSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        onCreate(tool, secret.isEmpty ? nil : secret)
-        dismiss()
+        submission.run(dismiss) { try await onCreate(tool, secret.isEmpty ? nil : secret) }
     }
 }
 

@@ -16,9 +16,7 @@ import java.util.UUID
 
 /** API configuration is a projection of Application-owned model profiles. */
 class AndroidModelConfiguration(private val runtime: AndroidApplicationRuntime) {
-    data class Snapshot(val endpoint: String, val model: String, val wireProtocol: String) {
-        val supportsDeviceProvider: Boolean get() = wireProtocol == "chat_completions" || wireProtocol == "responses"
-    }
+    data class Snapshot(val endpoint: String, val model: String, val wireProtocol: String)
 
     private val json = NolaJson.Wire
 

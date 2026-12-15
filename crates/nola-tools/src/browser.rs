@@ -1307,11 +1307,19 @@ impl CdpSocket {
         selector: Option<&str>,
         cancel: Option<&AtomicBool>,
     ) -> Result<Result<Value, Value>, String> {
-        let info = self.eval_value(&resolve_center_js(ref_id, selector), cancel)?;
-        if info.get("ok") == Some(&Value::Bool(true)) {
-            Ok(Ok(info))
-        } else {
-            Ok(Err(info))
+        // Retry only the preflight, never the input event. A stale ref must not
+        // silently retarget a replacement element.
+        let script = resolve_center_js(ref_id, selector);
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        loop {
+            let info = self.eval_value(&script, cancel)?;
+            if info.get("ok") == Some(&Value::Bool(true)) {
+                return Ok(Ok(info));
+            }
+            if Instant::now() >= deadline || ref_id.is_some() || selector.is_none() {
+                return Ok(Err(info));
+            }
+            std::thread::sleep(Duration::from_millis(80));
         }
     }
 }
@@ -1330,13 +1338,21 @@ fn snapshot_script() -> String {
 
 /// Scans visible interactive elements across document + open Shadow DOM + same-origin iframes,
 /// populates `window.__nolaRefs = { e1: el, ... }`, and returns a compact structured snapshot.
-const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
+const SCROLL_JS: &str = include_str!("../../../apps/web/native_browser/extension/scroll.js");
+const SNAPSHOT_AND_INDEX_JS: &str = concat!(
+    "(() => {\n",
+    include_str!("../../../apps/web/native_browser/extension/page-state.js"),
+    r#"
     const MAX_REFS = 80;
     const refs = Object.create(null);
     const ids = window.__nolaNodeIds ??= new WeakMap();
     let nextRef = __REF_BASE__;
     const elements = [];
     let counter = 0;
+    const encoder = new TextEncoder();
+    let available = 13400;
+    let truncated = false;
+    let viewportPass = true;
 
     function isInteractive(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -1379,7 +1395,9 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
             if (el.id === '__nola_som_overlay') continue;
             if (isInteractive(el)) {
                 const r = el.getBoundingClientRect();
-                if (isVisible(el, r)) {
+                const onscreen = r.bottom + frameOffsetY > 0 && r.top + frameOffsetY < innerHeight &&
+                    r.right + frameOffsetX > 0 && r.left + frameOffsetX < innerWidth;
+                if (onscreen === viewportPass && isVisible(el, r)) {
                     counter += 1;
                     if (!ids.has(el)) ids.set(el, 'e' + nextRef++);
                     const ref = ids.get(el);
@@ -1395,7 +1413,7 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
                         width: Math.round(r.width),
                         height: Math.round(r.height)
                     };
-                    if (el.id) item.id = el.id;
+                    if (el.id) item.id = el.id.slice(0, 96);
                     if (tag === 'a') {
                         const href = el.getAttribute('href');
                         if (href && !href.startsWith('javascript:')) item.href = href.slice(0, 160);
@@ -1409,7 +1427,18 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
                     }
                     if (el.isContentEditable) item.contentEditable = true;
                     if (el.disabled || el.getAttribute('aria-disabled') === 'true') item.disabled = true;
-                    if (framePath) item.frame = framePath;
+                    if (framePath) item.frame = framePath.slice(0, 96);
+                    if (!item.name) delete item.name;
+                    if (!item.value) delete item.value;
+                    if (item.role === tag) delete item.role;
+                    const bytes = encoder.encode(JSON.stringify(item)).length + 1;
+                    if (bytes > available) {
+                        delete refs[ref];
+                        truncated = true;
+                        counter = MAX_REFS;
+                        break;
+                    }
+                    available -= bytes;
                     elements.push(item);
                 }
             }
@@ -1429,18 +1458,27 @@ const SNAPSHOT_AND_INDEX_JS: &str = r#"(() => {
     }
 
     walk(document, 0, 0, '');
+    // A long navigation menu must not crowd out controls after scrolling.
+    viewportPass = false;
+    walk(document, 0, 0, '');
     window.__nolaRefs = refs;
+    const text = collectPageState(0);
+    let excerpt = text;
+    while (encoder.encode(JSON.stringify(excerpt)).length > 6800)
+        excerpt = excerpt.slice(0, Math.floor(excerpt.length * 0.85));
     const vw = window.innerWidth || 0;
     const vh = window.innerHeight || 0;
     return {
-        url: location.href,
-        title: document.title,
+        url: location.href.slice(0, 360),
+        title: document.title.slice(0, 120),
         viewport: { width: vw, height: vh, scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY) },
-        text: (document.body?.innerText || '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 4000),
+        text: excerpt,
+        truncated: truncated || counter >= MAX_REFS || excerpt.length < text.length || text.length >= 4000,
         element_count: elements.length,
         elements
     };
-})()"#;
+})()"#
+);
 
 const FRAME_OFFSET_JS: &str = r#"function liveFrameOffset(el, fallbackX, fallbackY) {
     let ox = 0, oy = 0, walked = false;
@@ -2652,9 +2690,18 @@ fn run_cdp_op(
             Ok(json!({"ok": true, "value": sock.eval_value(expr, cancel)?}))
         }
         "scroll" => {
-            let dy = params.get("delta_y").and_then(Value::as_i64).unwrap_or(0);
-            let dx = params.get("delta_x").and_then(Value::as_i64).unwrap_or(0);
-            let js = format!("(()=>{{window.scrollBy({dx},{dy});return {{ok:true,scrollX:Math.round(window.scrollX),scrollY:Math.round(window.scrollY)}};}})()");
+            let target = if ref_id.is_some() {
+                resolve_element_js(ref_id, None)
+            } else {
+                "null".to_owned()
+            };
+            let args = json!({
+                "ref": ref_id, "selector": selector,
+                "x": params["x"], "y": params["y"],
+                "delta_x": params["delta_x"], "delta_y": params["delta_y"],
+                "direction": params["direction"], "amount": params["amount"],
+            });
+            let js = format!("({SCROLL_JS})({args},{target})");
             sock.eval_value(&js, cancel)
         }
         "press_key" => {
@@ -3285,8 +3332,8 @@ impl ToolHandler for BrowserTool {
             "profile": { "type": "string", "description": "Optional persistent profile for action=start. Omit or leave empty for a disposable session." },
             "ref": { "type": "string", "description": "Stable interactive element ref from snapshot (e.g. 'e1', 'e12') — preferred over CSS selector" },
             "selector": { "type": "string", "description": "Optional CSS selector fallback when 'ref' is not used" },
-            "x": { "type": "number", "description": "Optional viewport X coordinate for action=click" },
-            "y": { "type": "number", "description": "Optional viewport Y coordinate for action=click" },
+            "x": { "type": "number", "description": "Optional viewport X coordinate for click or scroll (use x and y together)" },
+            "y": { "type": "number", "description": "Optional viewport Y coordinate for click or scroll (use x and y together)" },
             "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for action=click (default 'left')" },
             "click_count": { "type": "integer", "description": "Click count for action=click (1=single, 2=double)" },
             "text": { "type": "string", "description": "Text to type via real CDP Input.insertText or substring filter for wait_for/console_logs" },
@@ -3315,7 +3362,7 @@ impl ToolHandler for BrowserTool {
             "accept": { "type": "boolean", "description": "Accept (true) or dismiss (false) JS alert/confirm/prompt for action=handle_dialog" },
             "prompt_text": { "type": "string", "description": "Optional text for JS prompt dialog in action=handle_dialog" },
             "expression": { "type": "string", "description": "JavaScript expression for action=eval" },
-            "delta_y": { "type": "integer", "description": "Vertical scroll delta in pixels for action=scroll" },
+            "delta_y": { "type": "integer", "description": "Scroll pixels (+down, -up). Omit target for document; use x/y over a sidebar or selector inside a scrollable panel. Check moved, then snapshot for current viewport text." },
             "delta_x": { "type": "integer", "description": "Optional horizontal scroll delta in pixels for action=scroll" },
             "key": { "type": "string", "description": "Key name or chord for action=press_key (e.g. 'Enter', 'Escape', 'Tab', 'Cmd+a', 'Ctrl+Shift+K')" },
             "modifiers": { "type": "array", "items": { "type": "string" }, "description": "Optional modifier keys for action=press_key (e.g. ['Meta', 'Shift'])" },

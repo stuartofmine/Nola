@@ -21,9 +21,6 @@ public final class ModelService: LLMClient {
     private let providerLock = NSLock()
     private var installedProvider: LLMClient
     private var installedProviderRevision: UInt64 = 0
-    #if DEBUG
-    private var testingWebAgentTransport: (baseURL: URL, loader: WebAgentStreamLoader)?
-    #endif
     private var provider: LLMClient {
         get {
             providerLock.lock()
@@ -38,7 +35,6 @@ public final class ModelService: LLMClient {
         }
     }
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
-    private var auxiliaryLedgerOverride: IOSApplicationRuntime?
     private struct AuxiliaryRefreshCursor: Codable, Sendable {
         let source_host_id: String
         let operation_id: String
@@ -62,26 +58,15 @@ public final class ModelService: LLMClient {
         self.installedProvider = provider
     }
 
-    /// Freeze the provider for one execution owner. Debug transport bindings
-    /// belong to that provider origin and must survive later reconfiguration.
+    /// Freeze the provider for one execution owner.
     func makeScopedClient() -> ModelService {
         providerLock.lock()
         defer { providerLock.unlock() }
-        let scoped = ModelService(provider: installedProvider)
-        #if DEBUG
-        scoped.testingWebAgentTransport = testingWebAgentTransport
-        #endif
-        return scoped
+        return ModelService(provider: installedProvider)
     }
 
     func makeScopedWebAgentClient(config: WebAgentProvider.Config) -> ModelService {
         let scoped = makeScopedClient()
-        #if DEBUG
-        if let loader = scoped.testingWebAgentLoader(for: config.baseURL) {
-            scoped.provider = WebAgentProvider(config: config, streamLoader: loader)
-            return scoped
-        }
-        #endif
         scoped.provider = WebAgentProvider(config: config)
         return scoped
     }
@@ -133,7 +118,7 @@ public final class ModelService: LLMClient {
     private func captureAuxiliaryRefreshContext() -> (LLMClient, IOSApplicationRuntime?) {
         providerLock.lock()
         defer { providerLock.unlock() }
-        return (installedProvider, auxiliaryLedgerOverride ?? IOSApplicationRuntime.shared)
+        return (installedProvider, IOSApplicationRuntime.shared)
     }
 
     /// Manual context reload only. Read at most sixteen original references;
@@ -188,37 +173,9 @@ public final class ModelService: LLMClient {
                                   scope: LLMAuxiliaryInvocationScope? = nil, scenario: LLMAuxiliaryInvocationScenario = .eventSummary) -> LLMSummaryInvocation {
         providerLock.lock()
         defer { providerLock.unlock() }
-        let invocation = LLMSummaryInvocation(ownerID: ownerID, operationID: operationID,
+        return LLMSummaryInvocation(ownerID: ownerID, operationID: operationID,
             configurationRevision: installedProviderRevision, provider: installedProvider, scope: scope, scenario: scenario)
-        return auxiliaryLedgerOverride.map { invocation.usingLedger($0) } ?? invocation
     }
-
-    #if DEBUG
-    func installTestingProvider(_ provider: LLMClient) {
-        self.provider = provider
-    }
-
-    func installTestingAuxiliaryLedger(_ runtime: IOSApplicationRuntime) {
-        providerLock.lock()
-        auxiliaryLedgerOverride = runtime
-        providerLock.unlock()
-    }
-
-    /// Bind the fixture at the transport boundary, not to one transient model
-    /// selection. Conversation restoration legitimately rebuilds providers.
-    func installTestingWebAgentTransport(baseURL: URL, loader: @escaping WebAgentStreamLoader) {
-        providerLock.lock()
-        defer { providerLock.unlock() }
-        testingWebAgentTransport = (baseURL, loader)
-    }
-
-    private func testingWebAgentLoader(for baseURL: URL) -> WebAgentStreamLoader? {
-        providerLock.lock()
-        defer { providerLock.unlock() }
-        guard testingWebAgentTransport?.baseURL == baseURL else { return nil }
-        return testingWebAgentTransport?.loader
-    }
-    #endif
 
     // MARK: - LLMClient
     public func generateSummary(input: ModelInput, timeout: TimeInterval?) async throws -> ModelOutput {
@@ -273,12 +230,6 @@ public final class ModelService: LLMClient {
     }
 
     public func useWebAgentProvider(config: WebAgentProvider.Config) {
-        #if DEBUG
-        if let loader = testingWebAgentLoader(for: config.baseURL) {
-            self.provider = WebAgentProvider(config: config, streamLoader: loader)
-            return
-        }
-        #endif
         self.provider = WebAgentProvider(config: config)
         KeychainService.save(service: "nola.llm", account: "webBackendBaseURL", value: Data(config.baseURL.absoluteString.utf8))
         KeychainService.save(service: "nola.llm", account: "webBackendToken", value: Data(config.token.utf8))
@@ -290,68 +241,6 @@ public final class ModelService: LLMClient {
     // Expose the underlying provider for diagnostics (read-only)
     public func currentProvider() -> LLMClient {
         return provider
-    }
-
-    public func generateWebAgentEventStream(input: ModelInput) -> AsyncThrowingStream<WebAgentStreamEvent, Error>? {
-        guard let provider = provider as? WebAgentEventStreaming else { return nil }
-        return provider.generateAgentEventStream(input: input)
-    }
-
-    public func submitWebAgentHostPermissionDecision(_ payload: [String: Any]) async throws {
-        guard let provider = provider as? WebAgentProvider else {
-            throw NolaError.llm(.invalidResponse(reason: "The active provider is not a Web Agent Host."))
-        }
-        try await provider.submitHostPermissionDecision(payload)
-    }
-
-    public func cancelWebAgentHostTask(
-        conversationId: String,
-        parentRunId: String,
-        taskId: String
-    ) async throws -> AppleTaskCancellationReceipt {
-        guard let provider = provider as? WebAgentProvider else {
-            throw NolaError.llm(.invalidResponse(reason: "The active provider is not a Web Agent Host."))
-        }
-        return try await provider.cancelHostTask(
-            conversationId: conversationId,
-            parentRunId: parentRunId,
-            taskId: taskId
-        )
-    }
-
-    public func submitWebAgentHostTaskGuidance(
-        conversationId: String,
-        parentRunId: String,
-        taskId: String,
-        message: String
-    ) async throws -> AppleTaskGuidanceReceipt {
-        guard let provider = provider as? WebAgentProvider else {
-            throw NolaError.llm(.invalidResponse(reason: "The active provider is not a Web Agent Host."))
-        }
-        return try await provider.submitHostTaskGuidance(
-            conversationId: conversationId,
-            parentRunId: parentRunId,
-            taskId: taskId,
-            message: message
-        )
-    }
-
-    public func webAgentHostTaskEvents(
-        conversationId: String,
-        afterCursor: UInt64
-    ) -> AsyncThrowingStream<WebAgentTaskProjectionEvent, Error>? {
-        guard let provider = provider as? WebAgentProvider else { return nil }
-        return provider.taskProjectionEvents(
-            conversationId: conversationId,
-            afterCursor: afterCursor
-        )
-    }
-
-    public func submitWebAgentDeviceToolResult(_ payload: [String: Any]) async throws {
-        guard let provider = provider as? WebAgentProvider else {
-            throw NolaError.llm(.invalidResponse(reason: "The active provider is not a Web Agent Host."))
-        }
-        try await provider.submitDeviceToolResult(payload)
     }
 
     // MARK: - Streaming support
@@ -412,14 +301,6 @@ public final class ModelService: LLMClient {
         for t in tasks {
             t.cancel()
         }
-    }
-
-    // Helper to serialize ModelOutput to JSON string for token estimation
-    private func JSONString(of output: ModelOutput) -> String {
-        if let d = try? JSONEncoder().encode(output), let s = String(data: d, encoding: .utf8) {
-            return s
-        }
-        return ""
     }
 }
 

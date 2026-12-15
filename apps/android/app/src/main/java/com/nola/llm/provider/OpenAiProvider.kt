@@ -166,7 +166,7 @@ internal fun ModelInput.withoutImageAttachments(): ModelInput? {
 
 private fun validateExecution(input: ModelInput, config: OpenAiProvider.Config) {
     val capabilities = config.executionCapabilities
-    require(capabilities.imageInput || input.attachments.isEmpty()) {
+    require(capabilities.imageInput || input.attachments.none { it.text == null }) {
         "This model does not declare image-input support"
     }
     if (!capabilities.toolCalls) {

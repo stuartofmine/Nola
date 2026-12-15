@@ -56,7 +56,7 @@
 
     const betweenTools = $derived(!runningTools.length && !hasContent && toolCalls.length > 0);
     const liveHeading = $derived(betweenTools || activeStage === 'analyzing'
-        ? t($locale, 'chatPage.execProcess')
+        ? t($locale, 'chatPage.thinkingLive')
         : t($locale, `chatPage.execStageLive_${activeStage}`));
 
     const activeTarget = $derived.by(() => {
@@ -100,9 +100,6 @@
         {#if activeLive}
             <span class="exec-live-dot" aria-hidden="true"></span>
             <span class="exec-narrative">{liveHeading}</span>
-            {#if totalSteps > 0}
-                <span class="exec-meta">· {t($locale, 'chatPage.execSteps', { count: totalSteps })}</span>
-            {/if}
             {#if elapsedText}
                 <span class="exec-meta">· {elapsedText}</span>
             {/if}

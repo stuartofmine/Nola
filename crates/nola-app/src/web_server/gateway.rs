@@ -204,20 +204,7 @@ pub(super) fn handle_gateway_route(
     } else {
         format!("{base}{suffix}?{query}")
     };
-    let wire_proto = cfg
-        .llm
-        .connections
-        .iter()
-        .find(|c| c.id == route.connection_id)
-        .and_then(|c| c.protocol.as_deref())
-        .map(|p| match p {
-            "anthropic" | "anthropic_messages" => "anthropic",
-            "responses" | "openai_responses" => "responses",
-            "siwc_responses" => "siwc_responses",
-            "gemini" | "google_gemini" => "gemini",
-            _ => "chat_completions",
-        })
-        .unwrap_or("chat_completions");
+    let wire_proto = route.protocol.as_str();
     let catalog_key = format!("{wire_proto}:{}", route.model);
     let profile_id = format!("{}:{catalog_key}", route.connection_id);
     let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(120));

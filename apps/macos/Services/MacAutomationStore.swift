@@ -5,6 +5,7 @@
 import Foundation
 import Observation
 import CryptoKit
+import notify
 
 nonisolated struct MacAutomationOccurrence: Hashable, Sendable {
     let automationID: UUID
@@ -1556,15 +1557,19 @@ final class MacAutomationStore {
         }
         if automation.effectiveContextSources.contains(.webSources) {
             let selected = automation.webSourceIDs
-            refs += webSourceStore.sources.filter { selected?.isEmpty != false || selected!.contains($0.id) }
+            refs += webSourceStore.sources.filter { $0.isEnabled && (selected?.contains($0.id) ?? true) }
                 .map { .init(kind: "web_source", id: $0.id.uuidString.lowercased()) }
                 .sorted { $0.id < $1.id }
         }
         let existing = automations.first { $0.id == automation.id }
         let previous = existing?.executionSpec
+        // Keep previously scoped personal data when editing web selections.
         if let existing, let previous,
-           automation.effectiveContextSources == existing.effectiveContextSources,
-           automation.webSourceIDs == existing.webSourceIDs { refs = previous.contextRefs }
+           automation.effectiveContextSources.contains(.personalData),
+           existing.effectiveContextSources.contains(.personalData) {
+            refs = previous.contextRefs.filter { $0.kind == "personal_data" }
+                + refs.filter { $0.kind == "web_source" }
+        }
         return .init(prompt: automation.prompt, executionScope: .localWorkspace(root: automation.workspacePath),
                      permissionProfile: previous?.permissionProfile ?? "cautious",
                      modelSelection: "use_current_default_at_admission",
@@ -1863,11 +1868,8 @@ final class MacAutomationStore {
             }
             try? Data(now.ISO8601Format().utf8).write(to: markerURL, options: .atomic)
             try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
-            let uid = getuid()
-            let label = MacBackgroundSchedulerService.label
-            launchctlQueue.async {
-                try? runLaunchctl(["kickstart", "gui/\(uid)/\(label)"])
-            }
+            if MacBackgroundSchedulerService.tickIfRunning() { continue }
+            notify_post(MacProcessRuntimePolicy.schedulerWakeNotification)
         }
     }
 

@@ -67,12 +67,6 @@ internal val GENERATIVE_UI_OPERATIONS: Set<String> = setOf(
     "preview",
 )
 
-internal fun generativeUiMaxResponseBytes(operation: String): Int = when (operation) {
-    "surfaces" -> 16 * 1024 * 1024
-    "interactions", "revision", "changes", "preview" -> 2 * 1024 * 1024
-    else -> 64 * 1024
-}
-
 @Singleton
 class WebHostApiServiceImpl @Inject constructor(
     private val httpClient: HttpClient,
@@ -1254,9 +1248,6 @@ internal fun webHostV2ApiUrl(hostBaseUrl: String, path: String): String {
     val base = normalizeWebHostBaseUrl(hostBaseUrl)
     return "$base/api/mobile/${path.trimStart('/')}"
 }
-
-internal fun webHostMobileUrl(hostBaseUrl: String, path: String): String =
-    webHostV2ApiUrl(hostBaseUrl, path)
 
 internal fun webHostControlPlaneUrl(hostBaseUrl: String, path: String): String? {
     val base = runCatching { URI(normalizeWebHostBaseUrl(hostBaseUrl)) }.getOrNull() ?: return null

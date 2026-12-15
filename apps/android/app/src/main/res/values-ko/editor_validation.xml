@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_entry_duplicate">이미 있는 항목입니다.</string>
+    <string name="schedule_future_required">현재 이후의 실행 시간을 선택하세요.</string>
+    <string name="model_unlisted_file">목록에 없는 모델 파일 · %1$s (%2$s)</string>
+</resources>

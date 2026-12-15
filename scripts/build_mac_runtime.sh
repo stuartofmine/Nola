@@ -62,6 +62,7 @@ write_dependency_file() {
         -print
       find "$ROOT/apps/macos/Resources/NolaBuiltInSkills.bundle" \
         -type f ! -name '*.pyc' -print
+      printf '%s\n' "$ROOT/apps/web/native_browser/extension/page-state.js" "$ROOT/apps/web/native_browser/extension/scroll.js"
       printf '%s\n' \
         "$ROOT/Cargo.toml" \
         "$ROOT/Cargo.lock" \
@@ -118,7 +119,11 @@ write_dependency_file() {
 }
 
 RUNTIME_OUTPUT_DIR="${NOLA_RUNTIME_OUTPUT_DIR:-${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/MacOS}"
-NOLA_DEST="${RUNTIME_OUTPUT_DIR}/nola"
+# In Contents/MacOS, "nola" collides with the GUI executable on default APFS.
+NOLA_DEST="${RUNTIME_OUTPUT_DIR}/nola-runtime"
+if [[ -n "${NOLA_RUNTIME_OUTPUT_DIR:-}" ]]; then
+  NOLA_DEST="${RUNTIME_OUTPUT_DIR}/nola"
+fi
 mkdir -p "$(dirname "$NOLA_DEST")"
 INSTALL_SIGN=NO
 if [[ -z "${NOLA_RUNTIME_OUTPUT_DIR:-}" && "${CODE_SIGNING_ALLOWED:-NO}" == "YES" ]]; then
@@ -130,6 +135,7 @@ AGENT_PLIST_SOURCE="$ROOT/apps/macos/Resources/com.gaojc.Nola.background-schedul
 if [[ -n "${NOLA_RUNTIME_OUTPUT_DIR:-}" ]]; then
   AGENT_PLIST_DEST="${RUNTIME_OUTPUT_DIR}/com.gaojc.Nola.background-scheduler.plist"
 else
+  SRCROOT="$ROOT" /bin/bash "$ROOT/scripts/embed_mac_helper.sh"
   AGENT_PLIST_DEST="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Library/LaunchAgents/com.gaojc.Nola.background-scheduler.plist"
 fi
 mkdir -p "$(dirname "$AGENT_PLIST_DEST")"

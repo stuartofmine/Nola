@@ -241,6 +241,15 @@ pub struct MemoryMetadata {
     pub core_profile: bool,
 }
 
+impl MemoryMetadata {
+    /// Revisions stay historical even if their successor is later deleted.
+    pub fn is_active_at(&self, now: i64) -> bool {
+        self.superseded_by.is_none()
+            && self.valid_from_ms.is_none_or(|start| start <= now)
+            && self.valid_until_ms.is_none_or(|end| now < end)
+    }
+}
+
 impl Default for MemoryMetadata {
     fn default() -> Self {
         Self {
@@ -442,7 +451,7 @@ pub fn search_memory_v2(
             continue;
         }
         let meta = load_memory_metadata(store, &item.id);
-        if !filter.include_superseded && meta.superseded_by.is_some() {
+        if !filter.include_superseded && !meta.is_active_at(now) {
             continue;
         }
         if filter.exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive {
@@ -660,7 +669,7 @@ pub fn build_core_profile_block(
             continue;
         }
         let meta = load_memory_metadata(store, &item.id);
-        if meta.superseded_by.is_some() || meta.valid_until_ms.is_some() {
+        if !meta.is_active_at(now_ms()) {
             continue;
         }
         if exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive {
@@ -726,12 +735,6 @@ pub fn build_core_profile_block(
 
 /// Return the full bi-temporal history chain (`supersedes` ancestors + target + `superseded_by` descendants).
 pub fn get_memory_history_chain(store: &Store, id: &str) -> Vec<MemoryRecordV2> {
-    let by_id: std::collections::HashMap<String, MemoryItem> = store
-        .search_memory("", None, 2000)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|it| (it.id.clone(), it))
-        .collect();
     let mut visited = std::collections::HashSet::new();
     let mut chain = Vec::new();
     let mut queue = std::collections::VecDeque::new();
@@ -741,7 +744,7 @@ pub fn get_memory_history_chain(store: &Store, id: &str) -> Vec<MemoryRecordV2> 
         if !visited.insert(cur_id.clone()) || chain.len() >= 32 {
             continue;
         }
-        let Some(item) = by_id.get(&cur_id).cloned() else {
+        let Ok(Some(item)) = store.memory_by_id(&cur_id) else {
             continue;
         };
         let meta = load_memory_metadata(store, &cur_id);
@@ -795,7 +798,7 @@ fn consolidate_fact(
     let mut supersedes = Vec::new();
     for (cand, _rrf_score) in existing {
         let cand_meta = load_memory_metadata(store, &cand.id);
-        if cand_meta.superseded_by.is_some() || cand_meta.valid_until_ms.is_some() {
+        if !cand_meta.is_active_at(now_ms()) {
             continue;
         }
         let title_match = cand.title.trim().eq_ignore_ascii_case(title.trim());
@@ -1001,7 +1004,7 @@ impl MemoryWorker {
                 let meta = load_memory_metadata(store, &it.id);
                 (it, meta)
             })
-            .filter(|(_, m)| m.superseded_by.is_none() && m.valid_until_ms.is_none())
+            .filter(|(_, m)| m.is_active_at(now_ms()))
             .collect();
 
         // Newest first so older duplicates get superseded by newer entries

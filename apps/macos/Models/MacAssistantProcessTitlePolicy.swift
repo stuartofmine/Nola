@@ -347,20 +347,6 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    static func betweenToolsNarrative(completedSteps: Int) -> String {
-        if completedSteps > 0 {
-            return stepCountLabel(completedSteps)
-        }
-        return MacExecutionStage.analyzing.runningNarrative
-    }
-
-    static func stepCountLabel(_ count: Int) -> String {
-        String(
-            format: String(localized: "process.stage.step_count", defaultValue: "%lld steps"),
-            Int64(max(0, count))
-        )
-    }
-
     static func completedSummary(stages: [MacExecutionStage]) -> String? {
         guard !stages.isEmpty else { return nil }
         var order: [MacExecutionStage] = []
@@ -490,10 +476,7 @@ nonisolated enum MacAssistantProcessTitlePolicy {
             if let runningTool = toolTraces.last(where: { $0.state == .running || $0.state == .waiting }) {
                 return MacExecutionStage.from(capabilityID: runningTool.capabilityID, title: runningTool.title).runningNarrative
             }
-            if !toolTraces.isEmpty {
-                return MacExecutionStage.betweenToolsNarrative(completedSteps: toolTraces.count)
-            }
-            if traces.contains(where: { $0.kind == .thinking }) {
+            if !toolTraces.isEmpty || traces.contains(where: { $0.kind == .thinking }) {
                 return String(localized: "Thinking")
             }
             return MacExecutionStage.analyzing.runningNarrative

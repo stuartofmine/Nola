@@ -251,13 +251,13 @@
     .act-dot.is-danger { background: var(--danger); }
     .act-dot.is-info { background: var(--info, var(--accent)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--info, var(--accent)) 22%, transparent); }
     .act-dot.is-success { background: var(--success); }
-    .act-cards { display: grid; gap: 10px; }
-    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--surface); border: 1px solid transparent; transition: border-color var(--motion-fast) ease; }
-    .act-glass-card:not(.act-empty):hover { border-color: var(--outline); }
+    .act-cards { display: grid; gap: 8px; }
+    .act-glass-card { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 16px; background: var(--surface); box-shadow: var(--surface-shadow); border: 1px solid transparent; transition: border-color var(--motion-fast) ease; }
+    .act-glass-card:not(.act-empty):hover { border-color: color-mix(in srgb, var(--content) 20%, transparent); }
     .act-glass-card.is-attention { border-color: color-mix(in srgb, var(--warning) 40%, var(--glass-rim)); }
     .act-glass-card.is-failed { border-color: color-mix(in srgb, var(--danger) 40%, var(--glass-rim)); }
     .act-card-main { flex: 1; min-width: 0; display: grid; gap: 6px; text-align: start; border: 0; background: transparent; padding: 0; box-shadow: none; }
-    .act-card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .act-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
     .act-card-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .act-card-time { font-size: 12px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
     .act-card-summary { margin: 0; padding-inline-start: 16px; font-size: 13.5px; line-height: 1.55; color: var(--muted); display: -webkit-box; line-clamp: 2; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -288,7 +288,11 @@
     dialog { width: min(760px, calc(100vw - 24px)); }
     @media (max-width: 700px) {
         .act-glass-card { flex-direction: column; align-items: stretch; }
-        .act-card-actions { justify-content: flex-end; }
+        .act-card-actions { justify-content: flex-end; flex-wrap: wrap; }
+        .act-card-top { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
+        .act-card-time { grid-column: 2; }
+        .act-card-title { font-size: 14px; }
+        .act-card-summary { font-size: 13px; }
         .act-search { max-width: none; }
     }
 </style>

@@ -1,4 +1,6 @@
-import { Lexer, Marked } from 'marked';
+import { excerptLinkPattern } from './corePresentationPolicy.ts';
+import { safeExternalHttpUrl } from './safeUrl.ts';
+import { Lexer, Marked, Tokenizer } from 'marked';
 import type { Links, Token, Tokens, TokenizerExtension } from 'marked';
 import { decodeHTML } from 'entities';
 
@@ -197,18 +199,42 @@ const mathInlineExtension: TokenizerExtension = {
 };
 
 const markdownParser = new Marked(MARKED_OPTIONS);
-markdownParser.use({ extensions: [mathBlockExtension, mathInlineExtension] });
+markdownParser.use({
+    extensions: [mathBlockExtension, mathInlineExtension],
+    tokenizer: {
+        url(src) {
+            const link = Tokenizer.prototype.url.call(this, src);
+            if (!link || !/^https?:\/\//i.test(link.raw)) return link;
+
+            // GFM may consume adjacent CJK prose or drop the last ')' of a nested path.
+            // Leave the suffix in the lexer for both streaming and complete messages.
+            let end = link.raw.search(/[。，；：！？）】》」』]/);
+            if (end < 0) end = link.raw.length;
+            let balance = 0;
+            for (let i = 0; i < end; i++) {
+                if (src[i] === '(') balance++;
+                if (src[i] === ')' && --balance < 0) {
+                    end = i;
+                    break;
+                }
+            }
+            while (balance > 0 && src[end] === ')') {
+                end++;
+                balance--;
+            }
+            if (end === link.raw.length) return link;
+            const text = src.slice(0, end);
+            return { ...link, raw: text, href: text, text, tokens: [{ type: 'text', raw: text, text }] };
+        },
+    },
+});
 
 // No model-generated URL can invoke a browser/app protocol or expose URL credentials.
 // Local document links need a separate, authorized host-file contract.
 export function markdownHref(value: string): string | undefined {
     const text = decodeHTML(value).trim();
     if (/[\u0000-\u0020\u007f]/.test(text)) return;
-    try {
-        const url = new URL(text);
-        if (!['http:', 'https:', 'mailto:'].includes(url.protocol) || url.username || url.password) return;
-        return url.href;
-    } catch { return; }
+    return safeExternalHttpUrl(text) ?? undefined;
 }
 
 export function markdownImageHref(value: string): string | undefined {
@@ -218,11 +244,7 @@ export function markdownImageHref(value: string): string | undefined {
         if (text.startsWith('//') || text.includes('..') || text.includes('\\')) return;
         return text;
     }
-    try {
-        const url = new URL(text);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
-        return url.href;
-    } catch { return; }
+    return safeExternalHttpUrl(text) ?? undefined;
 }
 
 const SAFE_INLINE_HTML_RE = /<(b|strong|i|em|code|s|del)>([\s\S]*?)<\/\1>/gi;
@@ -343,7 +365,7 @@ function inline(tokens: Token[], depth = 0): InlineNode[] {
             }
             case 'link': {
                 const link = token as Tokens.Link;
-                return [{ kind: 'link', children: inline(link.tokens, depth + 1), href: markdownHref(link.href), title: link.title ?? undefined }];
+                return [{ kind: 'link', children: inline(link.tokens, depth + 1), href: markdownHref(link.href), title: link.title ? decodeHTML(link.title) : undefined }];
             }
             case 'image': {
                 const image = token as Tokens.Image;
@@ -839,7 +861,7 @@ export class StreamingMarkdownCache {
     }
 }
 
-function inlineText(nodes: InlineNode[]): string {
+export function inlineText(nodes: InlineNode[]): string {
     return nodes.map(node => {
         if (node.kind === 'br') return '\n';
         if ('children' in node) return inlineText(node.children);
@@ -2109,13 +2131,14 @@ export function isInlineReferenceLink(href: string | undefined, children: Inline
     return /^(?:\[\s*(?:\d{1,3}|source|ref(?:\s*\d{1,3})?)\s*\]|\d{1,3}|source|ref(?:\s*\d{1,3})?)$/i.test(label);
 }
 
+const excerptLink = new RegExp(excerptLinkPattern, 'g');
+
 export function stripMarkdownPreview(raw: string): string {
     return mathPreviewText(raw.slice(0, 640))
         .replace(/```[\w-]*\n?/g, ' ')
         .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ')
         .replace(/\|/g, ' ')
-        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(excerptLink, '$1')
         .replace(/`([^`]+)`/g, '$1')
         .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/gm, '')
         .replace(/[*_~]+/g, '')

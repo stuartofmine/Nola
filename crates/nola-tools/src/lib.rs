@@ -65,6 +65,8 @@ pub struct ToolContext {
     pub locale: &'static str,
     /// Whether results may leave this machine for the active model route.
     route_disclosure: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    // Conversation-scoped extracted documents. Never resolve these IDs on disk.
+    attachment_text: BTreeMap<String, Arc<str>>,
     pub file_state: Arc<FileAccessState>,
     pub file_locks: Arc<FileLockRegistry>,
     pub shell: Arc<ShellExecutionPipeline>,
@@ -83,6 +85,31 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
+    /// Give read_file a read-only reference to the extracted text.
+    pub fn attach_text(&mut self, text: &str) -> String {
+        // Keep the handle short enough to copy exactly in a tool call. The
+        // ordinal disambiguates files even if the random prefixes collide.
+        let nonce = nola_types::new_id();
+        let ordinal = self.attachment_text.len() + 1;
+        let path = format!("attachment://{ordinal}-{}", &nonce[..8]);
+        self.attachment_text.insert(path.clone(), Arc::from(text));
+        path
+    }
+
+    pub fn attached_documents(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.attachment_text.iter().map(|(path, text)| (path.as_str(), text.as_ref()))
+    }
+
+    pub fn restore_document(&mut self, path: &str, text: &str) {
+        if path.starts_with("attachment://") {
+            self.attachment_text.entry(path.to_owned()).or_insert_with(|| Arc::from(text));
+        }
+    }
+
+    pub fn clear_documents(&mut self) {
+        self.attachment_text.clear();
+    }
+
     pub fn new(workspace_root: impl AsRef<Path>) -> Self {
         let root = std::fs::canonicalize(workspace_root.as_ref())
             .unwrap_or_else(|_| workspace_root.as_ref().to_path_buf());
@@ -91,6 +118,7 @@ impl ToolContext {
             session_id: "default".to_string(),
             locale: "en",
             route_disclosure: None,
+            attachment_text: BTreeMap::new(),
             file_state: Arc::new(FileAccessState::default()),
             file_locks: Arc::new(FileLockRegistry::default()),
             shell: Arc::new(ShellExecutionPipeline::default()),
