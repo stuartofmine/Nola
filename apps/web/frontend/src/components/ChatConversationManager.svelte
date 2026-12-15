@@ -281,13 +281,13 @@
     <button type="button" bind:this={createButton} class="new-conversation" class:icon-only={layout === 'sidebar'} aria-label={t($locale, 'shell.conversations.new')} title={t($locale, 'shell.conversations.new')} disabled={navigationDisabled || writing} onclick={() => mutate('create')}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>{#if layout !== 'sidebar'}<span>{t($locale, 'shell.conversations.new')}</span>{/if}</button>
 {/snippet}
 <section class="conversation-manager" class:page-list={layout === 'page'} class:sidebar-list={layout === 'sidebar'} aria-label={t($locale, 'chatInspector.list.conversations')}>
-    <header class="list-heading">
-        {#if layout === 'page'}<h1>{t($locale, 'chatInspector.list.conversations')}</h1>{@render createEntry()}
-        {:else}<h2>{t($locale, 'chatConversations.recentTitle')}</h2>{@render createEntry()}{/if}
-    </header>
+    {#if layout === 'page'}
+        <header class="list-heading">
+            <h1>{t($locale, 'chatInspector.list.conversations')}</h1>{@render createEntry()}
+        </header>
+    {/if}
     <div class="search-row">
         <label class="conversation-search"><span class="sr-only">{t($locale, 'chatConversations.search')}</span><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><input type="search" bind:value={query} placeholder={t($locale, 'chatConversations.search')} title={t($locale, 'chatConversations.localSearch')} /></label>
-        <button type="button" class="refresh-list" aria-label={t($locale, 'chatConversations.refresh')} title={t($locale, 'chatConversations.refresh')} disabled={loading || locked} onclick={refresh}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" /></svg></button>
     </div>
 
     {#if error || loadError}<p class="error" role="alert">{t($locale, error || loadError)}</p>{/if}
@@ -366,7 +366,6 @@
     .conversation-manager { display: grid; gap: 12px; min-width: 0; }
     .list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
     .list-heading h1 { font-size: 28px; line-height: 36px; font-weight: 650; margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .list-heading h2 { font-size: 12px; line-height: 20px; font-weight: 600; margin: 0; white-space: nowrap; flex: none; }
     .new-conversation { display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; min-height: 44px; max-width: 100%; flex-shrink: 0; padding: 6px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); text-align: start; }
     .new-conversation span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
@@ -375,9 +374,6 @@
     .conversation-search:focus-within { border-color: var(--input-focus-border); }
     .conversation-search input { min-height: 44px; padding: 8px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 15px; }
     .conversation-search input:hover, .conversation-search input:focus { border-color: transparent; outline: none; }
-    .refresh-list { flex: none; display: grid; place-items: center; padding: 0; width: 38px; min-width: 38px; min-height: 38px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-bg); color: var(--muted); }
-    .refresh-list:hover:not(:disabled) { color: var(--content); background: var(--composer-pill-hover-bg); }
-    .refresh-list svg { width: 16px; height: 16px; }
     .pin-indicator { width: 13px; height: 13px; flex: none; color: var(--muted); align-self: center; }
     .rename-error { flex-basis: 100%; margin: 0; font-size: 12px; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -396,7 +392,6 @@
     .page-list { gap: 16px; }
     .page-list .conversation-search { background: var(--surface); border-radius: 16px; }
     .page-list .conversation-search:not(:focus-within) { border-color: transparent; }
-    .page-list .refresh-list { width: 44px; min-height: 44px; background: var(--surface); border-color: transparent; }
     .page-list .conversation-search input { font-size: 16px; min-width: 0; }
     .page-list .list-heading { min-height: 44px; flex-wrap: wrap; }
     .page-list .list-heading h1 { white-space: normal; overflow-wrap: anywhere; }
@@ -407,19 +402,16 @@
     .page-list .conversation-heading > span { font-size: 17px; line-height: 24px; font-weight: 550; }
     .page-list .conversation :global(.row-details) { padding-right: 44px; }
     .sidebar-list .list-heading { min-height: 28px; padding-inline: 10px 0; flex-wrap: nowrap; gap: 6px; }
-    .sidebar-list .list-heading h2 { font-size: 12px; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
     .sidebar-list .conversation-search { padding-left: 10px; gap: 6px; }
     .sidebar-list .conversation-search > svg { width: 15px; height: 15px; }
     .sidebar-list .conversation-search input { min-height: 34px; font-size: 12.5px; }
-    .sidebar-list .refresh-list { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--muted); }
-    .sidebar-list .refresh-list:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .sidebar-list .group-title { margin-left: 12px; margin-top: 4px; }
     .sidebar-list .new-conversation.icon-only { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; min-width: 30px; min-height: 30px; padding: 0; border-radius: 999px; color: var(--muted); }
     .sidebar-list .new-conversation.icon-only:hover:not(:disabled) { background: var(--composer-pill-hover-bg); color: var(--content); }
     .sidebar-list .new-conversation svg { width: 15px; height: 15px; }
     .sidebar-list .row-actions > summary { top: 4px; right: 4px; width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; }
     @media (max-width: 760px), (pointer: coarse) {
-        .sidebar-list .conversation, .sidebar-list .conversation-search input, .sidebar-list .refresh-list, .sidebar-list .new-conversation { min-height: 44px; }
+        .sidebar-list .conversation, .sidebar-list .conversation-search input, .sidebar-list .new-conversation { min-height: 44px; }
         .sidebar-list .row-actions > summary { top: 0; right: 0; width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
     }
     form label { flex: 1; min-width: 160px; }

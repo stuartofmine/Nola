@@ -80,9 +80,7 @@
         padding: 12px 14px 12px 18px;
         border-radius: 14px;
         border: 1px solid color-mix(in srgb, var(--attr-expert-border) 65%, var(--glass-rim));
-        background: color-mix(in srgb, var(--attr-expert-bg) 55%, var(--glass-bg));
-        backdrop-filter: blur(18px) saturate(160%);
-        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        background: color-mix(in srgb, var(--attr-expert-bg) 55%, var(--surface));
         box-shadow: var(--glass-inset-highlight);
     }
     .expert-reply-card::before {

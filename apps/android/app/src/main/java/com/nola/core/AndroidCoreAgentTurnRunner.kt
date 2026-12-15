@@ -2,6 +2,7 @@
 package com.nola.core
 
 import com.nola.data.local.AndroidApplicationRuntime
+import com.nola.domain.model.ModelAttachment
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelWireProtocol
 import com.nola.llm.LlmClient
@@ -19,48 +20,57 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 internal class CoreTurnInteractionBridge {
-    private val pendingApprovals = ConcurrentHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
-    private val pendingQuestions = ConcurrentHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
+    private val lock = Any()
+    private val pendingApprovals = LinkedHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
+    private val pendingQuestions = LinkedHashMap<String, CompletableDeferred<AndroidAgentPermissionDecision>>()
 
     fun registerApproval(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
-        CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingApprovals[requestId] = it }
+        synchronized(lock) {
+            CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingApprovals[requestId] = it }
+        }
 
     fun registerQuestion(requestId: String): CompletableDeferred<AndroidAgentPermissionDecision> =
-        CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingQuestions[requestId] = it }
+        synchronized(lock) {
+            CompletableDeferred<AndroidAgentPermissionDecision>().also { pendingQuestions[requestId] = it }
+        }
 
     fun removeApproval(requestId: String) {
-        pendingApprovals.remove(requestId)
+        synchronized(lock) {
+            pendingApprovals.remove(requestId)
+        }
     }
 
     fun removeQuestion(requestId: String) {
-        pendingQuestions.remove(requestId)
+        synchronized(lock) {
+            pendingQuestions.remove(requestId)
+        }
     }
 
     fun resolve(decision: AndroidAgentPermissionDecision): Boolean {
-        pendingApprovals.remove(decision.requestId)?.let { deferred ->
-            deferred.complete(decision)
-            return true
-        }
-        pendingQuestions.remove(decision.requestId)?.let { deferred ->
-            deferred.complete(decision)
-            return true
-        }
-        return false
+        val deferred = synchronized(lock) {
+            pendingApprovals.remove(decision.requestId) ?: pendingQuestions.remove(decision.requestId)
+        } ?: return false
+        deferred.complete(decision)
+        return true
     }
 
     fun cancelAll() {
-        pendingApprovals.keys.toList().forEach { id ->
-            pendingApprovals.remove(id)?.complete(
-                AndroidAgentPermissionDecision(id, AndroidAgentPermissionUserDecision.Deny),
+        val drained = synchronized(lock) {
+            val items = ArrayList<Pair<String, CompletableDeferred<AndroidAgentPermissionDecision>>>(
+                pendingApprovals.size + pendingQuestions.size,
             )
+            pendingApprovals.forEach { (id, deferred) -> items.add(id to deferred) }
+            pendingApprovals.clear()
+            pendingQuestions.forEach { (id, deferred) -> items.add(id to deferred) }
+            pendingQuestions.clear()
+            items
         }
-        pendingQuestions.keys.toList().forEach { id ->
-            pendingQuestions.remove(id)?.complete(
+        drained.forEach { (id, deferred) ->
+            deferred.complete(
                 AndroidAgentPermissionDecision(id, AndroidAgentPermissionUserDecision.Deny),
             )
         }
@@ -198,6 +208,25 @@ internal object AndroidCoreAgentTurnRunner {
         }
     }
 
+    fun buildMediaJson(attachments: List<ModelAttachment>): JsonArray = buildJsonArray {
+        val seen = HashSet<String>()
+        for ((index, attachment) in attachments.withIndex()) {
+            val base64 = attachment.base64Data.trim()
+            if (base64.isEmpty()) continue
+            val mimeType = attachment.mimeType.trim().ifEmpty { "image/png" }
+            val filename = attachment.name.trim().ifEmpty { "attachment_$index" }
+            val dedupeKey = "$filename|$mimeType|${base64.take(64)}|${base64.length}"
+            if (!seen.add(dedupeKey)) continue
+            add(
+                buildJsonObject {
+                    put("bytes_base64", base64)
+                    put("mime_type", mimeType)
+                    put("filename", filename)
+                },
+            )
+        }
+    }
+
     fun startTurn(
         permissionBroker: AndroidAgentPermissionBroker,
         dataTools: AndroidConversationDataTools,
@@ -209,6 +238,8 @@ internal object AndroidCoreAgentTurnRunner {
         enableThinking: Boolean,
         turnContextComponents: List<AgentCoreContextComponent> = emptyList(),
         preparedReferences: List<AgentCoreMessage> = emptyList(),
+        isEditedResend: Boolean = false,
+        planMode: Boolean = false,
     ): CoreTurnStartResult {
         val descriptor = request.canonicalTurn
         val permissionProfile = request.toolPlan.permissionMode.wireValue
@@ -218,6 +249,7 @@ internal object AndroidCoreAgentTurnRunner {
             preparedReferences = preparedReferences,
         )
         val cloud = model.model.source != com.nola.domain.model.ModelInfo.ModelSource.Local
+        val mediaJson = buildMediaJson(request.attachments)
         val reqJson = buildJsonObject {
             put("conversation_id", descriptor.conversationId)
             put("run_id", descriptor.submissionId)
@@ -226,7 +258,13 @@ internal object AndroidCoreAgentTurnRunner {
             put("prompt", request.input)
             descriptor.userContentJson?.let { put("user_content_json", it) }
             if (effectiveSystemPrompt.isNotBlank()) put("system_prompt", effectiveSystemPrompt)
-            put("resume", true)
+            if (mediaJson.isNotEmpty()) put("media", mediaJson)
+            put("resume", !isEditedResend)
+            if (isEditedResend) {
+                put("is_edited_resend", true)
+                descriptor.editedResendOperationId?.let { put("edited_resend_operation_id", it) }
+            }
+            put("plan_mode", planMode)
             put("mobile_safe_builtins", true)
             put("publish_live_journal", true)
             put("persist_user_message", true)

@@ -4,6 +4,7 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     const pageLocation = workspacePageLocation();
+    const hostedInWorkspace = Boolean(pageLocation.key);
     import { onMount, tick } from 'svelte';
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
@@ -69,7 +70,7 @@
         usage: 'M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0 M12 6v6l4 2',
     };
     const overviewLabel = (item: InformationTab) => ['knowledge', 'sources'].includes(item) ? `shell.informationRow.${item}.title` : tabLabel(item);
-    let heading: HTMLHeadingElement;
+    let heading = $state<HTMLHeadingElement>();
     let directory = $state<HTMLElement>();
     function focusSection(previous: InformationTab) {
         void tick().then(() => {
@@ -245,6 +246,9 @@
                 notice = 'data_sources.success.deleted';
             } else if (kind === 'index') {
                 notice = 'data_sources.success.indexed';
+            } else if (kind === 'test') {
+                sources = replaceSource(sources, sourceReceipt(response, id));
+                notice = 'data_sources.success.tested';
             } else { sources = replaceSource(sources, sourceReceipt(response, id)); notice = 'data_sources.success.saved'; }
             if (kind !== 'test' && kind !== 'index') closeNow();
         } catch (cause) {
@@ -271,8 +275,10 @@
     {:else}<p class="muted">{t($locale, 'data_sources.usage.empty')}</p>{/each}
 {/snippet}
 {#if viewportWidth <= 760 && tab !== 'overview'}<div class="information-back"><button type="button" onclick={showDirectory}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.information')}</button></div>{/if}
+{#if !hostedInWorkspace || viewportWidth <= 760}
 <header class="page-header" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'}><div><h1 tabindex="-1" bind:this={heading} id={viewportWidth <= 760 ? `data-tab-${tab}` : undefined}>{t($locale, tab !== 'overview' ? tabLabel(tab) : 'shell.information')}</h1><p class="muted">{t($locale, tabHint(tab))}</p></div><div class="actions page-actions">{#if tab === 'sources'}<button type="button" class="primary" disabled={busy || !sourcesLoaded} onclick={() => edit()}>{t($locale, 'data_sources.action.add')}</button>{/if}</div></header>
-<div class="content management-content" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'}>
+{/if}
+<div class="content management-content" class:mobile-overview={viewportWidth <= 760 && tab === 'overview'} class:hosted-in-workspace={hostedInWorkspace && viewportWidth > 760}>
     {#if viewportWidth <= 760 && tab === 'overview'}
         <nav bind:this={directory} class="information-navigation" aria-label={t($locale, 'shell.information')}>
             {#each tabs as item (item)}
@@ -287,9 +293,18 @@
             {/each}
         </nav>
     {/if}
-    {#if viewportWidth > 760}<div class="data-tabs" role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
-        {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={event => tabKey(event, index)}>{t($locale, tabLabel(item))}</button>{/each}
-    </div>{/if}
+    {#if viewportWidth > 760}
+    <div class="data-toolbar">
+        <div class="data-tabs" role="tablist" aria-label={t($locale, 'data_sources.header.title')}>
+            {#each tabs as item, index}<button type="button" role="tab" id={`data-tab-${item}`} aria-controls={`data-panel-${item}`} aria-selected={tab === item} tabindex={tab === item ? 0 : -1} onclick={() => selectTab(item)} onkeydown={event => tabKey(event, index)}>{t($locale, tabLabel(item))}</button>{/each}
+        </div>
+        {#if hostedInWorkspace && tab === 'sources'}
+            <div class="actions page-actions">
+                <button type="button" class="primary" disabled={busy || !sourcesLoaded} onclick={() => edit()}>{t($locale, 'data_sources.action.add')}</button>
+            </div>
+        {/if}
+    </div>
+    {/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-knowledge" hidden={tab !== 'knowledge'}>{#if knowledgeVisited}<InformationKnowledge />{/if}</div>
     <div class="card data-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
         {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError}{message(formError)}{/if}</p>{/if}
@@ -370,6 +385,8 @@
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
     dialog { max-width: 760px; } p { margin: 0; } .source h2 { font-size: 16px; }
+    .hosted-in-workspace { padding-top: 20px; }
+    .data-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
     .imap-presets { display: grid; gap: 8px; }
     .imap-presets-label { font-size: 12.5px; color: var(--muted); font-weight: 500; }
     .imap-preset-pills { display: flex; flex-wrap: wrap; gap: 8px; }

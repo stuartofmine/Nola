@@ -118,6 +118,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -2367,10 +2369,10 @@ private fun fetchModelScopeRepoFiles(repoId: String): List<RemoteRepoFile> {
 }
 
 internal fun parseModelScopeRepoFilesResponse(body: String): List<RemoteRepoFile> {
-    val root = Json.parseToJsonElement(body).jsonObject
-    val files = root["Data"]?.jsonObject?.get("Files")?.jsonArray ?: return emptyList()
+    val root = Json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
+    val files = (root["Data"] as? JsonObject)?.get("Files") as? JsonArray ?: return emptyList()
     return files.mapNotNull { el ->
-        val obj = el.jsonObject
+        val obj = el as? JsonObject ?: return@mapNotNull null
         val name = obj["Path"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             ?: obj["Name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             ?: return@mapNotNull null
@@ -2383,13 +2385,13 @@ internal fun parseModelScopeGgufSearchResponse(
     body: String,
     fetchRepoFiles: (String) -> List<RemoteRepoFile>,
 ): List<DeviceModelCatalogEntry> {
-    val root = Json.parseToJsonElement(body).jsonObject
-    val data = root["Data"]?.jsonObject ?: return emptyList()
-    val models = data["Model"]?.jsonObject?.get("Models")?.jsonArray
-        ?: data["Models"]?.jsonArray
+    val root = Json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
+    val data = root["Data"] as? JsonObject ?: return emptyList()
+    val models = (data["Model"] as? JsonObject)?.get("Models") as? JsonArray
+        ?: data["Models"] as? JsonArray
         ?: return emptyList()
     return models.mapNotNull { el ->
-        val obj = el.jsonObject
+        val obj = el as? JsonObject ?: return@mapNotNull null
         val publisher = obj["Path"]?.jsonPrimitive?.content?.trim().orEmpty()
         val name = obj["Name"]?.jsonPrimitive?.content?.trim().orEmpty()
         if (publisher.isBlank() || name.isBlank()) return@mapNotNull null
@@ -2455,10 +2457,10 @@ private fun discoverRemoteModels(
         if (code !in 200..299) {
             throw IllegalStateException("HTTP $code")
         }
-        val root = Json.parseToJsonElement(body).jsonObject
-        val arr = root["data"]?.jsonArray ?: root["models"]?.jsonArray ?: return emptyList()
+        val root = Json.parseToJsonElement(body) as? JsonObject ?: return emptyList()
+        val arr = root["data"] as? JsonArray ?: root["models"] as? JsonArray ?: return emptyList()
         arr.mapNotNull { item ->
-            val obj = item.jsonObject
+            val obj = item as? JsonObject ?: return@mapNotNull null
             obj["id"]?.jsonPrimitive?.content ?: obj["name"]?.jsonPrimitive?.content
         }.distinct().sorted()
     } finally {

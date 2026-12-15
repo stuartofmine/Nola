@@ -46,13 +46,18 @@ pub use goals_sops::{
 };
 pub use local_models_plugins::{
     active_desktop_plugin_pages, available_llama_cpp_variants, available_llama_cpp_variants_for,
-    effective_mcp_servers, install_plugin_package, list_desktop_plugin_pages,
-    list_harness_plugins, managed_engine_runtime_dir, probe_engine_status, probe_hardware,
-    recommend_local_models, recommend_local_models_for_source, recommend_vllm_models_for_source,
-    reconcile_enabled_plugins, remove_managed_engine_runtime, run_engine_setup,
-    run_engine_setup_with_opt_in, run_engine_setup_with_opt_in_and_variant, search_hub_models,
-    LlamaRuntimeVariant, LocalModelProcessManager, ModelDownloadManager, ModelDownloadPlan,
-    ModelDownloadState, PluginRuntimeSummary,
+    cancel_managed_engine_setup, current_engine_setup_status, effective_default_local_context,
+    effective_mcp_servers, effective_min_local_context, install_plugin_package,
+    list_desktop_plugin_pages, list_harness_plugins, list_plugin_pages,
+    managed_engine_runtime_dir, patch_plugin_page_sidebar, plugin_storage_delete,
+    plugin_storage_get, plugin_storage_set, probe_engine_status, probe_hardware,
+    read_plugin_page_asset, read_plugin_page_document, recommend_local_models, recommend_local_models_for_source,
+    recommend_vllm_models_for_source, reconcile_enabled_plugins, remove_managed_engine_runtime,
+    run_engine_setup, run_engine_setup_with_opt_in, run_engine_setup_with_opt_in_and_variant,
+    search_hub_models, start_managed_engine_setup_async, test_plugin, EngineSetupState,
+    LlamaRuntimeVariant, LocalModelProcessManager, ManagedEngineSetupManager,
+    ModelDownloadManager, ModelDownloadPlan, ModelDownloadState, PluginRuntimeSummary,
+    DEFAULT_LOCAL_CONTEXT_TOKENS, MIN_LOCAL_CONTEXT_TOKENS,
 };
 pub use memory::{
     load_memory_metadata, save_memory_v2, search_memory_v2, ConversationRecallTool, MemoryKind,

@@ -1,5 +1,5 @@
 /** Presentation-only ink reveal. Accepted text and line layout are never paced. */
-export const TEXT_REVEAL_MS = 320;
+export const TEXT_REVEAL_MS = 380;
 export const TEXT_COMPLETION_MS = 140;
 export const MAX_REVEAL_PIECES = 32;
 export type RevealPiece = {

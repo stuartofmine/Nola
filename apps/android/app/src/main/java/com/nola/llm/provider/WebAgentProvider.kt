@@ -13,6 +13,7 @@ import com.nola.data.remote.api.WebHostApiService
 import com.nola.data.remote.api.normalizeWebHostBaseUrl
 import com.nola.data.remote.api.rewriteLoopbackHttpUrlForWebHost
 import com.nola.data.remote.dto.AgentSettingsResponse
+import com.nola.data.remote.dto.ExecutionBackendUsageDto
 import com.nola.data.remote.sse.SseEvent
 import com.nola.domain.model.HostAgentToolEvent
 import com.nola.domain.model.HostAgentPermissionRequest
@@ -768,6 +769,21 @@ class WebAgentProvider @Inject constructor(
             token = cfg.token,
             conversationId = conversationId,
             modelOverride = modelOverride,
+            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
+        )
+    }
+
+    suspend fun getExecutionBackendsUsage(
+        backendId: String? = null,
+        refresh: Boolean = false,
+        configuration: Config? = config,
+    ): List<ExecutionBackendUsageDto> {
+        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
+        return webHostApi.getExecutionBackendsUsage(
+            hostBaseUrl = cfg.hostBaseUrl,
+            token = cfg.token,
+            backendId = backendId,
+            refresh = refresh,
             pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
         )
     }

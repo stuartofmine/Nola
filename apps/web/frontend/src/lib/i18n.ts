@@ -1,51 +1,67 @@
-import { expertColorMessages } from './locales/expertColors.ts';
-import toolNames from '../../../../../shared/localization/tool-names.json' with { type: 'json' };
 import { get, writable } from 'svelte/store';
-import { shellMessages } from './locales/shell.ts';
-import { agentRoomMessages } from './locales/agentRooms.ts';
-import { modelConnectionMessages } from './locales/modelConnections.ts';
-import { sourceAccountMessages } from './locales/sourceAccounts.ts';
-import { modelMessages } from './locales/models.ts';
-import { credentialMessages } from './locales/credentials.ts';
-import { remoteModelMessages } from './locales/remoteModels.ts';
-import { activityMessages } from './locales/activity.ts';
-import { capabilityMessages } from './locales/capabilities.ts';
-import { modelValidationMessages } from './locales/modelValidation.ts';
-import { dataSourceMessages } from './locales/dataSources.ts';
-import { settingsMessages } from './locales/settings.ts';
-import { messagingSettingsMessages } from './locales/messagingSettings.ts';
-import { agentAccessMessages } from './locales/agentAccessSettings.ts';
-import { automationMessages } from './locales/automations.ts';
-import { chatConversationMessages } from './locales/chatConversations.ts';
-import { chatPermissionMessages } from './locales/chatPermissions.ts';
-import { modelDisplayMessages } from './locales/modelDisplay.ts';
-import { chatPageMessages } from './locales/chatPage.ts';
-import { chatInspectorMessages } from './locales/chatInspector.ts';
-import { chatSessionMessages } from './locales/chatSessionSettings.ts';
-import { chatResourceMessages } from './locales/chatResources.ts';
-import { chatOverviewMessages } from './locales/chatOverview.ts';
-import { chatTextAttachmentMessages } from './locales/chatTextAttachments.ts';
-import { chatActivityMessages } from './locales/chatActivity.ts';
-import { chatPermissionModeMessages } from './locales/chatPermissionMode.ts';
-import { chatDataSourceMessages } from './locales/chatDataSources.ts';
-import { chatToolsMessages } from './locales/chatTools.ts';
-import { chatBrowserMessages } from './locales/chatBrowser.ts';
-import { modelTestMessages } from './locales/modelTest.ts';
-import { localModelCenterMessages } from './locales/localModelCenter.ts';
-import { executionScopeMessages } from './locales/executionScope.ts';
-import { recoveryMessages } from './locales/recovery.ts';
-import { chatKnowledgeMessages } from './locales/chatKnowledge.ts';
-import { memoryCenterMessages } from './locales/memoryCenter.ts';
-import { workspaceWorkflowMessages } from './locales/workspaceWorkflow.ts';
-import { securityPolicyMessages } from './locales/securityPolicy.ts';
-import { customToolsMessages } from './locales/customTools.ts';
 
 export type Locale = 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'ko' | 'de' | 'es' | 'fr' | 'ru';
-const toolAliases = new Map(Object.entries<string>(toolNames.aliases));
-const toolLabels = new Map(Object.entries<Record<Locale, string>>(toolNames.labels));
+
+interface LocaleBundleModule {
+    messages: Record<string, string>;
+    toolLabels: Record<string, string>;
+    toolAliases?: Record<string, string>;
+}
+
+const localeLoaders: Record<Locale, () => Promise<LocaleBundleModule>> = {
+    'zh-Hans': () => import('virtual:nola-locale/zh-Hans'),
+    'zh-Hant': () => import('virtual:nola-locale/zh-Hant'),
+    en: () => import('virtual:nola-locale/en'),
+    ja: () => import('virtual:nola-locale/ja'),
+    ko: () => import('virtual:nola-locale/ko'),
+    de: () => import('virtual:nola-locale/de'),
+    es: () => import('virtual:nola-locale/es'),
+    fr: () => import('virtual:nola-locale/fr'),
+    ru: () => import('virtual:nola-locale/ru'),
+};
+
+const messages = new Map<Locale, Record<string, string>>();
+const toolLabels = new Map<Locale, Record<string, string>>();
+const toolAliases = new Map<string, string>();
+const inFlightLoads = new Map<Locale, Promise<void>>();
+
+function loadSingleLocale(language: Locale): Promise<void> {
+    if (messages.has(language)) return Promise.resolve();
+    const existing = inFlightLoads.get(language);
+    if (existing) return existing;
+
+    const promise = localeLoaders[language]()
+        .then(mod => {
+            messages.set(language, mod.messages);
+            toolLabels.set(language, mod.toolLabels);
+            if (mod.toolAliases) {
+                for (const [alias, canonical] of Object.entries(mod.toolAliases)) {
+                    toolAliases.set(alias, canonical);
+                }
+            }
+        })
+        .finally(() => {
+            if (inFlightLoads.get(language) === promise) {
+                inFlightLoads.delete(language);
+            }
+        });
+
+    inFlightLoads.set(language, promise);
+    return promise;
+}
+
+/** Ensure `language` and the English fallback catalog are loaded into memory. */
+export async function ensureLocaleLoaded(language: Locale): Promise<void> {
+    if (language === 'en') {
+        await loadSingleLocale('en');
+        return;
+    }
+    await Promise.all([loadSingleLocale('en'), loadSingleLocale(language)]);
+}
 
 export function localizedToolName(language: Locale, name: string): string {
-    return toolLabels.get(toolAliases.get(name) ?? name)?.[language] ?? name;
+    const canonical = toolAliases.get(name) ?? name;
+    return toolLabels.get(language)?.[canonical] ?? toolLabels.get('en')?.[canonical] ?? name;
 }
 
 export const supportedLocales: readonly Locale[] = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'de', 'es', 'fr', 'ru'];
@@ -53,44 +69,6 @@ const preferenceKey = 'nola.web.locale';
 const preferenceCookie = 'nola_ui_locale';
 export const locale = writable<Locale>('en');
 export const localePreference = writable<Locale | 'system'>('system');
-export const messageCatalogs: readonly Record<string, Record<string, string>>[] = [
-    expertColorMessages,
-    chatInspectorMessages,
-    agentRoomMessages,
-    modelConnectionMessages,
-    sourceAccountMessages,
-    chatKnowledgeMessages,
-    memoryCenterMessages,
-    customToolsMessages,
-    shellMessages, modelMessages, credentialMessages, remoteModelMessages, activityMessages, capabilityMessages, modelValidationMessages, dataSourceMessages,
-    settingsMessages, messagingSettingsMessages, agentAccessMessages,
-    automationMessages,
-    chatConversationMessages,
-    chatPermissionMessages,
-    modelDisplayMessages,
-    chatPageMessages,
-    chatSessionMessages,
-    chatResourceMessages,
-    chatOverviewMessages,
-    chatTextAttachmentMessages,
-    chatActivityMessages,
-    chatPermissionModeMessages,
-    chatDataSourceMessages,
-    chatToolsMessages,
-    chatBrowserMessages,
-    modelTestMessages,
-    localModelCenterMessages,
-    recoveryMessages, executionScopeMessages, workspaceWorkflowMessages, securityPolicyMessages,
-];
-// Most sessions use a single locale. Merge fallback and switched languages on first use.
-const messages = new Map<Locale, Record<string, string>>();
-function catalogFor(language: Locale): Record<string, string> {
-    const cached = messages.get(language);
-    if (cached) return cached;
-    const merged = Object.assign({}, ...messageCatalogs.map(catalog => catalog[language] ?? {}));
-    messages.set(language, merged);
-    return merged;
-}
 
 export function normalizeLocale(value: string): Locale | undefined {
     const normalized = value.trim().replaceAll('_', '-').toLowerCase();
@@ -117,7 +95,7 @@ export function resolveLocale(preference: string | null, languages: readonly str
 }
 
 export function t(language: Locale, key: string, params: Record<string, string | number> = {}): string {
-    const template = catalogFor(language)[key] ?? catalogFor('en')[key] ?? key;
+    const template = messages.get(language)?.[key] ?? messages.get('en')?.[key] ?? key;
     if (!template.includes('{')) return template;
     // Values remain text. Never recursively interpolate or turn messages into HTML.
     return template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g, (token, name: string) =>
@@ -130,20 +108,46 @@ function notifyDesktopLocale(language: Locale) {
     try { void desktop?.setLocale?.(language)?.catch(() => {}); } catch { /* Desktop tray language is best effort. */ }
 }
 
-function applyLocale(preference: Locale | 'system') {
-    const language = resolveLocale(preference, typeof navigator === 'undefined' ? [] : navigator.languages);
-    localePreference.set(preference);
+function writeLocaleCookie(preference: Locale | 'system') {
+    if (typeof document === 'undefined') return;
+    // This non-sensitive preference also reaches still-server-rendered pages.
+    // Never copy authentication cookies or arbitrary locale input here.
+    const secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
+    try {
+        document.cookie = `${preferenceCookie}=${preference === 'system' ? '' : preference}; Path=/; SameSite=Lax; Max-Age=${preference === 'system' ? 0 : 31536000}${secure}`;
+    } catch { /* Cookies can be disabled without preventing a UI choice. */ }
+}
+
+function commitLocale(language: Locale) {
     locale.set(language);
     notifyDesktopLocale(language);
     if (typeof document !== 'undefined') {
         document.documentElement.lang = language;
-        // This non-sensitive preference also reaches still-server-rendered pages.
-        // Never copy authentication cookies or arbitrary locale input here.
-        const secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : '';
-        try {
-            document.cookie = `${preferenceCookie}=${preference === 'system' ? '' : preference}; Path=/; SameSite=Lax; Max-Age=${preference === 'system' ? 0 : 31536000}${secure}`;
-        } catch { /* Cookies can be disabled without preventing a UI choice. */ }
     }
+}
+
+let localeSwitchGeneration = 0;
+
+function applyLocale(preference: Locale | 'system') {
+    const language = resolveLocale(preference, typeof navigator === 'undefined' ? [] : navigator.languages);
+    const generation = ++localeSwitchGeneration;
+    localePreference.set(preference);
+    writeLocaleCookie(preference);
+    if (messages.has(language) && messages.has('en')) {
+        commitLocale(language);
+        return;
+    }
+    void ensureLocaleLoaded(language)
+        .then(() => {
+            if (generation === localeSwitchGeneration) {
+                commitLocale(language);
+            }
+        })
+        .catch(() => {
+            if (generation === localeSwitchGeneration) {
+                commitLocale(language);
+            }
+        });
 }
 
 export function localeFromCookie(cookie: string): Locale | undefined {
@@ -153,6 +157,15 @@ export function localeFromCookie(cookie: string): Locale | undefined {
     return supportedLocales.find(language => language === value);
 }
 
+function readStoredPreference(): Locale | 'system' {
+    let preference: string | null = null;
+    try { preference = localStorage.getItem(preferenceKey); } catch { /* Browser-language fallback. */ }
+    if (preference === null && typeof document !== 'undefined') {
+        try { preference = localeFromCookie(document.cookie || '') ?? null; } catch { /* Cookies can be disabled too. */ }
+    }
+    return preference ? normalizeLocale(preference) ?? 'system' : 'system';
+}
+
 export function setLocale(preference: Locale | 'system') {
     if (preference !== 'system' && !supportedLocales.includes(preference)) return;
     try { localStorage.setItem(preferenceKey, preference); } catch { /* Privacy modes can disable storage. */ }
@@ -160,12 +173,16 @@ export function setLocale(preference: Locale | 'system') {
 }
 
 export function initializeLocale() {
-    let preference: string | null = null;
-    try { preference = localStorage.getItem(preferenceKey); } catch { /* Browser-language fallback. */ }
-    if (preference === null && typeof document !== 'undefined') {
-        try { preference = localeFromCookie(document.cookie || '') ?? null; } catch { /* Cookies can be disabled too. */ }
-    }
-    applyLocale(preference ? normalizeLocale(preference) ?? 'system' : 'system');
+    applyLocale(readStoredPreference());
+}
+
+/** Load the active locale (+ English fallback) before mounting the UI so first paint has zero key flashes. */
+export async function initializeLocaleAsync(): Promise<Locale> {
+    const preference = readStoredPreference();
+    const language = resolveLocale(preference, typeof navigator === 'undefined' ? [] : navigator.languages);
+    await ensureLocaleLoaded(language);
+    applyLocale(preference);
+    return language;
 }
 
 /** Follow browser changes only in system mode; sync explicit choices across tabs. */

@@ -23,7 +23,21 @@ nonisolated struct MacModelAcquisitionEvent: Decodable, Sendable {
         let releaseTag: String?
         let managed: Bool?
     }
+    struct SetupResult: Decodable, Sendable {
+        let ok: Bool?
+        let error: String?
+        let phase: String?
+        let downloadedBytes: Int64?
+        let totalBytes: Int64?
+        let speedBytesPerSec: Double?
+        let percent: Double?
+    }
     let engineStatus: EngineStatus?
+    let setup: SetupResult?
+    let phase: String?
+    let percent: Double?
+    let speedBytesPerSec: Double?
+    let error: String?
     struct Hardware: Decodable, Sendable {
         let cpu: String?
         let cores: Int?
@@ -46,7 +60,11 @@ nonisolated struct MacModelAcquisitionEvent: Decodable, Sendable {
         let device: String?
         let plan: [String: MacCanonicalJSONValue]
 
-        var estimates128K: Bool { nativeContextKnown == true && contextTokens >= 131_072 }
+        var stableRowID: String {
+            "\(repository)@\(revision):\(variant ?? "")"
+        }
+
+        var estimates256K: Bool { nativeContextKnown == true && contextTokens >= 262_144 }
 
         var displayTitle: String {
             let repoName = repository.split(separator: "/").last.map(String.init) ?? repository
@@ -62,30 +80,30 @@ nonisolated struct MacModelAcquisitionEvent: Decodable, Sendable {
             if let total = deviceMemoryBytes, total > 0 {
                 let ratio = Double(estimatedMemoryBytes) / Double(total)
                 if ratio <= 0.65 {
-                    return (String(localized: "流畅运行", table: "ModelCenter"), true)
+                    return (String(localized: "local.acquire.fit.smooth"), true)
                 }
                 if ratio <= 0.90 {
-                    return (String(localized: "适中运行", table: "ModelCenter"), true)
+                    return (String(localized: "local.acquire.fit.moderate"), true)
                 }
-                return (String(localized: "内存紧张", table: "ModelCenter"), false)
+                return (String(localized: "local.acquire.fit.tight"), false)
             }
             return estimatedMemoryBytes <= 6_000_000_000
-                ? (String(localized: "流畅运行", table: "ModelCenter"), true)
-                : (String(localized: "适中运行", table: "ModelCenter"), true)
+                ? (String(localized: "local.acquire.fit.smooth"), true)
+                : (String(localized: "local.acquire.fit.moderate"), true)
         }
 
         var contextDescription: String {
             let estimate = contextTokens.formatted()
-            if estimates128K {
-                return String(format: String(localized: "Estimated %@ tokens · meets the 128K target", table: "ModelCenter"), estimate)
+            if estimates256K {
+                return String(format: String(localized: "local.acquire.context.meets_256k"), estimate)
             }
             if nativeContextKnown != true || contextLimitReason == "metadata_unknown" {
-                return String(format: String(localized: "Planned %@ tokens · 128K support unverified", table: "ModelCenter"), estimate)
+                return String(format: String(localized: "local.acquire.context.unverified_256k"), estimate)
             }
-            if contextLimitReason == "native_limit", let limit = nativeContextTokens, limit < 131_072 {
-                return String(format: String(localized: "Estimated %@ tokens · native limit %@ (below 128K)", table: "ModelCenter"), estimate, limit.formatted())
+            if contextLimitReason == "native_limit", let limit = nativeContextTokens, limit < 262_144 {
+                return String(format: String(localized: "local.acquire.context.native_limit_256k"), estimate, limit.formatted())
             }
-            return String(format: String(localized: "Estimated %@ tokens on this Mac · below 128K", table: "ModelCenter"), estimate)
+            return String(format: String(localized: "local.acquire.context.below_256k"), estimate)
         }
     }
     let hardware: Hardware?
@@ -130,23 +148,41 @@ nonisolated struct MacModelAcquisitionClient: Sendable {
 
     func engineStatus(_ engine: MacLocalInferenceEngine, install: Bool = false) async throws -> MacModelAcquisitionEvent.EngineStatus {
         if install {
-            return try await setupEngine(engine)
+            let outcome = try await setupEngine(engine)
+            if let error = outcome.setupError {
+                throw NSError(domain: "MacModelAcquisitionClient", code: 1, userInfo: [NSLocalizedDescriptionKey: error])
+            }
+            return outcome.status
         }
         let result = try await run(arguments: ["engine-status", engine.rawValue], environment: engineEnvironment)
         guard let status = result.engineStatus, status.engine == engine.rawValue else { throw CocoaError(.fileReadCorruptFile) }
         return status
     }
 
-    func setupEngine(_ engine: MacLocalInferenceEngine, variant: String? = nil) async throws -> MacModelAcquisitionEvent.EngineStatus {
+    func setupEngine(
+        _ engine: MacLocalInferenceEngine,
+        variant: String? = nil,
+        event: @escaping @MainActor @Sendable (MacModelAcquisitionEvent) -> Void = { _ in }
+    ) async throws -> (status: MacModelAcquisitionEvent.EngineStatus, setupError: String?) {
         var arguments = ["setup-engine", engine.rawValue, "--install"]
         if let variant = variant?.trimmingCharacters(in: .whitespacesAndNewlines), !variant.isEmpty {
             arguments.append(contentsOf: ["--variant", variant])
         }
         var env = engineEnvironment
         env["NOLA_ALLOW_ENGINE_AUTO_INSTALL"] = "1"
-        let result = try await run(arguments: arguments, environment: env)
+        let result = try await run(arguments: arguments, environment: env, event: event)
         guard let status = result.engineStatus, status.engine == engine.rawValue else { throw CocoaError(.fileReadCorruptFile) }
-        return status
+        let rawError = result.setup?.error ?? result.error
+        let trimmedError = rawError?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let setupError: String?
+        if let trimmedError, !trimmedError.isEmpty {
+            setupError = trimmedError
+        } else if result.setup?.ok == false {
+            setupError = String(localized: "local.engine.install_failed_generic")
+        } else {
+            setupError = nil
+        }
+        return (status, setupError)
     }
 
     func removeEngineRuntime(_ engine: MacLocalInferenceEngine) async throws -> MacModelAcquisitionEvent.EngineStatus {
@@ -206,7 +242,7 @@ nonisolated struct MacModelAcquisitionClient: Sendable {
             do {
                 for try await line in session.output.bytes.lines where !line.isEmpty {
                     let update = try JSONDecoder().decode(MacModelAcquisitionEvent.self, from: Data(line.utf8))
-                    if update.model != nil || update.candidates != nil || update.hardware != nil || update.removed != nil || update.engineStatus != nil { final = update }
+                    if update.model != nil || update.candidates != nil || update.hardware != nil || update.removed != nil || update.engineStatus != nil || update.setup != nil { final = update }
                     await event(update)
                 }
             } catch {
@@ -229,8 +265,28 @@ nonisolated struct MacModelAcquisitionClient: Sendable {
 
 @MainActor
 final class MacLocalModelAcquisition: ObservableObject {
+    struct EngineInstallProgress: Equatable {
+        var phase: String?
+        var downloadedBytes: Int64?
+        var totalBytes: Int64?
+        var speedBytesPerSec: Double?
+        var percent: Double?
+
+        var fraction: Double? {
+            if let percent, percent.isFinite {
+                return min(1, max(0, percent > 1 ? percent / 100.0 : percent))
+            }
+            if let done = downloadedBytes, let total = totalBytes, total > 0 {
+                return min(1, max(0, Double(done) / Double(total)))
+            }
+            return nil
+        }
+    }
+
     enum EngineState: Equatable {
-        case checking, installing, removing
+        case checking
+        case installing(EngineInstallProgress)
+        case removing
         case detected(MacModelAcquisitionEvent.EngineStatus)
         case failed(MacModelAcquisitionEvent.EngineStatus?, String)
 
@@ -239,10 +295,44 @@ final class MacLocalModelAcquisition: ObservableObject {
             return false
         }
     }
+
+    struct DownloadTaskState: Identifiable, Equatable {
+        enum Status: Equatable {
+            case queued
+            case downloading
+            case verifying
+            case failed(String)
+            case completed(String)
+
+            var isActive: Bool {
+                switch self {
+                case .queued, .downloading, .verifying: return true
+                case .failed, .completed: return false
+                }
+            }
+        }
+
+        let id: String
+        let candidate: MacModelAcquisitionEvent.Candidate
+        let engine: MacLocalInferenceEngine
+        let source: String
+        var status: Status
+        var receivedBytes: Int64
+        var totalBytes: Int64
+        var speedBytesPerSecond: Double
+        var estimatedRemainingSeconds: Double?
+        var startedAt: Date
+
+        var fraction: Double {
+            guard totalBytes > 0 else { return 0 }
+            return min(1, max(0, Double(receivedBytes) / Double(totalBytes)))
+        }
+    }
+
     @Published private(set) var engines: [MacLocalInferenceEngine: EngineState] = [:]
     @Published private(set) var engineOperations: Set<MacLocalInferenceEngine> = []
     static let shared = MacLocalModelAcquisition()
-    enum Phase: Equatable { case idle, searching, choosing, downloading(String), installed(String), failed(String) }
+    enum Phase: Equatable { case idle, searching, choosing, installed(String), failed(String) }
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var candidates: [MacModelAcquisitionEvent.Candidate] = []
     @Published private(set) var hardware: MacModelAcquisitionEvent.Hardware?
@@ -251,11 +341,8 @@ final class MacLocalModelAcquisition: ObservableObject {
     @Published private(set) var recommendationSource: String?
     @Published var query = ""
     private var recommendedFor: (engine: MacLocalInferenceEngine, source: String, query: String)?
-    @Published private(set) var received: Int64 = 0
-    @Published private(set) var total: Int64 = 0
-    @Published private(set) var downloadSpeedBytesPerSecond: Double = 0
-    @Published private(set) var estimatedRemainingSeconds: Double?
-    @Published private(set) var lastAttemptedCandidate: MacModelAcquisitionEvent.Candidate?
+    @Published private(set) var activeDownloads: [String: DownloadTaskState] = [:]
+    @Published private(set) var lastInstalledModelID: String?
     private struct RecommendationCacheKey: Hashable {
         let engine: MacLocalInferenceEngine
         let source: String
@@ -273,7 +360,9 @@ final class MacLocalModelAcquisition: ObservableObject {
     private let recommendationCacheTTL: TimeInterval = 1800
     private let engineCacheTTL: TimeInterval = 300
     private let client: MacModelAcquisitionClient
-    private var task: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
+    private var downloadTasks: [String: Task<Void, Never>] = [:]
+    private var engineTasks: [MacLocalInferenceEngine: Task<Void, Never>] = [:]
     private var generation = UUID()
 
     static var defaultDownloadSource: String {
@@ -392,19 +481,59 @@ final class MacLocalModelAcquisition: ObservableObject {
             previous = nil
         }
         engineOperations.insert(engine)
-        engines[engine] = .installing
-        Task {
-            defer { engineOperations.remove(engine) }
+        engines[engine] = .installing(EngineInstallProgress(phase: "downloading"))
+        let startedAt = Date()
+        let installTask = Task {
+            defer {
+                engineOperations.remove(engine)
+                engineTasks.removeValue(forKey: engine)
+            }
             do {
-                let status = try await client.setupEngine(engine, variant: variant)
-                engines[engine] = .detected(status)
+                let outcome = try await client.setupEngine(engine, variant: variant) { update in
+                    guard case .installing(var current) = self.engines[engine] else { return }
+                    let phase = update.setup?.phase ?? update.phase
+                    let done = update.setup?.downloadedBytes ?? update.downloadedBytes
+                    let size = update.setup?.totalBytes ?? update.totalBytes
+                    let pct = update.setup?.percent ?? update.percent
+                    let speed = update.setup?.speedBytesPerSec ?? update.speedBytesPerSec
+                    if let phase { current.phase = phase }
+                    if let done { current.downloadedBytes = done }
+                    if let size { current.totalBytes = size }
+                    if let pct { current.percent = pct }
+                    if let speed {
+                        current.speedBytesPerSec = speed
+                    } else if let done, done > 0 {
+                        let elapsed = Date().timeIntervalSince(startedAt)
+                        if elapsed >= 0.25 {
+                            current.speedBytesPerSec = Double(done) / elapsed
+                        }
+                    }
+                    self.engines[engine] = .installing(current)
+                }
                 engineCheckedAt[engine] = Date()
+                if let setupError = outcome.setupError {
+                    engines[engine] = .failed(outcome.status, setupError)
+                } else {
+                    engines[engine] = .detected(outcome.status)
+                }
                 MacLocalModelConfigurationStore.shared.invalidateReadinessCache()
                 NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+            } catch is CancellationError {
+                if let previous {
+                    engines[engine] = .detected(previous)
+                } else {
+                    engines[engine] = nil
+                }
             } catch {
                 engines[engine] = .failed(previous, error.localizedDescription)
             }
         }
+        engineTasks[engine] = installTask
+    }
+
+    func cancelEngineSetup(_ engine: MacLocalInferenceEngine) {
+        engineTasks[engine]?.cancel()
+        engineTasks.removeValue(forKey: engine)
     }
 
     func removeEngineRuntime(_ engine: MacLocalInferenceEngine) {
@@ -435,12 +564,28 @@ final class MacLocalModelAcquisition: ObservableObject {
         }
     }
 
-    var busy: Bool {
-        switch phase { case .searching, .downloading: true; default: false }
+    var activeDownloadList: [DownloadTaskState] {
+        activeDownloads.values.sorted { $0.startedAt < $1.startedAt }
     }
+
+    var inFlightDownloadCount: Int {
+        activeDownloads.values.filter(\.status.isActive).count
+    }
+
+    var hasActiveDownloads: Bool {
+        inFlightDownloadCount > 0
+    }
+
+    var busy: Bool {
+        phase == .searching
+    }
+
     var downloading: Bool {
-        if case .downloading = phase { return true }
-        return false
+        hasActiveDownloads
+    }
+
+    func downloadState(for candidate: MacModelAcquisitionEvent.Candidate) -> DownloadTaskState? {
+        activeDownloads[candidate.stableRowID]
     }
 
     func loadHardware(force: Bool = false) async {
@@ -458,12 +603,9 @@ final class MacLocalModelAcquisition: ObservableObject {
 
     func reset() {
         generation = UUID()
-        task?.cancel()
-        task = nil
+        searchTask?.cancel()
+        searchTask = nil
         phase = .idle
-        received = 0; total = 0
-        downloadSpeedBytesPerSecond = 0
-        estimatedRemainingSeconds = nil
         candidates = []
         reason = nil
         recommendationSource = nil
@@ -471,7 +613,6 @@ final class MacLocalModelAcquisition: ObservableObject {
     }
 
     func updateInputs(engine: MacLocalInferenceEngine, source: String) {
-        guard !downloading else { return }
         let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if let request = recommendedFor, (request.engine, request.source, request.query) == (engine, source, name) { return }
         reset()
@@ -488,15 +629,14 @@ final class MacLocalModelAcquisition: ObservableObject {
 
     func recommend(engine: MacLocalInferenceEngine, source: String, name: String, force: Bool = false) {
         let query = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !downloading else { return }
         if !force, let request = recommendedFor, phase == .searching,
            (request.engine, request.source, request.query) == (engine, source, query) { return }
         let cacheKey = RecommendationCacheKey(engine: engine, source: source, query: query)
         if !force, let cached = recommendationCache[cacheKey],
            Date().timeIntervalSince(cached.cachedAt) < recommendationCacheTTL {
             generation = UUID()
-            task?.cancel()
-            task = nil
+            searchTask?.cancel()
+            searchTask = nil
             recommendedFor = (engine, source, query)
             candidates = cached.candidates
             hardware = cached.hardware ?? hardware
@@ -509,7 +649,7 @@ final class MacLocalModelAcquisition: ObservableObject {
         phase = .searching
         recommendedFor = (engine, source, query)
         let id = generation
-        task = Task {
+        searchTask = Task {
             do {
                 let response = try await client.recommend(engine: engine, source: source, query: query)
                 guard generation == id else { return }
@@ -526,6 +666,8 @@ final class MacLocalModelAcquisition: ObservableObject {
                     cachedAt: Date()
                 )
                 phase = .choosing
+            } catch is CancellationError {
+                return
             } catch {
                 if generation == id { phase = .failed(error.localizedDescription) }
             }
@@ -533,56 +675,106 @@ final class MacLocalModelAcquisition: ObservableObject {
     }
 
     func confirm(_ candidate: MacModelAcquisitionEvent.Candidate) {
-        guard (phase == .choosing || { if case .failed = phase { return true }; return false }()),
-              candidates.contains(candidate),
-              let request = recommendedFor else { return }
-        generation = UUID()
-        let id = generation
-        received = 0; total = 0
-        downloadSpeedBytesPerSecond = 0
-        estimatedRemainingSeconds = nil
-        lastAttemptedCandidate = candidate
-        phase = .downloading(candidate.repository)
+        guard let request = recommendedFor else { return }
+        confirm(candidate, engine: request.engine, source: request.source)
+    }
+
+    func confirm(
+        _ candidate: MacModelAcquisitionEvent.Candidate,
+        engine: MacLocalInferenceEngine,
+        source: String
+    ) {
+        let key = candidate.stableRowID
+        if let existing = activeDownloads[key], existing.status.isActive {
+            return
+        }
         let startedAt = Date()
-        task = Task {
+        activeDownloads[key] = DownloadTaskState(
+            id: key,
+            candidate: candidate,
+            engine: engine,
+            source: source,
+            status: .downloading,
+            receivedBytes: 0,
+            totalBytes: candidate.downloadBytes,
+            speedBytesPerSecond: 0,
+            estimatedRemainingSeconds: nil,
+            startedAt: startedAt
+        )
+        let dlTask = Task {
+            defer { downloadTasks.removeValue(forKey: key) }
             do {
-                let response = try await client.confirm(engine: request.engine, source: request.source, candidate: candidate) { update in
-                    guard self.generation == id else { return }
+                let response = try await client.confirm(engine: engine, source: source, candidate: candidate) { update in
+                    guard var current = self.activeDownloads[key], current.status.isActive else { return }
                     if let done = update.downloadedBytes, let size = update.totalBytes {
-                        self.received = done
-                        self.total = size
-                        let elapsed = Date().timeIntervalSince(startedAt)
-                        if elapsed >= 0.25 && done > 0 {
-                            let speed = Double(done) / elapsed
-                            self.downloadSpeedBytesPerSecond = speed
-                            if size > done && speed > 0 {
-                                self.estimatedRemainingSeconds = Double(size - done) / speed
-                            } else {
-                                self.estimatedRemainingSeconds = nil
+                        current.receivedBytes = done
+                        current.totalBytes = size
+                        if size > 0 && done >= size {
+                            current.status = .verifying
+                            current.estimatedRemainingSeconds = nil
+                        } else {
+                            current.status = .downloading
+                            let elapsed = Date().timeIntervalSince(startedAt)
+                            if elapsed >= 0.25 && done > 0 {
+                                let speed = Double(done) / elapsed
+                                current.speedBytesPerSecond = speed
+                                if size > done && speed > 0 {
+                                    current.estimatedRemainingSeconds = Double(size - done) / speed
+                                } else {
+                                    current.estimatedRemainingSeconds = nil
+                                }
                             }
                         }
+                        self.activeDownloads[key] = current
                     }
                 }
-                guard generation == id else { return }
+                guard activeDownloads[key] != nil else { return }
                 guard let installed = response.model?.id else { throw CocoaError(.fileReadCorruptFile) }
                 MacLocalModelConfigurationStore.shared.invalidateReadinessCache()
-                lastAttemptedCandidate = nil
-                downloadSpeedBytesPerSecond = 0
-                estimatedRemainingSeconds = nil
-                phase = .installed(installed)
+                if var finished = activeDownloads[key] {
+                    finished.status = .completed(installed)
+                    finished.receivedBytes = max(finished.receivedBytes, finished.totalBytes)
+                    finished.speedBytesPerSecond = 0
+                    finished.estimatedRemainingSeconds = nil
+                    activeDownloads[key] = finished
+                }
+                lastInstalledModelID = installed
                 NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+            } catch is CancellationError {
+                activeDownloads.removeValue(forKey: key)
             } catch {
-                if generation == id {
-                    downloadSpeedBytesPerSecond = 0
-                    estimatedRemainingSeconds = nil
-                    phase = .failed(error.localizedDescription)
+                if var failed = activeDownloads[key] {
+                    failed.status = .failed(error.localizedDescription)
+                    failed.speedBytesPerSecond = 0
+                    failed.estimatedRemainingSeconds = nil
+                    activeDownloads[key] = failed
                 }
             }
         }
+        downloadTasks[key] = dlTask
     }
 
-    func retryLastDownload() {
-        guard let candidate = lastAttemptedCandidate else { return }
-        confirm(candidate)
+    func cancelDownload(id: String) {
+        downloadTasks[id]?.cancel()
+        downloadTasks.removeValue(forKey: id)
+        activeDownloads.removeValue(forKey: id)
+    }
+
+    func cancelAllDownloads() {
+        for task in downloadTasks.values {
+            task.cancel()
+        }
+        downloadTasks.removeAll()
+        activeDownloads = activeDownloads.filter { !$0.value.status.isActive }
+    }
+
+    func retryDownload(id: String) {
+        guard let existing = activeDownloads[id] else { return }
+        confirm(existing.candidate, engine: existing.engine, source: existing.source)
+    }
+
+    func dismissDownload(id: String) {
+        guard let existing = activeDownloads[id], !existing.status.isActive else { return }
+        activeDownloads.removeValue(forKey: id)
     }
 }

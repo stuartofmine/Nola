@@ -3039,3 +3039,4 @@
 "runtime.error.incompatible_service_protocol" = "Несовместимый протокол службы приложения Nola (ожидалось: %u, получено: %u).";
 "runtime.error.open_failed" = "Не удалось открыть хранилище приложения Nola: %@";
 "runtime.error.invalid_response" = "Среда выполнения приложения Nola вернула недопустимый ответ.";
+"chat.message.raw_output" = "Исходный вывод";

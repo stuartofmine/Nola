@@ -662,6 +662,47 @@ fn real_chatgpt_plan_status_daemon_command_signed_out_and_no_secret_leak() {
     );
     assert_no_secret_keys_in_json(&status, "daemon chatgpt_plan_status");
 
+    // Verify start action produces the real OpenAI OAuth authorize URL (not rejected dynamic_agent_client) and cancel cleans up.
+    let started = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "chatgpt_plan_action",
+        &json!({ "action": "start" }),
+    )
+    .expect("dispatch chatgpt_plan_action start");
+    assert_eq!(started["state"].as_str(), Some("pending"));
+    let auth_url = started["authorizationUrl"]
+        .as_str()
+        .expect("authorizationUrl must be present");
+    assert!(
+        auth_url.starts_with("https://auth.openai.com/oauth/authorize?"),
+        "must use /oauth/authorize endpoint, got: {auth_url}"
+    );
+    assert!(
+        auth_url.contains("client_id=app_EMoamEEZ73f0CkXaXp7hrann"),
+        "must use registered Codex/ChatGPT OAuth client_id, got: {auth_url}"
+    );
+    assert!(
+        auth_url.contains("codex_cli_simplified_flow=true")
+            && auth_url.contains("id_token_add_organizations=true")
+            && auth_url.contains("originator=codex_cli_rs"),
+        "must include required OpenAI OAuth flow parameters, got: {auth_url}"
+    );
+    assert!(
+        !auth_url.contains("dynamic_agent_client") && !auth_url.contains("ext_agent_host_id"),
+        "must not emit rejected dynamic_agent_client / ext_agent_host_id parameters: {auth_url}"
+    );
+    let attempt_id = started["attemptId"].as_str().expect("attemptId");
+    let cancelled = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "chatgpt_plan_action",
+        &json!({ "action": "cancel", "attemptId": attempt_id }),
+    )
+    .expect("dispatch chatgpt_plan_action cancel");
+    assert_eq!(cancelled["state"].as_str(), Some("signed_out"));
+    assert_no_secret_keys_in_json(&cancelled, "daemon chatgpt_plan_action cancel");
+
     // Verify disconnect action on an already signed-out store succeeds cleanly and leaks no secrets.
     let disconnected = nola_app::daemon::dispatch_command(
         &store,
@@ -1326,11 +1367,89 @@ fn real_all_subsystems_full_api_lifecycle_e2e() {
     // -------------------------------------------------------------------------
     // 8. Local Models & Execution Backends
     // -------------------------------------------------------------------------
-    let lm_resp = client
+    let lm_snapshot: Value = client
         .get(format!("{base_url}/api/local-models"))
         .send()
-        .expect("GET /api/local-models");
-    assert!(lm_resp.status().is_success());
+        .expect("GET /api/local-models")
+        .error_for_status()
+        .expect("GET /api/local-models status")
+        .json()
+        .expect("parse /api/local-models");
+    assert_eq!(
+        lm_snapshot["minimumContextWindowTokens"].as_u64(),
+        Some(65_536),
+        "minimumContextWindowTokens must be 64K (65536): {lm_snapshot}"
+    );
+    assert_eq!(
+        lm_snapshot["defaultContextWindowTokens"].as_u64(),
+        Some(262_144),
+        "defaultContextWindowTokens must be 256K (262144): {lm_snapshot}"
+    );
+    assert!(
+        lm_snapshot["downloads"].is_array(),
+        "/api/local-models must include downloads array: {lm_snapshot}"
+    );
+    assert!(
+        lm_snapshot["engineSetup"].is_object()
+            && lm_snapshot["engineSetup"]["status"].is_string()
+            && lm_snapshot["engineSetup"]["phase"].is_string(),
+        "/api/local-models must include engineSetup state: {lm_snapshot}"
+    );
+
+    let lm_rec: Value = client
+        .post(format!("{base_url}/api/local-models/recommend"))
+        .header("Origin", &base_url)
+        .json(&json!({ "engine": "llama.cpp", "source": "huggingface" }))
+        .send()
+        .expect("POST /api/local-models/recommend")
+        .error_for_status()
+        .expect("POST recommend status")
+        .json()
+        .expect("parse recommend");
+    if let Some(cands) = lm_rec["candidates"].as_array() {
+        for cand in cands {
+            let native = cand["nativeContextTokens"].as_u64().unwrap_or(262_144);
+            let expected_ctx = 262_144u64.min(native);
+            assert_eq!(
+                cand["contextTokens"].as_u64(),
+                Some(expected_ctx),
+                "recommended candidate must use 256K default context (clamped to native): {cand}"
+            );
+        }
+    }
+
+    let lm_setup_status: Value = client
+        .get(format!("{base_url}/api/local-models/setup-engine/status"))
+        .send()
+        .expect("GET /api/local-models/setup-engine/status")
+        .error_for_status()
+        .expect("GET setup-engine/status")
+        .json()
+        .expect("parse setup-engine/status");
+    assert_eq!(lm_setup_status["ok"].as_bool(), Some(true));
+    assert!(
+        lm_setup_status["engineSetup"].is_object()
+            && lm_setup_status["engineSetup"]["status"].is_string()
+            && lm_setup_status["engineSetup"]["phase"].is_string()
+            && lm_setup_status["engineSetup"]["downloadedBytes"].is_u64()
+            && lm_setup_status["engineSetup"]["percent"].is_f64()
+            && lm_setup_status["engineSetup"]["speedBytesPerSec"].is_u64(),
+        "setup-engine/status must return structured engineSetup: {lm_setup_status}"
+    );
+
+    let lm_setup_cancel: Value = client
+        .post(format!("{base_url}/api/local-models/setup-engine/cancel"))
+        .header("Origin", &base_url)
+        .json(&json!({}))
+        .send()
+        .expect("POST /api/local-models/setup-engine/cancel")
+        .error_for_status()
+        .expect("POST setup-engine/cancel")
+        .json()
+        .expect("parse setup-engine/cancel");
+    assert_eq!(lm_setup_cancel["ok"].as_bool(), Some(true));
+    assert_eq!(lm_setup_cancel["cancelled"].as_bool(), Some(true));
+    assert!(lm_setup_cancel["engineSetup"].is_object());
 
     let lm_engine: Value = client
         .get(format!("{base_url}/api/local-models/engine-status"))
@@ -3206,4 +3325,1202 @@ fn real_device_turn_ownership_and_stream_retry_e2e() {
         dispatch_command(&db, &suite, "active_run", &json!({})).unwrap()["active"],
         false
     );
+}
+
+#[test]
+fn real_browser_direct_debugging_autostart_and_background_click_e2e() {
+    use nola_tools::browser::BrowserTool;
+    use nola_tools::{ToolContext, ToolHandler};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    // 1. Start a real local HTTP server serving an interactive page.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback test server");
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let stop_server = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop_server.clone();
+    let server_handle = std::thread::spawn(move || {
+        let html = r#"<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Nola Direct Debug E2E</title></head>
+<body>
+  <button id="inc" onclick="const el=document.getElementById('count'); el.textContent=String(Number(el.textContent)+1);">Increment</button>
+  <span id="count">0</span>
+</body>
+</html>"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        );
+        while !stop_flag.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut ctx = ToolContext::new(tmp.path());
+    ctx.session_id = "browser-e2e".into();
+    ctx.network_allowed = true;
+
+    let tool = BrowserTool;
+    let url = format!("http://127.0.0.1:{port}/");
+
+    // 2. Call navigate directly WITHOUT calling action="start" first.
+    let nav = tool.execute(
+        &ctx,
+        json!({
+            "action": "navigate",
+            "url": url,
+            "headless": true
+        }),
+    );
+    assert!(
+        !nav.is_error,
+        "direct browser navigate must auto-start managed Chromium CDP without requiring start first: {:?}",
+        nav
+    );
+    assert!(ctx.browser.is_running(), "managed browser must be running after auto-start");
+
+    // 3. Snapshot and verify stable ref assignment.
+    let snap = tool.execute(&ctx, json!({ "action": "snapshot" }));
+    assert!(!snap.is_error, "snapshot failed: {:?}", snap);
+    let snap_val = match &snap.payload {
+        nola_types::ToolModelPayload::Structured { model_data, .. } => model_data.clone(),
+        _ => Value::Null,
+    };
+    let elements = snap_val
+        .get("elements")
+        .or_else(|| snap_val.get("interactive"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let button_ref = elements
+        .iter()
+        .find(|el| {
+            el.get("text")
+                .and_then(Value::as_str)
+                .map(|t| t.contains("Increment"))
+                .unwrap_or(false)
+        })
+        .and_then(|el| el.get("ref").and_then(Value::as_str))
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "e1".to_string());
+
+    // 4. Click button via all 3 mechanisms: ref, CSS selector, and raw (x, y) coordinates.
+    let click_ref = tool.execute(&ctx, json!({ "action": "click", "ref": button_ref }));
+    assert!(!click_ref.is_error, "background CDP ref click failed: {:?}", click_ref);
+
+    let click_sel = tool.execute(&ctx, json!({ "action": "click", "selector": "#inc" }));
+    assert!(!click_sel.is_error, "background CDP selector click failed: {:?}", click_sel);
+
+    let rect_eval = tool.execute(
+        &ctx,
+        json!({
+            "action": "eval",
+            "expression": "(() => { const r = document.getElementById('inc').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }); })()"
+        }),
+    );
+    assert!(!rect_eval.is_error, "rect eval failed: {:?}", rect_eval);
+    let rect_str = match &rect_eval.payload {
+        nola_types::ToolModelPayload::Structured { model_data, .. } => model_data
+            .get("value")
+            .or_else(|| model_data.get("result"))
+            .and_then(Value::as_str)
+            .unwrap_or("{}"),
+        _ => "{}",
+    };
+    let rect_json: Value = serde_json::from_str(rect_str).expect("parse button rect JSON");
+    let bx = rect_json["x"].as_f64().expect("button center x");
+    let by = rect_json["y"].as_f64().expect("button center y");
+    let click_xy = tool.execute(&ctx, json!({ "action": "click", "x": bx, "y": by }));
+    assert!(!click_xy.is_error, "background CDP (x,y) click failed: {:?}", click_xy);
+
+    // 5. Verify DOM state updated by all 3 real clicks (0 -> 3).
+    let eval = tool.execute(
+        &ctx,
+        json!({ "action": "eval", "expression": "document.getElementById('count').textContent" }),
+    );
+    assert!(!eval.is_error, "eval failed: {:?}", eval);
+    let eval_data = match &eval.payload {
+        nola_types::ToolModelPayload::Structured { model_data, .. } => model_data,
+        _ => &Value::Null,
+    };
+    let count_text = eval_data
+        .get("value")
+        .or_else(|| eval_data.get("result"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert_eq!(
+        count_text, "3",
+        "real CDP ref + selector + (x,y) clicks must increment #count from 0 to 3; eval={:?}",
+        eval.payload
+    );
+
+    // 6. Disconnected target="attached" must fail fast with clear extension/managed guidance and never suggest computer fallback.
+    let attached_err = tool.execute(&ctx, json!({ "target": "attached", "action": "tabs" }));
+    assert!(attached_err.is_error, "disconnected attached target must return error");
+    let attached_msg = serde_json::to_string(&attached_err.payload).unwrap_or_default();
+    assert!(
+        attached_msg.contains("Nola Native Browser Bridge")
+            && attached_msg.contains("managed")
+            && attached_msg.contains("computer"),
+        "disconnected attached error must guide extension/managed and forbid computer fallback: {attached_msg}"
+    );
+
+    // 7. Cleanly stop managed browser and HTTP server.
+    let stopped = tool.execute(&ctx, json!({ "action": "stop" }));
+    assert!(!stopped.is_error, "stop failed: {:?}", stopped);
+    assert!(!ctx.browser.is_running(), "managed browser must stop cleanly");
+
+    stop_server.store(true, Ordering::Relaxed);
+    let _ = server_handle.join();
+}
+
+#[test]
+fn real_scheduled_automation_creation_time_authorization_and_grant_revocation_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("auto-auth-e2e.db");
+    let ws_dir = tmp.path().join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{port}");
+    let web_root = repo_root().join("apps/web");
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nola"));
+    cmd.args([
+        "web",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--web-root",
+        web_root.to_str().unwrap(),
+    ])
+    .env("NOLA_DB_PATH", &db_path)
+    .env("NOLA_PROJECT_ROOT", &ws_dir)
+    .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+
+    let _child = ChildGuard(cmd.spawn().expect("spawn live nola web"));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("http client");
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut healthy = false;
+    while Instant::now() < deadline {
+        if let Ok(resp) = client.get(format!("{base_url}/api/health")).send() {
+            if resp.status().is_success() {
+                healthy = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(healthy, "nola web failed to become healthy at {base_url}");
+
+    // 1. POST /api/scheduled-actions with `authorizationApproved: false` -> no grants persisted yet.
+    let created: Value = client
+        .post(format!("{base_url}/api/scheduled-actions"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "name": "Fingerprint-Bound Post-Create Automation",
+            "format": "agent",
+            "prompt": "Summarize daily workspace changes",
+            "frequency": "daily",
+            "time": "09:00",
+            "enabled": false,
+            "approvedCapabilities": ["files", "shell", "network"],
+            "authorizationApproved": false
+        }))
+        .send()
+        .expect("POST /api/scheduled-actions")
+        .error_for_status()
+        .expect("POST /api/scheduled-actions status")
+        .json()
+        .expect("parse automation create");
+    let created_action = &created["action"];
+    let action_id = created_action["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing action id: {created}"))
+        .to_string();
+    let prefix = format!("automation_grant:{action_id}:");
+    assert_eq!(created_action["authorizationApproved"], json!(false));
+    assert!(
+        created_action["authorizationFingerprint"].is_null(),
+        "unauthorized automation must not have authorizationFingerprint yet: {created_action}"
+    );
+    assert!(
+        created_action["authorizedAtMs"].is_null(),
+        "unauthorized automation must not have authorizedAtMs yet: {created_action}"
+    );
+
+    let store = nola_store::Store::open(&db_path).expect("open real SQLite store");
+    let initial_grants = store
+        .list_module_records::<Value>("permission_grant")
+        .expect("list permission_grant before authorize");
+    assert!(
+        !initial_grants.iter().any(|r| {
+            r.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(&prefix))
+        }),
+        "no automation_grant:* records should be persisted before /authorize: {initial_grants:?}"
+    );
+    let policy_initial: Value = client
+        .get(format!("{base_url}/api/security/policy"))
+        .send()
+        .expect("GET /api/security/policy before authorize")
+        .error_for_status()
+        .expect("GET /api/security/policy before authorize status")
+        .json()
+        .expect("parse initial policy");
+    let rules_initial = policy_initial["saved_rules"]["permission_rules"]
+        .as_array()
+        .expect("initial permission_rules array");
+    assert!(
+        !rules_initial
+            .iter()
+            .any(|r| r["id"].as_str().is_some_and(|id| id.starts_with(&prefix))),
+        "no automation grants should appear in policy before /authorize: {rules_initial:?}"
+    );
+
+    // 2. POST /api/scheduled-actions/{id}/authorize -> authorizationApproved: true,
+    //    authorizationFingerprint set, automation_grant:{id}:* persisted and visible in policy.
+    let authorized: Value = client
+        .post(format!("{base_url}/api/scheduled-actions/{action_id}/authorize"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "approvedCapabilities": ["files", "shell", "network"]
+        }))
+        .send()
+        .expect("POST /api/scheduled-actions/{id}/authorize")
+        .error_for_status()
+        .expect("POST /api/scheduled-actions/{id}/authorize status")
+        .json()
+        .expect("parse automation authorize");
+    let auth_action = &authorized["action"];
+    assert_eq!(auth_action["authorizationApproved"], json!(true));
+    assert!(
+        auth_action["authorizedAtMs"].as_i64().is_some_and(|ts| ts > 0),
+        "authorizedAtMs must be populated on /authorize: {auth_action}"
+    );
+    let fp1 = auth_action["authorizationFingerprint"]
+        .as_str()
+        .filter(|s| s.len() == 64)
+        .unwrap_or_else(|| panic!("missing 64-char authorizationFingerprint: {auth_action}"))
+        .to_string();
+    let created_caps: Vec<&str> = auth_action["approvedCapabilities"]
+        .as_array()
+        .expect("approvedCapabilities array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        created_caps.contains(&"files")
+            && created_caps.contains(&"shell")
+            && created_caps.contains(&"network"),
+        "expected files/shell/network in approvedCapabilities: {created_caps:?}"
+    );
+
+    let grant_records = store
+        .list_module_records::<Value>("permission_grant")
+        .expect("list permission_grant records after authorize");
+    for (domain, expected_pattern) in [
+        ("files", "write_file"),
+        ("shell", "bash"),
+        ("network", "web_fetch"),
+    ] {
+        let expected_id = format!("automation_grant:{action_id}:{domain}");
+        let rec = grant_records
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(expected_id.as_str()))
+            .unwrap_or_else(|| {
+                panic!("missing durable grant {expected_id} in SQLite: {grant_records:?}")
+            });
+        assert_eq!(rec["source"], json!("automation_creation"));
+        assert_eq!(rec["capability_pattern"], json!(expected_pattern));
+        assert_eq!(rec["decision"], json!("allow"));
+        assert_eq!(rec["session_id"], json!(format!("automation:{action_id}")));
+    }
+
+    let policy_after_auth: Value = client
+        .get(format!("{base_url}/api/security/policy"))
+        .send()
+        .expect("GET /api/security/policy after authorize")
+        .error_for_status()
+        .expect("GET /api/security/policy after authorize status")
+        .json()
+        .expect("parse security policy");
+    let rules_after_auth = policy_after_auth["saved_rules"]["permission_rules"]
+        .as_array()
+        .expect("saved_rules.permission_rules array");
+    for domain in ["files", "shell", "network"] {
+        let expected_id = format!("automation_grant:{action_id}:{domain}");
+        assert!(
+            rules_after_auth
+                .iter()
+                .any(|r| r["id"].as_str() == Some(expected_id.as_str())
+                    && r["source"].as_str() == Some("automation_creation")),
+            "grant {expected_id} missing from GET /api/security/policy: {rules_after_auth:?}"
+        );
+    }
+
+    // 3. PATCH changing ONLY harmless fields (name, time, enabled) -> authorizationApproved stays
+    //    true, authorizationFingerprint unchanged, grants intact (NO re-approval!).
+    let patched_harmless: Value = client
+        .patch(format!("{base_url}/api/scheduled-actions/{action_id}"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "name": "Renamed Harmless Automation",
+            "time": "10:30",
+            "enabled": true
+        }))
+        .send()
+        .expect("PATCH harmless fields")
+        .error_for_status()
+        .expect("PATCH harmless fields status")
+        .json()
+        .expect("parse harmless PATCH");
+    let harmless_action = &patched_harmless["action"];
+    assert_eq!(harmless_action["name"], json!("Renamed Harmless Automation"));
+    assert_eq!(harmless_action["time"], json!("10:30"));
+    assert_eq!(harmless_action["enabled"], json!(true));
+    assert_eq!(harmless_action["authorizationApproved"], json!(true));
+    assert_eq!(
+        harmless_action["authorizationFingerprint"],
+        json!(fp1),
+        "harmless edit must not change authorizationFingerprint: {harmless_action}"
+    );
+    let grants_after_harmless = store
+        .list_module_records::<Value>("permission_grant")
+        .expect("list permission_grant after harmless PATCH");
+    for domain in ["files", "shell", "network"] {
+        let expected_id = format!("automation_grant:{action_id}:{domain}");
+        assert!(
+            grants_after_harmless
+                .iter()
+                .any(|r| r.get("id").and_then(Value::as_str) == Some(expected_id.as_str())),
+            "harmless PATCH must keep grant {expected_id} intact: {grants_after_harmless:?}"
+        );
+    }
+
+    // 4. PATCH changing execution-sensitive `prompt` -> authorizationApproved flips to false,
+    //    authorizationFingerprint cleared, old grants revoked!
+    let patched_sensitive: Value = client
+        .patch(format!("{base_url}/api/scheduled-actions/{action_id}"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "prompt": "Summarize daily workspace changes and inspect git status"
+        }))
+        .send()
+        .expect("PATCH sensitive prompt")
+        .error_for_status()
+        .expect("PATCH sensitive prompt status")
+        .json()
+        .expect("parse sensitive PATCH");
+    let sensitive_action = &patched_sensitive["action"];
+    assert_eq!(
+        sensitive_action["authorizationApproved"],
+        json!(false),
+        "changing prompt must invalidate authorizationApproved: {sensitive_action}"
+    );
+    assert!(
+        sensitive_action["authorizationFingerprint"].is_null(),
+        "changing prompt must clear authorizationFingerprint: {sensitive_action}"
+    );
+    let grants_after_sensitive = store
+        .list_module_records::<Value>("permission_grant")
+        .expect("list permission_grant after sensitive PATCH");
+    assert!(
+        !grants_after_sensitive.iter().any(|r| {
+            r.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(&prefix))
+        }),
+        "changing prompt must revoke old automation grants: {grants_after_sensitive:?}"
+    );
+
+    // 5. Re-authorize via POST /api/scheduled-actions/{id}/authorize -> authorizationApproved
+    //    returns to true with new fingerprint and fresh grants!
+    let reauthorized: Value = client
+        .post(format!("{base_url}/api/scheduled-actions/{action_id}/authorize"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "approvedCapabilities": ["files", "shell", "network"]
+        }))
+        .send()
+        .expect("re-authorize automation")
+        .error_for_status()
+        .expect("re-authorize automation status")
+        .json()
+        .expect("parse re-authorize response");
+    let reauth_action = &reauthorized["action"];
+    assert_eq!(reauth_action["authorizationApproved"], json!(true));
+    let fp2 = reauth_action["authorizationFingerprint"]
+        .as_str()
+        .filter(|s| s.len() == 64)
+        .unwrap_or_else(|| panic!("missing new authorizationFingerprint: {reauth_action}"))
+        .to_string();
+    assert_ne!(
+        fp2, fp1,
+        "re-authorized fingerprint after prompt change must differ from original fingerprint"
+    );
+    let grants_after_reauth = store
+        .list_module_records::<Value>("permission_grant")
+        .expect("list permission_grant after re-authorize");
+    for domain in ["files", "shell", "network"] {
+        let expected_id = format!("automation_grant:{action_id}:{domain}");
+        assert!(
+            grants_after_reauth
+                .iter()
+                .any(|r| r.get("id").and_then(Value::as_str) == Some(expected_id.as_str())),
+            "re-authorize must restore grant {expected_id}: {grants_after_reauth:?}"
+        );
+    }
+
+    // 6. Revoke `shell` via DELETE /api/security/policy/rules/{grant_id} -> removed from active
+    //    capabilities; DELETE /api/scheduled-actions/{id} -> cleans up all remaining grants.
+    let shell_grant_id = format!("automation_grant:{action_id}:shell");
+    let policy_after_revoke: Value = client
+        .delete(format!(
+            "{base_url}/api/security/policy/rules/{shell_grant_id}"
+        ))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/security/policy/rules/{grant_id}")
+        .error_for_status()
+        .expect("DELETE rule status")
+        .json()
+        .expect("parse policy after revoke");
+    let rules_after_revoke = policy_after_revoke["saved_rules"]["permission_rules"]
+        .as_array()
+        .expect("saved_rules.permission_rules after revoke");
+    assert!(
+        !rules_after_revoke
+            .iter()
+            .any(|r| r["id"].as_str() == Some(shell_grant_id.as_str())),
+        "revoked shell grant {shell_grant_id} must be gone from policy: {rules_after_revoke:?}"
+    );
+    assert!(
+        rules_after_revoke.iter().any(|r| {
+            r["id"].as_str() == Some(format!("automation_grant:{action_id}:files").as_str())
+        }) && rules_after_revoke.iter().any(|r| {
+            r["id"].as_str() == Some(format!("automation_grant:{action_id}:network").as_str())
+        }),
+        "files and network grants must remain after revoking shell: {rules_after_revoke:?}"
+    );
+
+    // Active automation capabilities in Rust & GET /api/scheduled-actions must no longer include `shell`.
+    let active_caps = nola_app::security_policy::active_automation_approved_capabilities(
+        &store,
+        &action_id,
+        reauth_action,
+    );
+    assert_eq!(
+        active_caps,
+        vec!["files".to_string(), "network".to_string()],
+        "revoking shell grant must remove it from active_automation_approved_capabilities"
+    );
+
+    let listed: Value = client
+        .get(format!("{base_url}/api/scheduled-actions"))
+        .send()
+        .expect("GET /api/scheduled-actions")
+        .error_for_status()
+        .expect("GET /api/scheduled-actions status")
+        .json()
+        .expect("parse scheduled-actions list");
+    let listed_item = listed["actions"]
+        .as_array()
+        .expect("actions array")
+        .iter()
+        .find(|a| a["id"].as_str() == Some(action_id.as_str()))
+        .expect("created automation in list");
+    let listed_caps: Vec<&str> = listed_item["approvedCapabilities"]
+        .as_array()
+        .expect("listed approvedCapabilities")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        listed_caps.contains(&"files")
+            && listed_caps.contains(&"network")
+            && !listed_caps.contains(&"shell"),
+        "GET /api/scheduled-actions must omit revoked shell capability: {listed_caps:?}"
+    );
+
+    // Delete the automation and verify all remaining grants are cleaned up.
+    let del_resp = client
+        .delete(format!("{base_url}/api/scheduled-actions/{action_id}"))
+        .header("Origin", &base_url)
+        .send()
+        .expect("DELETE /api/scheduled-actions/{id}");
+    assert!(
+        del_resp.status().is_success(),
+        "DELETE /api/scheduled-actions/{action_id} failed: {}",
+        del_resp.status()
+    );
+
+    let policy_after_delete: Value = client
+        .get(format!("{base_url}/api/security/policy"))
+        .send()
+        .expect("GET /api/security/policy after delete")
+        .error_for_status()
+        .expect("GET /api/security/policy after delete status")
+        .json()
+        .expect("parse policy after delete");
+    let rules_after_delete = policy_after_delete["saved_rules"]["permission_rules"]
+        .as_array()
+        .expect("saved_rules.permission_rules after delete");
+    assert!(
+        !rules_after_delete
+            .iter()
+            .any(|r| r["id"].as_str().is_some_and(|id| id.starts_with(&prefix))),
+        "deleting automation must clean up all automation grants from security policy: {rules_after_delete:?}"
+    );
+    let remaining_records = store
+        .list_module_records::<Value>("permission_grant")
+        .expect("list permission_grant after delete");
+    assert!(
+        !remaining_records.iter().any(|r| {
+            r.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(&prefix))
+        }),
+        "deleting automation must clean up all automation_grant:* records from SQLite: {remaining_records:?}"
+    );
+}
+
+#[test]
+fn real_embedded_plan_mode_attachments_and_edited_resend() {
+    use nola_app::core_agent_turn::CoreAgentTurnPump;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("workspace");
+    std::fs::create_dir(&root).unwrap();
+    let target_file = root.join("plan_guard.txt");
+    std::fs::write(&target_file, "old").unwrap();
+
+    let store = nola_store::Store::open(&tmp.path().join("embedded_plan.db")).unwrap();
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        root.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+
+    // 1. Explicit `plan_mode: true` blocks `write_file` even under `allow_all`.
+    let conv_explicit = nola_types::new_id();
+    let pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_explicit,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "Try writing a file while in explicit plan mode",
+            "mobile_safe_builtins": true,
+            "permission_profile": "allow_all",
+            "plan_mode": true,
+            "resume": false,
+        }),
+    )
+    .expect("start explicit plan_mode turn");
+
+    let mut sent_tool_call = false;
+    let mut blocked_in_plan_mode = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(Instant::now() < deadline, "explicit plan_mode turn stalled");
+        let ev = pump.poll(100);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                let req_id = ev["request_id"].as_str().unwrap();
+                let reply = if !sent_tool_call {
+                    sent_tool_call = true;
+                    json!({
+                        "request_id": req_id,
+                        "kind": "completed",
+                        "tool_calls": [{
+                            "id": nola_types::new_id(),
+                            "name": "write_file",
+                            "arguments": {
+                                "path": "plan_guard.txt",
+                                "content": "mutated",
+                                "expected_sha256": nola_types::sha256_hex(b"old")
+                            }
+                        }]
+                    })
+                } else {
+                    json!({
+                        "request_id": req_id,
+                        "kind": "completed",
+                        "content": "Plan proposed without mutating files."
+                    })
+                };
+                assert_eq!(pump.respond(&reply)["ok"], true);
+            }
+            "tool_finished" => {
+                if ev["name"] == "write_file" {
+                    assert_eq!(ev["is_error"], true, "write_file must be blocked in plan mode: {ev}");
+                    let summary = ev["summary"].as_str().unwrap_or("");
+                    assert!(
+                        summary.contains("Plan Mode") || summary.contains("plan_mode_blocked"),
+                        "expected Plan Mode block message, got: {summary}"
+                    );
+                    blocked_in_plan_mode = true;
+                }
+            }
+            "approval_request" => panic!("plan_mode must block without prompting for approval: {ev}"),
+            "turn_completed" => break,
+            "turn_failed" | "eof" => panic!("unexpected terminal event: {ev}"),
+            _ => {}
+        }
+    }
+    assert!(blocked_in_plan_mode, "expected write_file to be blocked by Plan Mode");
+    assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "old");
+
+    // 2. Persisted `nola_engine::set_plan_mode` is enforced when `plan_mode` is omitted from request.
+    let conv_persisted = nola_types::new_id();
+    nola_engine::set_plan_mode(&store, &conv_persisted, true).expect("persist plan_mode");
+    let pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_persisted,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "Try writing a file with persisted plan mode",
+            "mobile_safe_builtins": true,
+            "permission_profile": "allow_all",
+            "resume": false,
+        }),
+    )
+    .expect("start persisted plan_mode turn");
+
+    let mut sent_tool_call = false;
+    let mut blocked_persisted = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(Instant::now() < deadline, "persisted plan_mode turn stalled");
+        let ev = pump.poll(100);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                let req_id = ev["request_id"].as_str().unwrap();
+                let reply = if !sent_tool_call {
+                    sent_tool_call = true;
+                    json!({
+                        "request_id": req_id,
+                        "kind": "completed",
+                        "tool_calls": [{
+                            "id": nola_types::new_id(),
+                            "name": "write_file",
+                            "arguments": {
+                                "path": "plan_guard.txt",
+                                "content": "mutated",
+                                "expected_sha256": nola_types::sha256_hex(b"old")
+                            }
+                        }]
+                    })
+                } else {
+                    json!({
+                        "request_id": req_id,
+                        "kind": "completed",
+                        "content": "Blocked by persisted Plan Mode."
+                    })
+                };
+                assert_eq!(pump.respond(&reply)["ok"], true);
+            }
+            "tool_finished" => {
+                if ev["name"] == "write_file" {
+                    assert_eq!(ev["is_error"], true);
+                    blocked_persisted = true;
+                }
+            }
+            "turn_completed" => break,
+            "turn_failed" | "eof" => panic!("unexpected terminal event: {ev}"),
+            _ => {}
+        }
+    }
+    assert!(blocked_persisted, "expected persisted Plan Mode to block write_file");
+    assert_eq!(std::fs::read_to_string(&target_file).unwrap(), "old");
+
+    // 3. `attachments` (text + image data_url) and `is_edited_resend: true` (fresh history).
+    let conv_att = nola_types::new_id();
+    let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_att,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "Summarize these attachments",
+            "attachments": [
+                {
+                    "name": "spec.txt",
+                    "mime_type": "text/plain",
+                    "extracted_text": "SPEC_TOKEN_42"
+                },
+                {
+                    "name": "pixel.png",
+                    "data_url": format!("data:image/png;base64,{tiny_png_b64}")
+                }
+            ],
+            "mobile_safe_builtins": true,
+            "permission_profile": "cautious",
+        }),
+    )
+    .expect("start attachment turn");
+
+    let mut saw_text_attachment = false;
+    let mut saw_image_attachment = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(Instant::now() < deadline, "attachment turn stalled");
+        let ev = pump.poll(100);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                let messages = ev["messages"].as_array().unwrap();
+                for msg in messages.iter().filter(|m| m["role"] == "user") {
+                    if let Some(parts) = msg["content"].as_array() {
+                        for part in parts {
+                            if part["type"] == "text"
+                                && part["text"].as_str().unwrap_or("").contains("SPEC_TOKEN_42")
+                            {
+                                saw_text_attachment = true;
+                            }
+                            if part["type"] == "image_url"
+                                && part["image_url"]["url"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .starts_with("data:image/png;base64,")
+                            {
+                                saw_image_attachment = true;
+                            }
+                        }
+                    }
+                }
+                let req_id = ev["request_id"].as_str().unwrap();
+                assert_eq!(
+                    pump.respond(&json!({
+                        "request_id": req_id,
+                        "kind": "completed",
+                        "content": "Saw SPEC_TOKEN_42 and image."
+                    }))["ok"],
+                    true
+                );
+            }
+            "turn_completed" => break,
+            "turn_failed" | "eof" => panic!("unexpected terminal event: {ev}"),
+            _ => {}
+        }
+    }
+    assert!(saw_text_attachment, "expected extracted_text attachment in user prompt");
+    assert!(saw_image_attachment, "expected image_url attachment in user message");
+
+    // Now run an edited resend on the same conversation and verify fresh history (no prior SPEC_TOKEN_42).
+    let pump = CoreAgentTurnPump::start(
+        store.clone(),
+        suite.clone(),
+        root.clone(),
+        &json!({
+            "conversation_id": conv_att,
+            "route": {"mode": "local_host", "model": "device"},
+            "prompt": "Edited fresh prompt",
+            "is_edited_resend": true,
+            "mobile_safe_builtins": true,
+            "permission_profile": "cautious",
+        }),
+    )
+    .expect("start edited resend turn");
+
+    let mut verified_fresh_history = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(Instant::now() < deadline, "edited resend turn stalled");
+        let ev = pump.poll(100);
+        match ev["kind"].as_str().unwrap_or("") {
+            "local_model_request" => {
+                let messages = ev["messages"].as_array().unwrap();
+                let serialized = serde_json::to_string(messages).unwrap();
+                assert!(
+                    !serialized.contains("SPEC_TOKEN_42"),
+                    "is_edited_resend must not resume prior history: {serialized}"
+                );
+                assert!(
+                    serialized.contains("Edited fresh prompt"),
+                    "edited resend must send the new prompt: {serialized}"
+                );
+                verified_fresh_history = true;
+                let req_id = ev["request_id"].as_str().unwrap();
+                assert_eq!(
+                    pump.respond(&json!({
+                        "request_id": req_id,
+                        "kind": "completed",
+                        "content": "Fresh edited reply."
+                    }))["ok"],
+                    true
+                );
+            }
+            "turn_completed" => break,
+            "turn_failed" | "eof" => panic!("unexpected terminal event: {ev}"),
+            _ => {}
+        }
+    }
+    assert!(verified_fresh_history, "expected edited resend to run with fresh history");
+}
+
+#[test]
+fn real_plugin_workspace_html_and_dsh_cordis_e2e() {
+    use nola_app::daemon::dispatch_command;
+    use nola_tools::{ToolContext, ToolRegistry};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("plugin-workspace-e2e.db");
+    let ws_dir = tmp.path().join("workspace");
+    let src_root = tmp.path().join("plugin-sources");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::create_dir_all(&src_root).unwrap();
+
+    // 1. Create a real HTML plugin (`nola-plugin.json` + `ui/index.html`) on disk.
+    let html_src = src_root.join("research-board-src");
+    std::fs::create_dir_all(html_src.join("ui")).unwrap();
+    std::fs::write(
+        html_src.join("ui/index.html"),
+        "<!doctype html><html><body><h1>Research Board</h1></body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        html_src.join("nola-plugin.json"),
+        serde_json::to_string_pretty(&json!({
+            "schema_version": 1,
+            "id": "research-board",
+            "name": "Research Board",
+            "version": "1.2.0",
+            "pages": [{
+                "id": "board",
+                "title": "Research Board",
+                "title_i18n": { "zh-Hans": "研究看板" },
+                "icon": "square.grid.2x2",
+                "render_mode": "html",
+                "entry": "ui/index.html",
+                "sidebar": { "default_pinned": true, "order": 20 },
+                "keep_alive": true,
+                "permissions": ["storage.plugin", "chat.send"]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 2. Create a real unmodified DeepSeek Harness (`dsh_cordis`) plugin on disk
+    // (`package.json` with `exports["./client"]` + `dsh.client`, NO `nola-plugin.json`).
+    let dsh_src = src_root.join("dsh-panel-src");
+    std::fs::create_dir_all(dsh_src.join("dist")).unwrap();
+    std::fs::write(dsh_src.join("dist/client.js"), "export default function Panel() {}").unwrap();
+    std::fs::write(
+        dsh_src.join("package.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": "@deepseek-ai/demo-harness-panel",
+            "version": "0.4.0",
+            "exports": {
+                "./client": "./dist/client.js"
+            },
+            "dsh": {
+                "displayName": "Demo Harness Panel",
+                "title_i18n": { "zh-Hans": "演示面板" },
+                "client": "./dist/client.js"
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // 3. Start real `nola web` server on an ephemeral port.
+    let port = free_local_port();
+    let base_url = format!("http://127.0.0.1:{port}");
+    let web_root = repo_root().join("apps/web");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_nola"));
+    cmd.args([
+        "web",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--web-root",
+        web_root.to_str().unwrap(),
+    ])
+    .env("NOLA_DB_PATH", &db_path)
+    .env("NOLA_PROJECT_ROOT", &ws_dir)
+    .env("NOLA_CLI_PROJECT_ROOT", &ws_dir)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    let _child = ChildGuard(cmd.spawn().expect("spawn real nola web binary"));
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .expect("http client");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut healthy = false;
+    while Instant::now() < deadline {
+        if let Ok(resp) = client.get(format!("{base_url}/api/health")).send() {
+            if resp.status().is_success() {
+                healthy = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(healthy, "real nola web server failed to become healthy");
+
+    // 4. Install HTML plugin via HTTP `/api/harness-plugins`.
+    let install_html_resp: Value = client
+        .post(format!("{base_url}/api/harness-plugins"))
+        .header("Origin", &base_url)
+        .json(&json!({
+            "action": "install",
+            "runtime": "dsh",
+            "profile": "web",
+            "source": html_src.to_str().unwrap()
+        }))
+        .send()
+        .expect("POST /api/harness-plugins install html")
+        .json()
+        .expect("parse install html json");
+    assert_eq!(install_html_resp["ok"], true, "HTML plugin install failed: {install_html_resp}");
+    assert_eq!(install_html_resp["installed"]["id"], "research-board");
+
+    // 5. Install DSH plugin via real `plugin_manage` tool (also verify SSRF/scheme guard).
+    let store = nola_store::Store::open(&db_path).expect("open shared e2e store");
+    let suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
+        store.clone(),
+        ws_dir.clone(),
+        Some(tmp.path().to_path_buf()),
+    ));
+    let mut registry = ToolRegistry::with_builtin_tools();
+    nola_modules::local_models_plugins::register_tools(&suite, &mut registry);
+    let tool = registry.get("plugin_manage").expect("plugin_manage tool registered");
+    let ctx = ToolContext::new(&ws_dir);
+
+    let ssrf_res = tool.execute(
+        &ctx,
+        json!({ "action": "install", "source": "http://127.0.0.1:9/evil.git" }),
+    );
+    assert!(ssrf_res.is_error, "loopback git URL must be rejected by SSRF guard");
+
+    let bad_scheme_res = tool.execute(
+        &ctx,
+        json!({ "action": "install", "source": "file:///etc/passwd" }),
+    );
+    assert!(bad_scheme_res.is_error, "non-http(s) URL scheme must be rejected");
+
+    let dsh_install = tool.execute(
+        &ctx,
+        json!({ "action": "install", "source": dsh_src.to_str().unwrap() }),
+    );
+    assert!(
+        !dsh_install.is_error,
+        "DSH cordis plugin install must succeed cleanly even without dsh CLI: {:?}",
+        dsh_install.payload
+    );
+    let dsh_plugin_id = "deepseek-ai-demo-harness-panel";
+
+    // 6. Smoke-test BOTH plugins via `plugin_manage(action="test")`, HTTP `/api/plugins/{id}/test`, and Daemon `plugin_test`.
+    let tool_test_html = tool.execute(&ctx, json!({ "action": "test", "id": "research-board" }));
+    assert!(!tool_test_html.is_error, "plugin_manage test html failed: {:?}", tool_test_html.payload);
+    let tool_test_dsh = tool.execute(&ctx, json!({ "action": "test", "id": dsh_plugin_id }));
+    assert!(!tool_test_dsh.is_error, "plugin_manage test dsh failed: {:?}", tool_test_dsh.payload);
+
+    let http_test_dsh: Value = client
+        .post(format!("{base_url}/api/plugins/{dsh_plugin_id}/test"))
+        .header("Origin", &base_url)
+        .json(&json!({}))
+        .send()
+        .expect("POST /api/plugins/{id}/test")
+        .json()
+        .expect("parse test json");
+    assert_eq!(http_test_dsh["ok"], true, "HTTP plugin test failed: {http_test_dsh}");
+    assert_eq!(http_test_dsh["render_modes"], json!(["dsh_cordis"]));
+
+    let daemon_test_html = dispatch_command(
+        &store,
+        &suite,
+        "plugin_test",
+        &json!({ "id": "research-board" }),
+    )
+    .expect("daemon plugin_test");
+    assert_eq!(daemon_test_html["ok"], true);
+    assert_eq!(daemon_test_html["render_modes"], json!(["html"]));
+
+    // 7. Verify `GET /api/plugins/pages` & Daemon `plugin_pages_list` return both pages with correct `render_mode`.
+    let http_pages: Value = client
+        .get(format!("{base_url}/api/plugins/pages"))
+        .send()
+        .expect("GET /api/plugins/pages")
+        .json()
+        .expect("parse pages json");
+    assert_eq!(http_pages["ok"], true);
+    let pages_arr = http_pages["pages"].as_array().expect("pages array");
+    let html_page = pages_arr
+        .iter()
+        .find(|p| p["id"] == "research-board:board")
+        .expect("research-board:board page missing");
+    assert_eq!(html_page["render_mode"], "html");
+    assert_eq!(html_page["title_i18n"]["zh-Hans"], "研究看板");
+
+    let dsh_page = pages_arr
+        .iter()
+        .find(|p| p["id"] == format!("{dsh_plugin_id}:main"))
+        .expect("dsh_cordis auto-discovered page missing");
+    assert_eq!(dsh_page["render_mode"], "dsh_cordis");
+    assert_eq!(dsh_page["title"], "Demo Harness Panel");
+    assert_eq!(dsh_page["title_i18n"]["zh-Hans"], "演示面板");
+    assert_eq!(dsh_page["sidebar"]["default_pinned"], true);
+    assert_eq!(dsh_page["sidebar"]["order"], 50);
+
+    let daemon_pages = dispatch_command(&store, &suite, "plugin_pages_list", &json!({}))
+        .expect("daemon plugin_pages_list");
+    assert_eq!(daemon_pages["pages"].as_array().unwrap().len(), 2);
+
+    // 8. Verify `POST /api/desktop-plugin-pages` & Daemon `plugin_page_read` return HTML content and DSH launch descriptor.
+    let html_doc: Value = client
+        .post(format!("{base_url}/api/desktop-plugin-pages"))
+        .header("Origin", &base_url)
+        .json(&json!({ "id": "research-board:board" }))
+        .send()
+        .expect("POST /api/desktop-plugin-pages html")
+        .json()
+        .expect("parse html doc");
+    assert!(
+        html_doc["html"]
+            .as_str()
+            .unwrap_or("")
+            .contains("<h1>Research Board</h1>"),
+        "expected rendered html content: {html_doc}"
+    );
+
+    let dsh_doc = dispatch_command(
+        &store,
+        &suite,
+        "plugin_page_read",
+        &json!({ "id": format!("{dsh_plugin_id}:main") }),
+    )
+    .expect("daemon plugin_page_read dsh");
+    assert_eq!(dsh_doc["render_mode"], "dsh_cordis");
+    assert_eq!(dsh_doc["launch"]["install_package"], "@deepseek-ai/dsh");
+
+    // 9. Verify `plugin_storage` isolation across HTTP RPC and Daemon.
+    let set_a: Value = client
+        .post(format!("{base_url}/api/plugins/research-board/rpc"))
+        .header("Origin", &base_url)
+        .json(&json!({ "method": "storage.set", "params": { "key": "secret_note", "value": "alpha-only" } }))
+        .send()
+        .expect("rpc storage.set")
+        .json()
+        .unwrap();
+    assert_eq!(set_a["ok"], true);
+
+    let get_a: Value = client
+        .post(format!("{base_url}/api/plugins/research-board/rpc"))
+        .header("Origin", &base_url)
+        .json(&json!({ "method": "storage.get", "params": { "key": "secret_note" } }))
+        .send()
+        .expect("rpc storage.get A")
+        .json()
+        .unwrap();
+    assert_eq!(get_a["value"], "alpha-only");
+
+    let get_b = dispatch_command(
+        &store,
+        &suite,
+        "plugin_storage_get",
+        &json!({ "plugin_id": dsh_plugin_id, "key": "secret_note" }),
+    )
+    .expect("daemon plugin_storage_get B");
+    assert!(get_b["value"].is_null(), "plugin storage must be isolated per plugin_id: {get_b}");
+
+    let ctx_resp: Value = client
+        .post(format!("{base_url}/api/plugins/research-board/rpc"))
+        .header("Origin", &base_url)
+        .json(&json!({ "method": "context.get" }))
+        .send()
+        .expect("rpc context.get")
+        .json()
+        .unwrap();
+    assert_eq!(ctx_resp["ok"], true);
+    assert_eq!(ctx_resp["context"]["plugin_id"], "research-board");
+
+    // 10. Verify sidebar pin/order persistence via HTTP PATCH + Daemon.
+    let patch_resp: Value = client
+        .patch(format!(
+            "{base_url}/api/plugins/pages/{dsh_plugin_id}%3Amain/sidebar"
+        ))
+        .header("Origin", &base_url)
+        .json(&json!({ "pinned": false, "order": 5 }))
+        .send()
+        .expect("PATCH sidebar")
+        .json()
+        .unwrap();
+    assert_eq!(patch_resp["ok"], true);
+    assert_eq!(patch_resp["pinned"], false);
+    assert_eq!(patch_resp["order"], 5);
+
+    let pages_after_patch = dispatch_command(&store, &suite, "plugin_pages_list", &json!({}))
+        .expect("daemon plugin_pages_list after sidebar patch");
+    let sorted = pages_after_patch["pages"].as_array().unwrap();
+    assert_eq!(
+        sorted[0]["id"],
+        format!("{dsh_plugin_id}:main"),
+        "lower sidebar order (5 < 20) must sort first: {pages_after_patch}"
+    );
+    assert_eq!(sorted[0]["sidebar"]["pinned"], false);
+    assert_eq!(sorted[0]["sidebar"]["order"], 5);
+
+    // 11. Clean uninstall removes pages, staged dirs, and isolated plugin storage.
+    let del_html = tool.execute(&ctx, json!({ "action": "delete", "id": "research-board" }));
+    assert!(!del_html.is_error);
+    let del_dsh = tool.execute(&ctx, json!({ "action": "delete", "id": dsh_plugin_id }));
+    assert!(!del_dsh.is_error);
+
+    let remaining_pages = dispatch_command(&store, &suite, "plugin_pages_list", &json!({}))
+        .expect("daemon plugin_pages_list after uninstall");
+    assert!(
+        remaining_pages["pages"].as_array().unwrap().is_empty(),
+        "uninstalled plugins must leave zero pages: {remaining_pages}"
+    );
+    let wiped_storage = dispatch_command(
+        &store,
+        &suite,
+        "plugin_storage_get",
+        &json!({ "plugin_id": "research-board", "key": "secret_note" }),
+    )
+    .expect("daemon plugin_storage_get after uninstall");
+    assert!(
+        wiped_storage["value"].is_null(),
+        "uninstalling a plugin must wipe its isolated plugin_storage"
+    );
+    assert!(!ws_dir.join(".nola/plugins/research-board").exists());
+    assert!(!ws_dir.join(".nola/plugins").join(dsh_plugin_id).exists());
 }

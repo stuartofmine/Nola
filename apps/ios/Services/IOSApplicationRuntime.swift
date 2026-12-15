@@ -1998,7 +1998,18 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     }
 
     func upsertSkill(_ input: IOSCanonicalSkill) throws -> IOSCanonicalSkill {
-        try executeMutation(SkillCommandEnvelope(command: SkillInputCommand(type: "upsert", input: input)))
+        let receipt = try submitReceipt(
+            SkillCommandEnvelope(command: SkillInputCommand(type: "upsert", input: input)),
+            requestID: UUID().uuidString.lowercased()
+        )
+        guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
+        if let object = result as? [String: Any],
+           let wrapped = object["skill"] ?? object["record"] {
+            let data = try JSONSerialization.data(withJSONObject: wrapped, options: [.fragmentsAllowed])
+            return try JSONDecoder().decode(IOSCanonicalSkill.self, from: data)
+        }
+        let data = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+        return try JSONDecoder().decode(IOSCanonicalSkill.self, from: data)
     }
 
     func skillEditor(id: String) throws -> IOSCanonicalSkillEditor? {
@@ -2543,6 +2554,8 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
         if let boolValue = result as? Bool { return boolValue }
         if let object = result as? [String: Any] {
+            if let deleted = object["deleted"] as? Bool { return deleted }
+            if let revoked = object["revoked"] as? Bool { return revoked }
             return (object["ok"] as? Bool) ?? true
         }
         throw IOSApplicationRuntimeError.invalidResponse

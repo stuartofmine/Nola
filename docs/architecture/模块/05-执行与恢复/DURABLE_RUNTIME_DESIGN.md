@@ -2,7 +2,7 @@
 
 # Durable Runtime：持久任务与当前执行权
 
-更新：2026-10-06。Nola 持久任务与执行权设计采用单一权威状态与原子提交原则，
+更新：2026-10-06。Nola 的持久任务与执行权设计借鉴事件化状态机与单一提交边界原则，
 不引入第二套数据库、任务引擎或兼容执行路径。
 
 ## 参考原则与采用边界
@@ -106,25 +106,25 @@ Service 库测试 15/15 通过（`<evidence-dir>/nola-savepoint-release-service-
 包括新增 RELEASE 错误重开分类和原有真实 SQLite COMMIT 不确定性重开/回执核对。
 RELEASE 故障本身的注入在 Application 层，不能把分类测试描述为独立 Service
 进程的 RELEASE 故障注入验收。
-[Pi Session 源码](https://github.com/earendil-works/pi)。
+[Pi Session 源码](https://github.com/earendil-works/pi/blob/9fba660cf1caca0ade5bea72269352416e595a19/packages/durable/src/session/session.ts#L404-L443)。
 
 Pi 工具先保存执行意图，恢复要求持久记录及当前工具都声明 replay-safe。
 Nola 已有对应的双重 replay 栅栏：保存的安全声明与当前可用能力必须一致。
 幂等性必须由实际工具/服务保证；恢复运行不等于任意外部副作用 exactly-once。
-[工具恢复源码](https://github.com/earendil-works/pi)、
-[重复调用、单次应用的真实测试断言](https://github.com/earendil-works/pi)。
+[工具恢复源码](https://github.com/earendil-works/pi/blob/9fba660cf1caca0ade5bea72269352416e595a19/packages/durable/src/harness/tool.ts#L54-L110)、
+[重复调用、单次应用的真实测试断言](https://github.com/earendil-works/pi/blob/9fba660cf1caca0ade5bea72269352416e595a19/packages/durable/test/harness-tasks-recovery.test.ts#L112-L140)。
 
 Pi 每次任务提交重新检查 invocation、running 状态与 durable abort mark；
 有活跃前台子任务时，父任务先 completing 而非直接 terminal。
 Nola 采用“每次提交都需要当前执行权”和“完成取决于拥有的工作”的原则，
 但不能直接复制 Pi 单进程 scheduler 到多进程 Core/Service/Host。
-[提交 gate](https://github.com/earendil-works/pi)、
-[子任务等待与完成](https://github.com/earendil-works/pi)。
+[提交 gate](https://github.com/earendil-works/pi/blob/9fba660cf1caca0ade5bea72269352416e595a19/packages/durable/src/harness/scheduler.ts#L1190-L1210)、
+[子任务等待与完成](https://github.com/earendil-works/pi/blob/9fba660cf1caca0ade5bea72269352416e595a19/packages/durable/src/harness/scheduler.ts#L980-L1025)。
 
 Pi SQLite 使用 WAL/NORMAL，最新提交不保证在断电后保留；同一 storage 由一个
 进程拥有，没有跨进程 locking。其 memo 也不是可撤销权限的永久批准记录。
 这些不是 Nola 可以沿用的可靠性或授权保证。
-[存储限制](https://github.com/earendil-works/pi)。
+[存储限制](https://github.com/earendil-works/pi/blob/9fba660cf1caca0ade5bea72269352416e595a19/packages/durable/README.md#L520-L527)。
 
 ## 本批根因
 

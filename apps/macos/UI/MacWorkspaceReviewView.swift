@@ -1312,10 +1312,20 @@ struct MacWorkspaceReviewView: View {
         orchestrationBusyID = value
         defer { orchestrationBusyID = nil }
         let client = activityClient
-        await Task.detached {
-            guard let data = try? JSONSerialization.data(withJSONObject: ["type": type, key: value]) else { return }
-            _ = try? client.executeRawCommand(data)
-        }.value
+        do {
+            let data = try JSONSerialization.data(withJSONObject: ["type": type, key: value])
+            _ = try await Task.detached {
+                try client.executeRawCommand(data)
+            }.value
+        } catch {
+            feedback = MacGitOperationReceipt(
+                title: type == "orchestration_discard"
+                    ? macWorkspaceReviewText("mac.workspace.discard.failed", "Discard failed")
+                    : String(localized: "Failed"),
+                detail: error.localizedDescription,
+                isError: true
+            )
+        }
         await loadSnapshot()
         await loadOrchestrationRuns()
     }

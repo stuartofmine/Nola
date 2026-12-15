@@ -440,11 +440,17 @@ async function launchSession(args) {
     if (reconnected) return sessionSummary(reconnected);
   }
   const debuggingPort = await freeLoopbackPort();
+  const launchArgs = [`--remote-debugging-port=${debuggingPort}`];
+  if (process.platform === 'darwin') {
+    launchArgs.push('--use-mock-keychain');
+  } else if (process.platform === 'linux') {
+    launchArgs.push('--password-store=basic');
+  }
   const context = await chromium.launchPersistentContext(profileRoot, {
     channel: 'chrome',
     headless,
     chromiumSandbox: true,
-    args: [`--remote-debugging-port=${debuggingPort}`],
+    args: launchArgs,
     viewport: { width: 1440, height: 960 },
     acceptDownloads: true,
     locale: args.locale || undefined,

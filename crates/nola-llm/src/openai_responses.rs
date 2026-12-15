@@ -33,10 +33,10 @@ fn map_responses_incomplete_reason(obj: &Value, status: &str) -> Option<ModelSto
         .get("incomplete_details")
         .and_then(|d| str_field(d, "reason"))
         .unwrap_or("");
-    if status == "incomplete" && reason == "max_output_tokens" {
-        Some(ModelStopReason::OutputLimit)
-    } else if reason == "content_filter" {
+    if reason == "content_filter" {
         Some(ModelStopReason::ContentFilter)
+    } else if status == "incomplete" {
+        Some(ModelStopReason::OutputLimit)
     } else {
         None
     }
@@ -218,16 +218,25 @@ pub(crate) fn build_responses_body(
             body.insert("top_p".into(), json!(tp));
         }
     }
-    if let Some(effort) = normalized_wire_reasoning_effort(route.reasoning_effort.as_deref()) {
+    if let Some(raw_effort) = normalized_wire_reasoning_effort(route.reasoning_effort.as_deref()) {
         if route.capabilities.reasoning {
-            let mut r_obj = serde_json::Map::new();
-            r_obj.insert("effort".into(), Value::String(effort.to_string()));
-            if route.capabilities.supports_reasoning_summary
-                && !effort.eq_ignore_ascii_case("none")
-            {
-                r_obj.insert("summary".into(), Value::String("auto".into()));
+            let wire_effort = match raw_effort.to_ascii_lowercase().as_str() {
+                "none" => Some("none"),
+                "minimal" => Some("minimal"),
+                "low" => Some("low"),
+                "medium" => Some("medium"),
+                "high" => Some("high"),
+                "xhigh" | "max" | "ultra" => Some("xhigh"),
+                _ => None,
+            };
+            if let Some(effort) = wire_effort {
+                let mut r_obj = serde_json::Map::new();
+                r_obj.insert("effort".into(), Value::String(effort.to_string()));
+                if route.capabilities.supports_reasoning_summary && effort != "none" {
+                    r_obj.insert("summary".into(), Value::String("auto".into()));
+                }
+                body.insert("reasoning".into(), Value::Object(r_obj));
             }
-            body.insert("reasoning".into(), Value::Object(r_obj));
         }
     }
     if let Some(cache_key) = route.prompt_cache_key.as_deref().filter(|s| !s.is_empty()) {
@@ -273,6 +282,15 @@ pub(crate) fn decode_responses_body(
     route: &ModelRouteConfig,
     body: &Value,
 ) -> Result<NormalizedModelResponse, LlmError> {
+    decode_responses_body_with_default_stop(protocol, route, body, ModelStopReason::Stop)
+}
+
+fn decode_responses_body_with_default_stop(
+    protocol: ModelProtocol,
+    route: &ModelRouteConfig,
+    body: &Value,
+    default_stop_reason: ModelStopReason,
+) -> Result<NormalizedModelResponse, LlmError> {
     let response_id = owned_str(body, "id");
     let response_model = owned_str(body, "model");
     let status = str_field(body, "status").unwrap_or("completed");
@@ -284,7 +302,7 @@ pub(crate) fn decode_responses_body(
         return Err(LlmError::Wire(format!("responses API {status}: {err}")));
     }
     let stop_reason =
-        map_responses_incomplete_reason(body, status).unwrap_or(ModelStopReason::Stop);
+        map_responses_incomplete_reason(body, status).unwrap_or(default_stop_reason);
 
     let output = body
         .get("output")
@@ -418,7 +436,7 @@ pub(crate) fn parse_responses_sse(
             }
             "response.output_text.delta" => {
                 if let Some(d) = str_field(&payload, "delta") {
-                    acc.push_text(d, on_delta);
+                    acc.push_text(d, on_delta)?;
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
@@ -491,7 +509,7 @@ pub(crate) fn parse_responses_sse(
         Ok(())
     })?;
 
-    acc.flush_text(on_delta);
+    acc.flush_text(on_delta)?;
 
     if let Some(resp) = final_response_obj {
         let status = str_field(&resp, "status").unwrap_or("completed");
@@ -500,7 +518,8 @@ pub(crate) fn parse_responses_sse(
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty());
         if has_output || status == "failed" || status == "cancelled" {
-            let mut decoded = decode_responses_body(protocol, route, &resp)?;
+            let mut decoded =
+                decode_responses_body_with_default_stop(protocol, route, &resp, acc.stop_reason)?;
             if decoded.content.is_empty() && !acc.content.is_empty() {
                 decoded.content = acc.content;
             }

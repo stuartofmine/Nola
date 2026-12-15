@@ -49,6 +49,8 @@ pub struct OAuthTokenSet {
     pub expires_at_ms: Option<i64>,
     #[serde(default)]
     pub allow_loopback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 /// Discovered OAuth 2.1 authorization server metadata (RFC 9728 + RFC 8414).
@@ -281,6 +283,7 @@ fn well_known_candidates(base: &Url, well_known_name: &str) -> Result<Vec<String
 fn fetch_well_known_json(
     candidates: &[String],
     allow_loopback: bool,
+    ignore_non_success_status: bool,
 ) -> Result<Option<Value>, McpError> {
     let mut last_err: Option<McpError> = None;
     for candidate in candidates {
@@ -298,10 +301,10 @@ fn fetch_well_known_json(
                 continue;
             }
         };
-        if resp.status().as_u16() == 404 {
-            continue;
-        }
         if !resp.status().is_success() {
+            if ignore_non_success_status || resp.status().as_u16() == 404 {
+                continue;
+            }
             last_err = Some(McpError::OAuth(format!(
                 "oauth metadata GET '{candidate}' returned HTTP {}",
                 resp.status()
@@ -340,7 +343,7 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
 
     // Step 1: RFC 9728 Protected Resource Metadata (optional if server only exposes RFC 8414)
     let prm_candidates = well_known_candidates(&parsed_server, "oauth-protected-resource")?;
-    let prm = fetch_well_known_json(&prm_candidates, allow_loopback)?;
+    let prm = fetch_well_known_json(&prm_candidates, allow_loopback, true)?;
 
     let prm_scopes = prm
         .as_ref()
@@ -357,7 +360,7 @@ pub fn discover_oauth_metadata(server_url: &str) -> Result<OAuthMetadata, McpErr
 
     // Step 2: RFC 8414 Authorization Server Metadata
     let as_candidates = well_known_candidates(&auth_server_url, "oauth-authorization-server")?;
-    let as_meta = fetch_well_known_json(&as_candidates, allow_loopback)?.ok_or_else(|| {
+    let as_meta = fetch_well_known_json(&as_candidates, allow_loopback, false)?.ok_or_else(|| {
         McpError::OAuth(format!(
             "authorization server metadata not found at /.well-known/oauth-authorization-server for '{auth_server_url}'"
         ))
@@ -435,15 +438,20 @@ fn request_token_set<'a>(
     client_secret: Option<&'a str>,
     mut form: Vec<(&'a str, &'a str)>,
     fallback_refresh_token: Option<String>,
+    resource: Option<&'a str>,
     allow_loopback: bool,
     op: &str,
 ) -> Result<OAuthTokenSet, McpError> {
     let request_started_ms = now_ms();
     let (client, parsed) = build_pinned_oauth_client(token_endpoint, allow_loopback)?;
     let cleaned_secret = trim_non_empty(client_secret);
+    let cleaned_resource = trim_non_empty(resource);
     form.push(("client_id", client_id));
     if let Some(secret) = cleaned_secret {
         form.push(("client_secret", secret));
+    }
+    if let Some(res) = cleaned_resource {
+        form.push(("resource", res));
     }
     let body = send_oauth_json_request(client.post(parsed).form(&form), op)?;
     let access_token = non_empty_str(&body, "access_token")
@@ -462,10 +470,12 @@ fn request_token_set<'a>(
         client_secret: cleaned_secret.map(ToString::to_string),
         expires_at_ms,
         allow_loopback,
+        resource: cleaned_resource.map(ToString::to_string),
     })
 }
 
 /// Exchange an OAuth 2.1 authorization code + PKCE `code_verifier` for tokens.
+#[allow(clippy::too_many_arguments)]
 pub fn exchange_authorization_code(
     token_endpoint: &str,
     client_id: &str,
@@ -473,6 +483,7 @@ pub fn exchange_authorization_code(
     code: &str,
     code_verifier: &str,
     redirect_uri: &str,
+    resource: Option<&str>,
     allow_loopback: bool,
 ) -> Result<OAuthTokenSet, McpError> {
     request_token_set(
@@ -486,6 +497,7 @@ pub fn exchange_authorization_code(
             ("redirect_uri", redirect_uri),
         ],
         None,
+        resource,
         allow_loopback,
         "token endpoint",
     )
@@ -708,6 +720,7 @@ where
         &code,
         &pkce.verifier,
         &redirect_uri,
+        metadata.resource.as_deref(),
         allow_loopback,
     )?;
     let oauth_mgr = McpOAuthManager::new(vault);
@@ -826,6 +839,7 @@ impl McpOAuthManager {
                 ("refresh_token", refresh_token),
             ],
             latest.refresh_token.clone(),
+            latest.resource.as_deref(),
             allow_loopback,
             "token refresh",
         )?;

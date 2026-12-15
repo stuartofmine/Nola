@@ -84,6 +84,7 @@
             <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
             <button type="button" class="diag-btn diag-zoom" onclick={() => { modalZoom = 1; }}>{Math.round(modalZoom * 100)}%</button>
             <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
+            <button type="button" class="diag-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
             <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
         </div>
     </div>

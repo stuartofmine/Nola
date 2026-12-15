@@ -341,14 +341,34 @@ struct MacChatWorkspaceView: View {
     @Environment(\.desktopPluginClient) private var pluginClient
     @State private var pluginLibrary: MacDesktopPluginLibrary?
     @State private var pluginLibraryError: String?
-    private var pluginPages: [MacDesktopPluginPage] { pluginLibrary?.workspacePages ?? [] }
-    @State private var selectedPlugin: MacDesktopPluginPage?
+    @State private var daemonPluginPages: [MacPluginPageSummary] = []
+    @State private var selectedPluginPage: MacPluginPageSummary?
+    @State private var pluginPageBadges: [String: Int] = [:]
     @State private var pluginRefresh = 0
     @State private var selectedSection: MacWorkspaceSection
+
+    private var mergedPluginPages: [MacPluginPageSummary] {
+        var result = daemonPluginPages
+        var seenIDs = Set(daemonPluginPages.map(\.id))
+        if let legacyPages = pluginLibrary?.workspacePages {
+            for legacy in legacyPages where seenIDs.insert(legacy.id).inserted {
+                result.append(
+                    MacPluginPageSummary(
+                        id: legacy.id,
+                        pluginId: legacy.package,
+                        title: legacy.title,
+                        renderMode: "html"
+                    )
+                )
+            }
+        }
+        return result
+    }
+
     private var navigationActions: MacWorkspaceNavigationActions {
         MacWorkspaceNavigationActions(model: model, extensions: extensionsNavigation,
             currentSection: { selectedSection }, setSection: {
-                if $0 != .pluginPage { selectedPlugin = nil }
+                if $0 != .pluginPage { selectedPluginPage = nil }
                 selectedSection = $0
             },
             focusNewConversation: { focusComposer(in: $0) })
@@ -843,16 +863,31 @@ struct MacChatWorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in pluginRefresh += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .macDesktopPluginsChanged)) { _ in pluginRefresh += 1 }
         .task(id: pluginRefresh) {
+            let daemonPages: [MacPluginPageSummary] = (try? await Task.detached(priority: .utility) {
+                try MacApplicationPort.shared.listPluginPages()
+            }.value) ?? []
+            if !Task.isCancelled {
+                daemonPluginPages = daemonPages
+            }
             do {
                 let library = try await pluginClient.library()
                 guard !Task.isCancelled else { return }
                 pluginLibrary = library
                 pluginLibraryError = nil
-                if let selected = selectedPlugin {
-                    if let current = library.workspacePages.first(where: { $0.id == selected.id }) { selectedPlugin = current }
-                    else { navigationActions.navigate(to: .chat) }
+            } catch {
+                if !Task.isCancelled && daemonPages.isEmpty {
+                    pluginLibraryError = error.localizedDescription
                 }
-            } catch { if !Task.isCancelled { pluginLibraryError = error.localizedDescription } }
+            }
+            guard !Task.isCancelled else { return }
+            let availablePages = mergedPluginPages
+            if let selected = selectedPluginPage {
+                if let current = availablePages.first(where: { $0.id == selected.id }) {
+                    selectedPluginPage = current
+                } else {
+                    navigationActions.navigate(to: .chat)
+                }
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
             model.refreshModelConfiguration()
@@ -1300,8 +1335,19 @@ struct MacChatWorkspaceView: View {
     private var workspaceContent: some View {
         switch selectedSection {
         case .pluginPage:
-            if let selectedPlugin {
-                MacDesktopPluginPageView(page: selectedPlugin).id(selectedPlugin.id)
+            if let selectedPluginPage {
+                MacPluginPageHostView(
+                    page: selectedPluginPage,
+                    onSendToChat: sendPluginPromptToChat,
+                    onSetBadge: { pageID, count in
+                        if let count, count > 0 {
+                            pluginPageBadges[pageID] = count
+                        } else {
+                            pluginPageBadges.removeValue(forKey: pageID)
+                        }
+                    }
+                )
+                .id(selectedPluginPage.id)
             }
         case .chat:
             conversationContent
@@ -1451,7 +1497,7 @@ struct MacChatWorkspaceView: View {
                         Image(systemName: selectedSection.symbol)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        (selectedPlugin.map { Text(verbatim: $0.title) } ?? Text(selectedSection.title))
+                        (selectedPluginPage.map { Text(verbatim: $0.localizedTitle()) } ?? Text(selectedSection.title))
                             .font(.system(size: 16, weight: .semibold))
                             .lineLimit(1)
                             .accessibilityIdentifier("workspace.heading." + selectedSection.rawValue)
@@ -1461,8 +1507,15 @@ struct MacChatWorkspaceView: View {
                 if selectedSection == .chat && model.executionHost == .remote {
                     headerRemoteHostStatusPill
                 }
+                MacRunningLocalModelIndicator(
+                    showsModelName: availableWidth >= 1_040
+                ) {
+                    MacModelCenterNavigationState.shared.showLocalModels()
+                    selectedSection = .models
+                }
                 if selectedSection == .chat && inspectorColumnOpen {
                     searchConversationButton
+                    headerPermissionModeMenu
                 }
             }
             .padding(.leading, 14)
@@ -1499,6 +1552,7 @@ struct MacChatWorkspaceView: View {
                 } else {
                     HStack(spacing: 8) {
                         searchConversationButton
+                        headerPermissionModeMenu
                         inspectorButtons(showsLabels: showsInspectorLabels)
                     }
                     .padding(.trailing, 14)
@@ -1516,6 +1570,41 @@ struct MacChatWorkspaceView: View {
                 .frame(height: 1)
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private var headerPermissionModeMenu: some View {
+        let state = model.selectedComposerState
+        return AppleConversationAccessMenu(
+            toolsetRuntime: model.composerToolsetRuntime,
+            owner: state.conversationID,
+            showsToolsets: state.localToolsetsEnabled && !state.conversationID.isEmpty,
+            toolsetsEnabled: !state.isRunning,
+            ensureOwner: { nil }
+        ) {
+            ForEach(MacPermissionMode.allCases) { mode in
+                Button {
+                    _ = model.selectComposerPermissionMode(mode, conversationID: state.conversationID)
+                } label: {
+                    Label(mode.title, systemImage: state.permissionMode == mode ? "checkmark" : "shield")
+                }
+                .help(mode.detail)
+            }
+        } trigger: { name, extra in
+            let count = extra > 0 ? " +\(extra)" : ""
+            let suffix = name.map { " · " + $0 + count } ?? ""
+            Label(state.permissionMode.title + suffix, systemImage: "shield.lefthalf.filled")
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(state.permissionMode == .allowAll ? MacDesignColor.warning : Color.secondary)
+        }
+        .menuStyle(MacPillMenuStyle(height: 28))
+        .fixedSize(horizontal: true, vertical: false)
+        .help(state.activePermissionMode.map { "\(state.permissionMode.detail) (\(String(localized: "Permissions active", table: "Permissions")): \($0.title))" }
+            ?? state.permissionMode.detail)
+        .accessibilityLabel(String(localized: "Permission Mode") + " · " + state.permissionMode.title)
+        .accessibilityIdentifier("mac-composer-permission-mode")
+        .disabled(state.permissionConfigurationState == .saving)
     }
 
     private var searchConversationButton: some View {
@@ -1550,27 +1639,70 @@ struct MacChatWorkspaceView: View {
         .accessibilityIdentifier("workspace.newConversation")
     }
 
+    private func openPluginPageSummary(_ page: MacPluginPageSummary) {
+        navigationActions.navigate(to: .pluginPage, ifStillValid: { mergedPluginPages.contains(where: { $0.id == page.id }) }) {
+            selectedPluginPage = page
+            activeOverlay = nil
+        }
+    }
+
     private func openPluginPage(_ page: MacDesktopPluginPage) {
-        navigationActions.navigate(to: .pluginPage, ifStillValid: { pluginPages.contains(where: { $0.id == page.id }) }) {
-            selectedPlugin = page
+        let summary = mergedPluginPages.first(where: { $0.id == page.id })
+            ?? MacPluginPageSummary(id: page.id, pluginId: page.package, title: page.title, renderMode: "html")
+        openPluginPageSummary(summary)
+    }
+
+    private func togglePluginPagePinned(_ page: MacPluginPageSummary) {
+        let nextPinned = !page.defaultPinned
+        let pageID = page.id
+        Task.detached(priority: .userInitiated) {
+            try? MacApplicationPort.shared.patchPluginPageSidebar(id: pageID, pinned: nextPinned, order: nil)
+            await MainActor.run {
+                NotificationCenter.default.post(name: .macDesktopPluginsChanged, object: nil)
+            }
+        }
+    }
+
+    private func sendPluginPromptToChat(_ prompt: String, newConversation: Bool) {
+        navigationActions.navigate(to: .chat) {
+            if newConversation || model.selectedConversationID == nil {
+                model.newConversation()
+            }
+            if let conversationID = model.selectedConversationID {
+                if !prompt.isEmpty {
+                    model.setDraft(prompt, conversationID: conversationID)
+                }
+                focusComposer(in: conversationID)
+            }
             activeOverlay = nil
         }
     }
 
     private var workspaceSidebar: some View {
-        MacConversationSidebar(model: model, selectedSection: sectionSelection,
+        MacConversationSidebar(
+            model: model,
+            selectedSection: sectionSelection,
             selectConversation: { id in
                 navigationActions.selectConversation(id)
                 activeOverlay = nil
-            }, loadParticipantNames: { id in
+            },
+            loadParticipantNames: { id in
                 let service = roomWorkspace.service
                 return try await Task.detached {
                     try service.forConversation(id)?.room.room.participants
                         .filter(\.active).map(\.displayName) ?? []
                 }.value
-            }, pluginPages: pluginPages, selectedPluginID: selectedPlugin?.id, openPluginPage: openPluginPage, onOpenSettings: {
+            },
+            pluginPages: mergedPluginPages,
+            selectedPluginID: selectedPluginPage?.id,
+            pluginBadges: pluginPageBadges,
+            openPluginPage: openPluginPageSummary,
+            togglePluginPagePinned: togglePluginPagePinned,
+            refreshPluginPages: { pluginRefresh += 1 },
+            onOpenSettings: {
                 openSettings()
-            })
+            }
+        )
     }
 
     private func inspectorButtons(showsLabels: Bool) -> some View {
@@ -2305,8 +2437,8 @@ struct MacChatWorkspaceView: View {
             .foregroundStyle(model.executionHost == .remote ? hostSelectorColor : .primary)
         }
         .menuStyle(MacPillMenuStyle(height: 32, maxWidth: 176))
-        .frame(minWidth: 72, maxWidth: 176)
-        .layoutPriority(1)
+        .frame(maxWidth: 176)
+        .fixedSize(horizontal: true, vertical: false)
         .help({
             if usesNolaModelBackend,
                let status = model.selectedModelCapabilityStatus,
@@ -2828,6 +2960,198 @@ private struct MacAgentTimelineRow: View {
         let seconds = max(0, Int(end.timeIntervalSince(item.startedAt)))
         if seconds < 60 { return "\(seconds)s" }
         return "\(seconds / 60)m \(seconds % 60)s"
+    }
+}
+
+struct MacRunningLocalModelIndicator: View {
+    let showsModelName: Bool
+    let onOpenLocalModels: () -> Void
+
+    @State private var runtimeStatus: MacLocalModelRuntimeStatus = MacMLXOpenAIService.shared.status
+    @State private var activeEndpoint: MacMLXOpenAIService.Endpoint? = MacMLXOpenAIService.shared.activeEndpoint
+    @State private var showsPopover = false
+    @State private var isStopping = false
+
+    private var isVisible: Bool {
+        runtimeStatus.phase == .ready || runtimeStatus.isStarting
+    }
+
+    private var modelDisplayName: String {
+        if let name = runtimeStatus.displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        if let id = runtimeStatus.modelID ?? activeEndpoint?.modelID,
+           let profile = MacLocalModelProfile.resolve(id) {
+            return profile.displayName
+        }
+        return runtimeStatus.modelID ?? activeEndpoint?.modelID ?? String(localized: "local.runtime.indicator.default_name")
+    }
+
+    private var engineTitle: String {
+        if let endpoint = activeEndpoint {
+            return endpoint.engine.title
+        }
+        if let id = runtimeStatus.modelID,
+           let profile = MacLocalModelProfile.resolve(id),
+           let engine = profile.engine {
+            return engine.title
+        }
+        return MacLocalInferenceEngine.mlx.title
+    }
+
+    private var contextWindowText: String {
+        let tokens: Int
+        if let endpoint = activeEndpoint {
+            tokens = endpoint.contextWindowTokens
+        } else if let id = runtimeStatus.modelID,
+                  let profile = MacLocalModelProfile.resolve(id) {
+            tokens = profile.defaultParameters.maxContextLength
+        } else {
+            tokens = MacLocalModelProfile.defaultContextTokens
+        }
+        if tokens >= 1_024 && tokens % 1_024 == 0 {
+            return "\(tokens / 1_024)K"
+        }
+        return tokens.formatted()
+    }
+
+    var body: some View {
+        Group {
+            if isVisible {
+                Button {
+                    showsPopover.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(runtimeStatus.isStarting ? MacDesignColor.warning : MacDesignColor.success)
+                            .frame(width: 7, height: 7)
+                        Image(systemName: "cpu")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        if showsModelName {
+                            Text(verbatim: modelDisplayName)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: 140, alignment: .leading)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .frame(height: 28)
+                    .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                (runtimeStatus.isStarting ? MacDesignColor.warning : MacDesignColor.success).opacity(0.35),
+                                lineWidth: 0.75
+                            )
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("\(modelDisplayName) · \(engineTitle) · \(contextWindowText)")
+                .accessibilityLabel(String(format: String(localized: "local.runtime.indicator.accessibility"), modelDisplayName))
+                .accessibilityIdentifier("workspace.runningLocalModelIndicator")
+                .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
+                    popoverContent
+                }
+            }
+        }
+        .onAppear(perform: syncRuntimeState)
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in
+            syncRuntimeState()
+        }
+    }
+
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Circle()
+                    .fill(runtimeStatus.isStarting ? MacDesignColor.warning : MacDesignColor.success)
+                    .frame(width: 8, height: 8)
+                    .padding(.top, 5)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: modelDisplayName)
+                        .font(.headline)
+                        .lineLimit(2)
+                    Text(runtimeStatus.isStarting
+                         ? String(localized: "local.runtime.indicator.starting")
+                         : String(localized: "local.runtime.indicator.running"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+
+            Divider().opacity(0.5)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(String(localized: "local.runtime.indicator.engine"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: engineTitle)
+                        .fontWeight(.medium)
+                }
+                HStack {
+                    Text(String(localized: "local.runtime.indicator.context"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(verbatim: contextWindowText)
+                        .fontWeight(.medium)
+                        .monospacedDigit()
+                }
+            }
+            .font(.caption)
+
+            Divider().opacity(0.5)
+
+            HStack(spacing: 8) {
+                Button(role: .destructive) {
+                    stopLocalModel()
+                } label: {
+                    Label(String(localized: "local.runtime.indicator.stop"), systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(MacDesignColor.danger)
+                .disabled(isStopping)
+                .accessibilityIdentifier("workspace.runningLocalModel.stop")
+
+                Button {
+                    showsPopover = false
+                    onOpenLocalModels()
+                } label: {
+                    Text(String(localized: "local.runtime.indicator.open_models"))
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("workspace.runningLocalModel.openModels")
+            }
+        }
+        .padding(14)
+        .frame(width: 280)
+    }
+
+    private func syncRuntimeState() {
+        runtimeStatus = MacMLXOpenAIService.shared.status
+        activeEndpoint = MacMLXOpenAIService.shared.activeEndpoint
+        if !isVisible {
+            showsPopover = false
+            isStopping = false
+        }
+    }
+
+    private func stopLocalModel() {
+        guard !isStopping else { return }
+        isStopping = true
+        showsPopover = false
+        Task.detached(priority: .userInitiated) {
+            MacMLXOpenAIService.shared.stop()
+            await MainActor.run {
+                syncRuntimeState()
+                NotificationCenter.default.post(name: .nolaMacConfigurationDidChange, object: nil)
+            }
+        }
     }
 }
 

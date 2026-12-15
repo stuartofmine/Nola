@@ -16,6 +16,7 @@
 
     let {
         msg,
+        msgIndex = 0,
         isLast,
         streaming,
         liveTurn = null,
@@ -24,8 +25,10 @@
         activeError = '',
         confirmingEdit,
         reasoningOpen,
+        searchHighlighted = false,
         resolveAccent,
         oncopy,
+        onquote,
         onrequestEdit,
         onconfirmEdit,
         oncancelEdit,
@@ -36,6 +39,7 @@
         onsurfaceRefresh,
     }: {
         msg: V2Message;
+        msgIndex?: number;
         isLast: boolean;
         streaming: boolean;
         liveTurn?: V2LiveTurnSnapshot | null;
@@ -44,18 +48,20 @@
         activeError?: string;
         confirmingEdit: boolean;
         reasoningOpen: boolean;
+        searchHighlighted?: boolean;
         resolveAccent: (expertId?: string, expertName?: string, explicitColor?: string) => {
             accent: string;
             light: string;
             dark: string;
         };
-        oncopy: () => void;
-        onrequestEdit: () => void;
-        onconfirmEdit: (text: string) => void;
+        oncopy: (msg: V2Message) => void;
+        onquote?: (msg: V2Message) => void;
+        onrequestEdit: (index: number) => void;
+        onconfirmEdit: (msg: V2Message, text: string) => void;
         oncancelEdit: () => void;
-        onregenerate: () => void;
+        onregenerate: (index: number) => void;
         onopenAttachment: (att: V2Attachment) => void;
-        ontoggleReasoning: (open: boolean) => void;
+        ontoggleReasoning: (msgId: string, open: boolean) => void;
         onsurfaceInteraction: (
             input: UiInteraction,
             requestId: string,
@@ -98,6 +104,7 @@
             : [],
     );
     let sourcesExpanded = $state(false);
+    let showRaw = $state(false);
     const visibleSources = $derived(
         sourcesExpanded ? messageSources : messageSources.slice(0, 3),
     );
@@ -128,6 +135,7 @@
     class:attributed-expert={attribution?.kind === 'expert'}
     class:attributed-external={attribution?.kind === 'external_agent'}
     class:attributed-hybrid={attribution?.kind === 'expert_via_external'}
+    class:search-highlighted={searchHighlighted}
     style:--expert-accent={msgExpertPalette?.accent}
     style:--expert-light={msgExpertPalette?.light}
     style:--expert-dark={msgExpertPalette?.dark}
@@ -139,15 +147,20 @@
     {#if msg.role === 'user'}
         <span class="sr-only">{t($locale, 'chatInspector.you')}</span>
         <div class="message-actions user-floating-actions">
-            <button type="button" class="msg-action" onclick={oncopy}>
+            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
                 {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
             </button>
+            {#if onquote && msg.content}
+                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
+                    {t($locale, 'chatPage.quote')}
+                </button>
+            {/if}
             {#if !streaming}
                 <button
                     type="button"
                     class="msg-action"
                     disabled={sending}
-                    onclick={onrequestEdit}
+                    onclick={() => onrequestEdit(msgIndex)}
                 >
                     {t($locale, 'chatInspector.edit')}
                 </button>
@@ -206,15 +219,31 @@
                 {/if}
             </div>
             <div class="message-actions assistant-hover-actions">
-                <button type="button" class="msg-action" onclick={oncopy}>
+                <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
                     {copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
                 </button>
+                {#if onquote && !streaming && msg.content}
+                    <button type="button" class="msg-action" onclick={() => onquote(msg)}>
+                        {t($locale, 'chatPage.quote')}
+                    </button>
+                {/if}
+                {#if !streaming && msg.content}
+                    <button
+                        type="button"
+                        class="msg-action"
+                        class:active={showRaw}
+                        aria-pressed={showRaw}
+                        onclick={() => (showRaw = !showRaw)}
+                    >
+                        {showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput')}
+                    </button>
+                {/if}
                 {#if !streaming}
                     <button
                         type="button"
                         class="msg-action"
                         disabled={sending}
-                        onclick={onregenerate}
+                        onclick={() => onregenerate(msgIndex)}
                     >
                         {t($locale, 'chatInspector.regenerate')}
                     </button>
@@ -246,7 +275,7 @@
                             (editText.trim() || msg.attachments?.length)
                         ) {
                             e.preventDefault();
-                            onconfirmEdit(editText);
+                            onconfirmEdit(msg, editText);
                         }
                     }}
                 ></textarea>
@@ -256,7 +285,7 @@
                     type="button"
                     class="primary compact-action"
                     disabled={sending || (!editText.trim() && !msg.attachments?.length)}
-                    onclick={() => onconfirmEdit(editText)}
+                    onclick={() => onconfirmEdit(msg, editText)}
                 >
                     {t($locale, 'shell.confirm')}
                 </button>
@@ -300,7 +329,7 @@
     {#if msg.reasoning}
         <div class="reasoning-box" class:open={reasoningOpen}>
             <button type="button" class="reasoning-trigger" aria-expanded={reasoningOpen}
-                onclick={() => ontoggleReasoning(!reasoningOpen)}>
+                onclick={() => ontoggleReasoning(msg.id, !reasoningOpen)}>
                 <span class="disclosure-label">{t($locale, 'chatPage.thinking')}</span>
                 <svg class="disclosure-chevron" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M4 6l4 4 4-4" />
@@ -344,7 +373,11 @@
         <div class="message-body">
             {#if msg.role === 'assistant'}
                 {#if msg.content}
-                    <Markdown source={msg.content} streaming={streaming && isLast} />
+                    {#if showRaw && !isStreamingMessage}
+                        <pre class="raw-output"><code>{msg.content}</code></pre>
+                    {:else}
+                        <Markdown source={msg.content} streaming={streaming && isLast} />
+                    {/if}
                 {:else if isStreamingMessage && !msg.reasoning && !msg.toolCalls?.length && !msg.uiSurfaces?.length && !msg.expertReplies?.length}
                     {@const phase = normalizeBackendStage(liveTurn?.stage)}
                     <div class="reply-waiting" role="status">
@@ -416,16 +449,30 @@
         font-size: 13px;
         color: var(--muted);
     }
-    .dots { display: flex; gap: 4px; }
-    .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+    .dots {
+        display: flex;
+        gap: 4px;
+        contain: layout style paint;
+        will-change: transform, opacity;
+        transform: translateZ(0);
+    }
+    .dots i {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: currentColor;
+        contain: layout style paint;
+        will-change: transform, opacity;
+        transform: translateZ(0);
+    }
     @media (prefers-reduced-motion: no-preference) {
         .dots i { animation: waiting 1.26s ease-in-out infinite; }
         .dots i:nth-child(2) { animation-delay: .16s; }
         .dots i:nth-child(3) { animation-delay: .32s; }
     }
     @keyframes waiting {
-        0%, 60%, 100% { opacity: .5; }
-        30% { opacity: 1; transform: translateY(-2px); }
+        0%, 60%, 100% { opacity: .5; transform: translate3d(0, 0, 0); }
+        30% { opacity: 1; transform: translate3d(0, -2px, 0); }
     }
     .message {
         position: relative;
@@ -493,8 +540,6 @@
         border-radius: 999px;
         font-size: 12px;
         line-height: 1.25;
-        backdrop-filter: blur(14px) saturate(160%);
-        -webkit-backdrop-filter: blur(14px) saturate(160%);
         box-shadow: inset 0 1px 0 var(--glass-specular-top);
     }
     .attribution-glass-pill.expert-pill {
@@ -541,8 +586,6 @@
         color: var(--attr-external-accent);
         background: var(--attr-external-bg);
         border: 1px solid var(--attr-external-border);
-        backdrop-filter: blur(12px) saturate(150%);
-        -webkit-backdrop-filter: blur(12px) saturate(150%);
         box-shadow: inset 0 1px 0 var(--glass-specular-top);
     }
     .attribution-model {
@@ -606,7 +649,7 @@
         padding: 2px;
         border-radius: 999px;
         border: 1px solid var(--glass-rim);
-        background: var(--glass-bg);
+        background: var(--surface);
         color: var(--content);
         box-shadow: var(--shadow-float);
         opacity: 0;
@@ -620,8 +663,11 @@
     .message.user:hover .user-floating-actions,
     .message.user:focus-within .user-floating-actions {
         opacity: 1;
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
+    }
+    .message.search-highlighted {
+        outline: 2px solid var(--accent, var(--info));
+        outline-offset: 4px;
+        border-radius: 14px;
     }
     .message.assistant:hover .assistant-hover-actions,
     .message.assistant:focus-within .assistant-hover-actions {
@@ -917,6 +963,23 @@
     .reply-references-toggle:focus-visible {
         color: var(--content);
         text-decoration: none;
+    }
+    .raw-output {
+        margin: 0;
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface-2, var(--bg-2));
+        color: var(--content, var(--fg));
+        font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+        font-size: 13px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        user-select: text;
+        -webkit-user-select: text;
+        max-height: 60vh;
+        overflow: auto;
     }
     @media (pointer: coarse) {
         .reply-references li,

@@ -23,8 +23,9 @@ use serde_json::{json, Value};
 use crate::file_pipeline::{
     byte_offset_to_line, canonicalize_nearest_ancestor, check_workspace_boundary, clip_read_line,
     coverage_err_to_result, ensure_regular_file, err_res, find_unique_edit_span,
-    lock_paths_sorted, looks_binary, path_within_workspace, req_str, resolve_path,
-    FileCoverageError, FileMutationPipeline, ToolResult,
+    lock_paths_sorted, looks_binary, path_within_workspace, read_regular_file_bounded, req_str,
+    resolve_path, BoundedReadError, FileCoverageError, FileMutationPipeline, ToolResult,
+    MAX_READ_TEXT_BYTES,
 };
 use crate::{ToolContext, ToolHandler};
 
@@ -59,6 +60,25 @@ const MAX_CHECKPOINT_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHECKPOINT_FILES: usize = 1_000;
 const MAX_CODE_TOOL_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_READ_MANY_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_MOVE_SNAPSHOT_BYTES: u64 = 4 * 1024 * 1024;
+
+fn metadata_fingerprint(meta: &fs::Metadata) -> ContentVersion {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    meta.len().hash(&mut hasher);
+    if let Ok(modified) = meta.modified() {
+        if let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH) {
+            dur.as_secs().hash(&mut hasher);
+            dur.subsec_nanos().hash(&mut hasher);
+        }
+    }
+    ContentVersion::Fingerprint {
+        size: meta.len(),
+        digest: hasher.finish(),
+    }
+}
 
 fn validate_manifest_rel_path(rel: &str) -> Result<(), String> {
     let p = Path::new(rel);
@@ -653,8 +673,14 @@ impl MultiEditFileTool {
         let path_lock = ctx.file_locks.lock_for(&path);
         let _guard = path_lock.lock().unwrap();
 
-        ensure_regular_file(&path).map_err(|e| err_res("not_regular_file", e))?;
-        let original = fs::read_to_string(&path).map_err(|e| err_res("read_error", e.to_string()))?;
+        let (_, original_bytes) = read_regular_file_bounded(&path, MAX_READ_TEXT_BYTES)
+            .map_err(|err| match err {
+                BoundedReadError::NotRegularFile(m) => err_res("not_regular_file", m),
+                BoundedReadError::TooLarge(m) => err_res("file_too_large", m),
+                BoundedReadError::Io(m) => err_res("read_error", m),
+            })?;
+        let original = String::from_utf8(original_bytes)
+            .map_err(|e| err_res("read_error", format!("cannot read {}: {e}", path.display())))?;
         let current_sha = sha256_hex(original.as_bytes());
         if let Err(err) = ctx.file_state.verify_observed(&path, &current_sha) {
             if !matches!(err, FileCoverageError::RangeNotRead { .. }) {
@@ -802,26 +828,51 @@ impl MoveFileTool {
                 Some(json!({"source": src.display().to_string(), "destination": dst.display().to_string()})),
             ));
         }
-        ensure_regular_file(&src).map_err(|e| err_res("not_regular_file", e))?;
-        let bytes = fs::read(&src).map_err(|e| err_res("read_error", e.to_string()))?;
+        let src_meta = ensure_regular_file(&src).map_err(|e| err_res("not_regular_file", e))?;
+        let src_bytes = match read_regular_file_bounded(&src, MAX_MOVE_SNAPSHOT_BYTES) {
+            Ok((_, bytes)) => Some(bytes),
+            Err(BoundedReadError::TooLarge(_)) => None,
+            Err(BoundedReadError::NotRegularFile(m)) => return Err(err_res("not_regular_file", m)),
+            Err(BoundedReadError::Io(m)) => return Err(err_res("read_error", m)),
+        };
         let dst_before = if dst.symlink_metadata().is_ok() {
-            ensure_regular_file(&dst).map_err(|e| err_res("not_regular_file", e))?;
-            fs::read(&dst).ok().map(|b| ContentVersion::Sha256(sha256_hex(&b)))
+            let dst_meta = ensure_regular_file(&dst).map_err(|e| err_res("not_regular_file", e))?;
+            match read_regular_file_bounded(&dst, MAX_MOVE_SNAPSHOT_BYTES) {
+                Ok((_, b)) => Some(ContentVersion::Sha256(sha256_hex(&b))),
+                Err(BoundedReadError::TooLarge(_)) => Some(metadata_fingerprint(&dst_meta)),
+                Err(BoundedReadError::NotRegularFile(m)) => return Err(err_res("not_regular_file", m)),
+                Err(BoundedReadError::Io(_)) => None,
+            }
         } else {
             None
         };
-        let sha_hex = sha256_hex(&bytes);
-        let sha = ContentVersion::Sha256(sha_hex.clone());
+        let (sha_hex, sha) = match &src_bytes {
+            Some(bytes) => {
+                let hex = sha256_hex(bytes);
+                let ver = ContentVersion::Sha256(hex.clone());
+                (Some(hex), ver)
+            }
+            None => (None, metadata_fingerprint(&src_meta)),
+        };
         if let Some(parent) = dst.parent() {
             fs::create_dir_all(parent).map_err(|e| err_res("mkdir_error", e.to_string()))?;
         }
         if let Err(rename_err) = fs::rename(&src, &dst) {
-            FileMutationPipeline::write_bytes(ctx, &dst, &bytes, ResourceOperation::Move)
-                .map_err(|e| err_res("move_error", format!("rename failed ({rename_err}) and copy fallback failed: {e}")))?;
+            if let Some(bytes) = &src_bytes {
+                FileMutationPipeline::write_bytes(ctx, &dst, bytes, ResourceOperation::Move)
+                    .map_err(|e| err_res("move_error", format!("rename failed ({rename_err}) and copy fallback failed: {e}")))?;
+            } else {
+                fs::copy(&src, &dst)
+                    .map_err(|e| err_res("move_error", format!("rename failed ({rename_err}) and streaming copy fallback failed: {e}")))?;
+            }
             fs::remove_file(&src).map_err(|e| err_res("move_cleanup_error", e.to_string()))?;
         }
         ctx.file_state.record(&src, String::new());
-        ctx.file_state.record_full_access(&dst, sha_hex);
+        if let Some(hex) = sha_hex {
+            ctx.file_state.record_full_access(&dst, hex);
+        } else {
+            ctx.file_state.record(&dst, String::new());
+        }
         let dst_transition = match dst_before {
             Some(before) => VersionTransition::Modified { before, after: sha.clone() },
             None => VersionTransition::Created { after: sha.clone() },

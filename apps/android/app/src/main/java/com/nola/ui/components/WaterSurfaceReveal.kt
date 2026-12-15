@@ -2,9 +2,9 @@ package com.nola.ui.components
 
 /** Drawing only: never delays accepted text, accessibility or layout. */
 internal object WaterSurfaceReveal {
-    const val duration = 320L
+    const val duration = 380L
     const val completionDuration = 140L
-    const val initialAlpha = 0.22f
+    const val initialAlpha = 0.14f
     const val maximumSegments = 128
 
     fun remaining(elapsed: Long, position: Float, completionElapsed: Long? = null,

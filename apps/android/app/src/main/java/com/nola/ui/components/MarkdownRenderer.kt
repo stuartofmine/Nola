@@ -308,8 +308,19 @@ private fun MermaidDiagramView(
         var lastHeightDp by remember { mutableStateOf(0) }
         var zoom by remember { mutableStateOf(1.0f) }
         var isExpanded by remember { mutableStateOf(false) }
+        var copied by remember { mutableStateOf(false) }
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
+        val clipboard = LocalClipboardManager.current
+        val copyLabel = stringResource(com.nola.R.string.chat_message_action_copy)
+        val copiedLabel = stringResource(com.nola.R.string.chat_message_copied)
         val shape = RoundedCornerShape(NolaRadius.md)
+
+        LaunchedEffect(copied) {
+            if (copied) {
+                kotlinx.coroutines.delay(1500)
+                copied = false
+            }
+        }
 
         LaunchedEffect(zoom) {
             webViewRef?.evaluateJavascript("window.__setZoom && window.__setZoom($zoom);", null)
@@ -362,6 +373,21 @@ private fun MermaidDiagramView(
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text("+", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(source))
+                                copied = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            if (copied) copiedLabel else copyLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     Box(
                         modifier = Modifier
@@ -485,6 +511,21 @@ private fun MermaidDiagramView(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text("+", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(source))
+                                        copied = true
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    if (copied) copiedLabel else copyLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             Box(
                                 modifier = Modifier
@@ -1181,9 +1222,13 @@ private fun RichMarkdownRenderer(
                 setHorizontallyScrolling(false)
                 isVerticalScrollBarEnabled = false
                 setLineSpacing((bodyLineHeightPx - paint.fontSpacing).coerceAtLeast(0f), 1f)
+                setTextIsSelectable(!streamInProgress)
             }
         },
         update = { textView ->
+            if (textView.isTextSelectable != !streamInProgress) {
+                textView.setTextIsSelectable(!streamInProgress)
+            }
             textView.onFormulaClick = { enlarged = it }
             textView.applyTypographyIfNeeded(
                 textSizePx = bodyTextSizePx,
@@ -1300,29 +1345,28 @@ private class MeasuredMarkdownTextView(
         val spanned = text as? android.text.Spanned
         val hasLinks = spanned?.getSpans(0, spanned.length, android.text.style.ClickableSpan::class.java)
             ?.isNotEmpty() == true
-        if (!hasLinks) return false
-        return when (event.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> {
-                val span = findClickableSpanAt(event)
-                pressedLinkSpan = span
-                span != null
-            }
-            android.view.MotionEvent.ACTION_UP -> {
-                val target = pressedLinkSpan
-                pressedLinkSpan = null
-                if (target != null && findClickableSpanAt(event) === target) {
-                    target.onClick(this)
-                    true
-                } else {
-                    false
+        if (hasLinks) {
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    val span = findClickableSpanAt(event)
+                    pressedLinkSpan = span
+                    if (span != null) return true
                 }
+                android.view.MotionEvent.ACTION_UP -> {
+                    val target = pressedLinkSpan
+                    pressedLinkSpan = null
+                    if (target != null && findClickableSpanAt(event) === target) {
+                        target.onClick(this)
+                        return true
+                    }
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    pressedLinkSpan = null
+                }
+                else -> if (pressedLinkSpan != null) return true
             }
-            android.view.MotionEvent.ACTION_CANCEL -> {
-                pressedLinkSpan = null
-                false
-            }
-            else -> pressedLinkSpan != null
         }
+        return if (isTextSelectable) super.onTouchEvent(event) else false
     }
 
     fun renderMarkdown(

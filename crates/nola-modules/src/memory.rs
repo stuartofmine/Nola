@@ -70,17 +70,36 @@ impl MemoryScope {
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("global") {
             return Self::Global;
         }
+        if trimmed.eq_ignore_ascii_case("workspace") {
+            return Self::Workspace(String::new());
+        }
         if let Some(rest) = trimmed.strip_prefix("workspace:") {
             return Self::Workspace(rest.trim().to_string());
         }
+        if trimmed.eq_ignore_ascii_case("conversation") {
+            return Self::Conversation(String::new());
+        }
         if let Some(rest) = trimmed.strip_prefix("conversation:") {
             return Self::Conversation(rest.trim().to_string());
+        }
+        if trimmed.eq_ignore_ascii_case("turn") {
+            return Self::Turn(String::new());
         }
         if let Some(rest) = trimmed.strip_prefix("turn:") {
             return Self::Turn(rest.trim().to_string());
         }
         if let Some(rest) = trimmed.strip_prefix("custom:") {
-            return Self::Custom(rest.trim().to_string());
+            let inner = rest.trim();
+            if inner.eq_ignore_ascii_case("workspace") {
+                return Self::Workspace(String::new());
+            }
+            if inner.eq_ignore_ascii_case("conversation") {
+                return Self::Conversation(String::new());
+            }
+            if inner.eq_ignore_ascii_case("turn") {
+                return Self::Turn(String::new());
+            }
+            return Self::Custom(inner.to_string());
         }
         Self::Custom(trimmed.to_string())
     }
@@ -88,8 +107,11 @@ impl MemoryScope {
     pub fn as_string(&self) -> String {
         match self {
             Self::Global => "global".to_string(),
+            Self::Workspace(id) if id.trim().is_empty() => "workspace".to_string(),
             Self::Workspace(id) => format!("workspace:{id}"),
+            Self::Conversation(id) if id.trim().is_empty() => "conversation".to_string(),
             Self::Conversation(id) => format!("conversation:{id}"),
+            Self::Turn(id) if id.trim().is_empty() => "turn".to_string(),
             Self::Turn(id) => format!("turn:{id}"),
             Self::Custom(name) => format!("custom:{name}"),
         }
@@ -646,7 +668,9 @@ pub fn build_core_profile_block(
         }
         let in_scope = match &meta.scope {
             MemoryScope::Global => true,
-            MemoryScope::Workspace(ws) => workspace_id.is_some_and(|w| w == ws),
+            MemoryScope::Workspace(ws) => {
+                ws.trim().is_empty() || workspace_id.is_some_and(|w| w == ws)
+            }
             _ => false,
         };
         if !in_scope {
@@ -766,6 +790,7 @@ fn consolidate_fact(
         .hybrid_search_memories_rrf(Some(&ns_slice), &format!("{title} {content}"), None, 8)
         .unwrap_or_default();
     let mut update_same_id: Option<String> = None;
+    let mut existing_meta_for_update: Option<MemoryMetadata> = None;
     let mut created_at_ms = ts;
     let mut supersedes = Vec::new();
     for (cand, _rrf_score) in existing {
@@ -793,6 +818,7 @@ fn consolidate_fact(
             // Enrichment / refinement of the same fact -> UPDATE in place
             update_same_id = Some(cand.id.clone());
             created_at_ms = cand.created_at_ms;
+            existing_meta_for_update = Some(cand_meta);
             break;
         }
     }
@@ -810,17 +836,30 @@ fn consolidate_fact(
         created_at_ms,
         updated_at_ms: ts,
     };
-    let meta = MemoryMetadata {
-        owner: draft
-            .owner
-            .as_deref()
-            .and_then(MemoryOwner::parse)
-            .unwrap_or(MemoryOwner::User),
-        scope: if session_id.trim().is_empty() {
-            MemoryScope::Global
+    let owner = draft
+        .owner
+        .as_deref()
+        .and_then(MemoryOwner::parse)
+        .unwrap_or(MemoryOwner::User);
+    let scope = if owner == MemoryOwner::Workspace {
+        if let Some(ws) = namespace.strip_prefix("workspace:") {
+            MemoryScope::Workspace(ws.trim().to_string())
         } else {
-            MemoryScope::Conversation(session_id.to_string())
-        },
+            MemoryScope::Workspace(String::new())
+        }
+    } else {
+        MemoryScope::Global
+    };
+    if let Some(ref prev_meta) = existing_meta_for_update {
+        for old_id in &prev_meta.provenance.supersedes {
+            if !supersedes.iter().any(|s| s == old_id) {
+                supersedes.push(old_id.clone());
+            }
+        }
+    }
+    let meta = MemoryMetadata {
+        owner,
+        scope,
         kind: draft
             .kind
             .as_deref()
@@ -839,14 +878,30 @@ fn consolidate_fact(
             turn_id: None,
             supersedes,
         },
-        access_count: 0,
-        last_accessed_ms: None,
+        access_count: existing_meta_for_update
+            .as_ref()
+            .map(|m| m.access_count)
+            .unwrap_or(0),
+        last_accessed_ms: existing_meta_for_update
+            .as_ref()
+            .and_then(|m| m.last_accessed_ms),
         superseded_by: None,
-        pinned: false,
-        entity: None,
-        valid_from_ms: Some(created_at_ms),
+        pinned: existing_meta_for_update
+            .as_ref()
+            .map(|m| m.pinned)
+            .unwrap_or(false),
+        entity: existing_meta_for_update
+            .as_ref()
+            .and_then(|m| m.entity.clone()),
+        valid_from_ms: existing_meta_for_update
+            .as_ref()
+            .and_then(|m| m.valid_from_ms)
+            .or(Some(created_at_ms)),
         valid_until_ms: None,
-        core_profile: false,
+        core_profile: existing_meta_for_update
+            .as_ref()
+            .map(|m| m.core_profile)
+            .unwrap_or(false),
     };
     save_memory_v2(store, item, meta)
         .map(Some)
@@ -980,6 +1035,7 @@ impl MemoryWorker {
                     if !winner_meta.provenance.supersedes.contains(&loser_id) {
                         winner_meta.provenance.supersedes.push(loser_id.clone());
                         let _ = store.put_module_record(KIND_MEMORY_META, &winner_id, &winner_meta);
+                        active[i].1 = winner_meta;
                     }
                     superseded_ids.insert(loser_id);
                     report.merged_duplicates += 1;
@@ -1073,9 +1129,6 @@ impl ToolHandler for MemorySaveTool {
         let Some(content) = a.str_any_trimmed(&["content", "text", "value", "memory", "fact"]) else {
             return err_tool("missing_param", "missing 'content'");
         };
-        if is_sensitive_credential_memory(a.str("title").unwrap_or(""), content) {
-            return err_tool("sensitive_credential", "sensitive_credential");
-        }
         if args.get("kind").is_some() && a.str("kind").and_then(MemoryKind::parse).is_none() {
             return err_tool("invalid_param", "kind: fact | preference | procedure | episode | decision");
         }
@@ -1090,6 +1143,11 @@ impl ToolHandler for MemorySaveTool {
                 }
                 derived
             });
+        if is_sensitive_credential_memory(&title, content) {
+            return err_tool("sensitive_credential", "sensitive_credential");
+        }
+        let redacted_title = nola_llm::PrivacyRedactor::redact_text(&title);
+        let redacted_content = nola_llm::PrivacyRedactor::redact_text(content);
         let tags: Vec<String> = match args.get("tags") {
             Some(Value::Array(_)) => a.str_list_trimmed("tags"),
             Some(Value::String(s)) => s
@@ -1104,8 +1162,8 @@ impl ToolHandler for MemorySaveTool {
         let item = MemoryItem {
             id: a.str("id").map(str::to_string).unwrap_or_else(new_id),
             namespace: a.str_or("namespace", "default").to_string(),
-            title,
-            content: content.to_string(),
+            title: redacted_title,
+            content: redacted_content,
             tags,
             created_at_ms: ts,
             updated_at_ms: ts,

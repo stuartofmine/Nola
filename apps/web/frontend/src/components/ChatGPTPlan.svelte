@@ -23,7 +23,8 @@
     function safeAuthorizationURL(raw?: string) {
         try {
             const address = new URL(raw ?? '');
-            return address.origin === 'https://auth.openai.com' && address.pathname === '/api/accounts/authorize'
+            return address.origin === 'https://auth.openai.com'
+                && (address.pathname === '/oauth/authorize' || address.pathname === '/api/accounts/authorize')
                 && !address.username && !address.password ? address.href : '';
         } catch { return ''; }
     }

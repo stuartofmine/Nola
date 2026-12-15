@@ -13,16 +13,19 @@ use nola_engine::{
     AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
 };
 use nola_llm::{LlmClient, LlmError};
-use nola_store::Store;
-use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolRegistry};
+use nola_store::{Store, Vault};
+use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    now_ms, AutomationRecord, FrozenSystemBlock, HostCapabilities, ModelRouteConfig,
-    ModelStreamDelta, NormalizedModelResponse, StructuredModelRequest,
+    now_ms, AutomationRecord, FrozenSystemBlock, HostCapabilities, MessagingChannel,
+    ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, PermissionAction, PermissionRule,
+    RuleScope, StructuredModelRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::automations_messaging::KIND_AUTOMATION;
+use crate::automations_messaging::{
+    resolve_channel_secret, send_channel_message, KIND_AUTOMATION, KIND_MESSAGING,
+};
 use crate::ModulesSuite;
 
 pub const KIND_AUTOMATION_STATS: &str = "automation_stats";
@@ -488,19 +491,27 @@ pub fn scheduler_tick_with_cancel(
     if cancel.load(Ordering::Relaxed) {
         return;
     }
-    let Some(client) = llm else { return };
-    let Some(model_route) = resolver() else { return };
-    let caller: Arc<dyn ModelCaller> = Arc::new(LlmClientCaller {
-        client: Arc::clone(client),
-    });
-    AutomationScheduler::spawn_due_with_cancel(
+    let llm_route: Option<(Arc<dyn ModelCaller>, ModelRouteConfig)> =
+        llm.as_ref().and_then(|client| {
+            resolver().map(|model_route| {
+                let caller: Arc<dyn ModelCaller> = Arc::new(LlmClientCaller {
+                    client: Arc::clone(client),
+                });
+                (caller, model_route)
+            })
+        });
+    AutomationScheduler::spawn_due_with_optional_llm(
         suite,
-        caller,
-        model_route,
+        llm_route,
         // The scheduler has no interactive approver. Use explicit host rules at
         // execution time, without trusting project files or inheriting a chat grant.
-        EffectivePolicy::load(&suite.workspace_root, suite.user_home.as_deref(), false,
-            Some(nola_types::PermissionProfile::Cautious), true),
+        EffectivePolicy::load(
+            &suite.workspace_root,
+            suite.user_home.as_deref(),
+            false,
+            Some(nola_types::PermissionProfile::Cautious),
+            true,
+        ),
         Utc::now(),
         Arc::clone(cancel),
     );
@@ -723,17 +734,51 @@ fn start_occurrence(
     })
 }
 
+fn automation_format_from_raw(raw_def: Option<&Value>) -> String {
+    raw_def
+        .and_then(|v| {
+            ["format", "actionKind", "action_kind"]
+                .iter()
+                .find_map(|key| {
+                    v.get(*key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+        })
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "agent".to_string())
+}
+
+fn is_llm_free_automation(store: &Store, automation_id: &str) -> bool {
+    let raw_def = store
+        .get_module_record::<Value>(KIND_AUTOMATION, automation_id)
+        .ok()
+        .flatten();
+    matches!(
+        automation_format_from_raw(raw_def.as_ref()).as_str(),
+        "script" | "webhook"
+    )
+}
+
 fn pending_occurrences(
     suite: &ModulesSuite,
     at: DateTime<Utc>,
+    llm_available: bool,
 ) -> Result<Vec<ScheduledOccurrence>, nola_store::StoreError> {
     for rec in AutomationScheduler::find_due(suite, at) {
+        if !llm_available && !is_llm_free_automation(&suite.store, &rec.id) {
+            continue;
+        }
         admit_occurrence(suite, &rec, at)?;
     }
     let mut queued = suite
         .store
         .list_module_records::<ScheduledOccurrence>(PENDING_OCCURRENCE)?;
-    queued.retain(|occurrence| occurrence.workspace == suite.workspace_root);
+    queued.retain(|occurrence| {
+        occurrence.workspace == suite.workspace_root
+            && (llm_available || is_llm_free_automation(&suite.store, &occurrence.definition.id))
+    });
     queued.sort_by_key(|occurrence| occurrence.at);
     Ok(queued)
 }
@@ -742,8 +787,9 @@ fn collect_runnable_occurrences(
     suite: &ModulesSuite,
     at: DateTime<Utc>,
     cancel: &AtomicBool,
+    llm_available: bool,
 ) -> Result<(Vec<(ScheduledOccurrence, InFlightGuard)>, Vec<(String, Result<String, String>)>), nola_store::StoreError> {
-    let due = pending_occurrences(suite, at)?;
+    let due = pending_occurrences(suite, at, llm_available)?;
     let mut rejected = Vec::new();
     let mut runnable = Vec::new();
     let running_ids = in_flight_registry();
@@ -842,7 +888,7 @@ impl AutomationScheduler {
         at: DateTime<Utc>,
         cancel: Arc<AtomicBool>,
     ) -> Vec<(String, Result<String, String>)> {
-        let (runnable, mut results) = match collect_runnable_occurrences(suite, at, &cancel) {
+        let (runnable, mut results) = match collect_runnable_occurrences(suite, at, &cancel, true) {
             Ok(pair) => pair,
             Err(e) => return vec![(String::new(), Err(e.to_string()))],
         };
@@ -864,7 +910,13 @@ impl AutomationScheduler {
                         }
                         let rec = occurrence.definition;
                         let outcome = execute_automation_turn(
-                            suite, &caller_c, &route_c, &policy_c, &rec, occurrence.at, cancel_c,
+                            suite,
+                            Some((&caller_c, &route_c)),
+                            &policy_c,
+                            &rec,
+                            occurrence.definition_revision,
+                            occurrence.at,
+                            cancel_c,
                         );
                         parallel_results_ref
                             .lock()
@@ -891,14 +943,27 @@ impl AutomationScheduler {
         at: DateTime<Utc>,
         cancel: Arc<AtomicBool>,
     ) -> Vec<std::thread::JoinHandle<()>> {
-        let Ok((runnable, _)) = collect_runnable_occurrences(suite, at, &cancel) else {
+        Self::spawn_due_with_optional_llm(suite, Some((caller, route)), policy, at, cancel)
+    }
+
+    fn spawn_due_with_optional_llm(
+        suite: &Arc<ModulesSuite>,
+        llm_route: Option<(Arc<dyn ModelCaller>, ModelRouteConfig)>,
+        policy: EffectivePolicy,
+        at: DateTime<Utc>,
+        cancel: Arc<AtomicBool>,
+    ) -> Vec<std::thread::JoinHandle<()>> {
+        let Ok((runnable, _)) =
+            collect_runnable_occurrences(suite, at, &cancel, llm_route.is_some())
+        else {
             return Vec::new();
         };
         let mut handles = Vec::new();
         for (occurrence, guard) in runnable {
             let suite_c = Arc::clone(suite);
-            let caller_c = Arc::clone(&caller);
-            let route_c = route.clone();
+            let llm_route_c = llm_route
+                .as_ref()
+                .map(|(caller, route)| (Arc::clone(caller), route.clone()));
             let policy_c = policy.clone();
             let cancel_c = Arc::clone(&cancel);
             let name = format!("nola-automation-{}", occurrence.definition.id);
@@ -907,8 +972,15 @@ impl AutomationScheduler {
                 if !matches!(start_occurrence(&suite_c.store, &occurrence), Ok(true)) {
                     return;
                 }
+                let llm_ref = llm_route_c.as_ref().map(|(c, r)| (c, r));
                 let _ = execute_automation_turn(
-                    &suite_c, &caller_c, &route_c, &policy_c, &occurrence.definition, occurrence.at, cancel_c,
+                    &suite_c,
+                    llm_ref,
+                    &policy_c,
+                    &occurrence.definition,
+                    occurrence.definition_revision,
+                    occurrence.at,
+                    cancel_c,
                 );
             }) {
                 handles.push(handle);
@@ -918,89 +990,459 @@ impl AutomationScheduler {
     }
 }
 
+fn open_scheduler_vault(store: &Store) -> Option<Arc<Vault>> {
+    let vault_path = store
+        .get_kv("nola_vault_path")
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("NOLA_VAULT_PATH")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+        })
+        .or_else(|| {
+            store
+                .database_path()
+                .ok()
+                .flatten()
+                .and_then(|p| p.parent().map(|d| d.join("vault.enc")))
+        })?;
+    Vault::open(vault_path).ok().map(Arc::new)
+}
+
+const SCHEDULER_CANONICAL_DOMAINS: &[&str] = &[
+    "files",
+    "shell",
+    "network",
+    "mcp",
+    "browser_desktop",
+];
+
+fn canonical_scheduler_capability_domain(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "files" | "file" => Some("files"),
+        "shell" | "bash" => Some("shell"),
+        "network" | "web" => Some("network"),
+        "mcp" => Some("mcp"),
+        "browser_desktop" | "browser-desktop" | "browser" | "desktop" => Some("browser_desktop"),
+        _ => None,
+    }
+}
+
+fn scheduler_domain_tool_patterns(domain: &str) -> &'static [&'static str] {
+    match domain {
+        "files" => &[
+            "write_file",
+            "append_file",
+            "edit_file",
+            "multi_edit_file",
+            "apply_patch",
+            "delete_file",
+            "move_file",
+        ],
+        "shell" => &["bash", "bash_control", "pty_*", "code_exec"],
+        "network" => &["web_fetch", "web_search"],
+        "mcp" => &["mcp__*"],
+        "browser_desktop" => &["browser", "computer"],
+        _ => &[],
+    }
+}
+
+fn active_scheduler_automation_capabilities(
+    store: &Store,
+    automation_id: &str,
+    raw_def: Option<&Value>,
+    format: &str,
+) -> Vec<String> {
+    if let Some(def) = raw_def {
+        let auth = def
+            .get("authorizationApproved")
+            .or_else(|| def.get("authorization_approved"))
+            .and_then(Value::as_bool);
+        let script_ok = def
+            .get("scriptApproved")
+            .or_else(|| def.get("script_approved"))
+            .and_then(Value::as_bool);
+        let authorized = if format == "script" {
+            match (auth, script_ok) {
+                (Some(true), _) | (_, Some(true)) => true,
+                (Some(false), _) | (_, Some(false)) => false,
+                (None, None) => true,
+            }
+        } else {
+            auth.unwrap_or(true)
+        };
+        if !authorized {
+            return Vec::new();
+        }
+    }
+
+    let prefix = format!("automation_grant:{automation_id}:");
+    let mut live: HashSet<&'static str> = HashSet::new();
+    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
+        for rec in records {
+            if rec.get("active").and_then(Value::as_bool) == Some(false)
+                || rec.get("deleted_at_ms").is_some_and(|v| !v.is_null())
+            {
+                continue;
+            }
+            let Some(rec_id) = rec
+                .get("id")
+                .or_else(|| rec.get("grant_id"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            if !rec_id.starts_with(&prefix) {
+                continue;
+            }
+            let raw_dom = rec
+                .get("domain")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| rec_id.trim_start_matches(&prefix));
+            if let Some(canon) = canonical_scheduler_capability_domain(raw_dom) {
+                live.insert(canon);
+            }
+        }
+    }
+    if !live.is_empty() {
+        return SCHEDULER_CANONICAL_DOMAINS
+            .iter()
+            .filter(|dom| live.contains(**dom))
+            .map(|dom| (*dom).to_string())
+            .collect();
+    }
+    let ever_synced = store
+        .get_kv(&format!("automation_grants_synced:{automation_id}"))
+        .ok()
+        .flatten()
+        .is_some();
+    if ever_synced {
+        return Vec::new();
+    }
+    if let Some(arr) = raw_def.and_then(|v| {
+        v.get("approvedCapabilities")
+            .or_else(|| v.get("approved_capabilities"))
+            .and_then(Value::as_array)
+    }) {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for item in arr {
+            if let Some(raw_dom) = item.as_str() {
+                if let Some(canon) = canonical_scheduler_capability_domain(raw_dom) {
+                    if seen.insert(canon) {
+                        out.push(canon.to_string());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    match format {
+        "script" => vec!["shell".to_string(), "files".to_string()],
+        "webhook" => vec!["network".to_string()],
+        "data_source" => vec!["files".to_string(), "network".to_string()],
+        _ => vec!["files".to_string()],
+    }
+}
+
 fn execute_automation_turn(
     suite: &Arc<ModulesSuite>,
-    caller: &Arc<dyn ModelCaller>,
-    route: &ModelRouteConfig,
+    llm_route: Option<(&Arc<dyn ModelCaller>, &ModelRouteConfig)>,
     policy: &EffectivePolicy,
     rec: &AutomationRecord,
+    expected_revision: i64,
     at: DateTime<Utc>,
     cancel: Arc<AtomicBool>,
 ) -> Result<String, String> {
     let rec_ws = Path::new(&rec.workspace_root);
-    let mut registry = ToolRegistry::with_builtin_tools();
-    suite.register_tools(&mut registry);
-    let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(caller));
-    let mut ctx = ToolContext::new(rec_ws);
-    ctx.permission_profile = policy.profile;
-    ctx.network_allowed = policy.network_allowed;
-    ctx.sandbox_mode = SandboxMode::from_env();
-    ctx.cancel = Some(Arc::clone(&cancel));
-
-    let hooks = HookRunner::load(
-        rec_ws,
-        suite.user_home.as_deref(),
-        policy.workspace_trusted,
+    let raw_def = suite
+        .store
+        .get_module_record::<Value>(KIND_AUTOMATION, &rec.id)
+        .ok()
+        .flatten();
+    let live_revision = raw_def
+        .as_ref()
+        .and_then(|v| v.get("revision").and_then(Value::as_i64));
+    let format = automation_format_from_raw(raw_def.as_ref());
+    let active_caps = active_scheduler_automation_capabilities(
+        &suite.store,
+        &rec.id,
+        raw_def.as_ref(),
+        &format,
     );
-    let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
-    // A scheduled run has no person available to approve a pending action. Preserve
-    // the model's explanation, but do not publish the run as a completed delivery.
-    let approval_needed = Arc::new(AtomicBool::new(false));
-    let approval_signal = Arc::clone(&approval_needed);
-    let cfg = AgentRunConfig {
-        session_id: Some(format!("auto_{occurrence_id}")),
-        resume: false,
-        route: route.clone(),
-        frozen_system_blocks: vec![FrozenSystemBlock {
-            id: "automation".into(),
-            text: format!(
-                "The scheduler has fired an existing automation named '{}'. This is its due execution. \
-                 Carry out the saved work now and report observable results. Scheduling and deferral \
-                 instructions in its original setup request have already been fulfilled. Do not recreate \
-                 or reschedule this automation.",
-                rec.name
-            ),
-        }],
-        host_capabilities: HostCapabilities {
-            interactive_user_input: false,
-            network_allowed: policy.network_allowed,
-        },
-        policy: policy.clone(),
-        hooks,
-        approval: Some(Arc::new(move |_, _, _| {
-            approval_signal.store(true, Ordering::Relaxed);
-            false
-        })),
-        max_steps: 24,
-        force_tool_set: ForceToolSet::Auto,
-        stream: false,
-        json_schema: None,
-        cancel,
-        auto_recall_memory: true,
-        inbox: None,
-    };
-    let outcome = engine
-        .run(&ctx, &rec.prompt, cfg, |_| {})
-        .map_err(|e| e.to_string())
-        .and_then(|r| {
-            if r.cancelled { return Err("cancelled".to_owned()); }
-            if let Some(reason) = r.stop_reason { return Err(reason); }
-            if approval_needed.load(Ordering::Relaxed) {
-                return Err(if r.final_text.trim().is_empty() {
-                    "approval_required".into()
-                } else {
-                    r.final_text
-                });
+    let mut effective_policy = policy.clone();
+    let network_allowed = effective_policy.network_allowed
+        && active_caps.iter().any(|c| c == "network");
+    effective_policy.network_allowed = network_allowed;
+    for domain in &active_caps {
+        for &tool_pat in scheduler_domain_tool_patterns(domain) {
+            let rule = PermissionRule {
+                scope: RuleScope::User,
+                action: PermissionAction::Allow,
+                tool_pattern: tool_pat.to_string(),
+                resource_pattern: None,
+            };
+            if !effective_policy.rules.contains(&rule) {
+                effective_policy.rules.push(rule);
             }
-            Ok(r.final_text)
+        }
+    }
+    let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
+    let approval_needed = Arc::new(AtomicBool::new(false));
+    let mut terminal_ok_status = "answered";
+
+    let outcome: Result<String, String> = if live_revision != Some(expected_revision) {
+        Err(format!(
+            "stale occurrence aborted: automation '{}' revision changed after admission (expected {}, live {:?})",
+            rec.id, expected_revision, live_revision
+        ))
+    } else if format == "script" {
+        terminal_ok_status = "action_completed";
+        let script_approved = raw_def.as_ref().and_then(|v| {
+            let auth = v
+                .get("authorizationApproved")
+                .or_else(|| v.get("authorization_approved"))
+                .and_then(Value::as_bool);
+            let script = v
+                .get("scriptApproved")
+                .or_else(|| v.get("script_approved"))
+                .and_then(Value::as_bool);
+            match (auth, script) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (None, None) => None,
+            }
         });
+        if script_approved == Some(false) {
+            approval_needed.store(true, Ordering::Relaxed);
+            Err("script automation requires approval before scheduled execution".to_string())
+        } else if !active_caps.iter().any(|c| c == "shell") {
+            approval_needed.store(true, Ordering::Relaxed);
+            Err("shell capability revoked or not authorized for this automation".to_string())
+        } else {
+            let parsed_script = raw_def
+                .as_ref()
+                .and_then(|v| v.get("userPrompt").and_then(Value::as_str))
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let script_body = parsed_script
+                .as_ref()
+                .and_then(|v| v.get("script").and_then(Value::as_str))
+                .or_else(|| {
+                    raw_def
+                        .as_ref()
+                        .and_then(|v| v.get("script").and_then(Value::as_str))
+                })
+                .unwrap_or("")
+                .to_string();
+            if script_body.trim().is_empty() {
+                Err("script automation has empty script body".to_string())
+            } else {
+                let requested_cwd = parsed_script
+                    .as_ref()
+                    .and_then(|v| v.get("cwd").and_then(Value::as_str))
+                    .or_else(|| {
+                        raw_def
+                            .as_ref()
+                            .and_then(|v| v.get("scriptCwd").and_then(Value::as_str))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let script_cwd_res: Result<PathBuf, String> = match requested_cwd {
+                    Some(raw_cwd) => {
+                        let candidate = {
+                            let p = Path::new(raw_cwd);
+                            if p.is_absolute() {
+                                p.to_path_buf()
+                            } else {
+                                rec_ws.join(p)
+                            }
+                        };
+                        if !path_within_workspace(&suite.workspace_root, &candidate) {
+                            Err(format!(
+                                "script automation cwd '{}' escapes workspace root",
+                                raw_cwd
+                            ))
+                        } else if !candidate.is_dir() {
+                            Err(format!(
+                                "script automation cwd '{}' does not exist or is not a directory",
+                                raw_cwd
+                            ))
+                        } else {
+                            Ok(candidate)
+                        }
+                    }
+                    None => Ok(rec_ws.to_path_buf()),
+                };
+                match script_cwd_res {
+                    Err(err) => Err(err),
+                    Ok(script_cwd) => {
+                        let mut ctx = ToolContext::new(&script_cwd);
+                        ctx.permission_profile = effective_policy.profile;
+                        ctx.network_allowed = network_allowed;
+                        ctx.sandbox_mode = SandboxMode::from_env();
+                        ctx.cancel = Some(Arc::clone(&cancel));
+                        let res = nola_tools::shell_pipeline::BashTool.execute(
+                            &ctx,
+                            serde_json::json!({
+                                "command": script_body,
+                                "timeout_secs": 120,
+                            }),
+                        );
+                        if res.is_error {
+                            Err(res.payload.to_model_string())
+                        } else {
+                            Ok(res.payload.to_model_string())
+                        }
+                    }
+                }
+            }
+        }
+    } else if format == "webhook" {
+        terminal_ok_status = "action_completed";
+        let target_url = raw_def
+            .as_ref()
+            .and_then(|v| v.get("url").and_then(Value::as_str))
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if !network_allowed {
+            Err("network access disabled by policy".to_string())
+        } else if target_url.is_empty() {
+            Err("webhook automation missing target URL".to_string())
+        } else {
+            nola_tools::web::resolve_and_validate_public_url(&target_url).and_then(
+                |(parsed, host, addrs)| {
+                    let client = reqwest::blocking::Client::builder()
+                        .timeout(Duration::from_secs(15))
+                        .redirect(reqwest::redirect::Policy::none())
+                        .resolve_to_addrs(&host, &addrs)
+                        .user_agent("Nola/2.0")
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    let resp = client
+                        .post(parsed)
+                        .json(&serde_json::json!({
+                            "automationId": rec.id,
+                            "name": rec.name,
+                            "prompt": rec.prompt,
+                            "scheduledAt": at.to_rfc3339(),
+                            "triggeredAt": Utc::now().to_rfc3339(),
+                        }))
+                        .send()
+                        .map_err(|e| e.to_string())?;
+                    let status = resp.status();
+                    let resp_text = resp.text().unwrap_or_default();
+                    let preview: String = resp_text.chars().take(1024).collect();
+                    if status.is_success() {
+                        Ok(format!("HTTP {}: {}", status.as_u16(), preview))
+                    } else {
+                        Err(format!("webhook returned HTTP {}: {}", status.as_u16(), preview))
+                    }
+                },
+            )
+        }
+    } else if let Some((caller, route)) = llm_route {
+        let mut effective_prompt = rec.prompt.clone();
+        if format == "data_source" {
+            let ds_id = raw_def
+                .as_ref()
+                .and_then(|v| v.get("url").and_then(Value::as_str))
+                .map(str::trim)
+                .unwrap_or("");
+            if !ds_id.is_empty() {
+                match crate::data_sources::index_data_source(&suite.store, ds_id) {
+                    Ok(chunks) => {
+                        effective_prompt.push_str(&format!(
+                            "\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]"
+                        ));
+                    }
+                    Err(e) => {
+                        effective_prompt.push_str(&format!(
+                            "\n\n[DataSource '{ds_id}' refresh note: {e}]"
+                        ));
+                    }
+                }
+            }
+        }
+        let mut registry = ToolRegistry::with_builtin_tools();
+        suite.register_tools(&mut registry);
+        let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(caller));
+        let mut ctx = ToolContext::new(rec_ws);
+        ctx.permission_profile = effective_policy.profile;
+        ctx.network_allowed = network_allowed;
+        ctx.sandbox_mode = SandboxMode::from_env();
+        ctx.cancel = Some(Arc::clone(&cancel));
+
+        let hooks = HookRunner::load(
+            rec_ws,
+            suite.user_home.as_deref(),
+            effective_policy.workspace_trusted,
+        );
+        // A scheduled run has no person available to approve a pending action. Preserve
+        // the model's explanation, but do not publish the run as a completed delivery.
+        let approval_signal = Arc::clone(&approval_needed);
+        let cfg = AgentRunConfig {
+            session_id: Some(format!("auto_{occurrence_id}")),
+            resume: false,
+            route: route.clone(),
+            frozen_system_blocks: vec![FrozenSystemBlock {
+                id: "automation".into(),
+                text: format!(
+                    "The scheduler has fired an existing automation named '{}'. This is its due execution. \
+                     Carry out the saved work now and report observable results. Scheduling and deferral \
+                     instructions in its original setup request have already been fulfilled. Do not recreate \
+                     or reschedule this automation.",
+                    rec.name
+                ),
+            }],
+            host_capabilities: HostCapabilities {
+                interactive_user_input: false,
+                network_allowed,
+            },
+            policy: effective_policy,
+            hooks,
+            approval: Some(Arc::new(move |_, _, _| {
+                approval_signal.store(true, Ordering::Relaxed);
+                false
+            })),
+            max_steps: 24,
+            force_tool_set: ForceToolSet::Auto,
+            stream: false,
+            json_schema: None,
+            cancel,
+            auto_recall_memory: true,
+            inbox: None,
+        };
+        engine
+            .run(&ctx, &effective_prompt, cfg, |_| {})
+            .map_err(|e| e.to_string())
+            .and_then(|r| {
+                if r.cancelled { return Err("cancelled".to_owned()); }
+                if let Some(reason) = r.stop_reason { return Err(reason); }
+                if approval_needed.load(Ordering::Relaxed) {
+                    return Err(if r.final_text.trim().is_empty() {
+                        "approval_required".into()
+                    } else {
+                        r.final_text
+                    });
+                }
+                Ok(r.final_text)
+            })
+    } else {
+        Err("LLM route unavailable for scheduled agent automation".to_string())
+    };
+
+    let mut notify_channel_id: Option<String> = None;
     suite.store.with_write_tx(|tx| {
         let Some(mut run) = tx.get_module_record::<Value>("automation_run", &occurrence_id)? else { return Ok(()); };
         if run["status"] != "running" { return Ok(()); }
         let finished = Utc::now();
         let finished_iso = finished.to_rfc3339();
         let (status, summary) = match &outcome {
-            Ok(text) => ("answered", text.as_str()),
+            Ok(text) => (terminal_ok_status, text.as_str()),
             Err(reason) => ("failed", reason.as_str()),
         };
         run["status"] = Value::from(if outcome.is_ok() { "succeeded" } else { "failed" });
@@ -1010,6 +1452,15 @@ fn execute_automation_turn(
 
         let mut definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
         let source = definition.as_ref();
+        notify_channel_id = source
+            .and_then(|v| {
+                v.get("notifyChannelId")
+                    .or_else(|| v.get("notify_channel_id"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         let mut result = serde_json::json!({
             "resultId": occurrence_id, "sourceId": rec.id, "sourceName": rec.name,
             "sourceUrl": source.and_then(|v| v["url"].as_str()).unwrap_or(""),
@@ -1034,6 +1485,26 @@ fn execute_automation_turn(
                                     outcome.as_ref().err().map(String::as_str))?;
         Ok(())
     }).map_err(|e| e.to_string())?;
+
+    if let Some(ch_id) = notify_channel_id {
+        if let Ok(Some(ch)) = suite.get_record::<MessagingChannel>(KIND_MESSAGING, &ch_id) {
+            let vault = open_scheduler_vault(&suite.store);
+            let secret = resolve_channel_secret(&suite.store, vault.as_ref(), &ch_id);
+            let msg = match &outcome {
+                Ok(text) => format!(
+                    "[Nola Automation: {}]\n{}",
+                    rec.name,
+                    text.chars().take(1500).collect::<String>()
+                ),
+                Err(err) => format!(
+                    "[Nola Automation Failed: {}]\n{}",
+                    rec.name,
+                    err.chars().take(1500).collect::<String>()
+                ),
+            };
+            let _ = send_channel_message(&ch, &msg, None, secret.as_deref());
+        }
+    }
 
     outcome
 }

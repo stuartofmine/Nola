@@ -30,7 +30,7 @@ use crate::McpError;
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const SSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const SSE_READ_POLL_TIMEOUT: Duration = Duration::from_millis(250);
-const SSE_STREAM_TIMEOUT: Duration = Duration::from_secs(300);
+const SSE_HTTPS_READ_POLL_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_MCP_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -107,6 +107,140 @@ const SAFE_STDIO_ENV_ALLOWLIST: &[&str] = &[
     "SSL_CERT_DIR",
     "XDG_RUNTIME_DIR",
 ];
+
+fn is_executable_file(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolve bare stdio MCP commands (e.g. `npx`, `uvx`, `node`) when `PATH` is minimal
+/// (such as macOS GUI apps inheriting `/usr/bin:/bin:/usr/sbin:/sbin`).
+/// Returns `(resolved_executable, optional_augmented_PATH)` so shebangs like
+/// `#!/usr/bin/env node` also resolve in the spawned child environment.
+fn resolve_stdio_command(
+    cmd_name: &str,
+    configured_path: Option<&str>,
+) -> (std::path::PathBuf, Option<String>) {
+    use std::path::{Path, PathBuf};
+
+    if cmd_name.contains('/') || (cfg!(windows) && cmd_name.contains('\\')) {
+        return (PathBuf::from(cmd_name), None);
+    }
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !search_dirs.contains(&dir) {
+            search_dirs.push(dir);
+        }
+    };
+
+    if let Some(p) = configured_path {
+        for dir in std::env::split_paths(p) {
+            push_unique(dir);
+        }
+    }
+    if let Some(p) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&p) {
+            push_unique(dir);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        for sys in ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin"] {
+            push_unique(PathBuf::from(sys));
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            for rel in [
+                ".local/bin",
+                ".cargo/bin",
+                ".bun/bin",
+                ".volta/bin",
+                ".asdf/shims",
+                ".local/share/mise/shims",
+                ".npm-global/bin",
+                ".fnm/aliases/default/bin",
+            ] {
+                push_unique(home.join(rel));
+            }
+            let nvm_dir = home.join(".nvm/versions/node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_dir) {
+                let mut versions: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                versions.sort();
+                versions.reverse();
+                for ver in versions {
+                    push_unique(ver.join("bin"));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            push_unique(profile.join(".cargo").join("bin"));
+            push_unique(profile.join(".bun").join("bin"));
+            push_unique(profile.join(".local").join("bin"));
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            push_unique(appdata.join("npm"));
+        }
+    }
+
+    let probe_dir = |dir: &Path| -> Option<PathBuf> {
+        let direct = dir.join(cmd_name);
+        if is_executable_file(&direct) {
+            return Some(direct);
+        }
+        #[cfg(windows)]
+        {
+            for ext in ["exe", "cmd", "bat"] {
+                let with_ext = dir.join(format!("{cmd_name}.{ext}"));
+                if is_executable_file(&with_ext) {
+                    return Some(with_ext);
+                }
+            }
+        }
+        None
+    };
+
+    for dir in &search_dirs {
+        if let Some(found) = probe_dir(dir) {
+            let mut path_dirs = Vec::with_capacity(search_dirs.len() + 1);
+            if let Some(parent) = found.parent() {
+                path_dirs.push(parent.to_path_buf());
+            }
+            for d in &search_dirs {
+                if !path_dirs.contains(d) {
+                    path_dirs.push(d.clone());
+                }
+            }
+            let augmented = std::env::join_paths(&path_dirs)
+                .ok()
+                .and_then(|os| os.into_string().ok());
+            return (found, augmented);
+        }
+    }
+
+    (PathBuf::from(cmd_name), None)
+}
 
 fn build_mcp_http_client(
     url: &str,
@@ -307,12 +441,17 @@ impl McpConnection {
             McpTransport::Stdio => {
                 let cmd_name = trim_non_empty(cfg.command.as_deref())
                     .ok_or_else(|| McpError::Transport("stdio mcp server missing command".into()))?;
-                let mut cmd = Command::new(cmd_name);
+                let (resolved_cmd, augmented_path) =
+                    resolve_stdio_command(cmd_name, cfg.env.get("PATH").map(String::as_str));
+                let mut cmd = Command::new(&resolved_cmd);
                 cmd.env_clear();
                 for key in SAFE_STDIO_ENV_ALLOWLIST {
                     if let Some(val) = std::env::var_os(key) {
                         cmd.env(key, val);
                     }
+                }
+                if let Some(path_val) = augmented_path {
+                    cmd.env("PATH", path_val);
                 }
                 cmd.args(&cfg.args)
                     .envs(&cfg.env)
@@ -410,9 +549,13 @@ impl McpConnection {
                     let (reader, handle) = open_plain_http_sse(&url, &hmap)?;
                     (reader, Some(handle))
                 } else {
+                    // Long-lived HTTPS SSE stream: use a finite per-read timeout so
+                    // `consume_sse_stream` wakes periodically to check `closed_bg` and
+                    // cleanly drops the TLS socket on disconnect/eviction/drop/timeout,
+                    // while keeping active sessions open indefinitely by looping on timeout.
                     let sse_client = build_mcp_http_client(
                         &url,
-                        Some(SSE_STREAM_TIMEOUT),
+                        Some(SSE_HTTPS_READ_POLL_TIMEOUT),
                         Some(Duration::from_secs(10)),
                     )?;
                     let resp = sse_client
@@ -442,6 +585,9 @@ impl McpConnection {
 
                     if let Err(limit_msg) =
                         consume_sse_stream(&mut sse_reader, Some(&closed_bg), false, |ev, d| {
+                            if closed_bg.load(Ordering::SeqCst) {
+                                return ControlFlow::Break(());
+                            }
                             if ev == "endpoint" && !d.is_empty() {
                                 match resolve_same_origin_sse_endpoint(&base_url, d) {
                                     Ok(resolved_str) => {
@@ -469,6 +615,7 @@ impl McpConnection {
                         }
                     }
 
+                    drop(sse_reader);
                     if let Some(tx) = ep_tx.take() {
                         let _ = tx.send(Err("sse stream closed before endpoint event".into()));
                     }
@@ -487,6 +634,7 @@ impl McpConnection {
                     if let Some(handle) = &shutdown_handle {
                         handle.shutdown();
                     }
+                    fail_all_pending(&pending, &err_msg);
                     return Err(McpError::Transport(err_msg));
                 }
 
@@ -1044,9 +1192,17 @@ fn consume_sse_stream<R: BufRead>(
         cont
     };
 
-    while !stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+    while !stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         match read_bounded_line(reader, &mut line, MAX_MCP_FRAME_BYTES) {
-            BoundedLine::TimedOut => continue,
+            BoundedLine::TimedOut => {
+                if stop.is_some() {
+                    continue;
+                }
+                if flush_on_error {
+                    let _ = flush(&mut current_event, &mut data_lines, &mut event_data_bytes);
+                }
+                break;
+            }
             BoundedLine::TooLarge => return Err("frame exceeded 16 MiB limit"),
             BoundedLine::Eof => {
                 let _ = flush(&mut current_event, &mut data_lines, &mut event_data_bytes);
@@ -1059,6 +1215,9 @@ fn consume_sse_stream<R: BufRead>(
                 break;
             }
             BoundedLine::Line => {
+                if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    break;
+                }
                 let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
                 if trimmed.is_empty() {
                     if !flush(&mut current_event, &mut data_lines, &mut event_data_bytes) {
@@ -1269,12 +1428,7 @@ fn read_bounded_line<R: BufRead>(
                 BoundedLine::Line
             }
         }
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) =>
-        {
+        Err(e) if is_read_timeout(&e) => {
             if buf.len() > max_bytes {
                 BoundedLine::TooLarge
             } else {
@@ -1284,6 +1438,16 @@ fn read_bounded_line<R: BufRead>(
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => BoundedLine::TimedOut,
         Err(_) => BoundedLine::Error,
     }
+}
+
+fn is_read_timeout(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) || err
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+        .is_some_and(|re| re.is_timeout())
 }
 
 struct ChunkedBodyReader<R: BufRead> {
@@ -1565,14 +1729,18 @@ fn build_headers(
     map
 }
 
+fn is_rpc_reply_for_id(val: &Value, expected_id: u64) -> bool {
+    val.get("method").is_none() && val.get("id").and_then(|v| v.as_u64()) == Some(expected_id)
+}
+
 fn match_rpc_reply(val: &Value, expected_id: u64) -> Option<Result<Value, McpError>> {
     match val {
         Value::Array(items) => items
             .iter()
-            .find(|item| item.get("id").and_then(|v| v.as_u64()) == Some(expected_id))
+            .find(|item| is_rpc_reply_for_id(item, expected_id))
             .map(|item| extract_rpc_result(item.clone())),
         Value::Object(_) => {
-            if val.get("id").and_then(|v| v.as_u64()) == Some(expected_id) {
+            if is_rpc_reply_for_id(val, expected_id) {
                 Some(extract_rpc_result(val.clone()))
             } else {
                 None
@@ -1660,8 +1828,16 @@ pub(crate) fn dispatch_rpc_frame(
         }
         return;
     }
+    // Server-initiated JSON-RPC frames carry "method": notifications have no "id",
+    // while server-initiated requests carry both "method" and "id" and must NEVER
+    // be matched against in-flight client RPC waiters.
+    if val.get("method").is_some() {
+        if val.get("id").is_none() {
+            handle_server_notification(&val, flags, progress_handlers);
+        }
+        return;
+    }
     let Some(id) = val.get("id").and_then(|v| v.as_u64()) else {
-        handle_server_notification(&val, flags, progress_handlers);
         return;
     };
     if let Some(tx) = pending.lock().unwrap().remove(&id) {

@@ -6,7 +6,7 @@ struct MacModelAcquisitionSheet: View {
     @Binding var source: String
     @AppStorage("nola.local-model.engine") private var engine = MacLocalInferenceEngine.defaultForMac
     @State private var suppressAutomaticSearch = false
-    @State private var showsCancelDownloadConfirmation = false
+    @State private var cancelTargetDownloadID: String?
     @FocusState private var nameFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -39,7 +39,7 @@ struct MacModelAcquisitionSheet: View {
                 TextField(
                     String(localized: "Model name", table: "ModelCenter"),
                     text: $acquisition.query,
-                    prompt: Text(String(localized: "搜索模型，或直接粘贴 Hugging Face / ModelScope 链接或 owner/repo", table: "ModelCenter"))
+                    prompt: Text(String(localized: "local.acquire.search_prompt"))
                 )
                 .textFieldStyle(.plain)
                 .focused($nameFocused)
@@ -64,10 +64,12 @@ struct MacModelAcquisitionSheet: View {
                 Capsule(style: .continuous)
                     .strokeBorder(nameFocused ? MacDesignColor.brand : MacDesignColor.glassRim, lineWidth: nameFocused ? 1.5 : 1)
             }
-            .disabled(acquisition.downloading)
 
             compactEnvironmentBar
-                .disabled(acquisition.downloading)
+
+            if !acquisition.activeDownloadList.isEmpty {
+                activeDownloadsStrip
+            }
 
             MacLocalEngineSetupView(acquisition: acquisition, engine: engine, modelDownloaded: false) {
                 acquisition.query = ""
@@ -111,16 +113,14 @@ struct MacModelAcquisitionSheet: View {
                     }
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(acquisition.candidates.indices, id: \.self) { index in
-                                candidateRow(acquisition.candidates[index], index: index)
+                            ForEach(Array(acquisition.candidates.enumerated()), id: \.element.stableRowID) { index, candidate in
+                                candidateRow(candidate, index: index)
                             }
                         }
                         .padding(.vertical, 2)
                     }
                     .frame(minHeight: 160, maxHeight: min(360, max(180, CGFloat(acquisition.candidates.count) * 140)))
                 }
-            case .downloading(let repository):
-                downloadProgressCard(repository: repository)
             case .failed(let detail):
                 failureCard(detail: detail)
             }
@@ -128,12 +128,8 @@ struct MacModelAcquisitionSheet: View {
             HStack {
                 if acquisition.busy {
                     Button(String(localized: "Cancel", table: "ModelCenter")) {
-                        if acquisition.downloading {
-                            showsCancelDownloadConfirmation = true
-                        } else {
-                            suppressAutomaticSearch = true
-                            acquisition.reset()
-                        }
+                        suppressAutomaticSearch = true
+                        acquisition.reset()
                     }
                 }
                 Spacer()
@@ -148,20 +144,27 @@ struct MacModelAcquisitionSheet: View {
             }
         }
         .padding(24)
-        .frame(minWidth: 580, idealWidth: 640)
+        .frame(minWidth: 580, idealWidth: 660)
         .alert(
             String(localized: "Cancel Model Download?", table: "ModelCenter"),
-            isPresented: $showsCancelDownloadConfirmation
+            isPresented: Binding(
+                get: { cancelTargetDownloadID != nil },
+                set: { if !$0 { cancelTargetDownloadID = nil } }
+            )
         ) {
-            Button(String(localized: "Keep Downloading", table: "ModelCenter"), role: .cancel) {}
+            Button(String(localized: "Keep Downloading", table: "ModelCenter"), role: .cancel) {
+                cancelTargetDownloadID = nil
+            }
             Button(String(localized: "Cancel Download", table: "ModelCenter"), role: .destructive) {
-                suppressAutomaticSearch = true
-                acquisition.reset()
+                if let id = cancelTargetDownloadID {
+                    acquisition.cancelDownload(id: id)
+                }
+                cancelTargetDownloadID = nil
             }
         } message: {
             Text(String(localized: "Partial download progress will be discarded.", table: "ModelCenter"))
         }
-        .onAppear { nameFocused = !acquisition.downloading }
+        .onAppear { nameFocused = true }
         .task {
             acquisition.updateInputs(engine: engine, source: source)
             await acquisition.loadHardware()
@@ -184,6 +187,135 @@ struct MacModelAcquisitionSheet: View {
         }
         .onChange(of: engine) { inputsChanged() }
         .onChange(of: source) { inputsChanged() }
+    }
+
+    private var activeDownloadsStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(MacDesignColor.brand)
+                Text(String(format: String(localized: "local.acquire.active_downloads_count"), acquisition.inFlightDownloadCount))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            ForEach(acquisition.activeDownloadList) { task in
+                activeDownloadStripRow(task)
+            }
+        }
+        .padding(12)
+        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+        }
+        .accessibilityIdentifier("local-acquire-active-downloads")
+    }
+
+    @ViewBuilder
+    private func activeDownloadStripRow(_ task: MacLocalModelAcquisition.DownloadTaskState) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(verbatim: task.candidate.displayTitle)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                downloadStatusLabel(task.status)
+                Spacer()
+                switch task.status {
+                case .queued, .downloading, .verifying:
+                    if task.totalBytes > 0 {
+                        Text("\(Int((task.fraction * 100).rounded()))%")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(MacDesignColor.brand)
+                    }
+                    Button(String(localized: "Cancel", table: "ModelCenter"), role: .destructive) {
+                        cancelTargetDownloadID = task.id
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                case .failed:
+                    Button(String(localized: "Retry", table: "ModelCenter")) {
+                        acquisition.retryDownload(id: task.id)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                    Button {
+                        acquisition.dismissDownload(id: task.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                case .completed:
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(MacDesignColor.success)
+                        .font(.caption)
+                    Button {
+                        acquisition.dismissDownload(id: task.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                }
+            }
+            if task.status.isActive {
+                if task.totalBytes > 0 {
+                    ProgressView(value: task.fraction)
+                        .controlSize(.small)
+                    downloadMetricsRow(task)
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+            } else if case .failed(let detail) = task.status {
+                Text(verbatim: detail)
+                    .font(.caption2)
+                    .foregroundStyle(MacDesignColor.danger)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func downloadMetricsRow(_ task: MacLocalModelAcquisition.DownloadTaskState) -> some View {
+        HStack(spacing: 6) {
+            Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(task.receivedBytes)) / \(MacLocalModelAcquisition.formatGigabytes(task.totalBytes))")
+            if task.speedBytesPerSecond > 0 {
+                Text("·")
+                Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(Int64(task.speedBytesPerSecond)))/s")
+            }
+            if let eta = MacLocalModelAcquisition.formatETA(task.estimatedRemainingSeconds) {
+                Text("·")
+                Text(String(localized: "local.acquire.remaining") + " " + eta)
+            }
+            Spacer()
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func downloadStatusLabel(_ status: MacLocalModelAcquisition.DownloadTaskState.Status) -> some View {
+        switch status {
+        case .queued:
+            Text(String(localized: "local.acquire.status.queued"))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        case .downloading:
+            EmptyView()
+        case .verifying:
+            Text(String(localized: "local.acquire.status.verifying"))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(MacDesignColor.brand)
+        case .failed:
+            Text(String(localized: "Download failed", table: "ModelCenter"))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(MacDesignColor.danger)
+        case .completed:
+            Text(String(localized: "local.acquire.status.installed"))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(MacDesignColor.success)
+        }
     }
 
     private var compactEnvironmentBar: some View {
@@ -260,6 +392,7 @@ struct MacModelAcquisitionSheet: View {
 
     private func candidateRow(_ candidate: MacModelAcquisitionEvent.Candidate, index: Int) -> some View {
         let fit = candidate.fitBadge(deviceMemoryBytes: acquisition.hardware?.memoryBytes)
+        let download = acquisition.downloadState(for: candidate)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -280,21 +413,43 @@ struct MacModelAcquisitionSheet: View {
                     HStack(spacing: 10) {
                         Label(MacLocalModelAcquisition.formatGigabytes(candidate.downloadBytes), systemImage: "arrow.down.circle")
                         Text("·")
-                        Text(String(localized: "预计内存", table: "ModelCenter") + " " + MacLocalModelAcquisition.formatGigabytes(candidate.estimatedMemoryBytes))
+                        Text(String(localized: "local.acquire.estimated_memory") + " " + MacLocalModelAcquisition.formatGigabytes(candidate.estimatedMemoryBytes))
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button(String(localized: "Confirm download", table: "ModelCenter")) {
-                    acquisition.confirm(candidate)
-                }
-                .buttonStyle(.nolaProminent)
-                .controlSize(.small)
-                .accessibilityIdentifier("local-acquire-confirm-\(index)")
+                candidateActionControl(candidate: candidate, download: download, index: index)
             }
 
-            DisclosureGroup(String(localized: "技术详情", table: "ModelCenter")) {
+            if let download {
+                if download.status.isActive {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            downloadStatusLabel(download.status)
+                            Spacer()
+                            if download.totalBytes > 0 {
+                                Text("\(Int((download.fraction * 100).rounded()))%")
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(MacDesignColor.brand)
+                            }
+                        }
+                        if download.totalBytes > 0 {
+                            ProgressView(value: download.fraction)
+                            downloadMetricsRow(download)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                } else if case .failed(let detail) = download.status {
+                    Text(verbatim: detail)
+                        .font(.caption)
+                        .foregroundStyle(MacDesignColor.danger)
+                        .textSelection(.enabled)
+                }
+            }
+
+            DisclosureGroup(String(localized: "local.acquire.technical_details")) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: candidate.repository)
                         .font(.caption.monospaced())
@@ -329,45 +484,41 @@ struct MacModelAcquisitionSheet: View {
         }
     }
 
-    private func downloadProgressCard(repository: String) -> some View {
-        let fraction = acquisition.total > 0 ? min(1, max(0, Double(acquisition.received) / Double(acquisition.total))) : 0
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(verbatim: repository)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(1)
-                Spacer()
-                if acquisition.total > 0 {
-                    Text("\(Int((fraction * 100).rounded()))%")
-                        .font(.callout.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(MacDesignColor.brand)
+    @ViewBuilder
+    private func candidateActionControl(
+        candidate: MacModelAcquisitionEvent.Candidate,
+        download: MacLocalModelAcquisition.DownloadTaskState?,
+        index: Int
+    ) -> some View {
+        if let download {
+            switch download.status {
+            case .queued, .downloading, .verifying:
+                Button(String(localized: "Cancel", table: "ModelCenter"), role: .destructive) {
+                    cancelTargetDownloadID = download.id
                 }
-            }
-            if acquisition.total > 0 {
-                ProgressView(value: fraction)
-                HStack(spacing: 8) {
-                    Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(acquisition.received)) / \(MacLocalModelAcquisition.formatGigabytes(acquisition.total))")
-                    if acquisition.downloadSpeedBytesPerSecond > 0 {
-                        Text("·")
-                        Text(verbatim: "\(MacLocalModelAcquisition.formatGigabytes(Int64(acquisition.downloadSpeedBytesPerSecond)))/s")
-                    }
-                    if let eta = MacLocalModelAcquisition.formatETA(acquisition.estimatedRemainingSeconds) {
-                        Text("·")
-                        Text(String(localized: "剩余", table: "ModelCenter") + " " + eta)
-                    }
-                    Spacer()
+                .controlSize(.small)
+                .accessibilityIdentifier("local-acquire-cancel-\(index)")
+            case .failed:
+                Button {
+                    acquisition.retryDownload(id: download.id)
+                } label: {
+                    Label(String(localized: "Retry", table: "ModelCenter"), systemImage: "arrow.clockwise")
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            } else {
-                ProgressView().controlSize(.small)
+                .buttonStyle(.nolaProminent)
+                .controlSize(.small)
+                .accessibilityIdentifier("local-acquire-retry-\(index)")
+            case .completed:
+                Label(String(localized: "local.acquire.status.installed"), systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(MacDesignColor.success)
             }
-        }
-        .padding(16)
-        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
+        } else {
+            Button(String(localized: "Confirm download", table: "ModelCenter")) {
+                acquisition.confirm(candidate, engine: engine, source: source)
+            }
+            .buttonStyle(.nolaProminent)
+            .controlSize(.small)
+            .accessibilityIdentifier("local-acquire-confirm-\(index)")
         }
     }
 
@@ -383,16 +534,14 @@ struct MacModelAcquisitionSheet: View {
                     .accessibilityIdentifier("local-acquire-error")
             }
             Spacer(minLength: 8)
-            if acquisition.lastAttemptedCandidate != nil {
-                Button {
-                    acquisition.retryLastDownload()
-                } label: {
-                    Label(String(localized: "Retry", table: "ModelCenter"), systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.nolaProminent)
-                .controlSize(.small)
-                .accessibilityIdentifier("local-acquire-retry")
+            Button {
+                recommend()
+            } label: {
+                Label(String(localized: "Retry", table: "ModelCenter"), systemImage: "arrow.clockwise")
             }
+            .buttonStyle(.nolaProminent)
+            .controlSize(.small)
+            .accessibilityIdentifier("local-acquire-retry")
         }
         .padding(16)
         .background(MacDesignColor.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))

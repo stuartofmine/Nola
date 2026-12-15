@@ -723,27 +723,37 @@ struct MacPillMenuStyle: MenuStyle {
     var tint: Color = MacDesignColor.brand
 
     func makeBody(configuration: Configuration) -> some View {
-        Menu(configuration)
+        let content = Menu(configuration)
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .lineLimit(1)
             .truncationMode(.tail)
-            .padding(.leading, 8)
-            .padding(.trailing, 20)
-            .frame(minHeight: height)
-            .frame(maxWidth: maxWidth, alignment: .leading)
-            .overlay(alignment: .trailing) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.trailing, 8)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            .fixedSize(horizontal: true, vertical: false)
+
+        Group {
+            if let maxWidth {
+                content
+                    .frame(maxWidth: max(maxWidth - 28, 40), alignment: .leading)
+                    .clipped()
+            } else {
+                content
             }
-            .macComposerPill(isActive: isActive, tint: tint)
-            .overlay {
-                MacMenuHitExpandOverlay()
-            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 20)
+        .frame(minHeight: height)
+        .overlay(alignment: .trailing) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.trailing, 8)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .macComposerPill(isActive: isActive, tint: tint)
+        .overlay {
+            MacMenuHitExpandOverlay()
+        }
     }
 }
 

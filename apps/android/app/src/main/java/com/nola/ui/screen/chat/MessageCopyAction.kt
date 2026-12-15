@@ -21,12 +21,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -108,5 +111,76 @@ internal fun MessageCopyAction(text: String, modifier: Modifier = Modifier, comp
                 SelectionContainer { Text(captured, style = MaterialTheme.typography.bodyLarge) }
             } },
             confirmButton = { TextButton(onClick = { manualText = null }) { Text(stringResource(R.string.common_done)) } })
+    }
+}
+
+/** Opens a selectable monospace raw-output sheet so users can inspect or partially copy raw Markdown. */
+@Composable
+internal fun MessageRawOutputAction(text: String, messageId: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val haptics = rememberNolaHaptics()
+    var showDialog by remember(messageId) { mutableStateOf(false) }
+    var copied by remember(messageId) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1800)
+            copied = false
+        }
+    }
+    TextButton(
+        onClick = { showDialog = true },
+        enabled = text.isNotBlank(),
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("chat.message.raw.$messageId"),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        colors = ButtonDefaults.textButtonColors(containerColor = Color.Transparent, disabledContainerColor = Color.Transparent),
+    ) {
+        Icon(
+            Icons.Filled.Code,
+            contentDescription = null,
+            modifier = Modifier.size(15.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            stringResource(R.string.chat_message_action_raw),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (showDialog) {
+        com.nola.ui.components.NolaAlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(stringResource(R.string.chat_message_action_raw)) },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val success = clipboardCopySucceeded {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.chat_message_action_raw), text))
+                    }
+                    copied = success
+                    if (success) haptics.success()
+                }) {
+                    Text(stringResource(if (copied) R.string.chat_message_copied else R.string.chat_message_action_copy))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text(stringResource(R.string.common_done))
+                }
+            },
+        )
     }
 }

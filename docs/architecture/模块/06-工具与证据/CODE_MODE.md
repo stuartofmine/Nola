@@ -12,7 +12,7 @@
 
 ## 参考及现状
 
-设计上采用隔离执行、异步工具回调、cell 等待、取消传播及终态单一提交点，所有持久化状态以 Nola Core/Store 为唯一权威。
+采用隔离执行、异步工具回调、cell 等待、取消传播及终态单一提交点，且始终以 Nola Core/Store 作为唯一持久化权威，不以进程内状态替代持久化事实。
 
 Nola的Core `agent/runtime/tool_driver.rs` 持有权限判断、待授权工具状态及ExecuteTool效果；Host执行器不能替它授权。现有HostResponse与CommittedRuntimeDriver需要扩展嵌套调用协议，不能在CLI工具实现里递归调用execute绕开Core。
 

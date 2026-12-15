@@ -866,12 +866,22 @@ nonisolated final class MacChromeMessagingService: @unchecked Sendable {
 
     @discardableResult
     func openBrowser() -> Bool {
+        openBrowser(activates: true)
+    }
+
+    @discardableResult
+    private func openBrowserInBackground() -> Bool {
+        openBrowser(activates: false)
+    }
+
+    @discardableResult
+    private func openBrowser(activates: Bool) -> Bool {
         runOnMainThread {
             guard let (_, applicationURL) = preferredChromiumBrowserApplication() else {
                 return false
             }
             let configuration = NSWorkspace.OpenConfiguration()
-            configuration.activates = true
+            configuration.activates = activates
             NSWorkspace.shared.openApplication(
                 at: applicationURL,
                 configuration: configuration
@@ -1227,13 +1237,49 @@ nonisolated final class MacChromeMessagingService: @unchecked Sendable {
         )
 
         condition.lock()
-        let connected = lastHostSeen.map { Date().timeIntervalSince($0) < 45 } ?? false
+        var connected = lastHostSeen.map { Date().timeIntervalSince($0) < 45 } ?? false
+        condition.unlock()
+
+        var launchedBrowser = false
+        if !connected && !MacProcessRuntimePolicy.isRunningTests {
+            if MacChromiumBrowser.runningBrowsers().isEmpty,
+               MacChromeExtensionInstaller.isNativeHostValid() || persistedHasEverConnected() {
+                launchedBrowser = openBrowserInBackground()
+            }
+        }
+
+        condition.lock()
+        let wakeWaitSeconds: TimeInterval = launchedBrowser ? 12 : 8
+        let connectDeadline = Date().addingTimeInterval(min(wakeWaitSeconds, timeout))
+        while !(lastHostSeen.map { Date().timeIntervalSince($0) < 45 } ?? false) {
+            if !condition.wait(until: connectDeadline) {
+                break
+            }
+        }
+        connected = lastHostSeen.map { Date().timeIntervalSince($0) < 45 } ?? false
         guard connected else {
             condition.unlock()
             requestSetupAssistanceIfNeeded()
+            if preferredChromiumBrowserApplication() == nil {
+                let message = String(
+                    localized:
+                        "Google Chrome is not installed. Install Google Chrome and the Nola Native Browser Bridge extension to let Nola control your logged-in Chrome tabs."
+                )
+                return HTTPResponse(
+                    status: 503,
+                    object: [
+                        "ok": false,
+                        "code": "chrome_not_installed",
+                        "error": message,
+                        "download_url": "https://www.google.com/chrome/",
+                        "store_url": MacChromeMessagingConfiguration.chromeWebStoreURL.absoluteString,
+                        "recovery_action": "open_browser_setup"
+                    ]
+                )
+            }
             let message = String(
                 localized:
-                    "Chrome is not connected. Open Chrome and enable the Nola extension."
+                    "Chrome extension is not connected. Install or enable the Nola Native Browser Bridge extension in Chrome, then try again."
             )
             return HTTPResponse(
                 status: 503,
@@ -1241,6 +1287,7 @@ nonisolated final class MacChromeMessagingService: @unchecked Sendable {
                     "ok": false,
                     "code": "chrome_extension_not_connected",
                     "error": message,
+                    "store_url": MacChromeMessagingConfiguration.chromeWebStoreURL.absoluteString,
                     "recovery_action": "open_browser_setup"
                 ]
             )
@@ -1336,12 +1383,24 @@ nonisolated final class MacChromeMessagingService: @unchecked Sendable {
             return
         }
         DispatchQueue.main.async { [weak self] in
-            _ = self?.openChromeExtensions()
-            NotificationCenter.default.post(
-                name: .macChromeSetupAssistanceRequested,
-                object: nil,
-                userInfo: ["recovery_action": "open_browser_setup"]
-            )
+            guard let self else { return }
+            if self.preferredChromiumBrowserApplication() == nil {
+                if let downloadURL = URL(string: "https://www.google.com/chrome/") {
+                    NSWorkspace.shared.open(downloadURL)
+                }
+                NotificationCenter.default.post(
+                    name: .macChromeSetupAssistanceRequested,
+                    object: nil,
+                    userInfo: ["recovery_action": "install_chrome"]
+                )
+            } else {
+                _ = self.openChromeWebStore()
+                NotificationCenter.default.post(
+                    name: .macChromeSetupAssistanceRequested,
+                    object: nil,
+                    userInfo: ["recovery_action": "open_browser_setup"]
+                )
+            }
         }
     }
 }
@@ -1389,12 +1448,13 @@ nonisolated enum MacChromeNativeHostProcess {
     }
 
     nonisolated private final class Runner: @unchecked Sendable {
-        private let configuration: MacChromeMessagingConfiguration
+        private var configuration: MacChromeMessagingConfiguration
         private let stateLock = NSLock()
         private let writeLock = NSLock()
         private var running = true
         private var capabilities: [String] = []
         private var extensionVersion = ""
+        private var lastErrorLogDate: Date = .distantPast
         private let instanceID: String
         private let manifestID: String
 
@@ -1431,7 +1491,7 @@ nonisolated enum MacChromeNativeHostProcess {
                     _ = post(
                         path: "/api/native-browser/host/result",
                         payload: [
-                            "host_id": configuration.hostID,
+                            "host_id": currentConfiguration().hostID,
                             "instance_id": instanceID,
                             "manifest_id": manifestID,
                             "command_id": commandID,
@@ -1465,7 +1525,7 @@ nonisolated enum MacChromeNativeHostProcess {
                 let response = post(
                     path: "/api/native-browser/host/poll",
                     payload: [
-                        "host_id": configuration.hostID,
+                        "host_id": currentConfiguration().hostID,
                         "instance_id": instanceID,
                         "manifest_id": manifestID,
                         "manifest_version": 1,
@@ -1497,12 +1557,51 @@ nonisolated enum MacChromeNativeHostProcess {
             return running
         }
 
+        private func currentConfiguration() -> MacChromeMessagingConfiguration {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return configuration
+        }
+
+        private func reloadConfigurationIfChanged() {
+            guard let refreshed = MacChromeNativeHostProcess.loadConfiguration() else {
+                return
+            }
+            stateLock.lock()
+            let changed = refreshed.token != configuration.token
+                || refreshed.serverURL != configuration.serverURL
+                || refreshed.hostID != configuration.hostID
+            if changed {
+                configuration = refreshed
+            }
+            stateLock.unlock()
+            if changed {
+                MacChromeNativeHostProcess.log(
+                    "Reloaded Chrome Native Messaging host configuration from disk."
+                )
+            }
+        }
+
+        private func logErrorRateLimited(_ message: String) {
+            stateLock.lock()
+            let now = Date()
+            let shouldLog = now.timeIntervalSince(lastErrorLogDate) >= 15
+            if shouldLog {
+                lastErrorLogDate = now
+            }
+            stateLock.unlock()
+            if shouldLog {
+                MacChromeNativeHostProcess.log(message)
+            }
+        }
+
         private func post(
             path: String,
             payload: [String: Any],
             timeout: TimeInterval
         ) -> [String: Any]? {
-            guard let url = URL(string: path, relativeTo: configuration.serverURL)?.absoluteURL,
+            let activeConfig = currentConfiguration()
+            guard let url = URL(string: path, relativeTo: activeConfig.serverURL)?.absoluteURL,
                   let body = try? JSONSerialization.data(withJSONObject: payload) else {
                 return nil
             }
@@ -1512,7 +1611,7 @@ nonisolated enum MacChromeNativeHostProcess {
             request.timeoutInterval = timeout
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(
-                configuration.token,
+                activeConfig.token,
                 forHTTPHeaderField: "X-Nola-Native-Browser-Token"
             )
             let box = MacChromeHTTPResultBox()
@@ -1526,14 +1625,33 @@ nonisolated enum MacChromeNativeHostProcess {
                 box.error = error
                 semaphore.signal()
             }.resume()
-            guard semaphore.wait(timeout: .now() + timeout + 1) == .success,
-                  box.error == nil,
-                  let http = box.response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
+            guard semaphore.wait(timeout: .now() + timeout + 1) == .success else {
+                session.invalidateAndCancel()
+                reloadConfigurationIfChanged()
+                return nil
+            }
+            if let error = box.error {
+                session.invalidateAndCancel()
+                logErrorRateLimited("Chrome bridge request failed: \(error.localizedDescription)")
+                reloadConfigurationIfChanged()
+                return nil
+            }
+            guard let http = box.response as? HTTPURLResponse else {
+                session.invalidateAndCancel()
+                return nil
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                session.invalidateAndCancel()
+                logErrorRateLimited("Chrome bridge rejected token (HTTP \(http.statusCode)); reloading configuration.")
+                reloadConfigurationIfChanged()
+                return nil
+            }
+            guard (200..<300).contains(http.statusCode),
                   let data = box.data,
                   let object = try? JSONSerialization.jsonObject(with: data)
                     as? [String: Any] else {
                 session.invalidateAndCancel()
+                logErrorRateLimited("Chrome bridge returned HTTP \(http.statusCode).")
                 return nil
             }
             session.finishTasksAndInvalidate()

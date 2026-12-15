@@ -3417,47 +3417,72 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                                 ToolContext::new(&workspace_root).with_session_id(conv_id.clone());
                             ctx.permission_profile = perm_profile;
                             let runtime = crate::shared_conversation_runtime();
-                            runtime.set_control_state(&conv_id, control_state);
-                            runtime.begin_turn(
-                                &conv_id,
-                                run_id.clone(),
-                                run_cfg.route.model.clone(),
-                                Arc::clone(&cancel_worker),
-                            );
-                            let ev_tx_stream = ev_tx_worker.clone();
-                            match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
-                                runtime.apply_event(&conv_id, &agent_ev);
-                                let kind = match &agent_ev {
-                                    AgentEvent::SessionStarted { .. } => "session_started",
-                                    AgentEvent::TextDelta { .. } => "text_delta",
-                                    AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
-                                    AgentEvent::StreamReset => "stream_reset",
-                                    AgentEvent::ToolStarted { .. } => "tool_started",
-                                    AgentEvent::ToolFinished { .. } => "tool_finished",
-                                    AgentEvent::Compacted { .. } => "compacted",
-                                    AgentEvent::TurnCompleted { .. } => "turn_completed",
-                                };
-                                let _ = ev_tx_stream.send(ChildPumpEvent {
-                                    kind: kind.into(),
-                                    request: None,
-                                    event: serde_json::to_value(&agent_ev).ok(),
-                                    transport_finished: false,
-                                    error: None,
-                                });
-                            }) {
-                                Ok(res) => {
-                                    runtime.finish_turn_ok(
-                                        &conv_id,
-                                        &res.final_text,
-                                        res.usage.clone(),
-                                        cancel_worker.load(Ordering::Relaxed),
-                                    );
-                                    Ok(())
+                            if !runtime.try_reserve_turn(&conv_id, Arc::clone(&cancel_worker)) {
+                                Err(
+                                    "conversation_busy: Conversation already has an active turn"
+                                        .into(),
+                                )
+                            } else {
+                                struct FfiTurnSlotGuard {
+                                    runtime: Arc<nola_engine::ConversationRuntime>,
+                                    conversation_id: String,
+                                    cancel_flag: Arc<AtomicBool>,
                                 }
-                                Err(e) => {
-                                    let msg = e.user_friendly_message();
-                                    runtime.finish_turn_error(&conv_id, msg.clone());
-                                    Err(msg)
+                                impl Drop for FfiTurnSlotGuard {
+                                    fn drop(&mut self) {
+                                        self.runtime.release_turn_slot(
+                                            &self.conversation_id,
+                                            &self.cancel_flag,
+                                        );
+                                    }
+                                }
+                                let _turn_guard = FfiTurnSlotGuard {
+                                    runtime: Arc::clone(&runtime),
+                                    conversation_id: conv_id.clone(),
+                                    cancel_flag: Arc::clone(&cancel_worker),
+                                };
+                                runtime.set_control_state(&conv_id, control_state);
+                                runtime.begin_turn(
+                                    &conv_id,
+                                    run_id.clone(),
+                                    run_cfg.route.model.clone(),
+                                    Arc::clone(&cancel_worker),
+                                );
+                                let ev_tx_stream = ev_tx_worker.clone();
+                                match engine.run(&ctx, &user_prompt, run_cfg, |agent_ev| {
+                                    runtime.apply_event(&conv_id, &agent_ev);
+                                    let kind = match &agent_ev {
+                                        AgentEvent::SessionStarted { .. } => "session_started",
+                                        AgentEvent::TextDelta { .. } => "text_delta",
+                                        AgentEvent::ReasoningDelta { .. } => "reasoning_delta",
+                                        AgentEvent::StreamReset => "stream_reset",
+                                        AgentEvent::ToolStarted { .. } => "tool_started",
+                                        AgentEvent::ToolFinished { .. } => "tool_finished",
+                                        AgentEvent::Compacted { .. } => "compacted",
+                                        AgentEvent::TurnCompleted { .. } => "turn_completed",
+                                    };
+                                    let _ = ev_tx_stream.send(ChildPumpEvent {
+                                        kind: kind.into(),
+                                        request: None,
+                                        event: serde_json::to_value(&agent_ev).ok(),
+                                        transport_finished: false,
+                                        error: None,
+                                    });
+                                }) {
+                                    Ok(res) => {
+                                        runtime.finish_turn_ok(
+                                            &conv_id,
+                                            &res.final_text,
+                                            res.usage.clone(),
+                                            cancel_worker.load(Ordering::Relaxed),
+                                        );
+                                        Ok(())
+                                    }
+                                    Err(e) => {
+                                        let msg = e.user_friendly_message();
+                                        runtime.finish_turn_error(&conv_id, msg.clone());
+                                        Err(msg)
+                                    }
                                 }
                             }
                         }

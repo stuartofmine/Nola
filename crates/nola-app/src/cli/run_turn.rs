@@ -39,18 +39,27 @@ pub(super) struct HostRunOverrides {
     pub(super) attachments: Vec<Value>,
 }
 
+fn normalize_reasoning_effort(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("automatic") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
     if let Some(s) = req.str_non_empty(&["reasoning_effort", "reasoningEffort", "reasoning_tier", "reasoningTier"])
     {
-        return Some(s.to_string());
+        return normalize_reasoning_effort(s);
     }
     if let Some(r) = req.get("reasoning") {
         if let Some(s) = r.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(s.to_string());
+            return normalize_reasoning_effort(s);
         }
         if let Some(s) = r.str_non_empty(&["effort", "value", "level"])
         {
-            return Some(s.to_string());
+            return normalize_reasoning_effort(s);
         }
     }
     if let Some(sel) = req
@@ -59,7 +68,7 @@ pub(super) fn extract_reasoning_effort_from_req(req: &Value) -> Option<String> {
     {
         if let Some(s) = sel.str_non_empty(&["effort", "value"])
         {
-            return Some(s.to_string());
+            return normalize_reasoning_effort(s);
         }
     }
     None
@@ -1783,12 +1792,17 @@ pub(super) fn execute_agent_turn(
                     ext_backend,
                 )
             });
+            let normalized_ext_effort = run_cfg
+                .route
+                .reasoning_effort
+                .as_deref()
+                .and_then(normalize_reasoning_effort);
             let ext_res = crate::execution_backends::run_external_agent_turn(
                 ext_backend,
                 &effective_prompt,
                 workspace,
                 turn_execution_model.as_deref(),
-                run_cfg.route.reasoning_effort.as_deref(),
+                normalized_ext_effort.as_deref(),
                 effective_ext_session_id.as_deref(),
                 &cancel,
                 |ev| match ev {

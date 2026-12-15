@@ -110,6 +110,7 @@ const entries: Record<string, readonly [string, string, string, string, string, 
     "data_sources.form.imap_password": ["应用专用密码（加密存入 Vault）","App password (stored in Vault)","App-Passwort (im Vault gespeichert)","Contraseña de aplicación (en Vault)","Mot de passe d'application (Vault)","アプリパスワード（Vault 保存）","Пароль приложения (в Vault)","應用程式密碼（加密存於 Vault）","앱 비밀번호(Vault 암호화 저장)"],
     "data_sources.form.imap_password_saved": ["已保存在加密 Vault（留空保持不变）","Saved in encrypted Vault (leave blank to keep)","Im verschlüsselten Vault gespeichert (leer lassen zum Behalten)","Guardada en Vault cifrado (déjalo vacío para mantener)","Enregistré dans Vault chiffré (laisser vide pour conserver)","暗号化 Vault に保存済み（空欄で維持）","Сохранено в Vault (оставьте пустым)","已儲存於加密 Vault（留空以維持不變）","암호화된 Vault에 저장됨(유지하려면 비워 두세요)"],
     "data_sources.form.imap_mailbox": ["邮箱文件夹 / 标签","Mailbox / Label","Postfach / Label","Buzón / Etiqueta","Boîte / Libellé","メールボックス / ラベル","Папка / Ярлык","信箱資料夾 / 標籤","메일함 / 라벨"],
+    "data_sources.success.tested": ["数据源连接测试通过。","Data source connection test passed.","Verbindungstest der Datenquelle bestanden.","Prueba de conexión de la fuente superada.","Test de connexion de la source réussi.","データソースの接続テストに成功しました。","Проверка подключения источника пройдена.","資料來源連線測試通過。","데이터 소스 연결 테스트에 성공했습니다."],
 };
 export const dataSourceMessages = Object.fromEntries(locales.map((locale, index) => [locale,
     Object.fromEntries(Object.entries(entries).map(([key, values]) => [key, values[index]])),

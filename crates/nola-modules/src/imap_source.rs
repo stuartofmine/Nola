@@ -5,7 +5,7 @@
 //! before any email content enters FTS5 RAG or LLM context.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use base64::Engine;
@@ -349,25 +349,6 @@ pub fn parse_imap_spec(
     })
 }
 
-fn is_disallowed_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
-        }
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
 trait ImapStream: Read + Write {}
 impl<T: Read + Write> ImapStream for T {}
 
@@ -386,7 +367,7 @@ fn connect_imap_stream(spec: &ImapConnectionSpec) -> Result<Box<dyn ImapStream>,
     }
     let chosen = addrs
         .into_iter()
-        .find(|addr| allow_loopback || !is_disallowed_ip(addr.ip()))
+        .find(|addr| allow_loopback || !nola_tools::web::is_forbidden_ip(addr.ip()))
         .ok_or_else(|| {
             format!(
                 "refused to connect to private/loopback IMAP address for {}",
@@ -514,10 +495,20 @@ impl ImapSession {
             // Handle IMAP literal `{N}` continuation cleanly so binary/multiline bodies never desync
             if let Some(lit_len) = parse_imap_literal_len(&trimmed) {
                 lines.push(trimmed);
-                let mut lit_buf = vec![0u8; lit_len.min(MAX_BODY_PEEK_BYTES * 2)];
+                let keep_len = lit_len.min(MAX_BODY_PEEK_BYTES * 2);
+                let mut lit_buf = vec![0u8; keep_len];
                 self.reader
                     .read_exact(&mut lit_buf)
                     .map_err(|e| format!("IMAP literal read failed: {e}"))?;
+                let mut remaining = lit_len.saturating_sub(keep_len);
+                let mut discard = [0u8; 4096];
+                while remaining > 0 {
+                    let chunk = remaining.min(discard.len());
+                    self.reader
+                        .read_exact(&mut discard[..chunk])
+                        .map_err(|e| format!("IMAP literal drain failed: {e}"))?;
+                    remaining -= chunk;
+                }
                 lines.push(String::from_utf8_lossy(&lit_buf).into_owned());
             } else {
                 lines.push(trimmed);
@@ -633,9 +624,10 @@ fn strip_basic_html(raw: &str) -> String {
     if !raw.contains('<') {
         return raw.trim().to_string();
     }
-    let no_script = Regex::new(r"(?is)<(script|style)\b[^>]*>.*?</\1>")
-        .map(|re| re.replace_all(raw, " ").into_owned())
-        .unwrap_or_else(|_| raw.to_string());
+    let no_script =
+        Regex::new(r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>")
+            .map(|re| re.replace_all(raw, " ").into_owned())
+            .unwrap_or_else(|_| raw.to_string());
     let no_tags = Regex::new(r"(?s)<[^>]+>")
         .map(|re| re.replace_all(&no_script, " ").into_owned())
         .unwrap_or(no_script);

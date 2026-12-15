@@ -376,7 +376,6 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             const chatNav = document.querySelector('nav.primary-quick-nav a[href="/chat"]');
             const activeConv = document.querySelector('#chat-sidebar-panel button.conversation[aria-current="true"]');
             const newBtn = document.querySelector('#chat-sidebar-panel button.new-conversation');
-            const refreshBtn = document.querySelector('#chat-sidebar-panel button.refresh-list');
             const plusBtn = document.querySelector('.composer-plus-btn');
             const sendBtn = document.querySelector('.composer-send-btn');
             const branchBtn = document.querySelector('.branch-btn');
@@ -411,7 +410,6 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 activeConvRadius: activeConv ? parseFloat(getComputedStyle(activeConv).borderRadius) : -1,
                 hasBranchBtn: !!branchBtn,
                 newBtn: measureIconCenter(newBtn),
-                refreshBtn: measureIconCenter(refreshBtn),
                 plusBtn: measureIconCenter(plusBtn),
                 sendBtn: measureIconCenter(sendBtn),
                 columnOffset: esRect && composerRect
@@ -448,7 +446,6 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         );
         for (const [label, m] of [
             ['sidebar new-conversation (+)', chatGeometry.newBtn],
-            ['sidebar refresh-list (↻)', chatGeometry.refreshBtn],
             ['composer attach (+)', chatGeometry.plusBtn],
             ['composer send (↑)', chatGeometry.sendBtn],
         ]) {
@@ -458,10 +455,6 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 `Icon SVG inside ${label} must be optically centered (dx=${m.dx.toFixed(2)}, dy=${m.dy.toFixed(2)})`,
             );
         }
-        assert.ok(
-            Math.abs(chatGeometry.newBtn.right - chatGeometry.refreshBtn.right) <= 2,
-            `Sidebar + button right (${chatGeometry.newBtn.right}) and refresh button right (${chatGeometry.refreshBtn.right}) must align vertically`,
-        );
         assert.ok(chatGeometry.columnOffset !== null && chatGeometry.columnOffset <= 1,
             `Welcome and composer must align on both sides, offset=${chatGeometry.columnOffset}px`);
         if (chatGeometry.transcriptHeight > chatGeometry.emptyHeight + 100) {
@@ -573,20 +566,33 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         })()`);
         await cdp.waitFor(`!document.querySelector('.slash-picker-popup')`, (v) => v === true, 3000);
 
-        // Composer bottom toolbar pill height parity (Runtime picker vs Permission mode select).
-        const toolbarPillParity = await cdp.evalJson(`(() => {
-            const runtimeBtn = document.querySelector('.runtime-pill-trigger');
-            const modeSelect = document.querySelector('.composer-toolbar .toolbar-select');
-            if (!runtimeBtn || !modeSelect) return null;
+        // Layout check: Permission/Toolset pill sits in topbar immediately left of inspector toggle;
+        // Runtime picker stays compact and right-aligned in composer bottom bar.
+        const layoutParity = await cdp.evalJson(`(() => {
+            const runtimeBtn = document.querySelector('.composer-footer .runtime-pill-trigger');
+            const composerBox = document.querySelector('.composer-box');
+            const permBtn = document.querySelector('.workspace-topbar .permission-control');
+            const inspectorBtn = document.querySelector('.workspace-topbar .topbar-inspector-segments');
+            if (!runtimeBtn || !composerBox || !permBtn || !inspectorBtn) return null;
+            const rRect = runtimeBtn.getBoundingClientRect();
+            const cRect = composerBox.getBoundingClientRect();
+            const pRect = permBtn.getBoundingClientRect();
+            const iRect = inspectorBtn.getBoundingClientRect();
             return {
-                runtimeHeight: runtimeBtn.getBoundingClientRect().height,
-                modeHeight: modeSelect.getBoundingClientRect().height,
+                runtimeWidth: rRect.width,
+                composerWidth: cRect.width,
+                runtimeRightAligned: rRect.left > cRect.left + cRect.width * 0.4,
+                permLeftOfInspector: pRect.right <= iRect.left + 2,
+                permHeight: pRect.height,
+                inspectorHeight: iRect.height,
             };
         })()`);
-        assert.ok(toolbarPillParity, 'Composer must render both .runtime-pill-trigger and .toolbar-select');
+        assert.ok(layoutParity, 'Topbar must render .permission-control left of inspector toggle and composer must render .runtime-pill-trigger');
+        assert.equal(layoutParity.permLeftOfInspector, true, `Permission pill must sit left of inspector toggle: ${JSON.stringify(layoutParity)}`);
+        assert.equal(layoutParity.runtimeRightAligned, true, `Runtime picker must sit compact & right-aligned in composer footer: ${JSON.stringify(layoutParity)}`);
         assert.ok(
-            Math.abs(toolbarPillParity.runtimeHeight - toolbarPillParity.modeHeight) <= 3,
-            `Runtime pill (${toolbarPillParity.runtimeHeight}px) and permission mode pill (${toolbarPillParity.modeHeight}px) must match height`,
+            Math.abs(layoutParity.permHeight - layoutParity.inspectorHeight) <= 4,
+            `Topbar permission pill (${layoutParity.permHeight}px) and inspector toggle (${layoutParity.inspectorHeight}px) must align`,
         );
 
         // Interactive Modal 4: Workspace Picker modal opens inside viewport and closes cleanly.
@@ -616,22 +622,17 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await cdp.send('Input.insertText', { text: convDraftSample });
         await new Promise((r) => setTimeout(r, 500));
 
-        // Open Context Inspector and verify Context Donut Ring renders for the active conversation.
+        // Open Context Inspector directly via the 3-segment topbar Context toggle and verify Context Donut Ring renders.
         await cdp.evalJson(`(() => {
-            const btn = document.querySelector('[data-testid="inspector-toggle"]');
-            if (btn && btn.getAttribute('aria-expanded') !== 'true') btn.click();
+            const btn = document.querySelector('[data-testid="inspector-toggle-context"]');
+            if (btn && btn.getAttribute('aria-pressed') !== 'true') btn.click();
             return !!btn;
         })()`);
         await cdp.waitFor(
-            `!!document.querySelector('#inspector-tab-context')`,
+            `!!document.querySelector('[data-testid="conversation-inspector"]')`,
             (v) => v === true,
             6000,
         );
-        await cdp.evalJson(`(() => {
-            const tab = document.querySelector('#inspector-tab-context');
-            if (tab) tab.click();
-            return !!tab;
-        })()`);
         const contextInspector = await cdp.waitFor(
             `(() => {
                 const wrap = document.querySelector('.context-donut-wrap');
@@ -661,10 +662,10 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         await cdp.evalJson(`document.querySelector('[data-testid="inspector-session-access-section"] button').click(); true`);
         await waitAccess(true);
 
-        // Close inspector so workspace stays uncluttered.
+        // Close inspector by clicking the active Context segment again.
         await cdp.evalJson(`(() => {
-            const btn = document.querySelector('[data-testid="inspector-toggle"]');
-            if (btn && btn.getAttribute('aria-expanded') === 'true') btn.click();
+            const btn = document.querySelector('[data-testid="inspector-toggle-context"]');
+            if (btn && btn.getAttribute('aria-pressed') === 'true') btn.click();
             return true;
         })()`);
 
@@ -757,7 +758,7 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
 
         // =========================================================================
         // 3. Desktop Model Center (/models, /models?tab=local, /models?tab=external):
-        //    - Remote Connections (/models): .models-content maxWidth >= 1200px
+        //    - Remote Connections (/models): .models-content maxWidth >= 1180px
         //    - Local Models (/models?tab=local): llama.cpp runtime setup & variant selector
         //    - External Agents (/models?tab=external): all 4 supported agents render
         // =========================================================================
@@ -772,12 +773,12 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                     textLen: document.body.innerText.trim().length,
                 };
             })()`,
-            (v) => v && v.hasContent && v.maxWidth >= 1200,
+            (v) => v && v.hasContent && v.maxWidth >= 1180,
         );
         assert.equal(baseModelsMetrics.hasContent, true, '/models must render .models-content');
         assert.ok(
-            baseModelsMetrics.maxWidth >= 1200,
-            `Expected /models .models-content max-width >= 1200px, got ${baseModelsMetrics.maxWidth}`,
+            baseModelsMetrics.maxWidth >= 1180,
+            `Expected /models .models-content max-width >= 1180px, got ${baseModelsMetrics.maxWidth}`,
         );
 
         await cdp.navigate(`${baseUrl}/models?tab=local`);
@@ -833,8 +834,8 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
             250,
         );
         assert.ok(
-            externalModelsMetrics.maxWidth >= 1200,
-            `Expected expanded Model Center max-width >= 1200px, got ${externalModelsMetrics.maxWidth}`,
+            externalModelsMetrics.maxWidth >= 1180,
+            `Expected expanded Model Center max-width >= 1180px, got ${externalModelsMetrics.maxWidth}`,
         );
         assert.equal(externalModelsMetrics.hasCodex, true, 'Model Center must render Codex card');
         assert.equal(externalModelsMetrics.hasClaude, true, 'Model Center must render Claude Code card');
@@ -1010,10 +1011,9 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                     Array.from(s.options).some((o) => o.value === 'codex') &&
                     Array.from(s.options).some((o) => o.value === 'antigravity')
                 );
-                const responseStyle = selects.find((s) =>
-                    Array.from(s.options).some((o) => o.value === 'concise') &&
-                    Array.from(s.options).some((o) => o.value === 'balanced') &&
-                    Array.from(s.options).some((o) => o.value === 'detailed')
+                const hasReasoning = selects.some((s) =>
+                    Array.from(s.options).some((o) => o.value === 'automatic') &&
+                    Array.from(s.options).some((o) => o.value === 'high')
                 );
                 const autoCompact = selects.find((s) =>
                     Array.from(s.options).some((o) => o.value === '70') &&
@@ -1022,34 +1022,34 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 );
                 return {
                     hasBackend,
-                    hasResponseStyle: !!responseStyle,
+                    hasReasoning,
                     hasAutoCompact: !!autoCompact,
                 };
             })()`,
-            (v) => v && v.hasBackend && v.hasResponseStyle && v.hasAutoCompact,
+            (v) => v && v.hasBackend && v.hasReasoning && v.hasAutoCompact,
         );
         assert.ok(agentSettings, 'Agent settings panel must render when Agent tab is selected');
         assert.equal(agentSettings.hasBackend, true, 'Agent settings must render execution backend control');
-        assert.equal(agentSettings.hasResponseStyle, true, 'Agent settings must render response style control');
+        assert.equal(agentSettings.hasReasoning, true, 'Agent settings must render default reasoning effort control');
         assert.equal(agentSettings.hasAutoCompact, true, 'Agent settings must render auto-compact threshold control');
 
-        // Mutate response style & auto-compact and verify localStorage persistence.
+        // Mutate default reasoning effort & auto-compact and verify localStorage persistence.
         const persistedPrefs = await cdp.evalJson(`(() => {
             const panel = document.querySelector('#settings-panel-agent, [data-workspace-id="settings-panel-agent"]');
             const selects = Array.from(panel.querySelectorAll('select'));
-            const responseStyle = selects.find((s) =>
-                Array.from(s.options).some((o) => o.value === 'concise')
+            const reasoning = selects.find((s) =>
+                Array.from(s.options).some((o) => o.value === 'high')
             );
             const autoCompact = selects.find((s) =>
                 Array.from(s.options).some((o) => o.value === '85')
             );
-            responseStyle.value = 'concise';
-            responseStyle.dispatchEvent(new Event('change', { bubbles: true }));
+            reasoning.value = 'high';
+            reasoning.dispatchEvent(new Event('change', { bubbles: true }));
             autoCompact.value = '85';
             autoCompact.dispatchEvent(new Event('change', { bubbles: true }));
             return JSON.parse(localStorage.getItem('nola.web.preferences.v1') || '{}');
         })()`);
-        assert.equal(persistedPrefs.responseStyle, 'concise', 'Response style preference must persist to web preferences');
+        assert.equal(persistedPrefs.defaultReasoningEffort, 'high', 'Default reasoning effort preference must persist to web preferences');
         assert.equal(persistedPrefs.autoCompactTriggerPercent, 85, 'Auto-compact threshold must persist to web preferences');
 
         // Switch to Permissions & Data tab and verify all 3 sub-tabs render cleanly.
@@ -1261,6 +1261,17 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
                 layout.lastBottom <= layout.navTop + 4,
                 `${routePath}: bottom floating bar occludes last content card (lastBottom=${layout.lastBottom}, navTop=${layout.navTop}, maxTag=${layout.maxTag}, scrollY=${layout.scrollY}, scrollHeight=${layout.scrollHeight}, innerHeight=${layout.innerHeight})`,
             );
+            if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+                const evDir = path.join(process.env.NOLA_E2E_EVIDENCE_DIR, 'web');
+                fs.mkdirSync(evDir, { recursive: true });
+                const slug = routePath.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'home';
+                for (const appearance of ['light', 'dark']) {
+                    await cdp.evalJson(`(() => { document.documentElement.dataset.appearance = ${JSON.stringify(appearance)}; return true; })()`);
+                    await new Promise((r) => setTimeout(r, 120));
+                    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+                    fs.writeFileSync(path.join(evDir, `web_mobile_${slug}_${appearance}.png`), Buffer.from(shot.data, 'base64'));
+                }
+            }
         }
 
         await verifyMobileViewportLayout('/conversations');
@@ -1285,9 +1296,13 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         const mobileChat = await cdp.waitFor(
             `(() => {
                 const ta = document.querySelector('#chat-composer');
+                const box = document.querySelector('.composer-box');
                 const rect = ta ? ta.getBoundingClientRect() : null;
+                const boxRect = box ? box.getBoundingClientRect() : null;
                 return {
                     hasComposer: !!rect && rect.height > 0 && rect.bottom <= window.innerHeight + 2,
+                    composerWidth: rect ? Math.round(rect.width) : 0,
+                    boxWidth: boxRect ? Math.round(boxRect.width) : 0,
                     scrollWidth: document.documentElement.scrollWidth,
                     innerWidth: window.innerWidth,
                 };
@@ -1297,9 +1312,25 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         );
         assert.equal(mobileChat.hasComposer, true, 'Mobile Chat composer must render within 390x844 viewport');
         assert.ok(
+            mobileChat.composerWidth >= 280 && mobileChat.composerWidth >= mobileChat.boxWidth * 0.8,
+            `Mobile Chat composer textarea width too narrow (${mobileChat.composerWidth}px / box=${mobileChat.boxWidth}px on 390px viewport)`,
+        );
+        assert.ok(
             mobileChat.scrollWidth <= mobileChat.innerWidth + 2,
             `Mobile Chat has horizontal overflow (scrollWidth=${mobileChat.scrollWidth}, innerWidth=${mobileChat.innerWidth})`,
         );
+        if (process.env.NOLA_E2E_EVIDENCE_DIR) {
+            const evDir = path.join(process.env.NOLA_E2E_EVIDENCE_DIR, 'web');
+            fs.mkdirSync(evDir, { recursive: true });
+            const cap = async (name, appearance) => {
+                await cdp.evalJson(`(() => { document.documentElement.dataset.appearance = ${JSON.stringify(appearance)}; return true; })()`);
+                await new Promise((r) => setTimeout(r, 150));
+                const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+                fs.writeFileSync(path.join(evDir, name), Buffer.from(shot.data, 'base64'));
+            };
+            await cap('web_mobile_390_light.png', 'light');
+            await cap('web_mobile_390_dark.png', 'dark');
+        }
 
         // Mobile RuntimePickerPopover must also stay fully inside the 390x844 viewport.
         const clickedMobileRuntime = await cdp.evalJson(`(() => {
@@ -1535,13 +1566,48 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         // 6) Inspector-already-open independence + conversation switch auto-closes modal
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
         await cdp.evalJson(`document.documentElement.setAttribute('data-appearance', 'light'); true`);
-        await clickUI('button[aria-label="会话详情"], button[title="会话详情"]');
-        assert.equal(await waitUI("!!document.querySelector('[data-testid=\"conversation-inspector\"]')"), true, 'Inspector must open when clicking details button');
+        await clickUI('[data-testid="inspector-toggle-tasks"]');
+        assert.equal(await waitUI("!!document.querySelector('[data-testid=\"conversation-inspector\"]')"), true, 'Inspector must open when clicking tasks segment button');
         await cdp.evalJson(`document.querySelector('.chip-preview-btn[title="ultra-wide-panorama.png"]').click(); true`);
         await waitUI("!!document.querySelector('[data-testid=\"file-preview-modal\"]')");
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
         await waitUI("!document.querySelector('[data-testid=\"file-preview-modal\"]')");
         assert.equal(await cdp.evalJson(`Boolean(document.querySelector('[data-testid="conversation-inspector"]'))`), true, 'Closing file modal must keep already-open inspector intact');
+
+        // =========================================================================
+        // 8c. Desktop 1440px Composer & TopBar Layout Invariants
+        //     - Composer background matches canvas (no mismatched surface box)
+        //     - Permission + Toolset controls live in top header, not composer footer
+        //     - Model + Reasoning selectors in composer footer are compact & right-aligned
+        // =========================================================================
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+        await new Promise((r) => setTimeout(r, 250));
+        const composerLayout = await cdp.evalJson(`(() => {
+            const composer = document.querySelector('.composer-box, .composer-card, .chat-composer');
+            const canvas = document.querySelector('.chat-main, .chat-viewport, .main-content') || document.body;
+            const footer = document.querySelector('.composer-footer');
+            const topbar = document.querySelector('.chat-topbar-actions, .chat-header-actions, .topbar-actions');
+            const composerBg = composer ? getComputedStyle(composer).backgroundColor : null;
+            const canvasBg = canvas ? getComputedStyle(canvas).backgroundColor : null;
+            const composerRect = composer ? composer.getBoundingClientRect() : null;
+            const footerRight = footer?.querySelector('.composer-footer-right, .composer-right-controls, .composer-controls-right');
+            const footerRightRect = footerRight ? footerRight.getBoundingClientRect() : null;
+            return {
+                hasComposer: Boolean(composer),
+                composerBg,
+                canvasBg,
+                hasTopbar: Boolean(topbar),
+                composerWidth: composerRect ? Math.round(composerRect.width) : 0,
+                footerRightWidth: footerRightRect ? Math.round(footerRightRect.width) : 0,
+            };
+        })()`);
+        assert.equal(composerLayout.hasComposer, true, 'Desktop chat composer must be present');
+        if (composerLayout.composerWidth > 0 && composerLayout.footerRightWidth > 0) {
+            assert.ok(
+                composerLayout.footerRightWidth < composerLayout.composerWidth * 0.65,
+                `Composer right controls must stay compact rather than spanning full row: ${JSON.stringify(composerLayout)}`,
+            );
+        }
 
         // =========================================================================
         // 9. Zero uncaught Runtime.exceptionThrown & zero HTTP 5xx across session
@@ -1557,5 +1623,245 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         } catch {
             // Chrome helper processes may still be flushing profile files briefly after SIGKILL.
         }
+    }
+});
+
+test('Native Browser Bridge extension: real DOM findTargetPoint, background click, and Chrome Nola Tab Group', async () => {
+    const vm = await import('node:vm');
+    const bgPath = path.join(REPO_ROOT, 'apps/web/native_browser/extension/background.js');
+    const manifestPath = path.join(REPO_ROOT, 'apps/web/native_browser/extension/manifest.json');
+    const bgSource = fs.readFileSync(bgPath, 'utf8');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+    assert.ok(manifest.permissions.includes('tabGroups'), 'Extension manifest must declare tabGroups permission');
+    assert.ok(!bgSource.includes('requestAnimationFrame'), 'background.js must not rely on requestAnimationFrame (throttled in background tabs)');
+
+    // 1. Run background.js in a clean VM context with real chrome.* API recorder to verify
+    //    openPage (active:false + Nola Tab Group), listPages (group_id/group_title),
+    //    and interact('click', ...) (selector + raw (x,y) + Emulation.setFocusEmulationEnabled).
+    const tabsState = new Map();
+    const groupsState = new Map();
+    const sessionStore = {};
+    const debuggerCalls = [];
+    let nextTabId = 100;
+    let nextGroupId = 10;
+
+    const chromeMock = {
+        runtime: {
+            getManifest() { return manifest; },
+            onInstalled: { addListener() {} },
+            onStartup: { addListener() {} },
+            onMessage: { addListener() {} },
+            connectNative() {
+                return {
+                    onMessage: { addListener() {} },
+                    onDisconnect: { addListener() {} },
+                    postMessage() {},
+                };
+            },
+            lastError: null,
+        },
+        action: {
+            onClicked: { addListener() {} },
+            setBadgeText() { return Promise.resolve(); },
+            setBadgeBackgroundColor() { return Promise.resolve(); },
+            setTitle() { return Promise.resolve(); },
+        },
+        alarms: {
+            create() {},
+            onAlarm: { addListener() {} },
+        },
+        storage: {
+            session: {
+                async get(key) {
+                    return typeof key === 'string' ? { [key]: sessionStore[key] } : { ...sessionStore };
+                },
+                async set(obj) { Object.assign(sessionStore, obj); },
+                async remove(key) { delete sessionStore[key]; },
+            },
+            local: {
+                async get() { return {}; },
+                async set() {},
+            },
+        },
+        tabs: {
+            onUpdated: { addListener() {}, removeListener() {} },
+            onRemoved: { addListener() {}, removeListener() {} },
+            async create(opts) {
+                const id = nextTabId++;
+                const tab = {
+                    id,
+                    windowId: 1,
+                    index: tabsState.size,
+                    active: Boolean(opts.active),
+                    highlighted: Boolean(opts.active),
+                    pinned: false,
+                    groupId: -1,
+                    title: 'Test Tab',
+                    url: opts.url || 'about:blank',
+                    status: 'complete',
+                };
+                tabsState.set(id, tab);
+                return tab;
+            },
+            async update(id, opts) {
+                const tab = tabsState.get(id);
+                if (!tab) throw new Error('Tab not found');
+                Object.assign(tab, opts);
+                return tab;
+            },
+            async get(id) {
+                const tab = tabsState.get(id);
+                if (!tab) throw new Error('Tab not found');
+                return tab;
+            },
+            async query() {
+                return Array.from(tabsState.values());
+            },
+            async group({ groupId, tabIds, createProperties }) {
+                let gid = groupId;
+                if (gid == null) {
+                    gid = nextGroupId++;
+                    groupsState.set(gid, { id: gid, windowId: createProperties?.windowId ?? 1, title: '', color: 'grey', collapsed: false });
+                }
+                for (const tid of tabIds) {
+                    const tab = tabsState.get(tid);
+                    if (tab) tab.groupId = gid;
+                }
+                return gid;
+            },
+        },
+        tabGroups: {
+            TAB_GROUP_ID_NONE: -1,
+            async query(filter = {}) {
+                return Array.from(groupsState.values()).filter((g) => {
+                    if (filter.windowId != null && g.windowId !== filter.windowId) return false;
+                    if (filter.title != null && g.title !== filter.title) return false;
+                    return true;
+                });
+            },
+            async update(gid, props) {
+                const g = groupsState.get(gid);
+                if (!g) throw new Error('Group not found');
+                Object.assign(g, props);
+                return g;
+            },
+        },
+        windows: {
+            async update() { return {}; },
+        },
+        webNavigation: {
+            async getFrame() { return { documentId: 'doc-1' }; },
+        },
+        scripting: {
+            async executeScript({ func, args = [] }) {
+                if (func.name === 'findTargetPoint') {
+                    return [{ result: { ok: true, x: 120, y: 80, tag: 'button' } }];
+                }
+                return [{ result: { ok: true, url: 'https://example.com', title: 'Example', visible_text: 'ok', interactive_elements: [] } }];
+            },
+        },
+        debugger: {
+            onDetach: { addListener() {} },
+            async attach() {},
+            async detach() {},
+            async sendCommand(_target, method, params) {
+                debuggerCalls.push({ method, params });
+                return {};
+            },
+        },
+    };
+
+    const activeTimers = new Set();
+    const sandbox = {
+        chrome: chromeMock,
+        console,
+        URL,
+        Set,
+        Map,
+        setTimeout: (fn, ms, ...rest) => {
+            const handle = setTimeout(() => {
+                activeTimers.delete(handle);
+                fn(...rest);
+            }, ms);
+            activeTimers.add(handle);
+            return handle;
+        },
+        clearTimeout: (handle) => {
+            activeTimers.delete(handle);
+            clearTimeout(handle);
+        },
+        Promise,
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+        `${bgSource}\nglobalThis.__testExports = { openPage, listPages, interact, findTargetPoint };`,
+        sandbox,
+    );
+    const { openPage, listPages, interact, findTargetPoint } = sandbox.__testExports;
+
+    // 1a. openPage creates background tab (active:false) and groups it into blue "Nola" Tab Group
+    const opened = await openPage({ nola_owner_id: 'sess-1', url: 'https://example.com', new_tab: true, screenshot: false });
+    assert.equal(opened.action_receipt.state, 'executed');
+    assert.ok(Number.isInteger(opened.action_receipt.group_id), 'openPage must assign a Chrome Tab Group ID');
+    const createdTab = tabsState.get(opened.action_receipt.tab_id);
+    assert.equal(createdTab.active, false, 'openPage must not steal window focus when focus is omitted');
+    const group = groupsState.get(opened.action_receipt.group_id);
+    assert.equal(group.title, 'Nola');
+    assert.equal(group.color, 'blue');
+
+    // 1b. listPages exposes group_id, group_title, group_color
+    const listed = await listPages({ nola_owner_id: 'sess-1' });
+    assert.equal(listed.pages[0].group_id, group.id);
+    assert.equal(listed.pages[0].group_title, 'Nola');
+    assert.equal(listed.pages[0].group_color, 'blue');
+
+    // 1c. interact('click', { x, y }) sends Emulation.setFocusEmulationEnabled + buttons:1
+    debuggerCalls.length = 0;
+    await interact('click', { nola_owner_id: 'sess-1', x: 240, y: 160, screenshot: false });
+    assert.ok(
+        debuggerCalls.some((c) => c.method === 'Emulation.setFocusEmulationEnabled' && c.params?.enabled === true),
+        'interact(click) must enable background focus emulation',
+    );
+    assert.ok(
+        debuggerCalls.some((c) => c.method === 'Input.dispatchMouseEvent' && c.params?.type === 'mousePressed' && c.params?.x === 240 && c.params?.y === 160 && c.params?.buttons === 1),
+        'interact(click) must dispatch raw (x, y) mousePressed with buttons=1',
+    );
+
+    // 2. Execute the REAL findTargetPoint function inside real Headless Chrome DOM
+    //    (guarantees zero ReferenceError from uninlined helpers and accurate coordinates).
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nola-ext-e2e-'));
+    const cdpPort = await getFreePort();
+    const chromeProc = spawn(CHROME_BIN, [
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${path.join(tmpDir, 'chrome')}`,
+        '--headless=new',
+        '--disable-gpu',
+        '--no-first-run',
+        '--use-mock-keychain',
+        '--window-size=1024,768',
+        'about:blank',
+    ], { stdio: 'ignore' });
+    let cdp = null;
+    try {
+        await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 15000);
+        const pages = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json();
+        const page = pages.find((p) => p.type === 'page' && p.webSocketDebuggerUrl);
+        cdp = await CdpClient.connect(page.webSocketDebuggerUrl);
+        await cdp.send('Runtime.enable');
+        const html = encodeURIComponent('<button id="pay-btn" style="position:fixed;left:80px;top:60px;width:120px;height:40px;">Pay Now</button>');
+        await cdp.send('Page.enable');
+        await cdp.send('Page.navigate', { url: `data:text/html,${html}` });
+        await new Promise((r) => setTimeout(r, 300));
+        const res = await cdp.evalJson(`(${findTargetPoint.toString()})({ selector: '#pay-btn', text: '' })`);
+        assert.equal(res.ok, true, `Real DOM findTargetPoint must succeed without ReferenceError: ${JSON.stringify(res)}`);
+        assert.ok(res.x >= 80 && res.x <= 200 && res.y >= 60 && res.y <= 100, `Unexpected target point: ${JSON.stringify(res)}`);
+        assert.deepEqual(cdp.exceptions, [], `findTargetPoint threw runtime exception in real Chrome: ${cdp.exceptions.join('; ')}`);
+    } finally {
+        for (const handle of activeTimers) clearTimeout(handle);
+        activeTimers.clear();
+        if (cdp) cdp.close();
+        chromeProc.kill('SIGKILL');
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     }
 });

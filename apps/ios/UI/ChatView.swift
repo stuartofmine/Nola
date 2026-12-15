@@ -4496,6 +4496,7 @@ struct ChatView: View {
         currentExecutionBackend = selected?.executionBackend ?? "nola"
         if let convId,
            let localSnap = try? container.applicationRuntime.conversationRuntimeSnapshot(conversationID: convId.uuidString) {
+            container.chatManager.recordRuntimeSnapshot(localSnap, for: convId)
             let localModel = localSnap.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let localEffort = localSnap.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             selectedExternalModelID = localModel
@@ -4707,6 +4708,9 @@ struct ChatView: View {
                         pinnedCertificateSHA256: model.tlsCertificateSHA256
                     )
                     if !Task.isCancelled, container.chatManager.currentConversationId == requestedConversationID {
+                        if let runtimeSnapshot {
+                            container.chatManager.recordRuntimeSnapshot(runtimeSnapshot, for: requestedConversationID)
+                        }
                         let resolvedModel = runtimeSnapshot?.control.modelOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         let resolvedEffort = runtimeSnapshot?.control.reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         currentHostModelOverride = resolvedModel.isEmpty ? nil : resolvedModel

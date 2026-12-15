@@ -14,6 +14,7 @@
 //!    `skill_*`, `tool_output`, `tool_search`, and planning tools run natively in Rust.
 //! 3. `approval_request` / `user_question` — native OS permission & question sheets.
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -60,7 +61,10 @@ const DESKTOP_ONLY_BUILTIN_TOOLS: &[&str] = &[
 /// Opaque handle for an active Core-owned `AgentEngine` turn pump.
 pub struct CoreAgentTurnPump {
     rx: mpsc::Receiver<Value>,
+    store: Store,
+    workspace_root: PathBuf,
     conversation_id: String,
+    run_id: String,
     approval_prefix: String,
     cancel: Arc<AtomicBool>,
     pending: Arc<Mutex<BTreeMap<String, mpsc::Sender<Value>>>>,
@@ -83,6 +87,9 @@ impl CoreAgentTurnPump {
         let (ev_tx, ev_rx) = mpsc::channel::<Value>();
 
         let conversation_id = parsed.conversation_id.clone();
+        let run_id = parsed.run_id.clone();
+        let pump_store = store.clone();
+        let pump_workspace_root = workspace_root.clone();
         let approval_prefix = format!("approval-{}-", new_id());
         let worker_prefix = approval_prefix.clone();
         let worker_cancel = Arc::clone(&cancel);
@@ -111,7 +118,10 @@ impl CoreAgentTurnPump {
 
         Ok(Self {
             rx: ev_rx,
+            store: pump_store,
+            workspace_root: pump_workspace_root,
             conversation_id,
+            run_id,
             approval_prefix,
             cancel,
             pending,
@@ -154,8 +164,49 @@ impl CoreAgentTurnPump {
             let Some(decision) = parse_approval_reply(payload) else {
                 return json!({"ok": false, "error": "invalid_permission_decision"});
             };
-            let resolved = crate::shared_conversation_runtime().interactions()
-                .resolve_approval(&self.conversation_id, req_id, decision);
+            let interactions = crate::shared_conversation_runtime().interactions();
+            let pending_info = if matches!(
+                decision,
+                ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways
+            ) {
+                interactions.peek_approval_with_reason(&self.conversation_id, req_id)
+            } else {
+                None
+            };
+            let resolved = interactions.resolve_approval(&self.conversation_id, req_id, decision);
+            if resolved {
+                if let Some((tool_name, args, reason, true)) = pending_info {
+                    let ws = self
+                        .store
+                        .get_session(&self.conversation_id)
+                        .ok()
+                        .flatten()
+                        .map(|s| PathBuf::from(&s.workspace_root))
+                        .filter(|p| p.is_dir())
+                        .unwrap_or_else(|| self.workspace_root.clone());
+                    if decision == ApprovalResolution::AllowAlways {
+                        let active_profile = crate::web_api::effective_conversation_permission_profile(
+                            &self.store,
+                            &self.conversation_id,
+                        );
+                        crate::web_api::persist_always_allow_rule_with_context(
+                            &self.store,
+                            &ws,
+                            &tool_name,
+                            &args,
+                            &reason,
+                            active_profile,
+                        );
+                    }
+                    let _ = nola_engine::policy::persist_session_target_approval(
+                        &self.store,
+                        &self.conversation_id,
+                        &ws,
+                        &tool_name,
+                        &args,
+                    );
+                }
+            }
             return json!({"ok": resolved, "request_id": req_id});
         }
         let sender = self
@@ -181,6 +232,9 @@ impl CoreAgentTurnPump {
     /// Cooperatively cancel the running turn and wake any blocked host callback.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+        crate::shared_conversation_runtime()
+            .interactions()
+            .cancel_conversation_for_run(&self.conversation_id, Some(&self.run_id), false);
         if let Ok(mut map) = self.pending.lock() {
             map.clear();
         }
@@ -522,6 +576,9 @@ struct ParsedTurnRequest {
     assistant_message_id: String,
     persist_user_message: bool,
     attachment_caption: Option<(String, String)>,
+    attachments: Vec<Value>,
+    is_edited_resend: bool,
+    plan_mode: Option<bool>,
     resume: bool,
     prompt: String,
     media: Vec<MediaAttachment>,
@@ -533,6 +590,7 @@ struct ParsedTurnRequest {
     disable_builtin_tools: Vec<String>,
     mobile_safe_builtins: bool,
     permission_profile: PermissionProfile,
+    turn_policy: crate::turn_context::ResolvedTurnPolicy,
     max_steps: usize,
     stream: bool,
     timeout_secs: u64,
@@ -543,15 +601,27 @@ struct ParsedTurnRequest {
     network_allowed: bool,
     enable_local_dev_tools: bool,
     json_schema: Option<Value>,
+    execution_backend: Option<String>,
+    expert_id: Option<String>,
+    expert_name: Option<String>,
 }
 
 fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, String> {
     let obj = req
         .as_object()
         .ok_or_else(|| "Core agent turn request must be a JSON object".to_string())?;
-    let prompt = obj.str_non_empty(&["prompt", "user_message"])
-        .ok_or_else(|| "missing non-empty 'prompt'".to_string())?
-        .to_string();
+    let media = parse_media_array(obj.get("media"));
+    let attachments = obj
+        .arr_any(&["attachments"])
+        .cloned()
+        .unwrap_or_default();
+    let prompt = obj
+        .str_any(&["prompt", "user_message"])
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    if prompt.trim().is_empty() && media.is_empty() && attachments.is_empty() {
+        return Err("missing non-empty 'prompt'".to_string());
+    }
 
     let conversation_id = obj.str_non_empty(&["conversation_id", "session_id"])
         .map(ToString::to_string)
@@ -566,8 +636,11 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("{run_id}:assistant"));
 
-    let resume = obj.bool_any(&["resume"]).unwrap_or(true);
-    let media = parse_media_array(obj.get("media"));
+    let is_edited_resend = obj
+        .bool_any(&["is_edited_resend", "isEditedResend"])
+        .unwrap_or(false);
+    let plan_mode = obj.bool_any(&["plan_mode", "planMode"]);
+    let resume = obj.bool_any(&["resume"]).unwrap_or(!is_edited_resend);
 
     let mut frozen_system_blocks = Vec::new();
     if let Some(sys) = obj.str_any(&["system_prompt"])
@@ -704,6 +777,15 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     let network_allowed = turn_policy.network_allowed && req_network_allowed;
     let enable_local_dev_tools = turn_policy.enable_local_dev_tools;
     let json_schema = obj.get("json_schema").cloned().filter(|v| !v.is_null());
+    let execution_backend = obj
+        .str_non_empty(&["execution_backend", "executionBackend"])
+        .map(ToString::to_string);
+    let expert_id = obj
+        .str_non_empty(&["expert_id", "expertId"])
+        .map(ToString::to_string);
+    let expert_name = obj
+        .str_non_empty(&["expert_name", "expertName"])
+        .map(ToString::to_string);
 
     Ok(ParsedTurnRequest {
         conversation_id,
@@ -717,6 +799,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
             let caption = meta.str_any(&["displayText", "nola.displayMessage"])?;
             Some((caption.to_owned(), payload.to_owned()))
         }),
+        attachments,
+        is_edited_resend,
+        plan_mode,
         resume,
         prompt,
         media,
@@ -728,6 +813,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         disable_builtin_tools,
         mobile_safe_builtins,
         permission_profile,
+        turn_policy,
         max_steps,
         stream,
         timeout_secs,
@@ -738,6 +824,9 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         network_allowed,
         enable_local_dev_tools,
         json_schema,
+        execution_backend,
+        expert_id,
+        expert_name,
     })
 }
 
@@ -897,6 +986,7 @@ fn run_agent_turn_worker(
                     "kind": "turn_failed",
                     "error": e.user_friendly_message(),
                     "canonical_error": canon,
+                    "error_detail": canon,
                     "cancelled": false,
                 }));
                 return;
@@ -959,14 +1049,18 @@ fn run_agent_turn_worker(
         let hub = crate::shared_conversation_runtime().interactions();
         let owner = req.conversation_id.clone();
         let run = req.run_id.clone();
-        let profile = req.permission_profile;
         let workspace = workspace_root.clone();
+        let approval_store = store.clone();
         let events = ev_tx.clone();
         let stopped = cancel.clone();
         // Pair FIFO admission with native publication, never hold this lock while waiting.
         let admission = Mutex::new(());
         Some(Arc::new(move |spec: &ToolSpec, args: &Value, reason: &str| {
             let name = &spec.schema.name;
+            let profile = crate::web_api::effective_conversation_permission_profile(
+                &approval_store,
+                &owner,
+            );
             let meta = nola_engine::classify_approval_metadata_for_profile(name, args, reason, profile);
             let target = nola_engine::approval_target_key_for_workspace(name, args, &workspace);
             let request = format!("{approval_prefix}{}", new_id());
@@ -1006,7 +1100,22 @@ fn run_agent_turn_worker(
             };
             while !stopped.load(Ordering::Acquire) && now_ms() < expires {
                 match rx.recv_timeout(Duration::from_millis(40)) {
-                    Ok(approved) => return approved && !stopped.load(Ordering::Acquire),
+                    Ok(approved) => {
+                        let allowed = approved && !stopped.load(Ordering::Acquire);
+                        if allowed
+                            && meta.allow_session_grant
+                            && hub.has_session_grant(&owner, name, &target)
+                        {
+                            let _ = nola_engine::policy::persist_session_target_approval(
+                                &approval_store,
+                                &owner,
+                                &workspace,
+                                name,
+                                args,
+                            );
+                        }
+                        return allowed;
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
@@ -1018,16 +1127,35 @@ fn run_agent_turn_worker(
         None
     };
 
+    let effective_plan_mode = req
+        .plan_mode
+        .unwrap_or_else(|| nola_engine::is_plan_mode(&store, &req.conversation_id));
+    if let Some(explicit_plan_mode) = req.plan_mode {
+        let key = format!("plan_mode:{}", req.conversation_id);
+        if store.get_kv(&key).ok().flatten().is_some()
+            && nola_engine::is_plan_mode(&store, &req.conversation_id) != explicit_plan_mode
+        {
+            let _ = nola_engine::set_plan_mode(&store, &req.conversation_id, explicit_plan_mode);
+        }
+    }
+
+    let user_home = suite
+        .user_home
+        .clone()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    let workspace_trusted = req.permission_profile == PermissionProfile::AllowAll;
     let mut policy = EffectivePolicy::load(
         &workspace_root,
-        None,
-        true,
+        user_home.as_deref(),
+        workspace_trusted,
         Some(req.permission_profile),
         req.network_allowed,
-    );
+    )
+    .with_plan_mode(effective_plan_mode);
     policy.network_allowed = req.network_allowed;
     crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
     crate::turn_context::apply_local_dev_tools_policy(&mut policy, req.enable_local_dev_tools);
+    crate::turn_context::apply_security_domain_policies(&mut policy, &req.turn_policy);
 
     let run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()),
@@ -1062,23 +1190,60 @@ fn run_agent_turn_worker(
         let canon = CanonicalError::from(&error);
         let _ = ev_tx.send(json!({
             "kind":"turn_failed", "session_id":req.conversation_id, "run_id":req.run_id,
-            "error":canon.user_message, "canonical_error":canon, "cancelled":false,
+            "error":canon.user_message, "canonical_error":canon, "error_detail":canon, "cancelled":false,
         }));
     };
     let admission = crate::runtime_state::conversation_commit_guard();
-    if runtime.active_run_id(&req.conversation_id).is_some() {
+    if !runtime.try_reserve_turn(&req.conversation_id, Arc::clone(&cancel)) {
         let canon = CanonicalError::from_code("conversation_busy", "Conversation already has an active turn");
         let _ = ev_tx.send(json!({
             "kind":"turn_failed", "session_id":req.conversation_id, "run_id":req.run_id,
-            "error":canon.user_message, "canonical_error":canon, "cancelled":false,
+            "error":canon.user_message, "canonical_error":canon, "error_detail":canon, "cancelled":false,
         }));
         return;
     }
-    let control_state =
-        crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
     // A durable owner requires a platform where we can establish process death.
     let checkpoint = cfg!(unix) && req.publish_live_journal && req.persist_user_message;
     let checkpoint_key = format!("embedded_turn:{}", req.conversation_id);
+    struct EmbeddedTurnSlotGuard {
+        runtime: Arc<nola_engine::ConversationRuntime>,
+        store: Store,
+        conversation_id: String,
+        cancel_flag: Arc<AtomicBool>,
+        checkpoint_key: Option<String>,
+        run_id: String,
+        assistant_message_id: String,
+    }
+    impl Drop for EmbeddedTurnSlotGuard {
+        fn drop(&mut self) {
+            if let Some(ref key) = self.checkpoint_key {
+                let _ = self.store.with_write_tx(|tx| {
+                    if let Some(owner) = tx.get_kv(key)? {
+                        if owner["run_id"] == self.run_id
+                            && owner["assistant_message_id"] == self.assistant_message_id
+                        {
+                            tx.delete_kv(key)?;
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            self.runtime
+                .release_turn_slot(&self.conversation_id, &self.cancel_flag);
+        }
+    }
+    let mut turn_guard = EmbeddedTurnSlotGuard {
+        runtime: Arc::clone(&runtime),
+        store: store.clone(),
+        conversation_id: req.conversation_id.clone(),
+        cancel_flag: Arc::clone(&cancel),
+        checkpoint_key: checkpoint.then(|| checkpoint_key.clone()),
+        run_id: req.run_id.clone(),
+        assistant_message_id: req.assistant_message_id.clone(),
+    };
+    let mut control_state =
+        crate::runtime_state::load_conversation_control_state(&store, &req.conversation_id);
+    control_state.plan_mode = effective_plan_mode;
     // Durably persist the user message in SQLite so load_conversation / projection_v1
     // immediately reflects the submitted turn across reloads and switches.
     if req.persist_user_message {
@@ -1095,12 +1260,29 @@ fn run_agent_turn_worker(
             event["display_text"] = json!(caption);
             event["attachment_payload"] = json!(payload);
         }
+        if !req.attachments.is_empty() {
+            event["attachments"] = json!(req.attachments);
+        }
+        if req.is_edited_resend {
+            event["is_edited_resend"] = json!(true);
+        }
         let admitted = store.with_write_tx(|tx| {
             if tx.get_kv(&format!("conversation_tombstone:{}", req.conversation_id))?.is_some() {
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
             if tx.get_session(&req.conversation_id)?.is_none() {
-                let title = req.attachment_caption.as_ref().map(|(text, _)| text).unwrap_or(&req.prompt);
+                let title = req
+                    .attachment_caption
+                    .as_ref()
+                    .map(|(text, _)| text.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| (!req.prompt.trim().is_empty()).then_some(req.prompt.as_str()))
+                    .or_else(|| {
+                        req.attachments
+                            .first()
+                            .and_then(|a| a.str_non_empty(&["name", "filename"]))
+                    })
+                    .unwrap_or("Attachment");
                 let title: String = title.chars().take(48).collect();
                 tx.upsert_session(&nola_types::Session {
                     id: req.conversation_id.clone(),
@@ -1167,13 +1349,20 @@ fn run_agent_turn_worker(
         None
     };
 
+    let (effective_prompt, effective_media) = compose_turn_user_input(
+        &req.prompt,
+        req.media,
+        &req.attachments,
+        req.route.capabilities.native_pdf_input,
+    );
+
     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
 
     let result = engine.run_identified(
         &ctx,
-        &req.prompt,
-        req.media,
+        &effective_prompt,
+        effective_media,
         run_cfg,
         Some(&run_id_ref),
         |agent_ev| {
@@ -1235,6 +1424,13 @@ fn run_agent_turn_worker(
     };
     if req.persist_user_message {
         let tools: Vec<_> = artifact.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect();
+        let model_id = (!req.route.model.trim().is_empty()).then_some(req.route.model.as_str());
+        let turn_reply_attribution = nola_types::ReplyAttribution::resolve(
+            req.expert_id.as_deref(),
+            req.expert_name.as_deref(),
+            req.execution_backend.as_deref(),
+            model_id,
+        );
         let mut event = json!({
             "id": req.assistant_message_id,
             "run_id": req.run_id,
@@ -1248,6 +1444,22 @@ fn run_agent_turn_worker(
             "usage": artifact.usage,
             "created_at_ms": now_ms(),
         });
+        if let Some(m) = model_id {
+            event["model_id"] = json!(m);
+            event["model"] = json!(m);
+        }
+        if let Some(ref backend) = req.execution_backend {
+            event["execution_backend"] = json!(backend);
+        }
+        if let Some(ref exp_id) = req.expert_id {
+            event["expert_id"] = json!(exp_id);
+        }
+        if let Some(ref exp_name) = req.expert_name {
+            event["expert_name"] = json!(exp_name);
+        }
+        if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
+            event["reply_attribution"] = json!(turn_reply_attribution);
+        }
         if let Err(error) = &result {
             event["error"] = json!(error.user_friendly_message());
         }
@@ -1268,6 +1480,7 @@ fn run_agent_turn_worker(
             fail_storage(error);
             return;
         }
+        turn_guard.checkpoint_key = None;
     }
     if let Some(j) = journal.as_mut() {
         for frame in j.finish_and_seal(
@@ -1282,11 +1495,14 @@ fn run_agent_turn_worker(
             "steps": res.steps, "final_text": artifact.text, "usage": res.usage,
             "stop_reason": res.stop_reason, "cancelled": cancelled,
         }),
-        Err(err) => json!({
-            "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
-            "error": err.user_friendly_message(), "canonical_error": CanonicalError::from(&err),
-            "cancelled": cancelled,
-        }),
+        Err(err) => {
+            let canon = CanonicalError::from(&err);
+            json!({
+                "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
+                "error": err.user_friendly_message(), "canonical_error": canon,
+                "error_detail": canon, "cancelled": cancelled,
+            })
+        }
     };
     let _ = ev_tx.send(terminal);
 }
@@ -1368,6 +1584,8 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
             usage,
             final_text,
             stop_reason,
+            cancelled,
+            status,
         } => json!({
             "kind": "engine_turn_completed",
             "session_id": session_id,
@@ -1376,6 +1594,8 @@ fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
             "usage": usage,
             "final_text": final_text,
             "stop_reason": stop_reason,
+            "cancelled": cancelled,
+            "status": status,
         }),
     }
 }
@@ -1539,15 +1759,226 @@ fn parse_media_array(raw: Option<&Value>) -> Vec<MediaAttachment> {
     arr.iter()
         .enumerate()
         .filter_map(|(idx, item)| {
-            let b64 = item.str_any(&["bytes_base64", "base64", "data"])
-                .filter(|s| !s.trim().is_empty())?;
-            let mime = item.str_or(&["mime_type", "mimeType"], "image/png");
-            let filename = item.str_any(&["filename", "name"])
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("attachment_{idx}"));
-            Some(make_attachment(filename, mime.to_string(), b64.to_string()))
+            let fallback_name = format!("attachment_{idx}");
+            let name = item
+                .str_non_empty(&["filename", "name"])
+                .unwrap_or(&fallback_name);
+            let mime = item.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]);
+            decode_embedded_attachment_media(item, name, mime)
         })
         .collect()
+}
+
+fn decode_embedded_attachment_media(
+    att: &Value,
+    name: &str,
+    explicit_mime: Option<&str>,
+) -> Option<MediaAttachment> {
+    if let Some(data_url) = att.str_non_empty(&["data_url", "dataUrl"]) {
+        let rest = data_url.strip_prefix("data:")?;
+        let (meta, payload) = rest.split_once(',')?;
+        if !meta.to_ascii_lowercase().contains(";base64") {
+            return None;
+        }
+        let mime = meta
+            .split(';')
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(explicit_mime)
+            .unwrap_or("application/octet-stream");
+        let b64 = payload.trim();
+        if b64.is_empty() {
+            return None;
+        }
+        return Some(make_attachment(
+            name.to_string(),
+            mime.to_string(),
+            b64.to_string(),
+        ));
+    }
+    let b64 = att.str_non_empty(&["data_base64", "dataBase64", "bytes_base64", "base64", "data"])?;
+    let mime = explicit_mime.unwrap_or("image/png");
+    Some(make_attachment(
+        name.to_string(),
+        mime.to_string(),
+        b64.trim().to_string(),
+    ))
+}
+
+fn decode_base64_bytes(raw_b64: &str) -> Option<Vec<u8>> {
+    let cleaned: String = raw_b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    BASE64_STANDARD.decode(cleaned.as_bytes()).ok()
+}
+
+fn append_prompt_block(prompt: &mut String, block: &str) {
+    if block.trim().is_empty() {
+        return;
+    }
+    if prompt.trim().is_empty() {
+        prompt.clear();
+        prompt.push_str(block);
+    } else {
+        prompt.push_str("\n\n");
+        prompt.push_str(block);
+    }
+}
+
+fn push_unique_media(out: &mut Vec<MediaAttachment>, media: MediaAttachment) {
+    if !out
+        .iter()
+        .any(|existing| existing.sha256 == media.sha256 && existing.mime_type == media.mime_type)
+    {
+        out.push(media);
+    }
+}
+
+fn compose_turn_user_input(
+    prompt: &str,
+    base_media: Vec<MediaAttachment>,
+    attachments: &[Value],
+    native_pdf_input: bool,
+) -> (String, Vec<MediaAttachment>) {
+    let mut effective_prompt = prompt.to_string();
+    let mut effective_media = Vec::with_capacity(base_media.len() + attachments.len());
+
+    for media in base_media {
+        if media.mime_type.eq_ignore_ascii_case("application/pdf") && !native_pdf_input {
+            if let Some(raw_bytes) = decode_base64_bytes(&media.bytes_base64) {
+                if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
+                    &media.filename,
+                    &media.mime_type,
+                    &raw_bytes,
+                ) {
+                    let clipped: String = extracted.chars().take(64_000).collect();
+                    append_prompt_block(
+                        &mut effective_prompt,
+                        &format!("[Attached PDF: {}]\n{}", media.filename, clipped),
+                    );
+                } else {
+                    append_prompt_block(
+                        &mut effective_prompt,
+                        &format!(
+                            "[Attached PDF: {} (no selectable text extracted)]",
+                            media.filename
+                        ),
+                    );
+                }
+            }
+        } else {
+            push_unique_media(&mut effective_media, media);
+        }
+    }
+
+    let mut file_ref_lines = Vec::new();
+    for (idx, att) in attachments.iter().enumerate() {
+        let fallback_name = format!("attachment_{idx}");
+        let name = att
+            .str_non_empty(&["name", "filename"])
+            .unwrap_or(&fallback_name);
+        let explicit_text = att.str_non_empty(&["extracted_text", "extractedText", "text"]);
+        let explicit_mime =
+            att.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]);
+        let explicit_path = att.str_non_empty(&["path"]);
+
+        if let Some(media) = decode_embedded_attachment_media(att, name, explicit_mime) {
+            let lower_mime = media.mime_type.to_ascii_lowercase();
+            if lower_mime.starts_with("image/") {
+                push_unique_media(&mut effective_media, media);
+                if let Some(text) = explicit_text {
+                    let clipped: String = text.chars().take(64_000).collect();
+                    append_prompt_block(
+                        &mut effective_prompt,
+                        &format!("[Attached file: {name}]\n{clipped}"),
+                    );
+                }
+            } else if lower_mime == "application/pdf" {
+                if native_pdf_input {
+                    push_unique_media(&mut effective_media, media);
+                } else if let Some(text) = explicit_text {
+                    let clipped: String = text.chars().take(64_000).collect();
+                    append_prompt_block(
+                        &mut effective_prompt,
+                        &format!("[Attached PDF: {name}]\n{clipped}"),
+                    );
+                } else if let Some(raw_bytes) = decode_base64_bytes(&media.bytes_base64) {
+                    if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
+                        &media.filename,
+                        &media.mime_type,
+                        &raw_bytes,
+                    ) {
+                        let clipped: String = extracted.chars().take(64_000).collect();
+                        append_prompt_block(
+                            &mut effective_prompt,
+                            &format!("[Attached PDF: {name}]\n{clipped}"),
+                        );
+                    } else {
+                        append_prompt_block(
+                            &mut effective_prompt,
+                            &format!("[Attached PDF: {name} (no selectable text extracted)]"),
+                        );
+                    }
+                }
+            } else if let Some(text) = explicit_text {
+                let clipped: String = text.chars().take(64_000).collect();
+                append_prompt_block(
+                    &mut effective_prompt,
+                    &format!("[Attached file: {name}]\n{clipped}"),
+                );
+            } else if let Some(raw_bytes) = decode_base64_bytes(&media.bytes_base64) {
+                if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
+                    &media.filename,
+                    &media.mime_type,
+                    &raw_bytes,
+                ) {
+                    let clipped: String = extracted.chars().take(64_000).collect();
+                    append_prompt_block(
+                        &mut effective_prompt,
+                        &format!("[Attached file: {name}]\n{clipped}"),
+                    );
+                } else {
+                    append_prompt_block(
+                        &mut effective_prompt,
+                        &format!("[Attached media: {name} ({})]", media.mime_type),
+                    );
+                }
+            } else {
+                append_prompt_block(
+                    &mut effective_prompt,
+                    &format!("[Attached media: {name} ({})]", media.mime_type),
+                );
+            }
+        } else if let Some(text) = explicit_text {
+            let clipped: String = text.chars().take(64_000).collect();
+            append_prompt_block(
+                &mut effective_prompt,
+                &format!("[Attached file: {name}]\n{clipped}"),
+            );
+        } else if let Some(path) = explicit_path {
+            let mime = explicit_mime.unwrap_or("application/octet-stream");
+            file_ref_lines.push(format!("- {name} ({mime}): {path}"));
+        } else if let Some(mime) = explicit_mime {
+            append_prompt_block(
+                &mut effective_prompt,
+                &format!("[Attached media: {name} ({mime})]"),
+            );
+        }
+    }
+
+    if !file_ref_lines.is_empty() {
+        append_prompt_block(
+            &mut effective_prompt,
+            &format!(
+                "[Attached files — inspect directly with read_file]\n{}",
+                file_ref_lines.join("\n")
+            ),
+        );
+    }
+
+    (effective_prompt, effective_media)
 }
 
 fn parse_approval_reply(reply: &Value) -> Option<ApprovalResolution> {
@@ -1561,6 +1992,7 @@ fn parse_approval_reply(reply: &Value) -> Option<ApprovalResolution> {
         Some(value) => match value.as_str()?.trim().to_ascii_lowercase().as_str() {
             "allow_once" | "allow" | "approve" | "approved" | "yes" | "true" => ApprovalResolution::AllowOnce,
             "allow_conversation" | "allow_session" => ApprovalResolution::AllowSession,
+            "allow_always" => ApprovalResolution::AllowAlways,
             "deny" | "reject" | "no" | "false" => ApprovalResolution::Deny,
             _ => return None,
         },

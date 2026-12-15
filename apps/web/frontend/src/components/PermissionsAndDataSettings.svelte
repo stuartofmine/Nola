@@ -5,6 +5,7 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { locale, t } from '../lib/i18n';
+    import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { parseDirectoryLines } from '../lib/agentAccessSettings';
     import { listV2WorkspaceDirectories, type V2WorkspaceDirectoryListing } from '../lib/v2Chat';
     import {
@@ -35,6 +36,14 @@
     const ownDialog = workspaceDialog();
 
     let confirmation: ConfirmationHandle;
+    function ruleActionLabel(action: string): string {
+        const normalized = action.trim().toLowerCase();
+        if (normalized === 'allow') return t($locale, 'securityPolicy.decision.allow');
+        if (normalized === 'deny') return t($locale, 'securityPolicy.decision.deny');
+        if (normalized === 'ask') return t($locale, 'securityPolicy.decision.ask');
+        return action;
+    }
+
     let activeSubTab = $state<SubTab>('data_boundary');
     let policy = $state<SecurityPolicySnapshot | null>(null);
     let loading = $state(false);
@@ -121,14 +130,6 @@
         }
     }
 
-    async function handleDefaultTrustChange(kind: 'local' | 'cloud', tier: DataTrustTier) {
-        if (kind === 'local') {
-            await applyPatch({ default_local_trust_tier: tier });
-        } else {
-            await applyPatch({ default_cloud_trust_tier: tier });
-        }
-    }
-
     async function handleConnectionTrustChange(connectionId: string, tier: DataTrustTier) {
         if (!policy) return;
         await applyPatch({
@@ -145,19 +146,18 @@
 
     async function handleMemoryDefaultChange(enabled: boolean) {
         if (policy && enabled && !policy.memory_host_allowed) return;
-        await applyPatch({ auto_recall_memory: enabled });
+        await applyPatch({ auto_recall_memory_default: enabled });
     }
 
     async function handleRetrievalDefaultChange(enabled: boolean) {
-        await applyPatch({ retrieval_default: enabled });
+        await applyPatch({ retrieval_default: { mode: enabled ? 'auto' : 'off' } });
     }
 
     async function handleDataSourceDisclosureChange(sourceId: string, allowCloud: boolean) {
         if (!policy) return;
         await applyPatch({
-            data_source_cloud_disclosure: {
-                ...policy.data_source_cloud_disclosure,
-                [sourceId]: allowCloud,
+            data_source_privacy: {
+                [sourceId]: allowCloud ? 'allow-cloud-context' : 'local-only',
             },
         });
     }
@@ -173,14 +173,13 @@
             });
             if (!confirmed || disposed) return;
         }
-        await applyPatch({ permission_profile: mode });
+        await applyPatch({ default_permission_profile: mode });
     }
 
     async function handleToolDomainDecision(domain: ToolDomain, decision: ToolDomainDecision) {
         if (!policy || policy.tool_domains[domain] === decision) return;
         await applyPatch({
-            tool_domains: {
-                ...policy.tool_domains,
+            domain_policies: {
                 [domain]: decision,
             },
         });
@@ -392,36 +391,6 @@
                     {/each}
                 </div>
 
-                <div class="pref-rows">
-                    <label class="pref-row">
-                        <span>{t($locale, 'securityPolicy.trustTier.defaultLocal')}</span>
-                        <select
-                            value={policy.default_local_trust_tier}
-                            disabled={busy}
-                            onchange={e =>
-                                handleDefaultTrustChange('local', e.currentTarget.value as DataTrustTier)}
-                        >
-                            {#each DATA_TRUST_TIERS as tier}
-                                <option value={tier}>{t($locale, `securityPolicy.trustTier.${tier}`)}</option>
-                            {/each}
-                        </select>
-                    </label>
-
-                    <label class="pref-row">
-                        <span>{t($locale, 'securityPolicy.trustTier.defaultCloud')}</span>
-                        <select
-                            value={policy.default_cloud_trust_tier}
-                            disabled={busy}
-                            onchange={e =>
-                                handleDefaultTrustChange('cloud', e.currentTarget.value as DataTrustTier)}
-                        >
-                            {#each DATA_TRUST_TIERS as tier}
-                                <option value={tier}>{t($locale, `securityPolicy.trustTier.${tier}`)}</option>
-                            {/each}
-                        </select>
-                    </label>
-                </div>
-
                 <div class="subsection">
                     <h4>{t($locale, 'securityPolicy.trustTier.connectionsHeading')}</h4>
                     {#if policy.connections.length === 0}
@@ -518,7 +487,7 @@
                             <li class="policy-list-row">
                                 <div class="policy-row-info">
                                     <strong>{ds.name}</strong>
-                                    {#if ds.kind}<span class="muted small">{ds.kind}</span>{/if}
+                                    {#if ds.kind}<span class="muted small">{sourceKindLabel(ds.kind, $locale)}</span>{/if}
                                 </div>
                                 <div class="segmented" role="group" aria-label={ds.name}>
                                     <button
@@ -758,7 +727,7 @@
                                 <div class="policy-row-info">
                                     <div class="policy-row-title">
                                         <code class="rule-tool">{rule.tool_pattern}</code>
-                                        <span class="rule-action-pill">{rule.action}</span>
+                                        <span class="rule-action-pill">{ruleActionLabel(rule.action)}</span>
                                     </div>
                                     <code class="rule-resource">{rule.resource_pattern}</code>
                                 </div>

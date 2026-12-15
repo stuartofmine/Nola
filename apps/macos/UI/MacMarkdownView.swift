@@ -84,7 +84,10 @@ struct MacSelectableResponseText: NSViewRepresentable {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
-        let view = MacResponseSelectionTextView(frame: scroll.contentView.bounds)
+        let initialBounds = scroll.contentView.bounds.width > 0
+            ? scroll.contentView.bounds
+            : NSRect(x: 0, y: 0, width: 480, height: 240)
+        let view = MacResponseSelectionTextView(frame: initialBounds)
         view.drawsBackground = false
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
@@ -94,6 +97,10 @@ struct MacSelectableResponseText: NSViewRepresentable {
         view.isSelectable = true
         view.isRichText = false
         view.font = .systemFont(ofSize: 14)
+        view.textColor = .labelColor
+        view.appearance = context.environment.colorScheme == .dark
+            ? NSAppearance(named: .darkAqua)
+            : NSAppearance(named: .aqua)
         view.textContainerInset = NSSize(width: 12, height: 12)
         view.string = text
         scroll.documentView = view
@@ -101,8 +108,17 @@ struct MacSelectableResponseText: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? NSTextView, view.string != text else { return }
-        view.string = text
+        guard let view = scroll.documentView as? NSTextView else { return }
+        let targetAppearance = context.environment.colorScheme == .dark
+            ? NSAppearance(named: .darkAqua)
+            : NSAppearance(named: .aqua)
+        if view.appearance?.name != targetAppearance?.name {
+            view.appearance = targetAppearance
+        }
+        view.textColor = .labelColor
+        if view.string != text {
+            view.string = text
+        }
     }
 }
 

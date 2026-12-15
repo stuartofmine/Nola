@@ -1402,6 +1402,8 @@ impl Store {
             "prepared_edited_resend:",
             "session_draft:",
             "session_meta:",
+            "conv_meta:",
+            "conv_knowledge:",
             "plan_mode:",
             "conv_perm:",
             "conv_settings:",
@@ -1424,7 +1426,7 @@ impl Store {
             tx.execute(sql, params![id, proj_scope])?;
         }
         tx.execute(
-            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            "DELETE FROM kv WHERE key IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params_from_iter(kv_keys.iter()),
         )?;
         tx.execute(
@@ -1718,7 +1720,7 @@ impl Store {
             // Channel A: SQLite FTS5 BM25 with prefix matching on word tokens.
             if let Some(fts_query) = build_bilingual_fts_query(&trimmed, &ascii_terms) {
                 let (ns_clause, _, params_vec) =
-                    build_filtered_text_params(fts_query, "namespace", namespaces, None);
+                    build_filtered_text_params(fts_query, "m.namespace", namespaces, None);
                 let sql = format!(
                     "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms, bm25(memory_fts)
                      FROM memory_fts f
@@ -2793,12 +2795,14 @@ impl Store {
         if let Ok(f) = std::fs::File::open(&tmp_dest) {
             let _ = f.sync_all();
         }
-        // Remove stale WAL/SHM sidecars BEFORE and AFTER replacing the database file.
+        // Remove stale WAL/SHM sidecars BEFORE replacing the database file so
+        // pre-restore WAL frames can never be replayed onto the restored database.
         remove_sqlite_sidecars(dest_path);
         if let Err(e) = std::fs::rename(&tmp_dest, dest_path) {
             let _ = std::fs::remove_file(&tmp_dest);
             return Err(StoreError::Io(e));
         }
+        // Defensive cleanup in case sidecars were recreated during rename.
         remove_sqlite_sidecars(dest_path);
         Ok(())
     }

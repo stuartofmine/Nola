@@ -3169,3 +3169,4 @@
 "runtime.error.incompatible_service_protocol" = "Nola 应用服务协议不兼容（期望 %u，收到 %u）。";
 "runtime.error.open_failed" = "无法打开 Nola 应用存储：%@";
 "runtime.error.invalid_response" = "Nola 应用运行时返回了无效响应。";
+"chat.message.raw_output" = "原始输出";

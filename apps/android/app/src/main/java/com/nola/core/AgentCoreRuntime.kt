@@ -76,6 +76,7 @@ internal object AgentCoreNative {
     external fun nativeApplicationIntelligenceClear(handle: Long): Boolean
     external fun nativeApplicationAbiVersion(): Int
     external fun nativeApplicationOpen(path: ByteArray): Long
+    external fun nativeApplicationLastOpenError(): String?
     external fun nativeApplicationExecute(handle: Long, command: ByteArray): ByteArray?
     external fun nativeApplicationExpertHostOperation(handle: Long, operation: ByteArray): ByteArray?
     external fun nativeApplicationAttestEditedResendHostPolicy(handle: Long, target: ByteArray, config: ByteArray): ByteArray?

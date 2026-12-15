@@ -105,19 +105,11 @@
                     type="button"
                     class="choice-action-btn"
                     disabled={submitting}
-                    onclick={() => ondecision('allow_always')}
+                    onclick={() => ondecision(suggestedPrefix ? 'allow_always' : 'allow_session')}
                 >
                     {suggestedPrefix
                         ? t($locale, 'chatPermission.allowAlwaysPrefix', { prefix: suggestedPrefix })
-                        : t($locale, 'chatPermission.allowAlways')}
-                </button>
-                <button
-                    type="button"
-                    class="choice-action-btn"
-                    disabled={submitting}
-                    onclick={() => ondecision('allow_session')}
-                >
-                    {t($locale, 'chatPermission.allowConversation')}
+                        : t($locale, 'chatPermission.allowConversation')}
                 </button>
             {/if}
             <button

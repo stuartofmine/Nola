@@ -2,6 +2,7 @@
 // File Overview:
 // - Purpose: Runs repeatable local-MLX and Chat-Only model checks through production chat services.
 
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -168,6 +169,10 @@ struct MacModelTestView: View {
     @State private var providerSummary = ProviderSummary()
     @State private var providerRefreshTask: Task<Void, Never>?
     @State private var providerRefreshGeneration = 0
+    @State private var availableLocalProfiles: [MacLocalModelProfile] = []
+    @State private var selectedLocalModelID = MacLocalModelConfigurationStore.shared.selectedModelID
+    @State private var runtimeStatus = MacMLXOpenAIService.shared.status
+    @State private var copiedOutput = false
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -187,12 +192,19 @@ struct MacModelTestView: View {
             }
         }
         .background(MacPageBackground())
-        .task { await refreshProviderSummary() }
+        .task {
+            await refreshProviderSummary()
+            await refreshLocalProfiles()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .nolaMacConfigurationDidChange)) { _ in
             scheduleProviderSummaryRefresh()
+            Task { await refreshLocalProfiles() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .macDefaultChatModelDidChange)) { _ in
             scheduleProviderSummaryRefresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .nolaMacLocalModelRuntimeDidChange)) { _ in
+            runtimeStatus = MacMLXOpenAIService.shared.status
         }
         .onDisappear {
             providerRefreshTask?.cancel()
@@ -235,8 +247,8 @@ struct MacModelTestView: View {
             Text(macModelTestText("mac.model_test.subtitle", "Run the production inference path and inspect timing and output"))
         } actions: {
             Button(macModelTestText("mac.model_test.parameters", "Parameters…"), action: openParameters)
-                .disabled(target == .provider && providerSummary.profileID == nil)
-            Button(isRunning ? macModelTestText("mac.model_test.stop", "Stop") : macModelTestText("mac.model_test.run", "Run")) {
+                .disabled((target == .provider && providerSummary.profileID == nil) || (target == .local && selectedLocalProfile == nil))
+            Button(runButtonTitle) {
                 isRunning ? stop() : run()
             }
             .buttonStyle(.nolaProminent)
@@ -259,6 +271,17 @@ struct MacModelTestView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .disabled(isRunning)
+                    if target == .local && !availableLocalProfiles.isEmpty {
+                        Picker(String(localized: "mac.model_test.local_model_picker"), selection: $selectedLocalModelID) {
+                            ForEach(availableLocalProfiles) { profile in
+                                Text(profile.displayName).tag(profile.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .disabled(isRunning)
+                        .accessibilityIdentifier("mac-model-test-local-picker")
+                    }
                     statusRow
                 }
                 .padding(15)
@@ -286,15 +309,18 @@ struct MacModelTestView: View {
     private var statusRow: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(canRun ? MacDesignColor.success : MacDesignColor.warning)
+                .fill(statusDotColor)
                 .frame(width: 7, height: 7)
             Text(activeModelName)
                 .font(.system(size: 11.5, weight: .medium))
                 .lineLimit(1)
             Spacer()
-            Text(canRun ? macModelTestText("mac.model_test.ready", "Ready") : macModelTestText("mac.model_test.not_configured", "Not configured"))
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+            Text(statusBadgeText)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(statusBadgeForeground)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(statusDotColor.opacity(0.12), in: Capsule())
         }
         .accessibilityElement(children: .combine)
     }
@@ -323,12 +349,25 @@ struct MacModelTestView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    copyOutput()
+                } label: {
+                    Label(
+                        copiedOutput
+                            ? String(localized: "mac.model_test.copied")
+                            : String(localized: "mac.model_test.copy_output"),
+                        systemImage: copiedOutput ? "checkmark" : "doc.on.doc"
+                    )
+                }
+                .disabled(response.isEmpty)
+                .accessibilityIdentifier("mac-model-test-copy-output")
                 Button(macModelTestText("mac.model_test.clear", "Clear")) {
                     response = ""
                     journalReference = nil
                     errorMessage = nil
                     firstTokenLatency = nil
                     totalDuration = nil
+                    copiedOutput = false
                 }
                 .disabled(isRunning || (journalReference == nil && response.isEmpty && errorMessage == nil))
             }
@@ -368,11 +407,80 @@ struct MacModelTestView: View {
         }
     }
 
+    private var selectedLocalProfile: MacLocalModelProfile? {
+        if let match = availableLocalProfiles.first(where: { $0.id == selectedLocalModelID }) {
+            return match
+        }
+        return availableLocalProfiles.first
+    }
+
+    private var isSelectedLocalModelRunning: Bool {
+        guard let profile = selectedLocalProfile else { return false }
+        return MacMLXOpenAIService.shared.isRunning(profile)
+            || (runtimeStatus.phase == .ready && runtimeStatus.modelID == profile.id)
+    }
+
+    private var isSelectedLocalModelStarting: Bool {
+        guard let profile = selectedLocalProfile else { return false }
+        return runtimeStatus.isStarting && runtimeStatus.modelID == profile.id
+    }
+
+    private var runButtonTitle: String {
+        if isRunning { return macModelTestText("mac.model_test.stop", "Stop") }
+        if target == .local, selectedLocalProfile != nil, !isSelectedLocalModelRunning {
+            return String(localized: "mac.model_test.start_and_run")
+        }
+        return macModelTestText("mac.model_test.run", "Run")
+    }
+
+    private var statusDotColor: Color {
+        switch target {
+        case .local:
+            if selectedLocalProfile == nil { return MacDesignColor.warning }
+            if isSelectedLocalModelRunning { return MacDesignColor.success }
+            if isSelectedLocalModelStarting { return MacDesignColor.brand }
+            return MacDesignColor.warning
+        case .provider:
+            return canRun ? MacDesignColor.success : MacDesignColor.warning
+        }
+    }
+
+    private var statusBadgeText: String {
+        switch target {
+        case .local:
+            if selectedLocalProfile == nil {
+                return macModelTestText("mac.model_test.not_configured", "Not configured")
+            }
+            if isSelectedLocalModelRunning {
+                return String(localized: "local.runtime.indicator.running")
+            }
+            if isSelectedLocalModelStarting {
+                return String(localized: "local.runtime.indicator.starting")
+            }
+            return String(localized: "mac.model_test.stopped")
+        case .provider:
+            return canRun
+                ? macModelTestText("mac.model_test.ready", "Ready")
+                : macModelTestText("mac.model_test.not_configured", "Not configured")
+        }
+    }
+
+    private var statusBadgeForeground: Color {
+        switch target {
+        case .local:
+            if isSelectedLocalModelRunning { return MacDesignColor.success }
+            if isSelectedLocalModelStarting { return MacDesignColor.brand }
+            return .secondary
+        case .provider:
+            return .secondary
+        }
+    }
+
     private var canRun: Bool {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch target {
         case .local:
-            return MacLocalModelConfigurationStore.shared.isSelectedModelReady
+            return selectedLocalProfile != nil
         case .provider:
             return providerSummary.isConfigured
         }
@@ -381,12 +489,45 @@ struct MacModelTestView: View {
     private var activeModelName: String {
         switch target {
         case .local:
-            let store = MacLocalModelConfigurationStore.shared
-            return store.isSelectedModelReady ? store.selectedProfile.displayName : macModelTestText("mac.model_test.no_local_model", "No local model downloaded")
+            return selectedLocalProfile?.displayName
+                ?? macModelTestText("mac.model_test.no_local_model", "No local model downloaded")
         case .provider:
             return providerSummary.displayModel.isEmpty
                 ? macModelTestText("mac.model_test.not_configured", "Not configured")
                 : providerSummary.displayModel
+        }
+    }
+
+    private func refreshLocalProfiles() async {
+        let installedDynamic = await MacLocalModelProfile.loadInstalledAsync()
+        guard !Task.isCancelled else { return }
+        let store = MacLocalModelConfigurationStore.shared
+        let builtIns = MacLocalModelProfile.all.filter { store.isReady($0) }
+        var seen = Set<String>()
+        var merged: [MacLocalModelProfile] = []
+        for profile in installedDynamic + builtIns where seen.insert(profile.id).inserted {
+            merged.append(profile)
+        }
+        availableLocalProfiles = merged
+        runtimeStatus = MacMLXOpenAIService.shared.status
+        if !merged.contains(where: { $0.id == selectedLocalModelID }) {
+            if let runningID = MacMLXOpenAIService.shared.runningModelID,
+               merged.contains(where: { $0.id == runningID }) {
+                selectedLocalModelID = runningID
+            } else if let first = merged.first {
+                selectedLocalModelID = first.id
+            }
+        }
+    }
+
+    private func copyOutput() {
+        guard !response.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(response, forType: .string)
+        copiedOutput = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.6))
+            copiedOutput = false
         }
     }
 
@@ -437,7 +578,13 @@ struct MacModelTestView: View {
                 switch runTarget {
                 case .local:
                     let store = MacLocalModelConfigurationStore.shared
-                    let profile = store.selectedProfile
+                    guard let profile = selectedLocalProfile else {
+                        throw NSError(
+                            domain: "MacModelTestView",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: macModelTestText("mac.model_test.no_local_model", "No local model downloaded")]
+                        )
+                    }
                     _ = try await MacMLXOpenAIService.shared.start(profile)
                     try Task.checkCancellation()
                     request = try MacModelTestRunRequestFactory.local(
@@ -529,10 +676,11 @@ struct MacModelTestView: View {
     private func openParameters() {
         switch target {
         case .local:
-            let model = MacLocalModelConfigurationStore.shared.selectedProfile
+            guard let model = selectedLocalProfile else { return }
             openWindow(value: MacModelParametersRoute(
                 modelName: model.id,
-                isLocal: true
+                isLocal: true,
+                displayName: model.displayName
             ))
         case .provider:
             guard let profileID = providerSummary.profileID else { return }

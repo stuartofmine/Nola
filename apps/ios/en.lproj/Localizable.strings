@@ -3175,3 +3175,4 @@
 "runtime.error.incompatible_service_protocol" = "The Nola Application service protocol is incompatible (expected %u, received %u).";
 "runtime.error.open_failed" = "The Nola Application store could not be opened: %@";
 "runtime.error.invalid_response" = "The Nola Application runtime returned an invalid response.";
+"chat.message.raw_output" = "Raw Output";

@@ -769,6 +769,8 @@ pub(super) fn build_hub_download_url(source: &str, repo: &str, rev: &str, filena
     }
     if source.eq_ignore_ascii_case("modelscope") {
         format!("https://modelscope.cn/models/{repo}/resolve/{rev}/{filename}")
+    } else if source.eq_ignore_ascii_case("hf-mirror") {
+        format!("https://hf-mirror.com/{repo}/resolve/{rev}/{filename}")
     } else {
         format!("https://huggingface.co/{repo}/resolve/{rev}/{filename}")
     }
@@ -803,17 +805,20 @@ pub(super) fn normalize_acquisition_candidate(
     };
     let est_mem = item.i64_any(&["estimatedMemoryBytes"])
         .unwrap_or(((dl_bytes as f64) * 1.4) as i64);
-    let ctx_tokens = item.i64_any(&["contextTokens"])
-        .unwrap_or(32_768);
     let native_known = item.bool_any(&["nativeContextKnown"])
         .unwrap_or_else(|| item.get("nativeContextTokens").is_some());
     let native_tokens = item.i64_any(&["nativeContextTokens"]);
+    let ctx_tokens = item.i64_any(&["contextTokens"]).unwrap_or_else(|| {
+        nola_modules::effective_default_local_context(
+            native_tokens.and_then(|v| u32::try_from(v).ok()),
+        ) as i64
+    });
     let limit_reason = item.str_any(&["contextLimitReason"])
         .map(ToString::to_string)
         .or_else(|| {
             if !native_known {
                 Some("metadata_unknown".to_string())
-            } else if ctx_tokens >= 131_072 {
+            } else if ctx_tokens >= nola_modules::DEFAULT_LOCAL_CONTEXT_TOKENS as i64 {
                 Some("target_met".to_string())
             } else {
                 Some("native_limit".to_string())
@@ -963,6 +968,15 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 "engineStatus": status,
                 "setup": setup
             }));
+            if let Some(err) = setup.str_non_empty(&["error"]) {
+                return Err(err.to_string());
+            }
+            if (install_flag || env_opt_in) && !setup.bool_any(&["ready"]).unwrap_or(false) {
+                let msg = setup
+                    .str_non_empty(&["message"])
+                    .unwrap_or("engine setup failed");
+                return Err(msg.to_string());
+            }
             Ok(0)
         }
         Some("remove-engine") => {
@@ -1078,8 +1092,14 @@ pub(super) fn handle_model_acquire_cmd(store: &Store, args: &[String]) -> Result
                 })
                 .collect();
             let snapshot_dir = models_root.join(&safe_repo_dir);
-            let ctx_tokens = plan_json.i64_any(&["contextTokens", "contextWindowTokens"])
-                .unwrap_or(32_768);
+            let native_ctx = plan_json
+                .u64_any(&["nativeContextTokens"])
+                .and_then(|v| u32::try_from(v).ok());
+            let ctx_tokens = plan_json
+                .i64_any(&["contextTokens", "contextWindowTokens"])
+                .unwrap_or_else(|| {
+                    nola_modules::effective_default_local_context(native_ctx) as i64
+                });
             let device = plan_json.str_or(&["device"], "unified")
                 .to_string();
             let quant = plan_json.str_any(&["quantization", "variant"])

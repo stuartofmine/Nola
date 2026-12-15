@@ -802,7 +802,7 @@ struct MacModelConnectionsView: View {
                             .help(connection.base_url)
                         Button {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(connection.base_url, forType: .string)
+                            guard NSPasteboard.general.setString(connection.base_url, forType: .string) else { return }
                             copiedEndpointID = snapshot.id
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 if copiedEndpointID == snapshot.id { copiedEndpointID = nil }

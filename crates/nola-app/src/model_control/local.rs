@@ -7,9 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use nola_modules::local_models_plugins::{
+    current_engine_setup_status, effective_default_local_context, effective_min_local_context,
     probe_engine_status, probe_hardware, recommend_local_models_for_source,
     recommend_vllm_models_for_source, resolve_hub_gguf_candidates_with_base, search_hub_models,
     LocalModelProcessManager, ModelDownloadManager, ModelDownloadPlan,
+    DEFAULT_LOCAL_CONTEXT_TOKENS, MIN_LOCAL_CONTEXT_TOKENS,
 };
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -114,6 +116,17 @@ pub fn build_local_model_download_url(
             clean_repo,
             fname
         ))
+    } else if source.eq_ignore_ascii_case("hf-mirror") {
+        let mirror = std::env::var("NOLA_HF_MIRROR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://hf-mirror.com".to_string());
+        Some(format!(
+            "{}/{}/resolve/main/{}",
+            mirror.trim_end_matches('/'),
+            clean_repo,
+            fname
+        ))
     } else {
         let mirror = std::env::var("NOLA_HF_MIRROR")
             .ok()
@@ -128,8 +141,26 @@ pub fn build_local_model_download_url(
     }
 }
 
+const KV_DOWNLOAD_META_MAP: &str = "local_model_download_meta_map";
+
+fn lookup_download_meta(store: &Store, download_id: Option<&str>) -> Option<Value> {
+    if let Some(dl_id) = download_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(Some(map_val)) = store.get_kv(KV_DOWNLOAD_META_MAP) {
+            if let Some(entry) = map_val.as_object().and_then(|m| m.get(dl_id)) {
+                return Some(entry.clone());
+            }
+        }
+    }
+    store.get_kv("local_model_download_meta").ok().flatten()
+}
+
 pub fn enrich_download_status_json(store: &Store, status: &mut Value) {
-    let meta = store.get_kv("local_model_download_meta").ok().flatten();
+    let dl_id_lookup = status
+        .as_object()
+        .and_then(|o| o.get("downloadId").or_else(|| o.get("id")))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let meta = lookup_download_meta(store, dl_id_lookup.as_deref());
     if let Some(obj) = status.as_object_mut() {
         if !obj.contains_key("id") {
             let id_val = obj
@@ -139,12 +170,22 @@ pub fn enrich_download_status_json(store: &Store, status: &mut Value) {
                 .unwrap_or(Value::Null);
             obj.insert("id".into(), id_val);
         }
-        if !obj.contains_key("repository") {
-            let repo_val = meta
+        let repo_empty = obj
+            .get("repository")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
+        if repo_empty {
+            if let Some(repo_val) = meta
                 .as_ref()
-                .and_then(|m| m.get("repository").cloned())
-                .unwrap_or_else(|| json!(""));
-            obj.insert("repository".into(), repo_val);
+                .and_then(|m| m.get("repository"))
+                .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                .cloned()
+            {
+                obj.insert("repository".into(), repo_val);
+            } else if !obj.contains_key("repository") {
+                obj.insert("repository".into(), json!(""));
+            }
         }
         if !obj.contains_key("source") {
             let src_val = meta
@@ -154,7 +195,12 @@ pub fn enrich_download_status_json(store: &Store, status: &mut Value) {
             obj.insert("source".into(), src_val);
         }
         if obj.get("totalBytes").is_none() || obj.get("totalBytes") == Some(&Value::Null) {
-            obj.insert("totalBytes".into(), json!(0));
+            let fallback_total = meta
+                .as_ref()
+                .and_then(|m| m.get("totalBytes"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            obj.insert("totalBytes".into(), json!(fallback_total));
         }
     }
 }
@@ -166,8 +212,9 @@ pub fn search_hub_and_resolve_candidates(
     source: &str,
     mirror: Option<&str>,
 ) -> Result<(Vec<Value>, bool), String> {
+    let modelscope_hf_fallback = mirror.is_none() && source.eq_ignore_ascii_case("modelscope");
     let effective_mirror = mirror.or_else(|| {
-        if source.eq_ignore_ascii_case("modelscope") {
+        if modelscope_hf_fallback {
             Some("https://hf-mirror.com")
         } else {
             None
@@ -177,7 +224,7 @@ pub fn search_hub_and_resolve_candidates(
     let has_live = results
         .iter()
         .any(|r| r.bool_any(&["offlineFallback"]) == Some(false));
-    let resolved = if matches!(
+    let mut resolved = if matches!(
         engine.to_ascii_lowercase().as_str(),
         "llama.cpp" | "llama" | "lmstudio"
     ) {
@@ -190,6 +237,16 @@ pub fn search_hub_and_resolve_candidates(
     } else {
         results
     };
+    if modelscope_hf_fallback {
+        for item in &mut resolved {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("source".into(), json!("hf-mirror"));
+                if let Some(plan_obj) = obj.get_mut("plan").and_then(|v| v.as_object_mut()) {
+                    plan_obj.insert("source".into(), json!("hf-mirror"));
+                }
+            }
+        }
+    }
     Ok((resolved, has_live))
 }
 
@@ -203,6 +260,11 @@ pub fn search_local_models_response(
     let hw = probe_hardware();
     let (resolved_results, has_live) =
         search_hub_and_resolve_candidates(query, engine, source, mirror)?;
+    let fallback_source = if mirror.is_none() && source.eq_ignore_ascii_case("modelscope") {
+        "hf-mirror"
+    } else {
+        source
+    };
     let device_label = if hw.bool_any(&["unifiedMemory"]) == Some(true) {
         "unified"
     } else {
@@ -212,11 +274,20 @@ pub fn search_local_models_response(
         .iter()
         .map(|item| {
             let repo = item.str_or(&["repository", "id"], "").to_string();
+            let item_source = item
+                .str_non_empty(&["source"])
+                .unwrap_or(fallback_source)
+                .to_string();
             let download_bytes = item.u64_any(&["downloadBytes"]).unwrap_or(0);
             let est_mem = item
                 .u64_any(&["estimatedMemoryBytes"])
                 .unwrap_or(download_bytes);
-            let ctx_tokens = item.u64_any(&["contextTokens"]).unwrap_or(32_768);
+            let native_ctx = item
+                .u64_any(&["nativeContextTokens"])
+                .and_then(|v| u32::try_from(v).ok());
+            let ctx_tokens = item
+                .u64_any(&["contextTokens"])
+                .unwrap_or_else(|| effective_default_local_context(native_ctx) as u64);
             let mut plan = item
                 .get("plan")
                 .filter(|v| v.is_object())
@@ -226,7 +297,7 @@ pub fn search_local_models_response(
                 pobj.entry("engine".to_string())
                     .or_insert_with(|| json!(engine));
                 pobj.entry("source".to_string())
-                    .or_insert_with(|| json!(source));
+                    .or_insert_with(|| json!(item_source));
                 pobj.entry("repository".to_string())
                     .or_insert_with(|| json!(repo));
                 pobj.entry("device".to_string())
@@ -241,7 +312,7 @@ pub fn search_local_models_response(
                 obj.entry("repository".to_string())
                     .or_insert_with(|| json!(repo));
                 obj.entry("source".to_string())
-                    .or_insert_with(|| json!(source));
+                    .or_insert_with(|| json!(item_source));
                 obj.entry("revision".to_string())
                     .or_insert_with(|| json!("main"));
                 obj.entry("downloadBytes".to_string())
@@ -260,7 +331,7 @@ pub fn search_local_models_response(
         "ok": true,
         "query": query,
         "engine": engine,
-        "source": source,
+        "source": fallback_source,
         "hardware": hw,
         "candidates": candidates,
         "results": resolved_results,
@@ -287,14 +358,40 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
         .default_model
         .as_ref()
         .and_then(|d| d.connection.strip_prefix("local:").map(ToString::to_string));
+
+    let downloads: Vec<Value> = ModelDownloadManager::global()
+        .list_downloads_with_store(store)
+        .into_iter()
+        .filter_map(|st| serde_json::to_value(st).ok())
+        .map(|mut v| {
+            enrich_download_status_json(store, &mut v);
+            v
+        })
+        .collect();
+
     let raw_items: Vec<Value> = suite.list_records("local_model").unwrap_or_default();
     let mut disk_usage_bytes: u64 = 0;
     let items: Vec<Value> = raw_items
         .into_iter()
         .map(|mut m| {
             let id = m.str_or(&["id"], "").to_string();
+            let model_name = m.str_or(&["name"], "").to_string();
+            let model_repo = m.str_or(&["repository"], "").to_string();
+            let model_path = m.str_or(&["path"], "").to_string();
             let is_running = running_ids.contains(&id);
             let is_selected = selected_local_id.as_deref() == Some(id.as_str());
+            let matched_download = downloads.iter().find(|dl| {
+                let dl_model_id = dl.str_any(&["modelId"]);
+                let dl_dest = dl.str_any(&["destPath"]);
+                let dl_repo = dl.str_any(&["repository"]);
+                (dl_model_id.is_some_and(|mid| !mid.is_empty() && mid == id))
+                    || (dl_dest.is_some_and(|dp| !dp.is_empty() && !model_path.is_empty() && dp == model_path))
+                    || (dl_repo.is_some_and(|dr| {
+                        !dr.is_empty()
+                            && ((!model_repo.is_empty() && dr.eq_ignore_ascii_case(&model_repo))
+                                || (!model_name.is_empty() && dr.eq_ignore_ascii_case(&model_name)))
+                    }))
+            });
             if let Some(obj) = m.as_object_mut() {
                 obj.insert("running".into(), json!(is_running));
                 obj.insert("selected".into(), json!(is_selected));
@@ -320,10 +417,16 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
                     .or_insert_with(|| json!(true));
                 obj.entry("configurationRevision".to_string())
                     .or_insert_with(|| json!(1));
+                let native_ctx = obj
+                    .get("nativeContextTokens")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok());
+                let min_ctx = effective_min_local_context(native_ctx);
+                let default_ctx = effective_default_local_context(native_ctx);
                 obj.entry("minimumContextWindowTokens".to_string())
-                    .or_insert_with(|| json!(2048));
+                    .or_insert_with(|| json!(min_ctx));
                 let mut default_params = json!({
-                    "contextTokens": 8192,
+                    "contextTokens": default_ctx,
                     "temperature": 0.7,
                     "topP": 0.9,
                     "topK": 40,
@@ -342,6 +445,9 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
                     }
                 }
                 obj.insert("parameters".into(), default_params);
+                if let Some(dl) = matched_download {
+                    obj.insert("download".into(), dl.clone());
+                }
             }
             m
         })
@@ -353,12 +459,15 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
     } else {
         dl_status.clone()
     };
+    let engine_setup = current_engine_setup_status();
     json!({
         "models": items,
         "diskUsageBytes": disk_usage_bytes,
-        "minimumContextWindowTokens": 2048,
+        "minimumContextWindowTokens": MIN_LOCAL_CONTEXT_TOKENS,
+        "defaultContextWindowTokens": DEFAULT_LOCAL_CONTEXT_TOKENS,
         "binaryAvailable": llama_ready,
         "engineStatus": llama_status,
+        "engineSetup": engine_setup,
         "engineStatuses": {
             "llama.cpp": llama_status,
             "vllm": vllm_status
@@ -369,6 +478,7 @@ pub fn list_local_models_snapshot(store: &Store, suite: &ModulesSuite) -> Value 
         ],
         "runningRuntimes": running,
         "hardware": hardware,
+        "downloads": downloads,
         "acquisition": acquisition,
         "downloadStatus": dl_status
     })
@@ -583,14 +693,32 @@ pub fn start_local_model_install_plan(
     };
     match ModelDownloadManager::global().start_download(store, plan) {
         Ok(dl_state) => {
-            let _ = store.set_kv(
-                "local_model_download_meta",
-                &json!({
-                    "id": dl_state.download_id,
-                    "repository": repo,
-                    "source": source
-                }),
-            );
+            let meta_entry = json!({
+                "id": dl_state.download_id,
+                "repository": repo,
+                "source": source,
+                "totalBytes": reported_bytes.unwrap_or(0)
+            });
+            let mut meta_map = store
+                .get_kv(KV_DOWNLOAD_META_MAP)
+                .ok()
+                .flatten()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            meta_map.insert(dl_state.download_id.clone(), meta_entry.clone());
+            // Keep bounded map size
+            while meta_map.len() > 64 {
+                if let Some(first_key) = meta_map.keys().next().cloned() {
+                    if first_key == dl_state.download_id {
+                        break;
+                    }
+                    meta_map.remove(&first_key);
+                } else {
+                    break;
+                }
+            }
+            let _ = store.set_kv(KV_DOWNLOAD_META_MAP, &Value::Object(meta_map));
+            let _ = store.set_kv("local_model_download_meta", &meta_entry);
             let mut job = serde_json::to_value(&dl_state).unwrap_or_else(|_| json!({}));
             if let Some(obj) = job.as_object_mut() {
                 obj.insert("id".into(), json!(dl_state.download_id));
@@ -695,8 +823,12 @@ pub fn start_local_model(
         engine.to_ascii_lowercase().as_str(),
         "llama.cpp" | "llama-server" | "llama"
     ) {
+        let native_ctx = rec
+            .as_ref()
+            .and_then(|r| r.u64_any(&["nativeContextTokens"]))
+            .and_then(|v| u32::try_from(v).ok());
         let defaults = LocalModelProcessManager::llama_server_args_from_parameters(
-            &json!({"contextTokens": 8192}),
+            &json!({"contextTokens": effective_default_local_context(native_ctx)}),
             &extra_args,
         );
         extra_args.extend(defaults);
@@ -808,13 +940,19 @@ pub fn apply_local_parameters_to_model_entry(entry: &mut ModelEntry, params: Opt
     let Some(p) = params.and_then(|v| v.as_object()) else {
         return;
     };
+    let native_ctx = p
+        .get("nativeContextTokens")
+        .or_else(|| p.get("native_context_tokens"))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok());
+    let min_ctx = effective_min_local_context(native_ctx) as usize;
     if let Some(ctx) = p
         .get("contextTokens")
         .or_else(|| p.get("maxContextLength"))
         .or_else(|| p.get("context_window"))
         .and_then(|v| v.as_u64())
         .map(|n| n as usize)
-        .filter(|&n| n >= 512)
+        .filter(|&n| n >= min_ctx)
     {
         entry.context_window = Some(ctx);
     }

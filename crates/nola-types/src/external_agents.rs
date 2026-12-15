@@ -11,6 +11,7 @@ pub enum ExternalAgentId {
     Codex,
     ClaudeCode,
     Antigravity,
+    #[serde(rename = "opencode", alias = "open_code", alias = "open-code")]
     OpenCode,
 }
 

@@ -2173,4 +2173,46 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - 11. Permission Grant Upsert / Decode / Revoke Lifecycle (C ABI Envelope Regression)
+
+    func testPermissionGrantUpsertDecodeAndRevokeLifecycle() throws {
+        let root = try makeTempDirectory("permission-grant-e2e")
+        let dbURL = root.appendingPathComponent("permission-grant.db")
+        let port = try MacApplicationPort(databaseURL: dbURL)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        let conversationID = "conv-perm-\(UUID().uuidString.lowercased())"
+        let grantID = "grant-\(UUID().uuidString.lowercased())"
+
+        // Upsert must decode Rust Core's {"grant": ...} envelope cleanly without NSCocoaErrorDomain 4865.
+        let created = try port.upsertPermissionGrant(
+            MacCanonicalPermissionGrantInput(
+                id: grantID,
+                target: .conversation(id: conversationID),
+                capabilityPattern: "shell.exec",
+                resourcePattern: "/tmp/*",
+                decision: .allow,
+                createdAtMs: nowMs,
+                updatedAtMs: nowMs
+            )
+        )
+        XCTAssertEqual(created.id, grantID)
+        XCTAssertEqual(created.target, .conversation(id: conversationID))
+        XCTAssertEqual(created.capabilityPattern, "shell.exec")
+        XCTAssertEqual(created.resourcePattern, "/tmp/*")
+        XCTAssertEqual(created.decision, .allow)
+        XCTAssertNil(created.revokedAtMs)
+
+        let effective = try port.effectivePermissionRules(
+            conversationID: conversationID,
+            hostID: nil
+        )
+        XCTAssertTrue(
+            effective.rules.contains(where: { $0.capabilityPattern == "shell.exec" && $0.resourcePattern == "/tmp/*" && $0.decision == "allow" }),
+            "Upserted conversation grant must appear in effectivePermissionRules"
+        )
+
+        let revoked = try port.revokePermissionGrant(grantID, revokedAtMs: nowMs + 1_000)
+        XCTAssertTrue(revoked, "revokePermissionGrant must return true for existing grant")
+    }
 }

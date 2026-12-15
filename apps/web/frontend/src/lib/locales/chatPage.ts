@@ -215,6 +215,12 @@ const entries: Record<string, readonly [string, string, string, string, string, 
     execStageDone_compacting: ['压缩上下文 {count} 次', 'compacted {count}', '{count}× komprimiert', 'comprimido {count}', 'compressé {count}', 'コンテキスト圧縮 {count} 回', 'сжатие: {count}', '壓縮上下文 {count} 次', '컨텍스트 압축 {count}회'],
     execStageDone_analyzing: ['分析 {count} 步', 'analyzed {count}', '{count} analysiert', '{count} analizados', '{count} analysés', '{count} 件分析', 'анализ: {count}', '分析 {count} 步', '{count}회 분석'],
     execStageDone_working: ['执行 {count} 步', '{count} steps', '{count} Schritte', '{count} pasos', '{count} étapes', '{count} ステップ', 'шагов: {count}', '執行 {count} 步', '{count}단계 실행'],
+    searchConversation: ['搜索会话', 'Search conversation', 'Gespräch durchsuchen', 'Buscar en la conversación', 'Rechercher dans la conversation', '会話内を検索', 'Поиск по разговору', '搜尋會話', '대화 검색'],
+    searchConversationPlaceholder: ['搜索当前会话消息…', 'Search messages in this conversation…', 'Nachrichten in diesem Gespräch suchen…', 'Buscar mensajes en esta conversación…', 'Rechercher des messages…', 'この会話のメッセージを検索…', 'Поиск сообщений в разговоре…', '搜尋目前會話訊息…', '이 대화의 메시지 검색…'],
+    searchPrev: ['上一个匹配', 'Previous match', 'Vorheriger Treffer', 'Coincidencia anterior', 'Résultat précédent', '前の一致', 'Предыдущее совпадение', '上一個符合項', '이전 일치'],
+    searchNext: ['下一个匹配', 'Next match', 'Nächster Treffer', 'Siguiente coincidencia', 'Résultat suivant', '次の一致', 'Следующее совпадение', '下一個符合項', '다음 일치'],
+    quote: ['引用', 'Quote', 'Zitieren', 'Citar', 'Citer', '引用', 'Цитировать', '引用', '인용'],
+    quotingReply: ['引用回复', 'Quoting reply', 'Antwort zitieren', 'Citando respuesta', 'Citation', '返信を引用', 'Цитирование ответа', '引用回覆', '답장 인용'],
 };
 
 export const chatPageMessages: Record<Locale, Record<string, string>> = Object.fromEntries(languages.map((language, index) => [language,

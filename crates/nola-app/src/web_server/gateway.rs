@@ -204,7 +204,22 @@ pub(super) fn handle_gateway_route(
     } else {
         format!("{base}{suffix}?{query}")
     };
-    let profile_id = format!("{}:{}", route.connection_id, route.model);
+    let wire_proto = cfg
+        .llm
+        .connections
+        .iter()
+        .find(|c| c.id == route.connection_id)
+        .and_then(|c| c.protocol.as_deref())
+        .map(|p| match p {
+            "anthropic" | "anthropic_messages" => "anthropic",
+            "responses" | "openai_responses" => "responses",
+            "siwc_responses" => "siwc_responses",
+            "gemini" | "google_gemini" => "gemini",
+            _ => "chat_completions",
+        })
+        .unwrap_or("chat_completions");
+    let catalog_key = format!("{wire_proto}:{}", route.model);
+    let profile_id = format!("{}:{catalog_key}", route.connection_id);
     let mut builder = reqwest::blocking::Client::builder().timeout(Duration::from_secs(120));
     if is_loopback_url(&upstream_url) {
         builder = builder.no_proxy();
@@ -256,6 +271,7 @@ pub(super) fn handle_gateway_route(
                 let suite_c = Arc::clone(suite);
                 let attempt_id_c = attempt_id.clone();
                 let profile_id_c = profile_id.clone();
+                let catalog_key_c = catalog_key.clone();
                 let path_c = path.to_string();
                 std::thread::spawn(move || {
                     let mut buf = [0u8; 4096];
@@ -275,6 +291,7 @@ pub(super) fn handle_gateway_route(
                         &json!({
                             "id": attempt_id_c,
                             "profile_id": profile_id_c,
+                            "catalog_key": catalog_key_c,
                             "path": path_c,
                             "outcome": outcome,
                             "status": status_code,
@@ -319,6 +336,7 @@ pub(super) fn handle_gateway_route(
                 &json!({
                     "id": attempt_id,
                     "profile_id": profile_id,
+                    "catalog_key": catalog_key,
                     "path": path,
                     "outcome": outcome,
                     "status": status_code,
@@ -338,6 +356,7 @@ pub(super) fn handle_gateway_route(
                 &json!({
                     "id": attempt_id,
                     "profile_id": profile_id,
+                    "catalog_key": catalog_key,
                     "path": path,
                     "outcome": "failed",
                     "status": 502,
@@ -387,7 +406,10 @@ pub(super) fn load_messaging_worker_snapshot(store: &Store) -> Value {
 }
 
 pub(super) fn channel_vault_secret_key(conn_id: &str) -> String {
-    format!("msg_webhook_secret:{conn_id}")
+    format!(
+        "{}{conn_id}",
+        nola_modules::automations_messaging::CANONICAL_CHANNEL_SECRET_PREFIX
+    )
 }
 
 pub(super) fn persist_channel_secret_and_normalize(store: &Store, raw: &Value) -> Value {
@@ -433,11 +455,9 @@ pub(super) fn normalize_messaging_channel(store: &Store, raw: &Value) -> Value {
     let has_vault_secret = Vault::open(resolve_vault_path_for_store(store))
         .ok()
         .and_then(|v| {
-            v.get_secret(&channel_vault_secret_key(&conn_id))
-                .ok()
-                .flatten()
+            nola_modules::automations_messaging::resolve_channel_secret_from_vault(&v, &conn_id)
         })
-        .is_some_and(|s| !s.trim().is_empty());
+        .is_some();
     let has_legacy_secret = raw.str_any(&["webhook_secret"])
         .is_some_and(|s| !s.trim().is_empty());
     let has_webhook_secret = has_vault_secret || has_legacy_secret;
@@ -481,10 +501,12 @@ pub(super) fn resolve_channel_webhook_secret(store: &Store, channel: &Value) -> 
         .unwrap_or("");
     if !conn_id.is_empty() {
         if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
-            if let Ok(Some(sec)) = vault.get_secret(&channel_vault_secret_key(conn_id)) {
-                if !sec.trim().is_empty() {
-                    return sec;
-                }
+            if let Some(sec) =
+                nola_modules::automations_messaging::resolve_channel_secret_from_vault(
+                    &vault, conn_id,
+                )
+            {
+                return sec;
             }
         }
     }

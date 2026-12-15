@@ -3714,6 +3714,8 @@ pub(super) fn dispatch_domain_command(
         ("memory", "delete") => {
             let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
+            let _ = store.delete_kv(&crate::web_api::memory_meta_key(id));
+            let _ = store.delete_module_record(nola_modules::memory::KIND_MEMORY_META, id);
             store
                 .delete_memory(id)
                 .storage_err()?;
@@ -3915,6 +3917,7 @@ pub(super) fn dispatch_domain_command(
                 obj.insert("updated_at_ms".into(), json!(ts));
             }
             let _ = store.set_kv(&format!("mcp_meta:{id}"), &tomb);
+            crate::web_api::sync_agent_settings_mcp_servers(store);
             Ok(json!(deleted))
         }
 
@@ -4686,6 +4689,11 @@ pub(super) fn dispatch_domain_command(
             if !deleted {
                 return Err(("not_found", format!("data source '{id}' not found")));
             }
+            let _ = store.delete_source_chunks(id);
+            let vault_path = crate::config::resolve_vault_path_for_store(store);
+            if let Ok(vault) = nola_store::Vault::open(vault_path) {
+                let _ = vault.delete_secret(&nola_modules::data_sources::data_source_vault_key(id));
+            }
             Ok(json!(true))
         }
 
@@ -4701,7 +4709,7 @@ pub(super) fn dispatch_domain_command(
         (
             "automation",
             "list" | "get" | "create" | "upsert" | "update" | "update_if_revision" | "reconcile"
-            | "pause" | "resume" | "delete",
+            | "pause" | "resume" | "delete" | "authorize" | "approve_script",
         ) => dispatch_automation_definition(suite, op, payload, args),
         (
             "automation",
@@ -4739,6 +4747,34 @@ fn enrich_mcp_server_json(store: &Store, cfg: &McpServerConfig) -> Value {
         obj.insert("updated_at_ms".into(), json!(updated_at_ms));
     }
     val
+}
+
+const AUTOMATION_AUTH_STRIP_KEYS: &[&str] = &[
+    "authorizationApproved",
+    "authorization_approved",
+    "authorizationFingerprint",
+    "authorization_fingerprint",
+    "authorizedAtMs",
+    "authorized_at_ms",
+    "scriptApproved",
+    "script_approved",
+];
+
+fn strip_automation_auth_fields(obj: &mut serde_json::Map<String, Value>) {
+    for k in AUTOMATION_AUTH_STRIP_KEYS {
+        obj.remove(*k);
+    }
+}
+
+fn set_automation_unauthorized(obj: &mut serde_json::Map<String, Value>, format: &str) {
+    obj.insert("authorizationApproved".into(), json!(false));
+    if format == "script" {
+        obj.insert("scriptApproved".into(), json!(false));
+    } else {
+        obj.insert("scriptApproved".into(), Value::Null);
+    }
+    obj.insert("authorizationFingerprint".into(), Value::Null);
+    obj.insert("authorizedAtMs".into(), Value::Null);
 }
 
 fn dispatch_automation_definition(
@@ -4794,12 +4830,29 @@ fn dispatch_automation_definition(
                     && ex.get("execution_spec") == record.get("execution_spec")
                     && ex.get("metadata_json") == record.get("metadata_json")
                     && ex.get("deleted_at_ms") == record.get("deleted_at_ms")
+                    && crate::web_api::compute_automation_authorization_fingerprint(ex)
+                        == crate::web_api::compute_automation_authorization_fingerprint(record)
             });
             if unchanged {
                 if let Some(ex) = existing {
                     return Ok(ex);
                 }
             }
+            let prev_fp = existing
+                .as_ref()
+                .map(crate::web_api::compute_automation_authorization_fingerprint);
+            let prev_auth_approved = existing
+                .as_ref()
+                .and_then(|ex| ex.get("authorizationApproved").cloned());
+            let prev_script_approved = existing
+                .as_ref()
+                .and_then(|ex| ex.get("scriptApproved").cloned());
+            let prev_fingerprint = existing
+                .as_ref()
+                .and_then(|ex| ex.get("authorizationFingerprint").cloned());
+            let prev_authorized_at_ms = existing
+                .as_ref()
+                .and_then(|ex| ex.get("authorizedAtMs").cloned());
             let incoming_rev = record.u64_any(&["revision"]);
             let next_rev = match incoming_rev {
                 Some(r) if r > prev_rev => r,
@@ -4808,6 +4861,7 @@ fn dispatch_automation_definition(
             let ts = now_ms();
             let mut stored = record.clone();
             if let Some(obj) = stored.as_object_mut() {
+                strip_automation_auth_fields(obj);
                 obj.insert("id".into(), json!(id));
                 obj.insert("revision".into(), json!(next_rev));
                 if !obj.contains_key("created_at_ms") {
@@ -4819,6 +4873,27 @@ fn dispatch_automation_definition(
                 }
                 if !obj.contains_key("updated_at_ms") {
                     obj.insert("updated_at_ms".into(), json!(ts));
+                }
+            }
+            let next_fp = crate::web_api::compute_automation_authorization_fingerprint(&stored);
+            let next_format =
+                crate::web_api::canonical_automation_format(stored.str_any(&["format"]));
+            if let Some(obj) = stored.as_object_mut() {
+                if prev_fp.as_deref() == Some(next_fp.as_str()) {
+                    if let Some(v) = prev_auth_approved {
+                        obj.insert("authorizationApproved".into(), v);
+                    }
+                    if let Some(v) = prev_script_approved {
+                        obj.insert("scriptApproved".into(), v);
+                    }
+                    if let Some(v) = prev_fingerprint {
+                        obj.insert("authorizationFingerprint".into(), v);
+                    }
+                    if let Some(v) = prev_authorized_at_ms {
+                        obj.insert("authorizedAtMs".into(), v);
+                    }
+                } else {
+                    set_automation_unauthorized(obj, &next_format);
                 }
             }
             suite
@@ -4940,10 +5015,29 @@ fn dispatch_automation_definition(
             let prev_created = existing
                 .as_ref()
                 .and_then(|v| v.i64_any(&["created_at_ms"]));
+            let prev_fp = existing
+                .as_ref()
+                .map(crate::web_api::compute_automation_authorization_fingerprint);
+            let prev_auth_approved = existing
+                .as_ref()
+                .and_then(|ex| ex.get("authorizationApproved").cloned());
+            let prev_script_approved = existing
+                .as_ref()
+                .and_then(|ex| ex.get("scriptApproved").cloned());
+            let prev_fingerprint = existing
+                .as_ref()
+                .and_then(|ex| ex.get("authorizationFingerprint").cloned());
+            let prev_authorized_at_ms = existing
+                .as_ref()
+                .and_then(|ex| ex.get("authorizedAtMs").cloned());
             let mut merged = existing.unwrap_or_else(|| json!({"id": id}));
             if let (Some(dst), Some(src)) = (merged.as_object_mut(), record.as_object()) {
                 for (k, v) in src {
-                    if k != "type" {
+                    if k != "type"
+                        && k != "expected_revision"
+                        && k != "expectedRevision"
+                        && !AUTOMATION_AUTH_STRIP_KEYS.contains(&k.as_str())
+                    {
                         dst.insert(k.clone(), v.clone());
                     }
                 }
@@ -4963,10 +5057,152 @@ fn dispatch_automation_definition(
                     dst.insert("updated_at_ms".into(), json!(now_ms()));
                 }
             }
+            let next_fp = crate::web_api::compute_automation_authorization_fingerprint(&merged);
+            let next_format =
+                crate::web_api::canonical_automation_format(merged.str_any(&["format"]));
+            if let Some(dst) = merged.as_object_mut() {
+                if prev_fp.as_deref() == Some(next_fp.as_str()) {
+                    if let Some(v) = prev_auth_approved {
+                        dst.insert("authorizationApproved".into(), v);
+                    }
+                    if let Some(v) = prev_script_approved {
+                        dst.insert("scriptApproved".into(), v);
+                    }
+                    if let Some(v) = prev_fingerprint {
+                        dst.insert("authorizationFingerprint".into(), v);
+                    }
+                    if let Some(v) = prev_authorized_at_ms {
+                        dst.insert("authorizedAtMs".into(), v);
+                    }
+                } else {
+                    set_automation_unauthorized(dst, &next_format);
+                }
+            }
             suite
                 .upsert_record("automation", id, &merged)
                 .storage_err()?;
             Ok(merged)
+        }
+        "authorize" => {
+            let id = input
+                .get("id")
+                .or_else(|| input.get("definition_id"))
+                .or_else(|| payload.get("id"))
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .ok_or(("invalid_argument", "missing 'id'".into()))?;
+            let mut existing = suite
+                .get_record::<Value>("automation", id)
+                .storage_err()?
+                .ok_or(("not_found", format!("automation '{id}' not found")))?;
+            let cur_rev = existing.u64_any(&["revision"]).unwrap_or(1);
+            if let Some(exp) =
+                pick_u64(&[input, payload, args], &["expected_revision", "expectedRevision"])
+            {
+                if cur_rev != exp {
+                    return Err((
+                        "revision_conflict",
+                        format!(
+                            "automation '{id}' revision conflict: expected {exp}, actual {cur_rev}"
+                        ),
+                    ));
+                }
+            }
+            let format =
+                crate::web_api::canonical_automation_format(existing.str_any(&["format"]));
+            let ts = now_ms();
+            if let Some(dst) = existing.as_object_mut() {
+                dst.insert("authorizationApproved".into(), json!(true));
+                if format == "script" {
+                    dst.insert("scriptApproved".into(), json!(true));
+                }
+                dst.insert("authorizedAtMs".into(), json!(ts));
+                if let Some(caps) = input
+                    .get("approvedCapabilities")
+                    .or_else(|| input.get("approved_capabilities"))
+                    .or_else(|| payload.get("approvedCapabilities"))
+                    .or_else(|| payload.get("approved_capabilities"))
+                {
+                    dst.insert("approvedCapabilities".into(), caps.clone());
+                }
+                dst.remove("authorizationFingerprint");
+                dst.remove("authorization_fingerprint");
+                dst.insert("revision".into(), json!(cur_rev + 1));
+                dst.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
+                dst.insert("updated_at_ms".into(), json!(ts));
+            }
+            let fp = crate::web_api::compute_automation_authorization_fingerprint(&existing);
+            if let Some(dst) = existing.as_object_mut() {
+                dst.insert("authorizationFingerprint".into(), json!(fp));
+            }
+            suite
+                .upsert_record("automation", id, &existing)
+                .storage_err()?;
+            Ok(existing)
+        }
+        "approve_script" => {
+            let confirmed = input
+                .bool_any(&["confirmSafety", "confirm_safety"])
+                .or_else(|| payload.bool_any(&["confirmSafety", "confirm_safety"]))
+                .or_else(|| args.bool_any(&["confirmSafety", "confirm_safety"]))
+                == Some(true);
+            if !confirmed {
+                return Err((
+                    "confirm_safety_required",
+                    "confirmSafety must be true".into(),
+                ));
+            }
+            let id = input
+                .get("id")
+                .or_else(|| input.get("definition_id"))
+                .or_else(|| payload.get("id"))
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .ok_or(("invalid_argument", "missing 'id'".into()))?;
+            let mut existing = suite
+                .get_record::<Value>("automation", id)
+                .storage_err()?
+                .ok_or(("not_found", format!("automation '{id}' not found")))?;
+            let cur_rev = existing.u64_any(&["revision"]).unwrap_or(1);
+            if let Some(exp) =
+                pick_u64(&[input, payload, args], &["expected_revision", "expectedRevision"])
+            {
+                if cur_rev != exp {
+                    return Err((
+                        "revision_conflict",
+                        format!(
+                            "automation '{id}' revision conflict: expected {exp}, actual {cur_rev}"
+                        ),
+                    ));
+                }
+            }
+            let ts = now_ms();
+            if let Some(dst) = existing.as_object_mut() {
+                dst.insert("scriptApproved".into(), json!(true));
+                dst.insert("authorizationApproved".into(), json!(true));
+                dst.insert("authorizedAtMs".into(), json!(ts));
+                if let Some(caps) = input
+                    .get("approvedCapabilities")
+                    .or_else(|| input.get("approved_capabilities"))
+                    .or_else(|| payload.get("approvedCapabilities"))
+                    .or_else(|| payload.get("approved_capabilities"))
+                {
+                    dst.insert("approvedCapabilities".into(), caps.clone());
+                }
+                dst.remove("authorizationFingerprint");
+                dst.remove("authorization_fingerprint");
+                dst.insert("revision".into(), json!(cur_rev + 1));
+                dst.insert("updatedAt".into(), json!(Utc::now().to_rfc3339()));
+                dst.insert("updated_at_ms".into(), json!(ts));
+            }
+            let fp = crate::web_api::compute_automation_authorization_fingerprint(&existing);
+            if let Some(dst) = existing.as_object_mut() {
+                dst.insert("authorizationFingerprint".into(), json!(fp));
+            }
+            suite
+                .upsert_record("automation", id, &existing)
+                .storage_err()?;
+            Ok(existing)
         }
         "pause" | "resume" => {
             let id = input

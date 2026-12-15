@@ -21,6 +21,8 @@ struct MacAutomationCenterView: View {
     @State private var editingAutomation: MacAutomation?
     @State private var pendingDeletion: MacAutomation?
     @State private var presentsEditor = false
+    @State private var pendingAuthorizationAutomation: MacAutomation?
+    @State private var authorizingAutomation: MacAutomation?
     private var searchText: String {
         get { navigation.searchText }
         nonmutating set { navigation.searchText = newValue }
@@ -133,16 +135,39 @@ struct MacAutomationCenterView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(MacPageBackground())
-        .sheet(isPresented: $presentsEditor) {
+        .sheet(isPresented: $presentsEditor, onDismiss: {
+            if let pending = pendingAuthorizationAutomation {
+                pendingAuthorizationAutomation = nil
+                authorizingAutomation = pending
+            }
+        }) {
             MacAutomationEditor(automation: editingAutomation, saveError: store.errorMessage) { automation in
                 let saved = await store.upsertAsync(automation)
                 if saved {
+                    if automation.needsAuthorization {
+                        pendingAuthorizationAutomation = store.automations.first(where: { $0.id == automation.id }) ?? automation
+                    }
                     presentsEditor = false
                 }
                 return saved
             } cancel: {
                 store.errorMessage = nil
                 presentsEditor = false
+            }
+        }
+        .sheet(item: $authorizingAutomation) { automation in
+            MacAutomationAuthorizationSheet(
+                automation: automation,
+                saveError: store.errorMessage
+            ) { authorized in
+                let saved = await store.upsertAsync(authorized)
+                if saved {
+                    authorizingAutomation = nil
+                }
+                return saved
+            } cancel: {
+                store.errorMessage = nil
+                authorizingAutomation = nil
             }
         }
         .confirmationDialog(
@@ -266,19 +291,32 @@ struct MacAutomationCenterView: View {
                 Spacer(minLength: 12)
 
                 HStack(spacing: 8) {
-                    Text(
-                        automation.isEnabled
-                            ? String(localized: "Enabled", table: "AutomationCenter")
-                            : String(localized: "Paused", table: "AutomationCenter")
-                    )
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(automation.isEnabled ? MacDesignColor.success : Color.secondary)
+                    if automation.needsAuthorization {
+                        Text(String(localized: "Pending approval", table: "AutomationCenter"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(MacDesignColor.warning)
+                    } else {
+                        Text(
+                            automation.isEnabled
+                                ? String(localized: "Enabled", table: "AutomationCenter")
+                                : String(localized: "Paused", table: "AutomationCenter")
+                        )
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(automation.isEnabled ? MacDesignColor.success : Color.secondary)
+                    }
 
                     Toggle(
                         String(localized: "Enabled", table: "AutomationCenter"),
                         isOn: Binding(
-                            get: { automation.isEnabled },
-                            set: { enabled in Task { await store.setEnabledAsync(enabled, for: automation) } }
+                            get: { automation.isEnabled && !automation.needsAuthorization },
+                            set: { enabled in
+                                if enabled && automation.needsAuthorization {
+                                    store.errorMessage = nil
+                                    authorizingAutomation = automation
+                                } else {
+                                    Task { await store.setEnabledAsync(enabled, for: automation) }
+                                }
+                            }
                         )
                     )
                     .toggleStyle(.macSwitchControl)
@@ -315,7 +353,11 @@ struct MacAutomationCenterView: View {
                         )
                         Spacer(minLength: 8)
                         automationManagementActions(automation, isRunning: false)
-                        runNowButton(automation, isRunning: false)
+                        if automation.needsAuthorization {
+                            authorizeButton(automation)
+                        } else {
+                            runNowButton(automation, isRunning: false)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 9) {
                         automationRunState(
@@ -329,7 +371,11 @@ struct MacAutomationCenterView: View {
                         HStack {
                             Spacer()
                             automationManagementActions(automation, isRunning: false)
-                            runNowButton(automation, isRunning: false)
+                            if automation.needsAuthorization {
+                                authorizeButton(automation)
+                            } else {
+                                runNowButton(automation, isRunning: false)
+                            }
                         }
                     }
                 }
@@ -381,6 +427,9 @@ struct MacAutomationCenterView: View {
                 if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
                     metadataLabel(channel, symbol: "bell.badge")
                 }
+                ForEach(approvedCapabilityDomains(for: automation)) { capability in
+                    metadataLabel(capability.title, symbol: capability.symbol)
+                }
                 metadataLabel(automation.workspacePath, symbol: "folder")
                     .truncationMode(.middle)
                     .help(automation.workspacePath)
@@ -402,6 +451,9 @@ struct MacAutomationCenterView: View {
                 if let channel = automation.notifyChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !channel.isEmpty {
                     metadataLabel(channel, symbol: "bell.badge")
                 }
+                ForEach(approvedCapabilityDomains(for: automation)) { capability in
+                    metadataLabel(capability.title, symbol: capability.symbol)
+                }
                 metadataLabel(automation.workspacePath, symbol: "folder")
                     .truncationMode(.middle)
                     .help(automation.workspacePath)
@@ -409,6 +461,12 @@ struct MacAutomationCenterView: View {
         }
         .font(.system(size: 10.5, weight: .medium))
         .foregroundStyle(.secondary)
+    }
+
+    private func approvedCapabilityDomains(for automation: MacAutomation) -> [MacAutomationCapabilityDomain] {
+        guard let raw = automation.approvedCapabilities, !raw.isEmpty else { return [] }
+        let set = Set(raw)
+        return MacAutomationCapabilityDomain.allCases.filter { set.contains($0.rawValue) }
     }
 
     private func automationManagementActions(_ automation: MacAutomation, isRunning: Bool) -> some View {
@@ -506,6 +564,17 @@ struct MacAutomationCenterView: View {
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.secondary)
         }
+    }
+
+    private func authorizeButton(_ automation: MacAutomation) -> some View {
+        Button {
+            store.errorMessage = nil
+            authorizingAutomation = automation
+        } label: {
+            Label(String(localized: "Authorize", table: "AutomationCenter"), systemImage: "checkmark.shield")
+        }
+        .buttonStyle(.nolaProminent)
+        .controlSize(.regular)
     }
 
     private func runNowButton(_ automation: MacAutomation, isRunning: Bool) -> some View {
@@ -607,6 +676,54 @@ private struct FlowLayout: Layout {
     }
 }
 
+private enum MacAutomationCapabilityDomain: String, CaseIterable, Identifiable {
+    case files
+    case shell
+    case network
+    case mcp
+    case browserDesktop = "browser_desktop"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .files:
+            return String(localized: "Files", table: "AutomationCenter")
+        case .shell:
+            return String(localized: "Shell", table: "AutomationCenter")
+        case .network:
+            return String(localized: "Network", table: "AutomationCenter")
+        case .mcp:
+            return String(localized: "MCP", table: "AutomationCenter")
+        case .browserDesktop:
+            return String(localized: "Browser & Desktop", table: "AutomationCenter")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .files: return "doc.text"
+        case .shell: return "terminal"
+        case .network: return "network"
+        case .mcp: return "puzzlepiece.extension"
+        case .browserDesktop: return "macwindow"
+        }
+    }
+
+    static func defaults(for format: MacAutomation.Format) -> Set<Self> {
+        switch format {
+        case .script:
+            return [.shell, .files]
+        case .webhook, .html, .search, .rss, .json, .icalendar:
+            return [.network]
+        case .dataSource:
+            return [.files, .network]
+        case .agent, .file, .folder, .reminder, .prompt, .conversation, .assistant, .custom:
+            return [.files]
+        }
+    }
+}
+
 enum MacAutomationEditorValidation {
     static func message(
         name: String,
@@ -617,7 +734,8 @@ enum MacAutomationEditorValidation {
         timeoutMinutes: String,
         retryCount: String,
         frequency: MacAutomation.Frequency = .daily,
-        cron: String = ""
+        cron: String = "",
+        authorizationApproved: Bool = true
     ) -> String? {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return String(localized: "Enter an automation name to continue.", table: "AutomationCenter")
@@ -631,6 +749,7 @@ enum MacAutomationEditorValidation {
         if workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return String(localized: "Choose a workspace to continue.", table: "AutomationCenter")
         }
+        _ = authorizationApproved
         if validatesPersonalDataAge {
             guard let maximumAge = Int(maximumDataAge), (5...10_080).contains(maximumAge) else {
                 return String(localized: "Maximum data age must be between 5 and 10,080 minutes.", table: "AutomationCenter")
@@ -675,6 +794,8 @@ private struct MacAutomationEditor: View {
     @State private var weekday: Int
     @State private var time: Date
     @State private var workspacePath: String
+    @State private var approvedCapabilities: Set<MacAutomationCapabilityDomain>
+    @State private var capabilitiesCustomized: Bool
     @State private var webSourceStore = MacWebSourceStore.shared
     @State private var contextSources: Set<MacAutomation.ContextSource>
     @State private var selectedWebSourceIDs: Set<UUID>
@@ -717,6 +838,14 @@ private struct MacAutomationEditor: View {
                 ?? MacSecurityScopedBookmarkStore.shared.restoreWorkspace()?.path
                 ?? MacAppEnvironment.shared.scratchWorkspaceURL.path
         )
+        let resolvedFormat = automation?.effectiveFormat ?? .agent
+        if let existingCapabilities = automation?.approvedCapabilities, !existingCapabilities.isEmpty {
+            _approvedCapabilities = State(initialValue: Set(existingCapabilities.compactMap(MacAutomationCapabilityDomain.init(rawValue:))))
+            _capabilitiesCustomized = State(initialValue: true)
+        } else {
+            _approvedCapabilities = State(initialValue: MacAutomationCapabilityDomain.defaults(for: resolvedFormat))
+            _capabilitiesCustomized = State(initialValue: automation != nil)
+        }
         _contextSources = State(initialValue: automation?.contextSources ?? [.personalData, .webSources])
         _selectedWebSourceIDs = State(initialValue: automation?.webSourceIDs
             ?? Set(MacWebSourceStore.shared.sources.filter(\.isEnabled).map(\.id)))
@@ -806,6 +935,29 @@ private struct MacAutomationEditor: View {
                         }
                     } label: {
                         Label(String(localized: "Choose…", table: "AutomationCenter"), systemImage: "folder")
+                    }
+                }
+
+                Section(String(localized: "Execution Authorization", table: "AutomationCenter")) {
+                    Text(String(localized: "Select the capabilities this scheduled task is allowed to use when running unattended.", table: "AutomationCenter"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(MacAutomationCapabilityDomain.allCases) { capability in
+                        Toggle(isOn: Binding(
+                            get: { approvedCapabilities.contains(capability) },
+                            set: { enabled in
+                                capabilitiesCustomized = true
+                                if enabled {
+                                    approvedCapabilities.insert(capability)
+                                } else {
+                                    approvedCapabilities.remove(capability)
+                                }
+                            }
+                        )) {
+                            Label(capability.title, systemImage: capability.symbol)
+                        }
+                        .toggleStyle(.checkbox)
                     }
                 }
 
@@ -901,6 +1053,11 @@ private struct MacAutomationEditor: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
+            .onChange(of: format) { _, newFormat in
+                if existing == nil && !capabilitiesCustomized {
+                    approvedCapabilities = MacAutomationCapabilityDomain.defaults(for: newFormat)
+                }
+            }
 
             if let saveError {
                 MacInlineNotice(
@@ -936,16 +1093,32 @@ private struct MacAutomationEditor: View {
                     let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
                     let trimmedCron = cron.trimmingCharacters(in: .whitespacesAndNewlines)
                     let trimmedChannel = notifyChannelId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let orderedCapabilities = MacAutomationCapabilityDomain.allCases
+                        .filter { approvedCapabilities.contains($0) }
+                        .map(\.rawValue)
+                    let newFingerprint = MacAutomation.computeAuthorizationFingerprint(
+                        format: format,
+                        prompt: trimmedPrompt,
+                        workspaceRoot: workspacePath,
+                        approvedCapabilities: orderedCapabilities,
+                        permissionProfile: existing?.executionSpec?.permissionProfile
+                    )
+                    let previousFingerprint = existing.map { $0.authorizationFingerprint ?? $0.currentAuthorizationFingerprint }
+                    let canPreserveAuthorization = existing != nil
+                        && existing?.authorizationApproved == true
+                        && (existing?.effectiveFormat != .script || existing?.scriptApproved == true)
+                        && previousFingerprint == newFingerprint
                     let payload = MacAutomation(
                         id: draftID,
                         name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-                        prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+                        prompt: trimmedPrompt,
                         frequency: frequency,
                         weekday: weekday,
                         hour: parts.hour ?? 9,
                         minute: parts.minute ?? 0,
                         workspacePath: workspacePath,
-                        isEnabled: existing?.isEnabled ?? true,
+                        isEnabled: canPreserveAuthorization ? (existing?.isEnabled ?? true) : false,
                         createdAt: existing?.createdAt ?? .now,
                         contextSources: contextSources,
                         webSourceIDs: selectedWebSourceIDs,
@@ -956,7 +1129,12 @@ private struct MacAutomationEditor: View {
                         skillID: selectedSkillID,
                         format: format,
                         cron: frequency == .customCron && !trimmedCron.isEmpty ? trimmedCron : nil,
-                        notifyChannelId: trimmedChannel.isEmpty ? nil : trimmedChannel
+                        notifyChannelId: trimmedChannel.isEmpty ? nil : trimmedChannel,
+                        approvedCapabilities: orderedCapabilities,
+                        authorizationApproved: canPreserveAuthorization,
+                        scriptApproved: format == .script ? (canPreserveAuthorization ? true : false) : existing?.scriptApproved,
+                        authorizationFingerprint: canPreserveAuthorization ? newFingerprint : nil,
+                        authorizedAtMs: canPreserveAuthorization ? existing?.authorizedAtMs : nil
                     )
                     isSaving = true
                     Task { @MainActor in
@@ -1015,6 +1193,7 @@ private struct MacAutomationEditor: View {
         [name, format.rawValue, prompt, String(describing: frequency), cron, notifyChannelId, String(weekday),
          String(Calendar.current.component(.hour, from: time)),
          String(Calendar.current.component(.minute, from: time)), workspacePath,
+         approvedCapabilities.map(\.rawValue).sorted().joined(separator: ","),
          contextSources.map { String(describing: $0) }.sorted().joined(separator: ","),
          selectedWebSourceIDs.map(\.uuidString).sorted().joined(separator: ","),
          maximumDataAge, timeoutMinutes, retryCount, String(runWhenDataChanges),
@@ -1041,6 +1220,151 @@ private struct MacAutomationEditor: View {
             frequency: frequency,
             cron: cron
         )
+    }
+}
+
+private struct MacAutomationAuthorizationSheet: View {
+    let automation: MacAutomation
+    let saveError: String?
+    let save: (MacAutomation) async -> Bool
+    let cancel: () -> Void
+
+    @State private var approvedCapabilities: Set<MacAutomationCapabilityDomain>
+    @State private var isSaving = false
+    @State private var saveGate = MacAutomationSaveSubmissionGate()
+
+    init(
+        automation: MacAutomation,
+        saveError: String? = nil,
+        save: @escaping (MacAutomation) async -> Bool,
+        cancel: @escaping () -> Void
+    ) {
+        self.automation = automation
+        self.saveError = saveError
+        self.save = save
+        self.cancel = cancel
+        if let existingCapabilities = automation.approvedCapabilities, !existingCapabilities.isEmpty {
+            _approvedCapabilities = State(initialValue: Set(existingCapabilities.compactMap(MacAutomationCapabilityDomain.init(rawValue:))))
+        } else {
+            _approvedCapabilities = State(initialValue: MacAutomationCapabilityDomain.defaults(for: automation.effectiveFormat))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                MacIconTile(symbol: "checkmark.shield.fill", tint: MacDesignColor.brand)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(String(localized: "Confirm Execution Authorization", table: "AutomationCenter"))
+                        .font(.system(size: 19, weight: .semibold))
+                    Text(String(localized: "Review the workspace and capabilities this task may use when running unattended.", table: "AutomationCenter"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Form {
+                Section(String(localized: "Task", table: "AutomationCenter")) {
+                    LabeledContent(String(localized: "Name", table: "AutomationCenter")) {
+                        Text(automation.name)
+                            .fontWeight(.medium)
+                    }
+                    LabeledContent(String(localized: "Workspace", table: "AutomationCenter")) {
+                        Text(automation.workspacePath)
+                            .foregroundStyle(.secondary)
+                            .truncationMode(.middle)
+                            .lineLimit(1)
+                            .help(automation.workspacePath)
+                    }
+                }
+
+                Section(String(localized: "Execution Authorization", table: "AutomationCenter")) {
+                    Text(String(localized: "Select the capabilities this scheduled task is allowed to use when running unattended.", table: "AutomationCenter"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(MacAutomationCapabilityDomain.allCases) { capability in
+                        Toggle(isOn: Binding(
+                            get: { approvedCapabilities.contains(capability) },
+                            set: { enabled in
+                                if enabled {
+                                    approvedCapabilities.insert(capability)
+                                } else {
+                                    approvedCapabilities.remove(capability)
+                                }
+                            }
+                        )) {
+                            Label(capability.title, systemImage: capability.symbol)
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+
+            Text(
+                String(
+                    localized: "Once authorized, future scheduled runs will not require approval again unless task content or permissions change. You can revoke this anytime in Settings › Permissions & Data.",
+                    table: "AutomationCenter"
+                )
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if let saveError {
+                MacInlineNotice(
+                    title: String(localized: "Automation Error", table: "AutomationCenter"),
+                    message: saveError,
+                    kind: .failure
+                )
+            }
+
+            HStack {
+                Spacer()
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Button(String(localized: "Later", table: "AutomationCenter")) {
+                    guard !isSaving else { return }
+                    cancel()
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(isSaving)
+
+                Button(String(localized: "Authorize & Enable", table: "AutomationCenter")) {
+                    guard !isSaving else { return }
+                    let orderedCapabilities = MacAutomationCapabilityDomain.allCases
+                        .filter { approvedCapabilities.contains($0) }
+                        .map(\.rawValue)
+                    var updated = automation
+                    updated.approvedCapabilities = orderedCapabilities
+                    updated.authorizationApproved = true
+                    if updated.effectiveFormat == .script {
+                        updated.scriptApproved = true
+                    }
+                    updated.authorizationFingerprint = updated.currentAuthorizationFingerprint
+                    updated.authorizedAtMs = Int64(Date().timeIntervalSince1970 * 1_000)
+                    updated.isEnabled = true
+                    isSaving = true
+                    Task { @MainActor in
+                        _ = await saveGate.run {
+                            await save(updated)
+                        }
+                        isSaving = false
+                    }
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.nolaProminent)
+                .disabled(isSaving)
+            }
+        }
+        .padding(22)
+        .frame(minWidth: 460, idealWidth: 520, maxWidth: 580, minHeight: 420, idealHeight: 480)
+        .background(MacDesignColor.canvas)
+        .interactiveDismissDisabled(isSaving)
     }
 }
 

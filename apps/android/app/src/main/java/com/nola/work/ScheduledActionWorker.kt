@@ -273,12 +273,21 @@ class ScheduledActionWorker @AssistedInject constructor(
             val prompt = if (recovering) "" else checkNotNull(spec).prompt
             val model = if (recovering) null else agentTurnService.captureActiveModel()
             val source = if (recovering) null else {
-                require(checkNotNull(spec).skillRefs.isEmpty()) { "Scheduled Android Skill execution is not configured" }
-                require(spec.contextRefs == listOf("web_source" to "scheduled_source:${action.id}"))
-                check("web_fetch" !in applicationRuntime.conversationAccess(sessionId).blockedTools) {
-                    "Web access is disabled in this conversation"
+                val activeSpec = checkNotNull(spec)
+                require(activeSpec.skillRefs.isEmpty()) { "Scheduled Android Skill execution is not configured" }
+                require(activeSpec.contextRefs.all { (kind, _) -> kind == "web_source" || kind == "data_source" }) {
+                    "Unsupported scheduled action context references: ${activeSpec.contextRefs.map { it.first }}"
                 }
-                dataSourceReader.read(action.toDataSourceConfig())
+                if (action.url.isBlank()) {
+                    null
+                } else {
+                    if (activeSpec.contextRefs.any { (kind, _) -> kind == "web_source" } || activeSpec.contextRefs.isEmpty()) {
+                        check("web_fetch" !in applicationRuntime.conversationAccess(sessionId).blockedTools) {
+                            "Web access is disabled in this conversation"
+                        }
+                    }
+                    dataSourceReader.read(action.toDataSourceConfig())
+                }
             }
             val toolPlan = agentTurnService.toolPlan(
                 sessionId = sessionId,
@@ -418,7 +427,7 @@ internal fun ScheduledActionEntity.toDataSourceConfig(): CustomDataSourceConfig 
     CustomDataSourceConfig(
         id = "scheduled_source:$id",
         name = name,
-        location = url,
+        location = url.trim(),
         maximumAgeMinutes = 60,
     )
 

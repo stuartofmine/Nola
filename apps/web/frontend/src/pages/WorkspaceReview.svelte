@@ -28,6 +28,8 @@
         type V2WorkspaceCheckpoint,
     } from '../lib/v2Chat';
     import WorkspaceWorktreesPanel from '../components/WorkspaceWorktreesPanel.svelte';
+    import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
+    import type { ConfirmationHandle } from '../lib/confirmation';
     import { locale, t } from '../lib/i18n';
 
     interface ReviewFileRow {
@@ -55,6 +57,7 @@
     const location = workspacePageLocation();
     const selected = $derived(conversationId ?? location.read().searchParams.get('conversation') ?? '');
 
+    let confirmation: ConfirmationHandle;
     let review = $state<WorkspaceReview | null>(null);
     let loading = $state(false);
     let failed = $state(false);
@@ -355,8 +358,57 @@
         }
     }
 
+    const ORCHESTRATION_STATUS_KEYS: Record<string, string> = {
+        queued: 'chatInspector.orchestrationStatus.queued',
+        running: 'chatInspector.orchestrationStatus.running',
+        completed: 'chatInspector.orchestrationStatus.completed',
+        failed: 'chatInspector.orchestrationStatus.failed',
+        cancelled: 'chatInspector.orchestrationStatus.cancelled',
+        ready_to_merge: 'chatInspector.orchestrationStatus.ready_to_merge',
+        merged: 'chatInspector.orchestrationStatus.merged',
+        discarded: 'chatInspector.orchestrationStatus.discarded',
+    };
+    const ORCHESTRATION_BACKEND_LABELS: Record<string, string> = {
+        nola: 'Nola',
+        codex: 'Codex',
+        claude_code: 'Claude Code',
+        antigravity: 'Antigravity',
+        opencode: 'OpenCode',
+    };
+    function formatOrchestrationStatus(status: string): string {
+        const key = ORCHESTRATION_STATUS_KEYS[status.trim().toLowerCase()];
+        return key ? t($locale, key) : status;
+    }
+    function formatOrchestrationBackend(backend: string): string {
+        return ORCHESTRATION_BACKEND_LABELS[backend.trim().toLowerCase()] ?? backend;
+    }
+
     async function runOrchestrationAction(kind: 'merge' | 'discard' | 'cancel', targetId: string) {
         if (orchestrationBusyId) return;
+        if (kind === 'discard' || kind === 'cancel') {
+            const approved = await confirmation.ask({
+                title: t(
+                    $locale,
+                    kind === 'discard'
+                        ? 'chatInspector.orchestrationDiscardConfirmTitle'
+                        : 'chatInspector.orchestrationCancelConfirmTitle',
+                ),
+                description: t(
+                    $locale,
+                    kind === 'discard'
+                        ? 'chatInspector.orchestrationDiscardConfirmBody'
+                        : 'chatInspector.orchestrationCancelConfirmBody',
+                ),
+                confirmLabel: t(
+                    $locale,
+                    kind === 'discard'
+                        ? 'chatInspector.orchestrationDiscard'
+                        : 'chatInspector.orchestrationCancel',
+                ),
+                destructive: true,
+            });
+            if (!approved || !mounted) return;
+        }
         orchestrationBusyId = targetId;
         orchestrationError = '';
         orchestrationNotice = '';
@@ -435,6 +487,7 @@
         <title>{t($locale, 'chatInspector.review')} — Nola</title>
     {/if}
 </svelte:head>
+<ConfirmationDialog bind:this={confirmation} />
 
 {#snippet reviewBody()}
     {#if !selected}
@@ -588,7 +641,7 @@
                         <div class="orch-run-head">
                             <div class="orch-run-title">
                                 <strong>{run.title}</strong>
-                                <span class="badge">{run.status}</span>
+                                <span class="badge">{formatOrchestrationStatus(run.status)}</span>
                             </div>
                             {#if run.status === 'running' || run.status === 'queued'}
                                 <button
@@ -613,8 +666,8 @@
                                                     ? item.expert_name || t($locale, 'chatInspector.orchestrationExpert')
                                                     : t($locale, 'chatInspector.orchestrationSubagent')}
                                             </span>
-                                            <span class="badge">{item.backend}</span>
-                                            <span class="badge">{item.status}</span>
+                                            <span class="badge">{formatOrchestrationBackend(item.backend)}</span>
+                                            <span class="badge">{formatOrchestrationStatus(item.status)}</span>
                                             {#if item.branch}<code class="orch-branch">{item.branch}</code>{/if}
                                         </div>
                                         <div class="summary-actions">

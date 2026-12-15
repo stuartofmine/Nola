@@ -526,6 +526,8 @@ export interface V2ConversationConfiguration {
     wikiMarkdown: string;
     selectedModelId?: string;
     configurationRevision?: number;
+    memoryEnabledOverride?: boolean | null;
+    useRetrieval?: boolean;
 }
 
 interface V2TurnOutcome {
@@ -692,6 +694,28 @@ export interface V2SendOptions {
     uiAction?: V2UiActionPayload;
 }
 
+export interface V2StatusNotice {
+    message: string;
+    title?: string;
+    detail?: string;
+    text?: string;
+    status?: number;
+    delayMs?: number;
+    attempt?: number;
+    maxRetries?: number;
+}
+
+export interface V2DeviceToolRequest {
+    requestId: string;
+    conversationId?: string;
+    toolName: string;
+    capability?: string;
+    arguments?: unknown;
+    clientId?: string;
+    nonce?: string;
+    expiresAtMs?: number;
+}
+
 export interface V2StreamCallbacks {
     onAccepted?: () => void;
     onSessionStarted?: (sessionId: string) => void;
@@ -705,6 +729,8 @@ export interface V2StreamCallbacks {
     onPermissionResolved?: (requestId: string) => void;
     onUserQuestion?: (question: V2UserQuestion) => void;
     onUserQuestionResolved?: (requestId: string) => void;
+    onDeviceToolRequest?: (request: V2DeviceToolRequest) => void;
+    onStatusNotice?: (notice: V2StatusNotice) => void;
     onExpertReply?: (reply: V2ExpertReply) => void;
     onCompacted?: (summary: string) => void;
     onTurnCompleted?: (finalText?: string, usage?: V2TokenUsage, outcome?: V2TurnOutcome) => void;
@@ -1086,6 +1112,11 @@ export async function getV2ConversationConfiguration(
                   : '';
     }
     const rawModelId = res.selectedModelId ?? res.selected_model_id;
+    const rawMemoryOverride = res.memoryEnabledOverride ?? res.memory_enabled_override;
+    const memoryEnabledOverride =
+        typeof rawMemoryOverride === 'boolean' ? rawMemoryOverride : null;
+    const rawUseRetrieval = res.useRetrieval ?? res.use_retrieval;
+    const useRetrieval = typeof rawUseRetrieval === 'boolean' ? rawUseRetrieval : true;
     return {
         permissionProfile: normalizeV2PermissionProfile(res.permissionProfile ?? res.permission_profile),
         reasoningEffort: normalizeV2ReasoningEffort(res.reasoningEffort ?? res.reasoning_effort),
@@ -1095,6 +1126,8 @@ export async function getV2ConversationConfiguration(
         selectedModelId: typeof rawModelId === 'string' && rawModelId ? rawModelId : undefined,
         configurationRevision:
             typeof res.configurationRevision === 'number' ? res.configurationRevision : undefined,
+        memoryEnabledOverride,
+        useRetrieval,
     };
 }
 
@@ -1106,6 +1139,8 @@ export async function patchV2ConversationConfiguration(
         knowledge?: string | { keyPointsMarkdown?: string; wikiMarkdown?: string; summary?: string };
         selectedModelId?: string;
         selectedModelSource?: string;
+        memoryEnabledOverride?: boolean | null;
+        useRetrieval?: boolean;
     },
     signal?: AbortSignal,
 ): Promise<{ status: string; snapshot?: Record<string, unknown> }> {
@@ -1555,9 +1590,101 @@ export function dispatchV2StreamFrame(
                 callbacks.onUserQuestionResolved?.(ev.request_id);
             }
             break;
-        case 'compacted':
-            callbacks.onCompacted?.(String(ev.summary ?? ''));
+        case 'device_tool_request': {
+            const requestId =
+                typeof ev.request_id === 'string' && ev.request_id.trim()
+                    ? ev.request_id
+                    : typeof ev.id === 'string' && ev.id.trim()
+                      ? ev.id
+                      : typeof ev.call_id === 'string' && ev.call_id.trim()
+                        ? ev.call_id
+                        : '';
+            if (requestId) {
+                const toolName =
+                    typeof ev.tool_name === 'string' && ev.tool_name.trim()
+                        ? ev.tool_name
+                        : typeof ev.tool === 'string' && ev.tool.trim()
+                          ? ev.tool
+                          : 'device_tool';
+                const conversationId =
+                    typeof ev.conversation_id === 'string'
+                        ? ev.conversation_id
+                        : typeof ev.session_id === 'string'
+                          ? ev.session_id
+                          : undefined;
+                const expiresRaw = ev.expires_at ?? ev.expires_at_ms;
+                callbacks.onDeviceToolRequest?.({
+                    requestId,
+                    conversationId,
+                    toolName,
+                    capability: typeof ev.capability === 'string' ? ev.capability : undefined,
+                    arguments: ev.arguments ?? ev.args,
+                    clientId: typeof ev.client_id === 'string' ? ev.client_id : undefined,
+                    nonce: typeof ev.nonce === 'string' ? ev.nonce : undefined,
+                    expiresAtMs: typeof expiresRaw === 'number' && Number.isFinite(expiresRaw) ? expiresRaw : undefined,
+                });
+            }
             break;
+        }
+        case 'status_notice': {
+            const message =
+                typeof ev.message === 'string' && ev.message.trim()
+                    ? ev.message.trim()
+                    : typeof ev.text === 'string' && ev.text.trim()
+                      ? ev.text.trim()
+                      : typeof ev.detail === 'string' && ev.detail.trim()
+                        ? ev.detail.trim()
+                        : '';
+            if (message) {
+                callbacks.onStatusNotice?.({
+                    message,
+                    status: typeof ev.status === 'number' ? ev.status : undefined,
+                    delayMs: typeof ev.delay_ms === 'number' ? ev.delay_ms : undefined,
+                    attempt: typeof ev.attempt === 'number' ? ev.attempt : undefined,
+                    maxRetries: typeof ev.max_retries === 'number' ? ev.max_retries : undefined,
+                });
+            }
+            break;
+        }
+        case 'status': {
+            const title = typeof ev.title === 'string' ? ev.title.trim() : '';
+            const detail = typeof ev.detail === 'string' ? ev.detail.trim() : '';
+            const text = typeof ev.text === 'string' ? ev.text.trim() : '';
+            const explicitMessage = typeof ev.message === 'string' ? ev.message.trim() : '';
+            const message = explicitMessage || [title, detail].filter(Boolean).join(': ') || text;
+            if (message) {
+                callbacks.onStatusNotice?.({
+                    message,
+                    title: title || undefined,
+                    detail: detail || undefined,
+                    text: text || undefined,
+                });
+            }
+            break;
+        }
+        case 'compacted': {
+            const explicitSummary = typeof ev.summary === 'string' ? ev.summary.trim() : '';
+            if (explicitSummary) {
+                callbacks.onCompacted?.(explicitSummary);
+                break;
+            }
+            const tokensBefore = typeof ev.tokens_before === 'number' ? ev.tokens_before : null;
+            const tokensAfter = typeof ev.tokens_after === 'number' ? ev.tokens_after : null;
+            const microTools = typeof ev.micro_tools === 'number' ? ev.micro_tools : 0;
+            const summaryMessages = typeof ev.summary_messages === 'number' ? ev.summary_messages : 0;
+            const parts: string[] = [];
+            if (tokensBefore !== null && tokensAfter !== null) {
+                parts.push(`${tokensBefore.toLocaleString()} -> ${tokensAfter.toLocaleString()} tokens`);
+            }
+            if (microTools > 0) {
+                parts.push(`micro_tools: ${microTools}`);
+            }
+            if (summaryMessages > 0) {
+                parts.push(`summary_messages: ${summaryMessages}`);
+            }
+            callbacks.onCompacted?.(parts.join(' · '));
+            break;
+        }
         case 'expert_reply':
         case 'room_reply': {
             const payloadObj = (ev.reply && typeof ev.reply === 'object' ? ev.reply : ev) as Record<string, unknown>;
@@ -1609,6 +1736,7 @@ export function dispatchV2StreamFrame(
                 parseTurnOutcome(ev),
             );
             break;
+        case 'turn_failed':
         case 'error': {
             const canonical = parseCanonicalError(ev.error_detail) ?? parseCanonicalError(ev);
             callbacks.onError?.(

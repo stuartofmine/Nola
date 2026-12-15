@@ -133,6 +133,34 @@
                 />
                 {t($locale, 'settings.notifications.quietHours')} ({String(prefs.quiet_hours.start_hour).padStart(2, '0')}:00–{String(prefs.quiet_hours.end_hour).padStart(2, '0')}:00)
             </label>
+            {#if prefs.quiet_hours.enabled}
+                <div class="rate-grid">
+                    <label class="num-field">
+                        <span>{t($locale, 'settings.notifications.quietStart')}</span>
+                        <select
+                            value={String(prefs.quiet_hours.start_hour)}
+                            disabled={prefsBusy}
+                            onchange={e => void updatePrefs({ quiet_hours: { start_hour: Number(e.currentTarget.value) } })}
+                        >
+                            {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
+                                <option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <label class="num-field">
+                        <span>{t($locale, 'settings.notifications.quietEnd')}</span>
+                        <select
+                            value={String(prefs.quiet_hours.end_hour)}
+                            disabled={prefsBusy}
+                            onchange={e => void updatePrefs({ quiet_hours: { end_hour: Number(e.currentTarget.value) } })}
+                        >
+                            {#each Array.from({ length: 24 }, (_, h) => h) as hour (hour)}
+                                <option value={String(hour)}>{String(hour).padStart(2, '0')}:00</option>
+                            {/each}
+                        </select>
+                    </label>
+                </div>
+            {/if}
             <div class="rate-grid">
                 <label class="num-field">
                     <span>{t($locale, 'settings.notifications.cooldownSecs')}</span>
@@ -163,9 +191,9 @@
     <details><summary>{t($locale, 'settings.notifications.details')}</summary><p class="muted">{t($locale, 'settings.notifications.scope')}</p></details>
 </section>
 <style>
-    section{display:grid;gap:14px}h2,h3,p{margin:0}h3{font-size:.9375rem}label:not(.num-field){display:flex;flex-direction:row-reverse;justify-content:space-between;gap:12px;align-items:center;min-height:38px;cursor:pointer}label.num-field{display:flex;gap:8px;align-items:center}input[type="checkbox"]{width:auto;flex-shrink:0}.actions{display:flex;flex-wrap:wrap;gap:8px}
+    section{display:grid;gap:14px}h2,h3,p{margin:0}h3{font-size:.9375rem}label:not(.num-field){display:flex;flex-direction:row-reverse;justify-content:space-between;gap:12px;align-items:center;min-height:38px;cursor:pointer}input[type="checkbox"]{width:auto;flex-shrink:0}.actions{display:flex;flex-wrap:wrap;gap:8px}
     .core-policy{display:grid;gap:10px;padding-top:12px;border-top:1px solid var(--border)}
     .rate-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
-    .num-field{display:grid;gap:4px;align-items:stretch;font-size:.8125rem;color:var(--muted)}
-    .num-field input{width:100%}
+    label.num-field{display:grid;gap:4px;align-items:stretch;font-size:.8125rem;color:var(--muted)}
+    label.num-field input,label.num-field select{width:100%}
 </style>

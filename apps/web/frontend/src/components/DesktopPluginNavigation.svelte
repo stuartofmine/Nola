@@ -4,6 +4,9 @@
     import {
         desktopPluginCatalog,
         desktopPluginPath,
+        extractPluginPageId,
+        localizedPluginPageTitle,
+        pluginPageBadges,
         type DesktopPluginPage,
     } from '../lib/desktopPluginPages';
     import PrototypeIcon from './PrototypeIcon.svelte';
@@ -20,7 +23,26 @@
         onpages?: (pages: DesktopPluginPage[], removed: Set<string>) => void;
     } = $props();
 
+    const MAX_VISIBLE_DEFAULT = 4;
+
     let pages = $state<DesktopPluginPage[]>([]);
+    let expanded = $state(false);
+
+    const activePluginId = $derived(extractPluginPageId(selectedPath));
+    const hasOverflow = $derived(pages.length > MAX_VISIBLE_DEFAULT);
+    const overflowCount = $derived(Math.max(0, pages.length - MAX_VISIBLE_DEFAULT));
+    const visiblePages = $derived(
+        expanded || !hasOverflow ? pages : pages.slice(0, MAX_VISIBLE_DEFAULT),
+    );
+
+    // If the currently active plugin page is in the overflow section, auto-expand so highlight stays visible.
+    $effect(() => {
+        if (!activePluginId || expanded || !hasOverflow) return;
+        const idx = pages.findIndex(item => item.id === activePluginId);
+        if (idx >= MAX_VISIBLE_DEFAULT) {
+            expanded = true;
+        }
+    });
 
     onMount(() => {
         let previous = new Set<string>();
@@ -35,6 +57,18 @@
         });
     });
 
+    function iconNameFor(icon?: string): 'overview' | 'progress' | 'folder' | 'settings' | 'artifacts' | 'clock' | 'chat' | 'file' {
+        const key = (icon ?? '').toLowerCase();
+        if (key.includes('terminal') || key.includes('chart') || key.includes('pulse') || key.includes('progress')) return 'progress';
+        if (key.includes('folder') || key.includes('book') || key.includes('archive')) return 'folder';
+        if (key.includes('gear') || key.includes('setting') || key.includes('wrench')) return 'settings';
+        if (key.includes('clock') || key.includes('timer') || key.includes('calendar')) return 'clock';
+        if (key.includes('doc') || key.includes('file') || key.includes('note')) return 'file';
+        if (key.includes('spark') || key.includes('cube') || key.includes('puzzle')) return 'artifacts';
+        if (key.includes('chat') || key.includes('message')) return 'chat';
+        return 'overview';
+    }
+
     function handleClick(event: MouseEvent, path: string) {
         if (!onopen) return;
         if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -43,88 +77,127 @@
     }
 </script>
 
-{#if pages.length}
-    <nav class="plugins" class:compact aria-label={t($locale, 'plugin.pages')}>
-        {#if !compact}
-            <div class="plugins-heading">{t($locale, 'plugin.pages')}</div>
-        {/if}
-        {#each pages as page (page.id)}
+{#if pages.length > 0}
+    <nav class="plugin-pages-slot" class:compact aria-label={t($locale, 'plugin.pages')}>
+        {#each visiblePages as page (page.id)}
             {@const path = desktopPluginPath(page.id)}
-            {@const duplicate = pages.some(other => other.id !== page.id && other.title === page.title)}
+            {@const title = localizedPluginPageTitle(page, $locale)}
+            {@const badge = $pluginPageBadges[page.id] ?? 0}
+            {@const isActive = activePluginId === page.id}
+            {@const duplicate = pages.some(other => other.id !== page.id && localizedPluginPageTitle(other, $locale) === title)}
             <a
                 href={path}
-                aria-current={selectedPath === path ? 'page' : undefined}
-                title={page.package ? `${page.title} (${page.package})` : page.title}
+                aria-current={isActive ? 'page' : undefined}
+                title={page.package ? `${title} (${page.package})` : title}
                 onclick={event => handleClick(event, path)}
             >
-                <PrototypeIcon name="overview" size={15} />
+                <PrototypeIcon name={iconNameFor(page.icon)} size={16} />
                 {#if !compact}
-                    <span>
-                        {page.title}
+                    <span class="plugin-title">
+                        {title}
                         {#if duplicate && page.package}
                             <small>{page.package}</small>
                         {/if}
                     </span>
+                    {#if badge > 0}
+                        <span class="plugin-badge" aria-label={String(badge)}>{badge > 99 ? '99+' : badge}</span>
+                    {/if}
+                {:else if badge > 0}
+                    <span class="plugin-badge-dot" aria-hidden="true"></span>
                 {/if}
             </a>
         {/each}
+        {#if hasOverflow && !compact}
+            <button
+                type="button"
+                class="plugin-overflow-toggle"
+                aria-expanded={expanded}
+                onclick={() => (expanded = !expanded)}
+            >
+                <PrototypeIcon name="more" size={15} />
+                <span>
+                    {expanded
+                        ? t($locale, 'plugin.showLessPlugins')
+                        : t($locale, 'plugin.morePlugins', { count: overflowCount })}
+                </span>
+            </button>
+        {/if}
     </nav>
 {/if}
 
 <style>
-    .plugins {
+    .plugin-pages-slot {
         display: grid;
-        gap: 3px;
-        flex: 0 1 auto;
-        min-height: 0;
-        max-height: 30%;
-        overflow: auto;
-        padding: 8px 2px 2px;
-        border-top: 1px solid var(--hairline);
+        gap: 2px;
+        flex: none;
+        padding-bottom: 8px;
+        margin-bottom: 2px;
+        border-bottom: 1px solid var(--hairline);
     }
-    .plugins-heading {
-        padding: 2px 12px 4px;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--muted);
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-    }
-    .plugins.compact {
+    .plugin-pages-slot.compact {
         justify-items: center;
-        padding-inline: 0;
+        gap: 4px;
     }
-    a {
+    a,
+    .plugin-overflow-toggle {
+        position: relative;
         display: flex;
         align-items: center;
-        gap: 8px;
-        min-height: 36px;
-        padding: 5px 14px;
+        gap: 9px;
+        min-height: 34px;
+        padding: 0 11px;
         border: 1px solid transparent;
-        border-radius: 999px;
+        border-radius: 10px;
+        background: transparent;
         color: var(--content);
         text-decoration: none;
-        font-size: 13px;
+        font-size: 13.5px;
+        font-weight: 400;
+        cursor: pointer;
+        text-align: left;
+        transition: background-color 140ms ease, color 140ms ease;
     }
-    .plugins.compact a {
-        width: 36px;
-        height: 36px;
-        padding: 0;
+    .plugin-overflow-toggle {
+        color: var(--muted);
+        font-size: 12.5px;
+    }
+    a :global(svg),
+    .plugin-overflow-toggle :global(svg) {
+        color: var(--muted);
+        transition: color 140ms ease;
+    }
+    a:hover :global(svg),
+    a[aria-current='page'] :global(svg),
+    .plugin-overflow-toggle:hover :global(svg) {
+        color: var(--content);
+    }
+    .plugin-pages-slot.compact a {
         justify-content: center;
+        width: 34px;
+        height: 34px;
+        padding: 0;
+        border-radius: 10px;
     }
-    a[aria-current] {
+    a[aria-current='page'],
+    a[aria-current='page']:hover {
         background: var(--accent-subtle);
-        border-color: var(--hairline);
+        border-color: transparent;
+        color: var(--content);
         font-weight: 600;
     }
-    a:hover:not([aria-current]) {
-        background: var(--composer-pill-hover-bg, var(--canvas));
+    a:hover:not([aria-current='page']),
+    .plugin-overflow-toggle:hover {
+        background: var(--composer-pill-hover-bg);
+        color: var(--content);
     }
-    a:focus-visible {
+    a:focus-visible,
+    .plugin-overflow-toggle:focus-visible {
         outline: 2px solid var(--primary, var(--accent));
         outline-offset: -2px;
     }
-    span {
+    .plugin-title,
+    .plugin-overflow-toggle span {
+        flex: 1;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -134,5 +207,30 @@
         display: block;
         color: var(--muted);
         font-size: 11px;
+    }
+    .plugin-badge {
+        flex: none;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1;
+        background: var(--accent-subtle);
+        color: var(--content);
+        border: 1px solid var(--hairline);
+    }
+    .plugin-badge-dot {
+        position: absolute;
+        top: 6px;
+        right: 6px;
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--accent, var(--primary));
     }
 </style>

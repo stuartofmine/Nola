@@ -637,9 +637,9 @@ impl ToolHandler for ComputerTool {
             schema: ToolSchema {
                 name: "computer".into(),
                 #[cfg(windows)]
-                description: "Control the Windows host desktop via Win32 and UI Automation. Start with status and observe. Coordinates are physical pixels. Use coordinate_space origin and scale to map screenshot pixels. Use element_id from a fresh snapshot. Specify a unique window title or process name for window actions. open_item accepts HTTP(S) URLs only. quit_app requests closure of one uniquely matched window. Use maximize/restore for window size. If post_action_screenshot is false, observe again without repeating input.".into(),
+                description: "Control native Windows desktop apps via Win32 and UI Automation (ONLY for native desktop apps — NEVER use computer for web pages or Chrome/browsers; use the browser tool instead and guide the user to connect the Nola Native Browser Bridge Chrome extension or managed debugging browser if unavailable). Start with status and observe. Coordinates are physical pixels. Use coordinate_space origin and scale to map screenshot pixels. Use element_id from a fresh snapshot. Specify a unique window title or process name for window actions. open_item accepts HTTP(S) URLs only. quit_app requests closure of one uniquely matched window. Use maximize/restore for window size. If post_action_screenshot is false, observe again without repeating input.".into(),
                 #[cfg(not(windows))]
-                description: "Control the local desktop GUI via native OS automation (persistent warm worker, auto-scaled logical screenshots with coordinate_space metadata, regional zoom, accessibility tree, OCR text search, and optional post-action screenshot). Prefer accessibility/text targeting (click_element, click_text, type_element, select_menu) over raw coordinates when available; use zoom on dense areas before clicking tiny icons.".into(),
+                description: "Control native desktop apps via OS automation (ONLY for native desktop apps such as Finder, TextEdit, or System Settings — NEVER use computer for web pages or Chrome/browsers; use the browser tool instead and guide the user to connect the Nola Native Browser Bridge Chrome extension or managed debugging browser if unavailable). Persistent warm worker with auto-scaled logical screenshots (coordinate_space metadata), regional zoom, accessibility tree, OCR text search, and optional post-action screenshot. Prefer accessibility/text targeting (click_element, click_text, type_element, select_menu) over raw coordinates when available; use zoom on dense areas before clicking tiny icons.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -720,7 +720,7 @@ impl ToolHandler for ComputerTool {
                         "clicks": { "type": "integer", "description": "Click count (1=single, 2=double)" },
                         "delta_x": { "type": "integer", "description": "Horizontal scroll delta" },
                         "delta_y": { "type": "integer", "description": "Vertical scroll delta" },
-                        "app": { "type": "string", "description": "Target application name (e.g. 'Safari', 'Finder')" },
+                        "app": { "type": "string", "description": "Target native desktop application name (e.g. 'Finder', 'TextEdit', 'System Settings' — do not use for web browsers; use the browser tool instead)" },
                         "window": { "type": "string", "description": "Target window title or substring" },
                         "window_action": { "type": "string", "description": "Sub-action for perform_window_action (raise, minimize, zoom, enter_full_screen, exit_full_screen, toggle_full_screen)" },
                         "query": { "type": "string", "description": "Accessibility/OCR search query" },

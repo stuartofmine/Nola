@@ -1647,4 +1647,5 @@
     <string name="chat_error_device_tool_failed">기기 도구 실행에 실패했습니다</string>
     <string name="chat_error_unable_load_member">이 멤버를 불러올 수 없습니다</string>
     <string name="chat_error_unable_load_earlier_messages">이전 메시지를 불러올 수 없습니다</string>
+    <string name="chat_message_action_raw">원본 출력</string>
 </resources>

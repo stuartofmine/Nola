@@ -2,6 +2,37 @@
     import { tick, untrack, type Snippet } from 'svelte';
     import { locale, t } from '../lib/i18n';
     import { conversationTabKey, contentTabDomId, type ConversationContentTabs } from '../lib/conversationContentTabs';
+    import PrototypeIcon from './PrototypeIcon.svelte';
+
+    type PrimarySectionMeta = {
+        icon: 'models' | 'artifacts' | 'clock' | 'folder' | 'settings';
+        labelKey: string;
+    };
+
+    function primarySectionForPath(path: string): PrimarySectionMeta | null {
+        let pathname = path;
+        try {
+            pathname = new URL(path, 'http://nola.invalid').pathname;
+        } catch {
+            // Keep raw path when URL parsing fails.
+        }
+        if (pathname === '/models' || pathname.startsWith('/models/')) {
+            return { icon: 'models', labelKey: 'shell.nav.models' };
+        }
+        if (pathname === '/capabilities' || pathname === '/experts') {
+            return { icon: 'artifacts', labelKey: 'shell.quickNav.expertsSkills' };
+        }
+        if (pathname === '/automations' || pathname === '/scheduled-actions') {
+            return { icon: 'clock', labelKey: 'shell.nav.automation' };
+        }
+        if (pathname === '/data-sources') {
+            return { icon: 'folder', labelKey: 'shell.quickNav.memoryData' };
+        }
+        if (pathname === '/settings') {
+            return { icon: 'settings', labelKey: 'shell.settings' };
+        }
+        return null;
+    }
 
     let {
         state: tabsState,
@@ -33,8 +64,16 @@
     let renameInput = $state<HTMLInputElement>();
 
     const isConversationSelected = $derived(tabsState.selected === conversationTabKey);
-    const hasExtraTabs = $derived(tabsState.items.some(item => item.kind === 'pdf'));
     const activeItem = $derived(tabsState.items.find(item => item.key === tabsState.selected));
+    const activePrimarySection = $derived(
+        activeItem?.kind === 'page' ? primarySectionForPath(activeItem.path) : null,
+    );
+    const secondaryItems = $derived(
+        tabsState.items.filter(
+            item => item.kind === 'pdf' || (item.kind === 'page' && !primarySectionForPath(item.path)),
+        ),
+    );
+    const hasSecondaryTabs = $derived(!activePrimarySection && secondaryItems.length > 0);
     function labelForTab(item: ConversationContentTabs['items'][number]): string {
         return item.kind === 'pdf'
             ? item.resource.displayName
@@ -78,8 +117,15 @@
     }
 </script>
 
-<div class="topbar-title-bar" class:has-tabs={hasExtraTabs}>
-    {#if isConversationSelected && renameTarget && conversationId === renameTarget.id && canRename}
+<div class="topbar-title-bar" class:has-tabs={hasSecondaryTabs}>
+    {#if activePrimarySection}
+        <div class="section-header-title" id={contentTabDomId('tab', ownerKey, activeDomKey)}>
+            <PrototypeIcon name={activePrimarySection.icon} size={18} />
+            <h1 class="section-title-text" title={t($locale, activePrimarySection.labelKey)}>
+                {t($locale, activePrimarySection.labelKey)}
+            </h1>
+        </div>
+    {:else if isConversationSelected && renameTarget && conversationId === renameTarget.id && canRename}
         <form class="title-rename" onsubmit={event => { event.preventDefault(); void commitRename(); }}>
             <input
                 bind:this={renameInput}
@@ -101,7 +147,7 @@
                 }}
             />
         </form>
-    {:else if hasExtraTabs}
+    {:else if hasSecondaryTabs}
         {#if !isConversationSelected}
             <button
                 type="button"
@@ -143,7 +189,7 @@
                     </button>
                 {/if}
             </div>
-            {#each tabsState.items as item (item.key)}
+            {#each secondaryItems as item (item.key)}
                 {@const tabLabel = labelForTab(item)}
                 {@const isSelected = tabsState.selected === item.key}
                 <div class="content-tab-pill" class:active={isSelected}>
@@ -204,6 +250,29 @@
         flex: 1;
         min-width: 0;
         padding-inline: 4px;
+    }
+    .section-header-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+        color: var(--content);
+    }
+    .section-header-title :global(svg) {
+        flex: none;
+        color: var(--muted);
+    }
+    .section-title-text {
+        margin: 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 16px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        line-height: 1.25;
+        color: var(--content);
     }
     .back-to-chat-btn {
         flex: none;

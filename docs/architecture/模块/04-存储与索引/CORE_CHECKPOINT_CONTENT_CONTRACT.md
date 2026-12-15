@@ -29,8 +29,8 @@ Core 恢复正文是三个不同的合同，引用不可相互强转。
 现有 2/8/32MiB Store 实测使用固定 `{}` checkpoint，证明的是字段追加路径，
 没有测到本表的 Core 路径。
 
-设计上将 canonical history append 与 metadata patch 分开，活动线程拥有明确的持久化所有者；
-Nola 的原子 checkpoint/effect/receipt 和具体内容引用由自身契约独立验证。
+设计上将 canonical history append 与 metadata patch 分开，活动线程有独立的持久化所有者；
+Nola 的原子 checkpoint/effect/receipt 和具体内容引用由自己的合同验证。
 
 2026-10-01再次按OpenAI Docs检索并打开
 [Responses流事件参考](https://developers.openai.com/api/reference/resources/responses/streaming-events)：

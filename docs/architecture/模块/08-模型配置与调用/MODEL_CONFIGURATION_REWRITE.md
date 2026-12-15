@@ -19,12 +19,9 @@
 5. 未知模型能力曾被固化为false；改成工具默认true只能修正产品默认值，不能替代能力来源、显式覆盖和provider声明的完整设计。
 6. 模型目录、UI显示参数、请求参数混在parametersJSON。Rust/Swift/Kotlin/TS各自解码、补默认和过滤，缺少同一份跨语言契约样本。
 
-## 设计原则与所有权边界
+## 分层与导入设计原则
 
-- 连接、协议路由与模型选择相互独立，不由单一 `base_url` 隐式推导所有协议；凭据统一保留在 Nola 私有凭据库。
-- 外部配置导入分为预览和提交两阶段并输出逐条结果，禁止覆盖订阅账户或跨 origin 转移凭据。
-- API Key 与 OAuth 订阅登录严格分流，导入器仅输出类型化候选，不把订阅 token 当作 API Key，也不回写外部登录存储。
-- 目录发现（有界 GET）与显式推理探测分离；目录刷新只更新快照，不覆盖用户显式模型参数或会话状态。
+连接、协议路由、模型目录发现、来源导入与凭据存储严格分层，不由单一 baseURL 猜测所有协议，也不绕过会话与任务执行所有权做静默全局切换。
 
 ## 对象与所有权
 
@@ -112,11 +109,11 @@ ConfigurationError包含stage、connectionID、modelID、fieldPath、code、reco
 - 已确认缺陷：推理 dispatch 已会更新近过期 access token，但目录读取只拒绝过期 token，导致已登录账户闲置后不能发现模型。目录现在在相同账户锁内复用现有刷新实现；原生提交绑定刷新后的精确私有 session revision，且保留 client/subject 身份检查。未知刷新结果仍拒绝重复使用旧 refresh token，不换账号或退回 API key。
 - 当前 OpenAI OSS SIWC 文档确实规定 `dynamic_agent_client` 注册、公开 `/v1/models` 的 `models/visibility/slug` 和 `/v1/responses`；这与 Nola 现有独立注册路线一致。此前对其是否为无效私有协议的疑问经官方文档核实消除。Magpie 的 API 配置导入与来源订阅登录也分别实现，不能因用户称“GPT 账户导入”就混成一种密钥。
 
-参考：[OpenAI Sign in with ChatGPT 文档](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) 与相关公开协议规范。
+参考： [Magpie API 配置导入](https://github.com/yetone/magpie/blob/main/internal/provider/import_codex.go)、[来源登录存储](https://github.com/yetone/magpie/blob/main/internal/provider/codex_store.go)、[OpenAI 注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[目录与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[会话续期](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)。
 
 验证边界：合成 issuer / 目录 fixture 验证目录续期、身份与请求数量，不等于用户真实 ChatGPT 账户已登录可用。真实浏览器登录、账户资格及服务返回仍需要正常用户授权流程；本次不读取来源 token，不代替用户登录，不写入日常配置。
 
-补充目录能力接线：当前官方 Codex `ModelInfo` 的 `supported_reasoning_levels[].effort` 是真实字段，而不是按模型名推断。SIWC 目录只在响应实际包含该字段时保留它。共享 Application 在用户显式启用模型时把这些 level 解析成既有 `reasoning.control=effort`，新建和重新启用 profile 共用此路径；已有显式 reasoning 与用户能力覆盖仍优先。目录更新不隐式覆盖 profile，Mac 允许再次应用同一启用集合以明确采用新目录能力，不要求先取消勾选。缺字段保持未知，不照搬 Codex 打包目录冒充当前账户证据。订阅模型也开放原有显式能力设置，禁止 API-key 探测路由。
+补充目录能力接线：当前官方 Codex `ModelInfo` 的 `supported_reasoning_levels[].effort` 是真实字段，而不是按模型名推断；参见 [openai_models.rs](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs)。SIWC 目录只在响应实际包含该字段时保留它。共享 Application 在用户显式启用模型时把这些 level 解析成既有 `reasoning.control=effort`，新建和重新启用 profile 共用此路径；已有显式 reasoning 与用户能力覆盖仍优先。目录更新不隐式覆盖 profile，Mac 允许再次应用同一启用集合以明确采用新目录能力，不要求先取消勾选。缺字段保持未知，不照搬 Codex 打包目录冒充当前账户证据。订阅模型也开放原有显式能力设置，禁止 API-key 探测路由。
 
 发行资格边界：仓库当前为私有，源文件上的 Apache-2.0 标识本身不证明满足 OpenAI OSS plan-sharing 的分发资格。公开发行/商业托管条件仍待确认；此处只修公开协议接线与本地交互，不能据此声称真实订阅获准使用，也不会代用户完成登录或创建持久授权。
 

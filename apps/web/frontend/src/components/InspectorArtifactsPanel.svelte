@@ -116,6 +116,13 @@
         return list;
     });
 
+    const generatedArtifacts = $derived(
+        allArtifacts.filter(art => !art.id.startsWith('att:')),
+    );
+    const userAttachments = $derived(
+        allArtifacts.filter(art => art.id.startsWith('att:')),
+    );
+
     async function load(id: string) {
         controller?.abort();
         controller = new AbortController();
@@ -196,48 +203,78 @@
     });
 </script>
 
+{#snippet artifactCard(art: V2Artifact)}
+    <li class="art-card">
+        <div class="art-head">
+            <strong class="art-title" title={art.path || art.title}>{art.title}</strong>
+            <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
+        </div>
+        {#if art.path || art.size || art.createdAt}
+            <div class="art-meta">
+                {#if art.path && art.path !== art.title}<code>{art.path}</code>{/if}
+                {#if art.size}<span>{formatSize(art.size)}</span>{/if}
+                {#if art.createdAt}<span>{art.createdAt}</span>{/if}
+            </div>
+        {/if}
+        {#if art.kind === 'image' && art.preview?.startsWith('data:image/')}
+            <button type="button" class="art-thumb-btn" onclick={() => openPreview(art)} title={art.title}>
+                <img class="art-thumb" src={art.preview} alt={art.title} />
+            </button>
+        {:else if art.preview || art.content}
+            <pre class="art-preview">{(art.preview || art.content || '').slice(0, 240)}</pre>
+        {/if}
+        <div class="art-actions">
+            <button type="button" class="art-btn" onclick={() => void copyArtifact(art)}>
+                {copiedId === art.id ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
+            </button>
+            {#if art.content !== undefined || art.preview}
+                <button type="button" class="art-btn" onclick={() => openPreview(art)}>
+                    {t($locale, 'chatPage.openTextReader')}
+                </button>
+            {/if}
+        </div>
+    </li>
+{/snippet}
+
 <section class="artifacts-panel" aria-label={t($locale, 'chatInspector.artifacts')}>
-    <h3>{t($locale, 'chatInspector.tabArtifacts')}</h3>
     {#if error}<p class="art-error" role="alert">{error}</p>{/if}
     {#if loading && !allArtifacts.length}
         <p class="art-muted">{t($locale, 'rooms.loading')}</p>
     {:else if allArtifacts.length === 0}
-        <p class="art-muted">{t($locale, 'chatInspector.noArtifacts')}</p>
+        <div class="art-group">
+            <h3>{t($locale, 'chatInspector.generatedArtifacts')}</h3>
+            <p class="art-muted">{t($locale, 'chatInspector.noArtifacts')}</p>
+        </div>
     {:else}
-        <ul class="art-list">
-            {#each allArtifacts as art (art.id)}
-                <li class="art-card">
-                    <div class="art-head">
-                        <strong class="art-title" title={art.path || art.title}>{art.title}</strong>
-                        <span class="art-badge">{localizedKindLabel($locale, art.kind)}</span>
-                    </div>
-                    {#if art.path || art.size || art.createdAt}
-                        <div class="art-meta">
-                            {#if art.path && art.path !== art.title}<code>{art.path}</code>{/if}
-                            {#if art.size}<span>{formatSize(art.size)}</span>{/if}
-                            {#if art.createdAt}<span>{art.createdAt}</span>{/if}
-                        </div>
-                    {/if}
-                    {#if art.kind === 'image' && art.preview?.startsWith('data:image/')}
-                        <button type="button" class="art-thumb-btn" onclick={() => openPreview(art)} title={art.title}>
-                            <img class="art-thumb" src={art.preview} alt={art.title} />
-                        </button>
-                    {:else if art.preview || art.content}
-                        <pre class="art-preview">{(art.preview || art.content || '').slice(0, 240)}</pre>
-                    {/if}
-                    <div class="art-actions">
-                        <button type="button" class="art-btn" onclick={() => void copyArtifact(art)}>
-                            {copiedId === art.id ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy')}
-                        </button>
-                        {#if art.content !== undefined || art.preview}
-                            <button type="button" class="art-btn" onclick={() => openPreview(art)}>
-                                {t($locale, 'chatPage.openTextReader')}
-                            </button>
-                        {/if}
-                    </div>
-                </li>
-            {/each}
-        </ul>
+        <div class="art-group" data-testid="inspector-generated-artifacts">
+            <div class="art-group-head">
+                <h3>{t($locale, 'chatInspector.generatedArtifacts')}</h3>
+                <span class="art-count">{generatedArtifacts.length}</span>
+            </div>
+            {#if generatedArtifacts.length === 0}
+                <p class="art-muted">{t($locale, 'chatInspector.noArtifacts')}</p>
+            {:else}
+                <ul class="art-list">
+                    {#each generatedArtifacts as art (art.id)}
+                        {@render artifactCard(art)}
+                    {/each}
+                </ul>
+            {/if}
+        </div>
+
+        {#if userAttachments.length > 0}
+            <div class="art-group" data-testid="inspector-user-attachments">
+                <div class="art-group-head">
+                    <h3>{t($locale, 'chatInspector.userAttachments')}</h3>
+                    <span class="art-count">{userAttachments.length}</span>
+                </div>
+                <ul class="art-list">
+                    {#each userAttachments as art (art.id)}
+                        {@render artifactCard(art)}
+                    {/each}
+                </ul>
+            </div>
+        {/if}
     {/if}
 </section>
 
@@ -245,7 +282,23 @@
     .artifacts-panel {
         display: flex;
         flex-direction: column;
+        gap: 14px;
+    }
+    .art-group {
+        display: flex;
+        flex-direction: column;
         gap: 8px;
+    }
+    .art-group-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .art-count {
+        font-size: 11px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
     }
     h3 {
         margin: 0;

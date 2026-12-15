@@ -174,6 +174,13 @@ fn terminate_hook_child(child: &mut Child) {
 
 #[cfg(windows)]
 fn terminate_hook_child(child: &mut Child) {
+    let pid = child.id().to_string();
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     let _ = child.kill();
 }
 

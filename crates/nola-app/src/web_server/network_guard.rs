@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! SSRF / same-origin / LAN URL guards and real upstream model connection probing.
 
+use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
@@ -408,9 +409,66 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
     }
 
     match req_builder.send() {
-        Ok(resp) => {
+        Ok(mut resp) => {
             let status_code = resp.status().as_u16();
-            let ok = resp.status().is_success();
+            let http_ok = resp.status().is_success();
+            let mut body_bytes = Vec::new();
+            let _ = resp
+                .by_ref()
+                .take(2 * 1024 * 1024)
+                .read_to_end(&mut body_bytes);
+            let mut ok = http_ok;
+            let mut probe_error: Value = if http_ok {
+                Value::Null
+            } else {
+                json!(format!("upstream returned HTTP {status_code}"))
+            };
+            if http_ok && !model_id.is_empty() {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&body_bytes) {
+                    let mut listed_models: Vec<String> = Vec::new();
+                    let mut has_model_list = false;
+                    if let Some(arr) = parsed.get("data").and_then(Value::as_array) {
+                        has_model_list = true;
+                        for item in arr {
+                            if let Some(id) = item
+                                .get("id")
+                                .or_else(|| item.get("name"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                listed_models
+                                    .push(id.strip_prefix("models/").unwrap_or(id).to_string());
+                            }
+                        }
+                    }
+                    if let Some(arr) = parsed.get("models").and_then(Value::as_array) {
+                        has_model_list = true;
+                        for item in arr {
+                            if let Some(id) = item
+                                .get("name")
+                                .or_else(|| item.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                listed_models
+                                    .push(id.strip_prefix("models/").unwrap_or(id).to_string());
+                            }
+                        }
+                    }
+                    if has_model_list {
+                        let target_clean = model_id.strip_prefix("models/").unwrap_or(model_id);
+                        if !listed_models
+                            .iter()
+                            .any(|m| m == target_clean || m == model_id)
+                        {
+                            ok = false;
+                            probe_error = json!("model_not_found");
+                        }
+                    }
+                }
+            }
             if ok && !conn_id.is_empty() && !model_id.is_empty() {
                 let proto = body
                     .get("protocol")
@@ -441,7 +499,7 @@ pub(super) fn run_real_model_connection_probe(store: &Store, body: &Value) -> Va
                 "reachable": true,
                 "httpStatus": status_code,
                 "latencyMs": start.elapsed().as_millis() as u64,
-                "error": if ok { Value::Null } else { json!(format!("upstream returned HTTP {status_code}")) },
+                "error": probe_error,
                 "profile_id": profile_id,
                 "capabilities": {
                     "toolCalls": caps.tool_calls,

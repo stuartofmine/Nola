@@ -1497,6 +1497,7 @@ struct ConversationEntry {
     phase: ConversationPhase,
     active_run_id: Option<String>,
     cancel_flag: Option<Arc<AtomicBool>>,
+    turn_slot_owner: Option<Arc<AtomicBool>>,
     live_turn: Option<LiveTurnSnapshot>,
     committed_text_len: usize,
     committed_reasoning_len: usize,
@@ -1513,6 +1514,7 @@ impl ConversationEntry {
             phase: ConversationPhase::Idle,
             active_run_id: None,
             cancel_flag: None,
+            turn_slot_owner: None,
             live_turn: None,
             committed_text_len: 0,
             committed_reasoning_len: 0,
@@ -1521,6 +1523,12 @@ impl ConversationEntry {
             last_error_detail: None,
             updated_at_ms: now_ms(),
         }
+    }
+
+    fn is_active(&self) -> bool {
+        self.turn_slot_owner.is_some()
+            || self.cancel_flag.is_some()
+            || self.active_run_id.is_some()
     }
 
     fn touch(&mut self) {
@@ -1554,6 +1562,127 @@ impl ConversationRuntime {
         Arc::clone(&self.interactions)
     }
 
+    /// Atomically reserve an exclusive turn slot for `conversation_id` and register its
+    /// cooperative cancellation flag before `begin_turn` starts. Returns `false` if a turn
+    /// is already reserved or active on this conversation (`409 conversation_busy`).
+    pub fn try_reserve_turn(&self, conversation_id: &str, cancel_flag: Arc<AtomicBool>) -> bool {
+        let mut map = self
+            .conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map
+            .entry(conversation_id.to_string())
+            .or_insert_with(ConversationEntry::new);
+        if entry.is_active() {
+            return false;
+        }
+        entry.turn_slot_owner = Some(Arc::clone(&cancel_flag));
+        entry.cancel_flag = Some(cancel_flag);
+        true
+    }
+
+    /// Release a previously reserved turn slot (typically from an RAII guard on exit/panic).
+    /// Only releases if `cancel_flag` still matches the active slot owner. If the turn
+    /// exited or panicked before calling `finish_turn_*`, finalizes any `Running` tool calls
+    /// and unblocks pending interactions for that run so no orphaned lock or spinner remains.
+    pub fn release_turn_slot(&self, conversation_id: &str, cancel_flag: &Arc<AtomicBool>) {
+        let aborted_run_id = {
+            let mut map = self
+                .conversations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = map.get_mut(conversation_id) else {
+                return;
+            };
+            let owns_slot = entry
+                .turn_slot_owner
+                .as_ref()
+                .is_some_and(|existing| Arc::ptr_eq(existing, cancel_flag));
+            let owns_cancel = entry
+                .cancel_flag
+                .as_ref()
+                .is_some_and(|existing| Arc::ptr_eq(existing, cancel_flag));
+            if !owns_slot && !owns_cancel {
+                return;
+            }
+            if owns_slot {
+                entry.turn_slot_owner = None;
+            }
+            if owns_cancel || (owns_slot && entry.cancel_flag.is_none()) {
+                if owns_cancel {
+                    entry.cancel_flag = None;
+                }
+                let run_id = entry.active_run_id.take();
+                if let Some(mut turn) = entry.live_turn.take() {
+                    let now = now_ms();
+                    for tc in &mut turn.tool_calls {
+                        if tc.status == ToolCallStatus::Running {
+                            tc.status = ToolCallStatus::Failed;
+                            tc.is_error = true;
+                            if tc.summary.is_empty() {
+                                tc.summary = "interrupted by turn abort".into();
+                            }
+                            tc.finished_at_ms = Some(now);
+                        }
+                    }
+                    entry.phase = ConversationPhase::Failed;
+                    entry.touch();
+                    Some(turn.run_id)
+                } else {
+                    run_id
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(run_id) = aborted_run_id {
+            self.interactions
+                .cancel_conversation_for_run(conversation_id, Some(&run_id), false);
+        }
+    }
+
+    /// Returns `true` if `conversation_id` has a reserved or active turn.
+    pub fn is_conversation_active(&self, conversation_id: &str) -> bool {
+        self.conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(conversation_id)
+            .is_some_and(ConversationEntry::is_active)
+    }
+
+    /// Returns the IDs of all conversations with a reserved or active turn.
+    pub fn active_conversation_ids(&self) -> Vec<String> {
+        self.conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|(id, entry)| entry.is_active().then(|| id.clone()))
+            .collect()
+    }
+
+    /// Returns the number of conversations with a reserved or active turn.
+    pub fn active_run_count(&self) -> usize {
+        self.conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|entry| entry.is_active())
+            .count()
+    }
+
+    /// Returns the cooperative cancellation flag for `conversation_id`, if active.
+    pub fn cancel_flag_for(&self, conversation_id: &str) -> Option<Arc<AtomicBool>> {
+        let map = self
+            .conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.get(conversation_id)?;
+        entry
+            .cancel_flag
+            .clone()
+            .or_else(|| entry.turn_slot_owner.clone())
+    }
+
     /// Start a new turn on `conversation_id`, binding a cooperative cancellation flag.
     pub fn begin_turn(
         &self,
@@ -1563,11 +1692,36 @@ impl ConversationRuntime {
         cancel_flag: Arc<AtomicBool>,
     ) -> u64 {
         let now = now_ms();
-        let mut map = self.conversations.lock().unwrap();
+        let mut map = self
+            .conversations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cancel_flag.load(Ordering::SeqCst) {
+            match map.get(conversation_id) {
+                None => return 0,
+                Some(existing)
+                    if existing
+                        .turn_slot_owner
+                        .as_ref()
+                        .is_some_and(|f| !Arc::ptr_eq(f, &cancel_flag))
+                        || existing
+                            .cancel_flag
+                            .as_ref()
+                            .is_some_and(|f| !Arc::ptr_eq(f, &cancel_flag)) =>
+                {
+                    return existing.revision;
+                }
+                Some(_) => {}
+            }
+        }
         let entry = map
             .entry(conversation_id.to_string())
             .or_insert_with(ConversationEntry::new);
-        entry.phase = ConversationPhase::Running;
+        entry.phase = if cancel_flag.load(Ordering::Acquire) {
+            ConversationPhase::Cancelling
+        } else {
+            ConversationPhase::Running
+        };
         entry.active_run_id = Some(run_id.clone());
         entry.cancel_flag = Some(cancel_flag);
         entry.last_error = None;
@@ -1808,7 +1962,10 @@ impl ConversationRuntime {
     /// any pending approvals/questions/device-tool waits.
     pub fn request_cancel(&self, conversation_id: &str) -> bool {
         let flag = {
-            let mut map = self.conversations.lock().unwrap();
+            let mut map = self
+                .conversations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = map.get_mut(conversation_id) {
                 if matches!(
                     entry.phase,
@@ -1817,7 +1974,10 @@ impl ConversationRuntime {
                     entry.phase = ConversationPhase::Cancelling;
                     entry.touch();
                 }
-                entry.cancel_flag.clone()
+                entry
+                    .cancel_flag
+                    .clone()
+                    .or_else(|| entry.turn_slot_owner.clone())
             } else {
                 None
             }
@@ -1925,11 +2085,20 @@ impl ConversationRuntime {
     /// Delete all runtime state, cancel any active run, and drain/unblock all pending
     /// interactions + session grants for `conversation_id`.
     pub fn delete_conversation(&self, conversation_id: &str) {
-        let flag = {
-            let mut map = self.conversations.lock().unwrap();
-            map.remove(conversation_id).and_then(|e| e.cancel_flag)
+        let (flag, slot_flag) = {
+            let mut map = self
+                .conversations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match map.remove(conversation_id) {
+                Some(entry) => (entry.cancel_flag, entry.turn_slot_owner),
+                None => (None, None),
+            }
         };
         if let Some(f) = flag {
+            f.store(true, Ordering::SeqCst);
+        }
+        if let Some(f) = slot_flag {
             f.store(true, Ordering::SeqCst);
         }
         self.interactions.cancel_conversation(conversation_id, true);

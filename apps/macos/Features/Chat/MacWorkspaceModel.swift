@@ -572,6 +572,9 @@ final class MacWorkspaceModel {
                     Task { @MainActor [weak self] in
                         await self?.restoreDraft(conversationID: id)
                     }
+                    Task { @MainActor [weak self] in
+                        await self?.hydrateRuntimeSnapshot(conversationID: id)
+                    }
                 }
                 guard requestedRevision == self.conversationLoadRevision else { return }
                 // Transcript selection and workspace bookmark resolution run
@@ -1482,6 +1485,7 @@ final class MacWorkspaceModel {
         }
         workspaceURL = self.bookmarkStore.restoreWorkspace(conversationID: initial.id)
         Task { @MainActor [weak self] in await self?.restoreDraft(conversationID: initial.id) }
+        Task { @MainActor [weak self] in await self?.hydrateRuntimeSnapshot(conversationID: initial.id) }
     }
 
     var selectedConversation: MacConversation? {
@@ -2534,6 +2538,7 @@ final class MacWorkspaceModel {
                     await runtime.updatePermissionMode(conversationID: owner, mode: newValue)
                 }
             }
+            let controlPatch = AppleConversationControlPatch(permissionProfile: newValue.rawValue)
             if executionHost == .remote {
                 let remoteHost = self.remoteHost
                 Task { [weak self] in
@@ -2541,7 +2546,7 @@ final class MacWorkspaceModel {
                     do {
                         _ = try await remoteHost.patchConversationControlState(
                             conversationID: owner,
-                            patch: AppleConversationControlPatch(permissionProfile: newValue.rawValue)
+                            patch: controlPatch
                         )
                         repository.enqueuePermissionConfiguration(
                             conversationID: owner,
@@ -2558,9 +2563,33 @@ final class MacWorkspaceModel {
                 }
                 return
             }
-            repository.enqueuePermissionConfiguration(conversationID: owner, expectedRevision: revision,
-                expectedRunID: policyRunID, expectedSourceHostID: nil, mode: newValue) { [weak self] result in
-                self?.finishPermissionConfiguration(result, conversationID: owner, runID: policyRunID)
+            let port = modelApplication
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    _ = try await Task.detached(priority: .utility) {
+                        try port.patchConversationControlState(
+                            conversationID: owner,
+                            patch: controlPatch
+                        )
+                    }.value
+                } catch {
+                    self.logger.log(
+                        "Failed to sync permission profile to local runtime control state",
+                        level: .warn,
+                        category: "MacWorkspaceModel",
+                        metadata: ["conversation_id": owner, "error": error.localizedDescription]
+                    )
+                }
+                repository.enqueuePermissionConfiguration(
+                    conversationID: owner,
+                    expectedRevision: revision,
+                    expectedRunID: policyRunID,
+                    expectedSourceHostID: nil,
+                    mode: newValue
+                ) { [weak self] result in
+                    self?.finishPermissionConfiguration(result, conversationID: owner, runID: policyRunID)
+                }
             }
         }
     }
@@ -2827,6 +2856,40 @@ final class MacWorkspaceModel {
     private var committedPermissionModes: [String: MacPermissionMode] = [:]
     private var permissionModeDrafts: [String: MacPermissionMode] = [:]
     private var planModeByConversation: [String: Bool] = [:]
+    private(set) var runtimeSnapshotByConversation: [String: AppleConversationRuntimeSnapshot] = [:]
+
+    func runtimeSnapshot(for conversationID: String?) -> AppleConversationRuntimeSnapshot? {
+        guard let conversationID, !conversationID.isEmpty else { return nil }
+        return runtimeSnapshotByConversation[conversationID]
+    }
+
+    func runtimePhase(for conversationID: String?) -> AppleConversationPhase {
+        runtimeSnapshot(for: conversationID)?.phase ?? .idle
+    }
+
+    func runtimePendingInteractions(for conversationID: String?) -> [AppleRuntimePendingInteraction] {
+        runtimeSnapshot(for: conversationID)?.pendingInteractions ?? []
+    }
+
+    func runtimeLiveTurn(for conversationID: String?) -> AppleLiveTurnSnapshot? {
+        runtimeSnapshot(for: conversationID)?.liveTurn
+    }
+
+    var selectedRuntimeSnapshot: AppleConversationRuntimeSnapshot? {
+        runtimeSnapshot(for: selectedConversationID)
+    }
+
+    var selectedRuntimePhase: AppleConversationPhase {
+        runtimePhase(for: selectedConversationID)
+    }
+
+    var selectedRuntimePendingInteractions: [AppleRuntimePendingInteraction] {
+        runtimePendingInteractions(for: selectedConversationID)
+    }
+
+    var selectedRuntimeLiveTurn: AppleLiveTurnSnapshot? {
+        runtimeLiveTurn(for: selectedConversationID)
+    }
 
     var isPlanMode: Bool {
         get {
@@ -2838,6 +2901,45 @@ final class MacWorkspaceModel {
             let previousValue = planModeByConversation[owner] ?? false
             planModeByConversation[owner] = newValue
             persistPlanModeControlState(newValue, previousValue: previousValue, conversationID: owner)
+        }
+    }
+
+    func hydrateRuntimeSnapshot(conversationID: String) async {
+        guard !conversationID.isEmpty,
+              conversations.first(where: { $0.id == conversationID })?.isPersisted == true else { return }
+        let initialSequence = planModePersistSequenceByConversation[conversationID] ?? 0
+        let isRemote = conversations.first(where: { $0.id == conversationID })
+            .flatMap { $0.executionHostRawValue.flatMap(MacExecutionHost.init(rawValue:)) } == .remote
+            || (selectedConversationID == conversationID && executionHost == .remote)
+        let port = modelApplication
+        do {
+            let snapshot: AppleConversationRuntimeSnapshot
+            if isRemote {
+                snapshot = try await remoteHost.fetchConversationRuntimeSnapshot(conversationID: conversationID)
+            } else {
+                snapshot = try await Task.detached(priority: .utility) {
+                    try port.conversationRuntimeSnapshot(conversationID: conversationID)
+                }.value
+            }
+            guard !Task.isCancelled,
+                  conversations.contains(where: { $0.id == conversationID }) else { return }
+            runtimeSnapshotByConversation[conversationID] = snapshot
+            if (planModePersistSequenceByConversation[conversationID] ?? 0) == initialSequence,
+               planModePersistTasks[conversationID] == nil {
+                planModeByConversation[conversationID] = snapshot.control.planMode
+            }
+            if let profile = MacPermissionMode(rawValue: snapshot.control.permissionProfile),
+               permissionModeDrafts[conversationID] == nil,
+               !modelConfigurationPendingOwners.contains(conversationID),
+               queuedPermissionModeByConversation[conversationID] == nil,
+               let index = conversations.firstIndex(where: { $0.id == conversationID }),
+               snapshot.control.updatedAtMs > 0
+                   || conversations[index].permissionModeRawValue == nil
+                   || profile == .allowAll {
+                conversations[index].permissionModeRawValue = profile.rawValue
+            }
+        } catch {
+            return
         }
     }
 
@@ -2859,18 +2961,22 @@ final class MacWorkspaceModel {
                 }
             }
             do {
+                let updatedSnapshot: AppleConversationRuntimeSnapshot
                 if isRemote {
-                    _ = try await self.remoteHost.patchConversationControlState(
+                    updatedSnapshot = try await self.remoteHost.patchConversationControlState(
                         conversationID: conversationID,
                         patch: patch
                     )
                 } else {
-                    _ = try await Task.detached(priority: .utility) {
+                    updatedSnapshot = try await Task.detached(priority: .utility) {
                         try port.patchConversationControlState(
                             conversationID: conversationID,
                             patch: patch
                         )
                     }.value
+                }
+                if self.planModePersistSequenceByConversation[conversationID] == nextSequence {
+                    self.runtimeSnapshotByConversation[conversationID] = updatedSnapshot
                 }
             } catch is CancellationError {
                 return
@@ -3415,6 +3521,20 @@ final class MacWorkspaceModel {
         if isSelectedConversationVisiblyRunning { return .running }
         if ownsRun && isRunning { return .finishing }
         if loadingConversationID == id { return .loading }
+        if let snapshot = runtimeSnapshotByConversation[id] {
+            switch snapshot.phase {
+            case .waitingInteraction:
+                if !snapshot.pendingApprovals.isEmpty { return .waitingApproval }
+                if !snapshot.pendingQuestions.isEmpty { return .waitingInput }
+                return .waitingApproval
+            case .running:
+                return .running
+            case .cancelling:
+                return .stopping
+            case .idle, .failed:
+                break
+            }
+        }
         return .ready
     }
 
@@ -3854,7 +3974,13 @@ final class MacWorkspaceModel {
         knowledgeByConversation = restoredKnowledge
         if let selectedConversationID,
            conversations.contains(where: { $0.id == selectedConversationID }) {
+            let wasAlreadySelected = self.selectedConversationID == selectedConversationID
             self.selectedConversationID = selectedConversationID
+            if wasAlreadySelected {
+                Task { @MainActor [weak self] in
+                    await self?.hydrateRuntimeSnapshot(conversationID: selectedConversationID)
+                }
+            }
         } else if let first = conversations.first {
             selectedConversationID = first.id
         } else {
@@ -7314,6 +7440,21 @@ final class MacWorkspaceModel {
         }
     }
 
+    private func settleInFlightTraceItems(
+        _ presentation: inout MacAssistantPresentation,
+        to terminalState: MacAssistantTrace.State
+    ) {
+        let now = Date()
+        for index in presentation.traceItems.indices {
+            if presentation.traceItems[index].state == .running || presentation.traceItems[index].state == .waiting {
+                presentation.traceItems[index].state = terminalState
+                if presentation.traceItems[index].finishedAt == nil {
+                    presentation.traceItems[index].finishedAt = now
+                }
+            }
+        }
+    }
+
     private func finalizeLocalRunTerminal(
         conversationID: String,
         assistantMessageID: UUID,
@@ -7327,6 +7468,7 @@ final class MacWorkspaceModel {
         guard generationID == activeGenerationID else { return }
         flushPendingV2Deltas()
         let deliveryState: MacChatMessage.DeliveryState = status == .cancelled ? .cancelled : .failed
+        let terminalTraceState: MacAssistantTrace.State = status == .cancelled ? .cancelled : .failed
         mutateRenderedMessage(
             conversationID: conversationID,
             messageID: assistantMessageID,
@@ -7335,6 +7477,7 @@ final class MacWorkspaceModel {
             message.deliveryState = deliveryState
             if var presentation = message.presentation {
                 presentation.isComplete = true
+                settleInFlightTraceItems(&presentation, to: terminalTraceState)
                 if status == .failed,
                    let detail = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !detail.isEmpty,
@@ -9427,6 +9570,7 @@ final class MacWorkspaceModel {
                     rendered.deliveryState = .failed
                     if var presentation = rendered.presentation {
                         presentation.isComplete = true
+                        settleInFlightTraceItems(&presentation, to: .failed)
                         presentation.traceItems.append(MacAssistantTrace(
                             kind: .status,
                             title: String(localized: "Response failed", table: "Chat"),
@@ -9466,6 +9610,7 @@ final class MacWorkspaceModel {
                     rendered.deliveryState = .cancelled
                     if var presentation = rendered.presentation {
                         presentation.isComplete = true
+                        settleInFlightTraceItems(&presentation, to: .cancelled)
                         rendered.presentation = presentation
                     }
                 }

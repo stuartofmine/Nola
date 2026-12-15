@@ -173,7 +173,7 @@
                                     onclick={(e) => quickOpen(entry, e)}
                                 >
                                     {#if isFailed}
-                                        {t($locale, 'activity.retry')}
+                                        {t($locale, entry.conversation_id ? 'activity.openSource' : 'activity.action.open')}
                                     {:else if sec === 'attention'}
                                         {t($locale, 'activity.openSource')}
                                     {:else if sec === 'running'}
@@ -222,7 +222,7 @@
                 <div class="execution-details">
                     <p class="scope">{t($locale, 'activity.executionBoundary')}</p>
                     <dl class="execution-facts">
-                        <div><dt>{t($locale, 'activity.executionHost')}</dt><dd title={detail.execution_host_id || undefined}>{detail.execution_host_id ? detail.execution_host_id.slice(0, 8) : t($locale, 'activity.hostUnknown')}</dd></div>
+                        <div><dt>{t($locale, 'activity.executionHost')}</dt><dd title={detail.execution_host_id || undefined}>{detail.execution_host_id ? t($locale, 'chatOverview.localHost') : t($locale, 'activity.hostUnknown')}</dd></div>
                         <div><dt>{t($locale, 'activity.contextScope')}</dt><dd>{t($locale, detail.context_scope === 'task' ? 'activity.context.task' : detail.context_scope === 'conversation' ? 'activity.context.conversation' : 'activity.context.unavailable')}</dd></div>
                     </dl>
                 </div>

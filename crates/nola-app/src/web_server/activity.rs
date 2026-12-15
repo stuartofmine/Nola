@@ -2,9 +2,9 @@
 //! Activity timeline projection, goal projection, and conversation task SSE streaming.
 
 use crate::json_args::{JsonValueExt};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use nola_engine::{is_plan_mode, load_session_todos};
@@ -135,7 +135,6 @@ fn active_activity_text(
 pub(super) fn build_activity_page(
     store: &Store,
     suite: &ModulesSuite,
-    active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
     pending: &Arc<PendingInteractions>,
     body: &Value,
 ) -> Value {
@@ -157,7 +156,11 @@ pub(super) fn build_activity_page(
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
 
-    let active_ids: HashSet<String> = active_cancels.lock().unwrap().keys().cloned().collect();
+    let active_ids: HashSet<String> = pending
+        .runtime
+        .active_conversation_ids()
+        .into_iter()
+        .collect();
     let mut all_entries: Vec<(i64, String, Value)> = Vec::new();
 
     if source_filter.is_none()
@@ -332,7 +335,6 @@ pub(super) fn build_activity_page(
 pub(super) fn build_activity_detail(
     store: &Store,
     suite: &ModulesSuite,
-    active_cancels: &Arc<Mutex<BTreeMap<String, Arc<AtomicBool>>>>,
     pending: &Arc<PendingInteractions>,
     host_id: &str,
     body: &Value,
@@ -353,7 +355,7 @@ pub(super) fn build_activity_detail(
         });
         let historical = named_assistant.is_some() && !run_id.is_empty()
             && run_id != format!("run-{conv_id}-{last_seq}");
-        let is_running = !historical && active_cancels.lock().unwrap().contains_key(conv_id);
+        let is_running = !historical && pending.runtime.is_conversation_active(conv_id);
         let active_text = if historical { None } else { active_activity_text(pending, conv_id, is_running) };
         let needs_resp = active_text.as_ref().is_some_and(|(_, waiting)| *waiting);
         let persisted = named_assistant.or_else(|| {

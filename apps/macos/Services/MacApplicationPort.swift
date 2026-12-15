@@ -143,6 +143,166 @@ nonisolated struct MacCanonicalConversationPlan: Codable, Equatable, Sendable {
     }
 }
 
+nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let pluginId: String
+    let title: String
+    let titleI18n: [String: String]
+    let icon: String?
+    let renderMode: String
+    let defaultPinned: Bool
+    let order: Int
+    let keepAlive: Bool
+    let permissions: [String]
+    let url: String?
+    let dshCliAvailable: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case pluginId = "plugin_id"
+        case title
+        case titleI18n = "title_i18n"
+        case icon
+        case renderMode = "render_mode"
+        case defaultPinned = "default_pinned"
+        case order
+        case keepAlive = "keep_alive"
+        case permissions
+        case url
+        case dshCliAvailable = "dsh_cli_available"
+    }
+
+    init(
+        id: String,
+        pluginId: String,
+        title: String,
+        titleI18n: [String: String] = [:],
+        icon: String? = nil,
+        renderMode: String = "html",
+        defaultPinned: Bool = true,
+        order: Int = 0,
+        keepAlive: Bool = true,
+        permissions: [String] = [],
+        url: String? = nil,
+        dshCliAvailable: Bool? = nil
+    ) {
+        self.id = id
+        self.pluginId = pluginId
+        self.title = title
+        self.titleI18n = titleI18n
+        self.icon = icon
+        self.renderMode = renderMode
+        self.defaultPinned = defaultPinned
+        self.order = order
+        self.keepAlive = keepAlive
+        self.permissions = permissions
+        self.url = url
+        self.dshCliAvailable = dshCliAvailable
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        pluginId = try container.decodeIfPresent(String.self, forKey: .pluginId) ?? id
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? id
+        titleI18n = try container.decodeIfPresent([String: String].self, forKey: .titleI18n) ?? [:]
+        icon = try container.decodeIfPresent(String.self, forKey: .icon)
+        renderMode = try container.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
+        defaultPinned = try container.decodeIfPresent(Bool.self, forKey: .defaultPinned) ?? true
+        order = try container.decodeIfPresent(Int.self, forKey: .order) ?? 0
+        keepAlive = try container.decodeIfPresent(Bool.self, forKey: .keepAlive) ?? true
+        permissions = try container.decodeIfPresent([String].self, forKey: .permissions) ?? []
+        url = try container.decodeIfPresent(String.self, forKey: .url)
+        dshCliAvailable = try container.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
+    }
+
+    func localizedTitle(localeIdentifier: String = Locale.preferredLanguages.first ?? Locale.current.identifier) -> String {
+        guard !titleI18n.isEmpty else { return title }
+        let normalized = localeIdentifier.replacingOccurrences(of: "_", with: "-")
+        if let exact = titleI18n[normalized], !exact.isEmpty {
+            return exact
+        }
+        let lower = normalized.lowercased()
+        if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
+            if let value = titleI18n["zh-Hant"], !value.isEmpty { return value }
+        } else if lower.hasPrefix("zh") {
+            if let value = titleI18n["zh-Hans"], !value.isEmpty { return value }
+        }
+        if let base = normalized.split(separator: "-").first.map(String.init),
+           let value = titleI18n[base] ?? titleI18n[base.lowercased()],
+           !value.isEmpty {
+            return value
+        }
+        if let english = titleI18n["en"], !english.isEmpty {
+            return english
+        }
+        return title
+    }
+
+    var resolvedSymbolName: String {
+        let trimmed = icon?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "puzzlepiece.extension" : trimmed
+    }
+
+    var modeBadgeLabel: String {
+        switch renderMode.lowercased() {
+        case "dsh_cordis": return "DSH"
+        case "a2ui": return "A2UI"
+        case "local_service": return "LOCAL"
+        default: return "HTML"
+        }
+    }
+}
+
+nonisolated struct MacPluginPageDocument: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    let pluginId: String
+    let title: String
+    let renderMode: String
+    let html: String?
+    let url: String?
+    let dshCliAvailable: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case pluginId = "plugin_id"
+        case title
+        case renderMode = "render_mode"
+        case html
+        case url
+        case dshCliAvailable = "dsh_cli_available"
+    }
+
+    init(
+        id: String,
+        pluginId: String = "",
+        title: String = "",
+        renderMode: String = "html",
+        html: String? = nil,
+        url: String? = nil,
+        dshCliAvailable: Bool? = nil
+    ) {
+        self.id = id
+        self.pluginId = pluginId
+        self.title = title
+        self.renderMode = renderMode
+        self.html = html
+        self.url = url
+        self.dshCliAvailable = dshCliAvailable
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        pluginId = try container.decodeIfPresent(String.self, forKey: .pluginId) ?? ""
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        renderMode = try container.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
+        html = try container.decodeIfPresent(String.self, forKey: .html)
+        url = try container.decodeIfPresent(String.self, forKey: .url)
+        dshCliAvailable = try container.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
+    }
+}
+
 nonisolated enum MacCanonicalDataSourceKind: String, CaseIterable, Codable, Identifiable, Sendable {
     case http
     case localFile = "local_file"
@@ -811,25 +971,31 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         let state: MessageState
         let revision: UInt64
         let createdAtMs: Int64
+        let error: String?
         let parts: [Part]
+        let attachmentPayload: String?
         let replyAttribution: AppleReplyAttribution?
 
         private enum CodingKeys: String, CodingKey {
-            case role, state, revision, parts
+            case role, state, revision, parts, error
             case messageID = "message_id"
             case createdAtMs = "created_at_ms"
+            case attachmentPayload = "attachment_payload"
             case replyAttribution = "reply_attribution"
             case replyAttributionCamel = "replyAttribution"
         }
 
         init(messageID: String, role: Role, state: MessageState, revision: UInt64,
-             createdAtMs: Int64, parts: [Part], replyAttribution: AppleReplyAttribution? = nil) {
+             createdAtMs: Int64, error: String? = nil, parts: [Part],
+             attachmentPayload: String? = nil, replyAttribution: AppleReplyAttribution? = nil) {
             self.messageID = messageID
             self.role = role
             self.state = state
             self.revision = revision
             self.createdAtMs = createdAtMs
+            self.error = error
             self.parts = parts
+            self.attachmentPayload = attachmentPayload
             self.replyAttribution = replyAttribution
         }
 
@@ -840,7 +1006,9 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
             state = try values.decode(MessageState.self, forKey: .state)
             revision = try values.decode(UInt64.self, forKey: .revision)
             createdAtMs = try values.decode(Int64.self, forKey: .createdAtMs)
+            error = try values.decodeIfPresent(String.self, forKey: .error)
             parts = try values.decode([Part].self, forKey: .parts)
+            attachmentPayload = try values.decodeIfPresent(String.self, forKey: .attachmentPayload)
             let decodedAttribution = try values.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
                 ?? values.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel)
             replyAttribution = decodedAttribution?.isDefaultNola == true ? nil : decodedAttribution
@@ -2695,6 +2863,13 @@ nonisolated final class MacApplicationPort:
         try serviceClient.patchConversationControlState(conversationID: conversationID, patch: patch)
     }
 
+    func executionBackendsUsage(
+        backendID: String? = nil,
+        refresh: Bool = false
+    ) throws -> [MacRemoteExecutionBackend] {
+        try serviceClient.executionBackendsUsage(backendID: backendID, refresh: refresh)
+    }
+
     func preparedGoalNativeRoute(conversationID: String, goalID: String) throws -> Data {
         struct Query: Encodable {
             let type = "prepare_goal_execution"
@@ -3081,7 +3256,16 @@ nonisolated final class MacApplicationPort:
     func patchConversationMetadata(
         _ input: MacCanonicalPatchConversationMetadataInput
     ) throws -> Int64? {
-        try execute(Command(type: "patch_conversation_metadata", input: input))
+        struct RevisionEnvelope: Decodable {
+            let revision: Int64?
+        }
+        let data = try Self.makeEncoder().encode(Command(type: "patch_conversation_metadata", input: input))
+        let response = try serviceClient.execute(commandData: data)
+        let decoder = Self.makeDecoder()
+        if let envelope = try? decoder.decode(RevisionEnvelope.self, from: response) {
+            return envelope.revision
+        }
+        return try decoder.decode(Int64?.self, from: response)
     }
 
     func selectConversationExecution(_ command: SelectConversationExecutionCommand<MacCanonicalJSONValue>) throws -> MacConfigurationCommitResult {
@@ -3195,8 +3379,10 @@ nonisolated final class MacApplicationPort:
             let owner: MacCanonicalPartOwner
             let expectedConversationRevision: Int64
         }
-        let claims: [MacToolSourceClaim] = try execute(Request(owner: owner,
-            expectedConversationRevision: expectedConversationRevision))
+        let claims: [MacToolSourceClaim] = try executeList(
+            Request(owner: owner, expectedConversationRevision: expectedConversationRevision),
+            wrapperKeys: ["claims", "tool_sources", "items"]
+        )
         try MacToolSourceClaim.validate(claims, owner: owner)
         return claims
     }
@@ -3848,7 +4034,16 @@ nonisolated final class MacApplicationPort:
     func upsertPermissionGrant(
         _ input: MacCanonicalPermissionGrantInput
     ) throws -> MacCanonicalPermissionGrant {
-        try execute(Command(type: "upsert_permission_grant", input: input))
+        struct Envelope: Decodable {
+            let grant: MacCanonicalPermissionGrant
+        }
+        let data = try Self.makeEncoder().encode(Command(type: "upsert_permission_grant", input: input))
+        let response = try serviceClient.execute(commandData: data)
+        let decoder = Self.makeDecoder()
+        if let wrapped = try? decoder.decode(Envelope.self, from: response) {
+            return wrapped.grant
+        }
+        return try decoder.decode(MacCanonicalPermissionGrant.self, from: response)
     }
 
     func effectivePermissionRules(
@@ -3863,11 +4058,22 @@ nonisolated final class MacApplicationPort:
     }
 
     func revokePermissionGrant(_ id: String, revokedAtMs: Int64) throws -> Bool {
-        try execute(MacRevokePermissionGrantCommand(
-            type: "revoke_permission_grant",
-            id: id,
-            revokedAtMs: revokedAtMs
-        ))
+        struct Envelope: Decodable {
+            let revoked: Bool
+        }
+        let data = try Self.makeEncoder().encode(
+            MacRevokePermissionGrantCommand(
+                type: "revoke_permission_grant",
+                id: id,
+                revokedAtMs: revokedAtMs
+            )
+        )
+        let response = try serviceClient.execute(commandData: data)
+        let decoder = Self.makeDecoder()
+        if let wrapped = try? decoder.decode(Envelope.self, from: response) {
+            return wrapped.revoked
+        }
+        return try decoder.decode(Bool.self, from: response)
     }
 
     func upsertModelProfile(_ input: MacCanonicalModelProfile) throws {
@@ -4032,7 +4238,20 @@ nonisolated final class MacApplicationPort:
     }
 
     func upsertSkill(_ input: MacCanonicalSkillInput) throws -> MacCanonicalSkill {
-        try execute(MacSkillCommandEnvelope(command: MacUpsertSkillCommand(input: input)))
+        struct SkillEnvelope: Decodable {
+            let skill: MacCanonicalSkill?
+            let record: MacCanonicalSkill?
+        }
+        let data = try Self.makeEncoder().encode(
+            MacSkillCommandEnvelope(command: MacUpsertSkillCommand(input: input))
+        )
+        let response = try serviceClient.execute(commandData: data)
+        let decoder = Self.makeDecoder()
+        if let envelope = try? decoder.decode(SkillEnvelope.self, from: response),
+           let skill = envelope.skill ?? envelope.record {
+            return skill
+        }
+        return try decoder.decode(MacCanonicalSkill.self, from: response)
     }
 
     func synchronizeBuiltInSkills(_ inputs: [MacCanonicalSkillInput]) throws -> [MacCanonicalSkillEditor] {
@@ -4808,6 +5027,71 @@ nonisolated final class MacApplicationPort:
             run_id: entry.run_id, assistant_message_id: entry.assistant_message_id))
     }
 
+    func listPluginPages() throws -> [MacPluginPageSummary] {
+        struct Command: Encodable {
+            let type = "plugin_pages_list"
+        }
+        return try executeList(Command(), wrapperKeys: ["pages", "items", "plugin_pages"])
+    }
+
+    func readPluginPageDocument(id: String) throws -> MacPluginPageDocument {
+        struct Command: Encodable {
+            let type = "plugin_page_read"
+            let id: String
+        }
+        return try execute(Command(id: id))
+    }
+
+    func patchPluginPageSidebar(id: String, pinned: Bool?, order: Int?) throws {
+        struct Command: Encodable {
+            let type = "plugin_page_sidebar_patch"
+            let id: String
+            let pinned: Bool?
+            let order: Int?
+        }
+        _ = try executeBool(Command(id: id, pinned: pinned, order: order))
+    }
+
+    func pluginStorageGet(pluginID: String, key: String) throws -> String? {
+        struct Command: Encodable {
+            let type = "plugin_storage_get"
+            let plugin_id: String
+            let key: String
+        }
+        struct Envelope: Decodable {
+            let value: String?
+        }
+        let data = try Self.makeEncoder().encode(Command(plugin_id: pluginID, key: key))
+        let response = try serviceClient.execute(commandData: data)
+        let decoder = Self.makeDecoder()
+        if let envelope = try? decoder.decode(Envelope.self, from: response) {
+            return envelope.value
+        }
+        if let rawValue = try? decoder.decode(String?.self, from: response) {
+            return rawValue
+        }
+        return nil
+    }
+
+    func pluginStorageSet(pluginID: String, key: String, value: String) throws {
+        struct Command: Encodable {
+            let type = "plugin_storage_set"
+            let plugin_id: String
+            let key: String
+            let value: String
+        }
+        _ = try executeBool(Command(plugin_id: pluginID, key: key, value: value))
+    }
+
+    func pluginStorageDelete(pluginID: String, key: String) throws {
+        struct Command: Encodable {
+            let type = "plugin_storage_delete"
+            let plugin_id: String
+            let key: String
+        }
+        _ = try executeBool(Command(plugin_id: pluginID, key: key))
+    }
+
     private func execute<CommandValue: Encodable, Result: Decodable>(
         _ command: CommandValue,
         cancellation: MacApplicationQueryCancellation? = nil
@@ -4868,6 +5152,8 @@ nonisolated final class MacApplicationPort:
             return boolValue
         }
         if let object = try? JSONSerialization.jsonObject(with: response) as? [String: Any] {
+            if let deleted = object["deleted"] as? Bool { return deleted }
+            if let revoked = object["revoked"] as? Bool { return revoked }
             return (object["ok"] as? Bool) ?? true
         }
         return try decoder.decode(Bool.self, from: response)

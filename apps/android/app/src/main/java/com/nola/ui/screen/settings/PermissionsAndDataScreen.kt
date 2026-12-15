@@ -282,10 +282,20 @@ object AndroidSecurityPolicyCodec {
         val autoRecall = dataBoundary?.boolOrNull("auto_recall_memory_default")
             ?: root.boolOrNull("auto_recall_memory_default")
             ?: false
-        val retrievalRaw = dataBoundary?.get("retrieval_default") ?: root["retrieval_default"]
+        val retrievalRaw = dataBoundary?.get("retrieval_default")
+            ?: dataBoundary?.get("assistant_retrieval_default")
+            ?: root["retrieval_default"]
+            ?: root["assistant_retrieval_default"]
         val retrievalEnabled = when (retrievalRaw) {
             is JsonPrimitive -> retrievalRaw.booleanOrNull ?: true
-            is JsonObject -> retrievalRaw.boolOrNull("enabled") ?: true
+            is JsonObject -> {
+                val mode = retrievalRaw.stringOrNull("mode")?.trim()?.lowercase()
+                if (mode != null) {
+                    mode != "off" && mode != "disabled" && mode != "never"
+                } else {
+                    retrievalRaw.boolOrNull("enabled") ?: true
+                }
+            }
             else -> true
         }
 
@@ -459,6 +469,7 @@ fun PermissionsAndDataSection(
     }
 
     fun applyPatch(optimistic: (AndroidSecurityPolicyState) -> AndroidSecurityPolicyState, patch: JsonObject) {
+        val previous = policy
         policy = optimistic(policy)
         scope.launch {
             onPatchPolicy(patch)
@@ -467,9 +478,10 @@ fun PermissionsAndDataSection(
                     errorMessage = null
                 }
                 .onFailure { err ->
-                    if (!policy.usingLocalFallback) {
-                        errorMessage = err.message
-                    }
+                    errorMessage = err.localizedMessage ?: err.message ?: err::class.java.simpleName
+                    onLoadPolicy()
+                        .onSuccess { reloaded -> policy = reloaded }
+                        .onFailure { policy = previous }
                 }
         }
     }
@@ -568,7 +580,7 @@ fun PermissionsAndDataSection(
                     applyPatch(
                         optimistic = { it.copy(retrievalDefaultEnabled = enabled) },
                         patch = buildJsonObject {
-                            put("retrieval_default", buildJsonObject { put("enabled", enabled) })
+                            put("retrieval_default", buildJsonObject { put("mode", if (enabled) "auto" else "off") })
                         },
                     )
                 },
@@ -639,6 +651,7 @@ fun PermissionsAndDataSection(
                 newBashPrefix = newBashPrefix,
                 onNewBashPrefixChange = { newBashPrefix = it },
                 onRevokeRule = { ruleId ->
+                    val previous = policy
                     policy = policy.copy(savedRules = policy.savedRules.filterNot { it.id == ruleId })
                     scope.launch {
                         onRevokeRule(ruleId)
@@ -647,11 +660,15 @@ fun PermissionsAndDataSection(
                                 errorMessage = null
                             }
                             .onFailure { err ->
-                                if (!policy.usingLocalFallback) errorMessage = err.message
+                                errorMessage = err.localizedMessage ?: err.message ?: err::class.java.simpleName
+                                onLoadPolicy()
+                                    .onSuccess { reloaded -> policy = reloaded }
+                                    .onFailure { policy = previous }
                             }
                     }
                 },
                 onClearAllRules = {
+                    val previous = policy
                     policy = policy.copy(savedRules = emptyList())
                     scope.launch {
                         onRevokeRule(null)
@@ -660,7 +677,10 @@ fun PermissionsAndDataSection(
                                 errorMessage = null
                             }
                             .onFailure { err ->
-                                if (!policy.usingLocalFallback) errorMessage = err.message
+                                errorMessage = err.localizedMessage ?: err.message ?: err::class.java.simpleName
+                                onLoadPolicy()
+                                    .onSuccess { reloaded -> policy = reloaded }
+                                    .onFailure { policy = previous }
                             }
                     }
                 },

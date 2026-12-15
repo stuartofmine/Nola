@@ -7,64 +7,30 @@ import Darwin
 import CryptoKit
 import UniformTypeIdentifiers
 
-/// Enforces read-only execution rules for macOS Plan mode turns without
-/// rewriting user prompts or mutating global/conversation permission grants.
+/// Signals read-only Plan Mode to Rust Core (`nola-engine::EffectivePolicy` +
+/// `kv["plan_mode:{session_id}"]`), which is the authoritative enforcer of
+/// Plan Mode tool restrictions without client-side deny-lists or prompt injection.
 nonisolated enum MacPlanModePolicy {
+    static let contextComponentKind = "plan_mode"
     static let contextComponentID = "nola-mac-plan-mode"
-
-    static let deniedCapabilities: [String] = [
-        "edit",
-        "delete_file",
-        "notebook_edit",
-        "workspace_checkpoint",
-        "git_commit",
-        "git_worktree_create",
-        "git_worktree_integrate",
-        "bash",
-        "background",
-        "computer",
-        "clipboard",
-        "browser",
-        "memory_save",
-        "memory_update",
-        "memory_delete",
-        "github_skill_install",
-        "device_github_skill_install",
-        "create_calendar_event",
-        "create_reminder",
-        "update_reminder",
-        "schedule_notification",
-    ]
-
-    static let readOnlyPermissionRules: [MacCanonicalPermissionRule] = deniedCapabilities.map { capability in
-        MacCanonicalPermissionRule(
-            capabilityPattern: capability,
-            resourcePattern: "*",
-            decision: "deny",
-            source: "host"
-        )
-    }
-
-    static let contextDescription =
-        "Plan mode (read-only) is active for this turn. Inspect the repository, analyze architecture, and propose an actionable implementation plan without modifying files, running mutating shell commands, or committing changes."
 
     static var coreContextComponent: MacCoreContextComponent {
         MacCoreContextComponent(
-            kind: "platform_data",
+            kind: contextComponentKind,
             id: contextComponentID,
-            content: contextDescription,
-            source: .init(platform: "macos", title: "Plan Mode")
+            content: "",
+            source: .init(platform: "macos", title: String(localized: "Plan mode"))
         )
     }
 
     static var contextComponentPayload: [String: Any] {
         [
-            "kind": "platform_data",
+            "kind": contextComponentKind,
             "id": contextComponentID,
-            "content": contextDescription,
+            "content": "",
             "source": [
                 "platform": "macos",
-                "title": "Plan Mode",
+                "title": String(localized: "Plan mode"),
             ],
         ]
     }
@@ -983,17 +949,32 @@ nonisolated enum MacLocalExecutionBackendCatalog {
               errors.fileHandleForReading.readDataToEndOfFile()
           }
           do {
-              try await withCheckedThrowingContinuation { continuation in
-                  process.terminationHandler = { _ in continuation.resume() }
-                  do {
-                      try process.run()
-                      try? output.fileHandleForWriting.close()
-                      try? errors.fileHandleForWriting.close()
-                  } catch {
-                      continuation.resume(throwing: error)
+              try Task.checkCancellation()
+              try await withTaskCancellationHandler {
+                  try await withCheckedThrowingContinuation { continuation in
+                      process.terminationHandler = { _ in continuation.resume() }
+                      do {
+                          try process.run()
+                          try? output.fileHandleForWriting.close()
+                          try? errors.fileHandleForWriting.close()
+                          if Task.isCancelled, process.isRunning {
+                              process.terminate()
+                          }
+                      } catch {
+                          process.terminationHandler = nil
+                          continuation.resume(throwing: error)
+                      }
+                  }
+              } onCancel: {
+                  if process.isRunning {
+                      process.terminate()
                   }
               }
+              try Task.checkCancellation()
           } catch {
+              if process.isRunning {
+                  process.terminate()
+              }
               try? output.fileHandleForWriting.close()
               try? errors.fileHandleForWriting.close()
               _ = await outputReader.value
@@ -2685,6 +2666,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         var payload: [String: Any] = [
             "prompt": turnInput.input,
             "permission_profile": effectivePermissionMode.permissionProfile,
+            "plan_mode": request.isPlanMode,
             "submission_id": request.submissionID,
             "user_message_id": request.userMessageID,
             "assistant_message_id": request.assistantMessageID,
@@ -2837,10 +2819,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             conversationID: request.conversationID,
             hostID: "mac-local"
         )
-        let effectiveRules = request.isPlanMode
-            ? rules.rules + MacPlanModePolicy.readOnlyPermissionRules
-            : rules.rules
-        let rulesData = try JSONEncoder().encode(effectiveRules)
+        let rulesData = try JSONEncoder().encode(rules.rules)
         payload["permission_rules"] = try JSONSerialization.jsonObject(with: rulesData)
         if let operation = request.editedResendOperationID, let frozen = request.editedResendModel {
             guard request.submissionID == operation, request.contextComponents.allSatisfy({ $0.kind == "main_expert_selection" }),

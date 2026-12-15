@@ -9,6 +9,8 @@ import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.local.ConversationRuntimeSnapshotDecoder
 import com.nola.data.remote.dto.AgentSettingsResponse
+import com.nola.data.remote.dto.ExecutionBackendUsageDto
+import com.nola.data.remote.dto.ExecutionBackendsUsageResponseDto
 import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
 import com.nola.data.remote.mobile_crypto.MobileCrypto
 import com.nola.data.remote.sse.SseClient
@@ -277,6 +279,7 @@ class WebHostApiServiceImpl @Inject constructor(
         }
         val headers = buildMap {
             put("X-Nola-Client", "android")
+            put("Content-Type", "application/json")
             put("Accept", "text/event-stream")
             put("Accept-Language", java.util.Locale.getDefault().toLanguageTag())
             if (useMobileCrypto) {
@@ -563,6 +566,40 @@ class WebHostApiServiceImpl @Inject constructor(
             patch = patch,
             pinnedCertificateSha256 = pinnedCertificateSha256,
         )
+    }
+
+    override suspend fun getExecutionBackendsUsage(
+        hostBaseUrl: String,
+        token: String,
+        backendId: String?,
+        refresh: Boolean,
+        pinnedCertificateSha256: String,
+    ): List<ExecutionBackendUsageDto> {
+        val params = buildList {
+            backendId?.trim()?.takeIf { it.isNotEmpty() }?.let { id ->
+                val encoded = java.net.URLEncoder.encode(id, Charsets.UTF_8.name())
+                    .replace("+", "%20")
+                    .replace("*", "%2A")
+                    .replace("%7E", "~")
+                add("backend_id=$encoded")
+            }
+            if (refresh) add("refresh=true")
+        }
+        val path = if (params.isEmpty()) {
+            "execution-backends/usage"
+        } else {
+            "execution-backends/usage?${params.joinToString("&")}"
+        }
+        val body = getV2Json(
+            hostBaseUrl = hostBaseUrl,
+            token = token,
+            path = path,
+            pinnedCertificateSha256 = pinnedCertificateSha256,
+        )
+        return NolaJson.Lenient.decodeFromJsonElement(
+            ExecutionBackendsUsageResponseDto.serializer(),
+            body,
+        ).backends
     }
 
     private suspend inline fun runGitHubSkillRequest(

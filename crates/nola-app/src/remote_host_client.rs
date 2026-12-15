@@ -373,6 +373,14 @@ fn run_sse_worker(
         let mut req_builder = client.request(method.clone(), url.clone());
         if let Some(ref b) = body {
             if let Some(s) = b.as_str() {
+                let trimmed = s.trim_start();
+                if !headers.contains_key(CONTENT_TYPE)
+                    && (trimmed.starts_with('{')
+                        || trimmed.starts_with('[')
+                        || method == Method::POST)
+                {
+                    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                }
                 req_builder = req_builder.body(s.to_string());
             } else {
                 headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

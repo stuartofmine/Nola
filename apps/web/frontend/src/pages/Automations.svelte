@@ -7,6 +7,7 @@
     import { workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const pageLocation = workspacePageLocation();
+    const hostedInWorkspace = Boolean(pageLocation.key);
     const ownDialog = workspaceDialog();
     import { pushToast } from '../lib/toast';
     import ActionDisclosure from '../components/ActionDisclosure.svelte';
@@ -17,9 +18,10 @@
     import { locale, t } from '../lib/i18n';
     import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
-    import { automationFormats, automationFrequencies, automationFrequencyNeedsTime, automationPermissionProfiles, automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript, automationApprovalRequest, sameAutomationRevision, automationKnown, automationCanRun, automationHistoryLink, automationWeekday, automationCapabilities, automationCanApprove } from '../lib/automations';
+    import { automationFormats, automationFrequencies, automationFrequencyNeedsTime, automationPermissionProfiles, automationCapabilityDomains, defaultApprovedCapabilitiesForFormat, automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript, sameAutomationRevision, automationKnown, automationNeedsAuthorization, automationCanRun, automationHistoryLink, automationWeekday, automationCapabilities } from '../lib/automations';
     import { automationRunIntent, parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink } from '../lib/automations';
-    import type { Automation, AutomationRunIntent } from '../lib/automations';
+    import type { Automation, AutomationCapabilityDomain, AutomationRunIntent } from '../lib/automations';
+    import { parseSources, type DataSource } from '../lib/dataSources';
     let confirmation: ConfirmationHandle;
     let actions = $state<Automation[]>([]);
     let capabilities = $state(automationCapabilities(null));
@@ -33,10 +35,11 @@
     const filters = ['all', 'enabled', 'disabled', 'pending'] as const;
     let filter = $state<(typeof filters)[number]>('all');
     let draft = $state(newAutomationDraft());
+    let capabilitiesCustomized = $state(false);
     let hostDefaultWorkspace = $state('');
     const workspaceHintId = $props.id();
     let workspaceInput = $state<HTMLInputElement>();
-    let searchInput: HTMLInputElement;
+    let searchInput = $state<HTMLInputElement>();
     let workspaceInvalid = $state(false);
     let draftBaseline = $state('');
     let creating = $state(false);
@@ -45,6 +48,15 @@
     let skills = $state<AutomationSkill[]>([]);
     let skillsFailed = $state(false);
     let skillsLoading = $state(false);
+    let availableDataSources = $state<DataSource[]>([]);
+    async function loadDataSources() {
+        try {
+            const next = parseSources(await api('/api/data-sources'));
+            if (!disposed) availableDataSources = next;
+        } catch {
+            // Optional picker enrichment; fallback input remains usable.
+        }
+    }
     async function refreshSkills() {
         if (skillsLoading) return;
         skillsLoading = true; skillsFailed = false;
@@ -55,6 +67,92 @@
     let formElement = $state<HTMLFormElement>();
     let editorDialog = $state<HTMLDialogElement>();
     let editorOpener: HTMLElement | undefined;
+    let authorizing = $state<Automation>();
+    let authCapabilities = $state<AutomationCapabilityDomain[]>([]);
+    let authError = $state('');
+    let authDialog = $state<HTMLDialogElement>();
+    function handleFormatChange() {
+        if (!editing && !capabilitiesCustomized) {
+            draft.approvedCapabilities = defaultApprovedCapabilitiesForFormat(draft.format);
+        }
+    }
+    function toggleCapability(capability: AutomationCapabilityDomain) {
+        capabilitiesCustomized = true;
+        if (draft.approvedCapabilities.includes(capability)) {
+            draft.approvedCapabilities = draft.approvedCapabilities.filter(item => item !== capability);
+        } else {
+            draft.approvedCapabilities = [...draft.approvedCapabilities, capability];
+        }
+    }
+    function toggleAuthCapability(capability: AutomationCapabilityDomain) {
+        if (authCapabilities.includes(capability)) {
+            authCapabilities = authCapabilities.filter(item => item !== capability);
+        } else {
+            authCapabilities = [...authCapabilities, capability];
+        }
+    }
+    async function openAuthorizeDialog(action: Automation) {
+        if (disposed) return;
+        authorizing = structuredClone($state.snapshot(action));
+        authCapabilities = action.approvedCapabilities?.length
+            ? [...action.approvedCapabilities]
+            : defaultApprovedCapabilitiesForFormat(action.format);
+        authError = '';
+        await tick();
+        if (!disposed && authDialog && !authDialog.open) authDialog.showModal();
+    }
+    async function closeAuthorizeDialog(event?: Event) {
+        event?.preventDefault();
+        if (busy) return;
+        if (authDialog?.open) authDialog.close();
+        authorizing = undefined;
+        authCapabilities = [];
+        authError = '';
+        await tick();
+        if (!disposed && pageLocation.active()) editorOpener?.focus();
+    }
+    async function confirmAuthorization() {
+        if (!authorizing || busy) return;
+        const target = authorizing;
+        busy = true;
+        authError = '';
+        error = '';
+        notice = '';
+        runConversationHref = undefined;
+        try {
+            const result = await api<{ success?: boolean; action?: unknown }>(
+                `/api/scheduled-actions/${encodeURIComponent(target.id)}/authorize`,
+                {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        approvedCapabilities: [...authCapabilities],
+                        expectedRevision: target.revision,
+                    }),
+                }
+            );
+            if (result.success !== true) throw new Error();
+            if (!disposed) {
+                if (authDialog?.open) authDialog.close();
+                authorizing = undefined;
+                authCapabilities = [];
+                notice = 'automation.authorized';
+                pushToast(t($locale, notice), 'success');
+            }
+        } catch (cause) {
+            if (!disposed) {
+                authError = cause instanceof ApiError && cause.code === 'automation_revision_conflict'
+                    ? 'automation.approvalChanged'
+                    : 'automation.requestFailed';
+            }
+        } finally {
+            if (!disposed) busy = false;
+        }
+        if (!disposed && !authorizing) {
+            await refresh();
+            await tick();
+            if (!disposed && pageLocation.active()) editorOpener?.focus();
+        }
+    }
     async function openEditor(action?: Automation, initialName?: string) {
         if (busy || creating) return;
         editorOpener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
@@ -67,6 +165,7 @@
                   ...(initialName ? { name: initialName } : {}),
                   permissionProfile: 'workspace_auto',
               };
+        capabilitiesCustomized = !!editing;
         draftBaseline = JSON.stringify(draft);
         creating = true; error = ''; workspaceInvalid = false; revisionConflict = false;
         void refreshSkills();
@@ -80,12 +179,12 @@
         const dirty = JSON.stringify(draft) !== draftBaseline;
         if (dirty && !await confirmation.ask({ title: t($locale, 'automation.discard'), cancelLabel: t($locale, 'automation.keepEditing'), description: t($locale, 'automation.discardBody'), confirmLabel: t($locale, 'automation.discard'), destructive: true })) return;
         if (editorDialog?.open) editorDialog.close();
-        error = ''; creating = false; editing = undefined; draft = newAutomationDraft(); draftBaseline = '';
+        error = ''; creating = false; editing = undefined; capabilitiesCustomized = false; draft = newAutomationDraft(); draftBaseline = '';
         await tick(); if (!disposed && pageLocation.active()) editorOpener?.focus();
     }
     let disposed = false;
     let controller: AbortController | undefined;
-    const visible = $derived(actions.filter(action => (!query.trim() || `${action.name} ${action.url} ${action.format} ${t($locale, `automation.format.${action.format}`)}`.toLocaleLowerCase($locale).includes(query.trim().toLocaleLowerCase($locale))) && (filter === 'all' || (filter === 'pending' ? action.format === 'script' && action.scriptApproved !== true : action.enabled === (filter === 'enabled')))));
+    const visible = $derived(actions.filter(action => (!query.trim() || `${action.name} ${action.url} ${action.format} ${t($locale, `automation.format.${action.format}`)}`.toLocaleLowerCase($locale).includes(query.trim().toLocaleLowerCase($locale))) && (filter === 'all' || (filter === 'pending' ? automationNeedsAuthorization(action) : action.enabled === (filter === 'enabled')))));
     async function refresh() {
         if (busy) return;
         busy = true; error = ''; loadFailed = false;
@@ -109,7 +208,7 @@
             const current = latest.find(item => item.id === editing?.id);
             if (!current || !automationCanEdit(current)) { error = 'automation.editUnavailable'; return; }
             const updated = automationEditDraft(current);
-            editing = current; draft = updated; draftBaseline = JSON.stringify(updated);
+            editing = current; draft = updated; capabilitiesCustomized = true; draftBaseline = JSON.stringify(updated);
             revisionConflict = false; workspaceInvalid = false; error = '';
         } catch { if (!disposed) error = 'automation.loadFailed'; }
         finally { if (!disposed) busy = false; }
@@ -122,21 +221,28 @@
             workspaceInput?.focus();
             return;
         }
+        const wasEditing = !!editing;
         let body;
         const submissionDraft = /^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(draft.time) ? { ...draft, time: draft.time.slice(0, 5) } : draft;
         try { body = editing ? automationEditRequest(editing, submissionDraft) : automationCreateRequest(submissionDraft); } catch { error = 'automation.invalidDraft'; return; }
         busy = true; error = ''; notice = ''; runConversationHref = undefined;
+        let savedForAuth: Automation | undefined;
         try {
             const result = await api<{ success: boolean; action: unknown }>(editing ? `/api/scheduled-actions/${encodeURIComponent(editing.id)}` : '/api/scheduled-actions', { method: editing ? 'PATCH' : 'POST', body: JSON.stringify(body) });
             if (result.success !== true) throw new Error();
             const [saved] = parseAutomations({ actions: [result.action] });
             if (editing && (saved.id !== editing.id || !Number.isSafeInteger(saved.revision) || saved.revision! <= editing.revision!)) throw new Error();
             if (editing) sessionStorage.removeItem(`nola.automation.pending.${editing.id}`);
+            const shouldAuthorize = automationNeedsAuthorization(saved);
             if (!disposed) {
                 if (editorDialog?.open) editorDialog.close();
-                creating = false; draft = newAutomationDraft();
-                notice = editing ? 'automation.updated' : 'automation.created';
-                pushToast(t($locale, notice), 'success');
+                creating = false; capabilitiesCustomized = false; draft = newAutomationDraft();
+                if (shouldAuthorize) {
+                    savedForAuth = saved;
+                } else {
+                    notice = wasEditing ? 'automation.updated' : 'automation.created';
+                    pushToast(t($locale, notice), 'success');
+                }
                 editing = undefined;
             }
         } catch (cause) {
@@ -146,9 +252,18 @@
             }
         }
         finally { if (!disposed) busy = false; }
-        if (!disposed && !creating) { await refresh(); await tick(); if (!disposed && pageLocation.active()) editorOpener?.focus(); }
+        if (!disposed && !creating) {
+            await refresh();
+            if (savedForAuth && !disposed) {
+                const latestSaved = actions.find(item => item.id === savedForAuth!.id) ?? savedForAuth;
+                await openAuthorizeDialog(latestSaved);
+            } else {
+                await tick();
+                if (!disposed && pageLocation.active()) editorOpener?.focus();
+            }
+        }
     }
-    async function mutate(action: Automation, operation: 'toggle' | 'run' | 'approve' | 'delete') {
+    async function mutate(action: Automation, operation: 'toggle' | 'run' | 'delete') {
         if (busy || (operation !== 'delete' && !automationKnown(action))) return;
         if (operation === 'run' && (!capabilities.manualRun || !automationCanRun(action))) return;
         if (operation === 'toggle' && (!Number.isSafeInteger(action.revision) || action.revision! <= 0)) return;
@@ -177,8 +292,8 @@
                 // retry the same occurrence, never manufacture another run.
                 sessionStorage.setItem(storageKey, JSON.stringify(intent));
             }
-            const options = operation === 'delete' ? { method: 'DELETE', body: JSON.stringify({ expectedRevision: captured.revision }) } : operation === 'toggle' ? { method: 'PATCH', body: JSON.stringify({ enabled: !captured.enabled, expectedRevision: captured.revision }) } : operation === 'approve' ? { method: 'POST', body: JSON.stringify(automationApprovalRequest(captured)) } : { method: 'POST', body: JSON.stringify({ occurrenceKey: intent!.occurrenceKey, expectedRevision: intent!.expectedRevision }) };
-            const result = await api<{ success?: boolean }>(path + (operation === 'approve' ? '/approve-script' : operation === 'run' ? '/run-now' : ''), options);
+            const options = operation === 'delete' ? { method: 'DELETE', body: JSON.stringify({ expectedRevision: captured.revision }) } : operation === 'toggle' ? { method: 'PATCH', body: JSON.stringify({ enabled: !captured.enabled, expectedRevision: captured.revision }) } : { method: 'POST', body: JSON.stringify({ occurrenceKey: intent!.occurrenceKey, expectedRevision: intent!.expectedRevision }) };
+            const result = await api<{ success?: boolean }>(path + (operation === 'run' ? '/run-now' : ''), options);
             if (!disposed) {
                 if (operation === 'run') {
                     const outcome = automationRunResponse(result, intent!.expectedRevision);
@@ -214,6 +329,7 @@
     onMount(() => { const initialDraft = pageLocation.read().searchParams.get('draft');
         if (initialDraft) { void openEditor(undefined, initialDraft); }
         void loadHostDefaultWorkspace();
+        void loadDataSources();
         void refresh(); return () => { disposed = true; controller?.abort(); }; });
 </script>
 
@@ -221,8 +337,27 @@
 <svelte:head>{#if !embedded && pageLocation.active()}<title>{t($locale, 'automation.title')} — Nola</title>{/if}</svelte:head>
 <svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return; if (busy || (creating && JSON.stringify(draft) !== draftBaseline)) event.preventDefault(); }} />
 <section>
-    <header class="page-header" class:embedded-header={embedded}>{#if !embedded}<div><h1>{t($locale, 'automation.title')}</h1><p class="muted">{t($locale, 'automation.subtitle')}</p></div>{/if}<div class="actions"><button type="button" disabled={busy} onclick={refresh}>{t($locale, 'automation.refresh')}</button><button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button></div></header>
-    <div class="content management-content" class:embedded-content={embedded}>
+    {#if !hostedInWorkspace && !embedded}
+        <header class="page-header">
+            <div><h1>{t($locale, 'automation.title')}</h1><p class="muted">{t($locale, 'automation.subtitle')}</p></div>
+            <div class="actions">
+                <button type="button" disabled={busy} onclick={refresh}>{t($locale, 'automation.refresh')}</button>
+                {#if actions.length > 0 || !loaded}
+                    <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
+                {/if}
+            </div>
+        </header>
+    {:else if actions.length > 0 || loadFailed}
+        <header class="page-header embedded-header">
+            <div class="actions">
+                <button type="button" disabled={busy} onclick={refresh}>{t($locale, 'automation.refresh')}</button>
+                {#if actions.length > 0}
+                    <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
+                {/if}
+            </div>
+        </header>
+    {/if}
+    <div class="content management-content" class:embedded-content={embedded} class:hosted-empty={(hostedInWorkspace || embedded) && loaded && !loadFailed && actions.length === 0}>
     {#if loaded}<aside role="status">{t($locale, capabilities.scheduledDispatch ? 'automation.scheduledAvailable' : capabilities.manualRun ? 'automation.hostScheduleHint' : 'automation.executionUnavailable')}</aside>{/if}
     {#if loadFailed}<p role="alert" class="error">{t($locale, 'automation.loadFailed')}</p>{/if}
     {#if error && !creating}<p role="alert" class="error">{t($locale, error)}</p>{/if}
@@ -236,13 +371,29 @@
             {#if editing && draft.format === 'script'}<p>{t($locale, 'automation.editScriptHint')}</p>{/if}
             <fieldset disabled={busy}>
                 <label>{t($locale, 'automation.name')}<input bind:value={draft.name} required /></label>
-                <label>{t($locale, 'automation.type')}<select bind:value={draft.format}>{#each automationFormats as format}<option value={format}>{t($locale, `automation.format.${format}`)}</option>{/each}</select></label>
+                <label>{t($locale, 'automation.type')}<select bind:value={draft.format} onchange={handleFormatChange}>{#each automationFormats as format}<option value={format}>{t($locale, `automation.format.${format}`)}</option>{/each}</select></label>
                 {#if draft.format === 'script'}
                     <label>{t($locale, 'automation.script')}<textarea bind:value={draft.script} rows="8" required spellcheck="false"></textarea></label>
                     <label>{t($locale, 'automation.cwd')}<input bind:value={draft.cwd} /></label>
                     <p>{t($locale, 'automation.policyHint')}</p>
+                {:else if draft.format === 'data_source'}
+                    <label>{t($locale, 'automation.dataSourceId')}
+                        {#if availableDataSources.length > 0}
+                            <select bind:value={draft.source} required>
+                                <option value="" disabled>{t($locale, 'automation.selectDataSource')}</option>
+                                {#each availableDataSources as ds (ds.id)}
+                                    <option value={ds.id}>{ds.name}</option>
+                                {/each}
+                                {#if draft.source && !availableDataSources.some(ds => ds.id === draft.source)}
+                                    <option value={draft.source}>{draft.source}</option>
+                                {/if}
+                            </select>
+                        {:else}
+                            <input bind:value={draft.source} required />
+                        {/if}
+                    </label>
                 {:else if draft.format !== 'agent'}
-                    <label>{t($locale, draft.format === 'search' ? 'automation.query' : draft.format === 'data_source' ? 'automation.dataSourceId' : ['file', 'folder'].includes(draft.format) ? 'automation.path' : 'automation.url')}<input bind:value={draft.source} required /></label>
+                    <label>{t($locale, draft.format === 'search' ? 'automation.query' : ['file', 'folder'].includes(draft.format) ? 'automation.path' : 'automation.url')}<input bind:value={draft.source} required /></label>
                 {/if}
                 {#if draft.format !== 'agent'}<p class="muted">{t($locale, 'automation.executionContractHint')}</p>{/if}
                 <label>{t($locale, 'automation.prompt')}<textarea bind:value={draft.prompt} rows="3" required></textarea></label>
@@ -250,6 +401,22 @@
                     aria-invalid={workspaceInvalid || undefined} aria-describedby={workspaceInvalid ? workspaceHintId : undefined} required /></label>
                 {#if workspaceInvalid}<p id={workspaceHintId} role="alert" class="error">{t($locale, 'automation.workspacePathHint')}</p>{/if}
                 <label>{t($locale, 'automation.permissionProfile')}<select bind:value={draft.permissionProfile} required><option value="" disabled>{t($locale, 'automation.selectPermission')}</option>{#each automationPermissionProfiles as profile}<option value={profile}>{t($locale, `automation.permission.${profile}`)}</option>{/each}</select></label>
+                <fieldset class="authorization-fields">
+                    <legend>{t($locale, 'automation.executionAuthorization')}</legend>
+                    <p class="muted authorization-hint">{t($locale, 'automation.approvedCapabilitiesHint')}</p>
+                    <div class="capability-chips">
+                        {#each automationCapabilityDomains as capability (capability)}
+                            <label class="capability-chip" class:selected={draft.approvedCapabilities.includes(capability)} title={t($locale, `securityPolicy.domainDesc.${capability}`)}>
+                                <input
+                                    type="checkbox"
+                                    checked={draft.approvedCapabilities.includes(capability)}
+                                    onchange={() => toggleCapability(capability)}
+                                />
+                                <span>{t($locale, `securityPolicy.domain.${capability}`)}</span>
+                            </label>
+                        {/each}
+                    </div>
+                </fieldset>
                 <div class="readonly-field"><span class="field-label">{t($locale, 'automation.modelSelection')}</span><span class="readonly-value">{t($locale, 'automation.currentDefault')}</span></div>
                 <details class="skill-picker" open={skillsFailed || undefined}>
                     <summary>{t($locale, 'automation.skills')}{#if draft.skillIds.length} · {draft.skillIds.length}{/if}</summary>
@@ -287,6 +454,51 @@
         </form>
         {/if}
     </dialog>
+    <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeAuthorizeDialog(); }} bind:this={authDialog} class="automation-dialog auth-dialog" oncancel={closeAuthorizeDialog} aria-label={t($locale, 'automation.authorizeDialogTitle')}>
+        {#if authorizing}
+        {@const authSpec = automationExecutionSpec(authorizing)}
+        <form onsubmit={event => { event.preventDefault(); void confirmAuthorization(); }}>
+            <h2>{t($locale, 'automation.authorizeDialogTitle')}</h2>
+            <div class="editor-body auth-dialog-body">
+                <dl class="auth-summary">
+                    <div>
+                        <dt>{t($locale, 'automation.name')}</dt>
+                        <dd>{authorizing.name}</dd>
+                    </div>
+                    <div>
+                        <dt>{t($locale, 'automation.workspaceRoot')}</dt>
+                        <dd>{authSpec?.root || authorizing.scriptCwd || t($locale, 'automation.unspecified')}</dd>
+                    </div>
+                </dl>
+                <fieldset class="authorization-fields" disabled={busy}>
+                    <legend>{t($locale, 'automation.executionAuthorization')}</legend>
+                    <p class="muted authorization-hint">{t($locale, 'automation.approvedCapabilitiesHint')}</p>
+                    <div class="capability-chips">
+                        {#each automationCapabilityDomains as capability (capability)}
+                            <label class="capability-chip" class:selected={authCapabilities.includes(capability)} title={t($locale, `securityPolicy.domainDesc.${capability}`)}>
+                                <input
+                                    type="checkbox"
+                                    checked={authCapabilities.includes(capability)}
+                                    onchange={() => toggleAuthCapability(capability)}
+                                />
+                                <span>{t($locale, `securityPolicy.domain.${capability}`)}</span>
+                            </label>
+                        {/each}
+                    </div>
+                </fieldset>
+                <p class="muted auth-note">{t($locale, 'automation.authorizeNote')}</p>
+            </div>
+            <footer>
+                {#if authError}<p role="alert" class="error">{t($locale, authError)}</p>{/if}
+                <div class="buttons actions">
+                    <button type="button" disabled={busy} onclick={() => closeAuthorizeDialog()}>{t($locale, 'automation.authorizeLater')}</button>
+                    <button class="primary" type="submit" disabled={busy}>{t($locale, busy ? 'models.saving' : 'automation.authorizeAndEnable')}</button>
+                </div>
+            </footer>
+        </form>
+        {/if}
+    </dialog>
+    {#if actions.length > 0}
     <div class="filters mac-filter-bar">
         <div class="mac-search-pill">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
@@ -300,6 +512,7 @@
             {/each}
         </div>
     </div>
+    {/if}
     {#if !loaded && busy}<p role="status">{t($locale, 'automation.loading')}</p>{:else if loaded && !loadFailed && !visible.length}
         <div class="mac-empty-card">
             <div class="mac-empty-icon" aria-hidden="true">
@@ -307,7 +520,7 @@
             </div>
             {#if filter !== 'all' || query.trim()}
                 <p role="status" class="mac-empty-title">{t($locale, 'automation.noMatches')}</p>
-                <button type="button" onclick={() => {query = ''; filter = 'all'; searchInput.focus();}}>{t($locale, 'activity.clear_filters')}</button>
+                <button type="button" onclick={() => {query = ''; filter = 'all'; searchInput?.focus();}}>{t($locale, 'activity.clear_filters')}</button>
             {:else}
                 <p class="mac-empty-title">{t($locale, 'automation.empty')}</p>
                 <button type="button" class="primary" disabled={busy || creating} onclick={() => openEditor()}>{t($locale, 'automation.create')}</button>
@@ -317,14 +530,21 @@
     {#each visible as action (action.id)}
         {@const executionSpec = automationExecutionSpec(action)}
         {@const script = automationScript(action)}
-        {@const statusKind = action.format === 'script' && action.scriptApproved !== true ? 'pending' : action.enabled ? 'enabled' : 'disabled'}
+        {@const statusKind = automationNeedsAuthorization(action) ? 'pending' : action.enabled ? 'enabled' : 'disabled'}
         <article class="automation-row">
             <div class="heading"><div class="action-identity"><h2>{action.name}</h2><span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span></div><button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={() => openEditor(action)}>{t($locale, 'automation.edit')}</button></div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{action.url}</p>{/if}
             {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `automation.permission.${executionSpec.permission}`)}</dd></div></dl>{/if}
+            {#if action.approvedCapabilities?.length}
+                <div class="capability-pills" aria-label={t($locale, 'automation.executionAuthorization')}>
+                    {#each action.approvedCapabilities as capability (capability)}
+                        <span class="capability-pill">{(automationCapabilityDomains as readonly string[]).includes(capability) ? t($locale, `securityPolicy.domain.${capability}`) : capability}</span>
+                    {/each}
+                </div>
+            {/if}
             <p class="muted">{automationFormatKnown(action.format) ? t($locale, `automation.format.${action.format}`) : `${t($locale, 'automation.unknown')}: ${action.format}`} · {t($locale, 'automation.schedule')}: {(automationFrequencies as readonly string[]).includes(action.frequency) ? t($locale, `automation.${action.frequency}`) : action.frequency}{#if action.frequency === 'custom_cron' && action.cron} ({action.cron}){:else if automationFrequencyNeedsTime(action.frequency)} {action.time}{/if} {action.frequency === 'weekly' && action.weekday ? automationWeekday(action.weekday, $locale) : ''} · {action.timezone === 'local' ? t($locale, 'modelDisplay.localTimezone') : action.timezone}</p>
             {#if action.format === 'script'}<details open={action.scriptApproved !== true}><summary>{t($locale, 'automation.scriptPreview')}</summary>{#if script}<pre>{script.script}</pre><p>{t($locale, 'automation.cwd')}: {script.cwd || action.scriptCwd || t($locale, 'automation.unspecified')}</p><p class="muted">{t($locale, 'automation.policyHint')}</p>{:else}<p role="alert" class="error">{t($locale, 'automation.scriptUnavailable')}</p>{/if}</details>{/if}
-            <div class="buttons"><button type="button" disabled={busy || !capabilities.manualRun || !automationCanRun(action)} onclick={() => mutate(action, 'run')}>{t($locale, 'automation.runNow')}</button><button type="button" disabled={busy || !Number.isSafeInteger(action.revision) || action.revision! <= 0 || !automationKnown(action) || (!action.enabled && !automationCanRun(action))} onclick={() => mutate(action, 'toggle')}>{t($locale, action.enabled ? 'automation.pause' : 'automation.enable')}</button>{#if action.format === 'script' && action.scriptApproved !== true}<button type="button" disabled={busy || !automationCanApprove(action)} onclick={() => mutate(action, 'approve')}>{t($locale, 'automation.approve')}</button>{/if}<a href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a><ActionDisclosure label={t($locale, 'remote.more_actions')}><button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={() => mutate(action, 'delete')}>{t($locale, 'automation.delete')}</button></ActionDisclosure></div>
+            <div class="buttons">{#if automationNeedsAuthorization(action)}<button type="button" class="primary" disabled={busy || creating} onclick={() => openAuthorizeDialog(action)}>{t($locale, 'automation.authorize')}</button>{/if}<button type="button" disabled={busy || !capabilities.manualRun || !automationCanRun(action)} onclick={() => mutate(action, 'run')}>{t($locale, 'automation.runNow')}</button><button type="button" disabled={busy || !Number.isSafeInteger(action.revision) || action.revision! <= 0 || !automationKnown(action) || (!action.enabled && !automationCanRun(action))} onclick={() => mutate(action, 'toggle')}>{t($locale, action.enabled ? 'automation.pause' : 'automation.enable')}</button><a href={automationHistoryLink(action)}>{t($locale, 'automation.history')}</a><ActionDisclosure label={t($locale, 'remote.more_actions')}><button type="button" class="danger" aria-label={`${t($locale, 'automation.delete')}: ${action.name}`} disabled={busy} onclick={() => mutate(action, 'delete')}>{t($locale, 'automation.delete')}</button></ActionDisclosure></div>
         </article>
     {/each}
     </div>
@@ -339,6 +559,22 @@
     .editor-body {min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px;}
     .schedule-fields { margin: 0; }
     .schedule-fields legend { margin: 12px 0 6px; padding: 0; font-weight: 600; font-size: 0.9375rem; }
+    .authorization-fields { margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel); gap: 10px; }
+    .authorization-fields legend { padding: 0 4px; font-weight: 600; font-size: 0.875rem; color: var(--content); }
+    .authorization-hint { margin: 0; font-size: 0.8125rem; line-height: 1.45; }
+    .capability-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .capability-chip { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--surface); color: var(--content); font-size: 0.8125rem; font-weight: 500; cursor: pointer; user-select: none; }
+    .capability-chip input { width: auto; flex: none; margin: 0; accent-color: var(--accent); }
+    .capability-chip.selected { border-color: color-mix(in srgb, var(--accent) 45%, var(--glass-rim)); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+    .auth-dialog { max-width: 520px; width: min(520px, calc(100vw - 32px)); }
+    .auth-dialog-body { display: grid; gap: 14px; }
+    .auth-summary { display: grid; gap: 10px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel); font-size: 0.875rem; }
+    .auth-summary > div { display: grid; gap: 2px; min-width: 0; }
+    .auth-summary dt { font-size: 0.75rem; color: var(--muted); }
+    .auth-summary dd { margin: 0; font-weight: 500; color: var(--content); overflow-wrap: anywhere; }
+    .auth-note { margin: 0; font-size: 0.8125rem; line-height: 1.5; }
+    .capability-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .capability-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: 11.5px; font-weight: 500; }
     .automation-dialog :is(input:not([type='checkbox']), select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--input-border); }
     .skill-picker {border-block: 1px solid var(--border);}
     .skill-picker summary {padding-block: 12px; font-weight: 500;}
@@ -347,6 +583,7 @@
 
     .embedded-header { padding: 0 0 12px; justify-content: flex-end; }
     .embedded-content { padding: 0; max-width: none; }
+    .hosted-empty { padding-top: 24px; }
     .automation-row { display: grid; gap: 12px; border-top: 1px solid var(--border); padding: 24px 0; min-width: 0; }
     .task-prompt { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }

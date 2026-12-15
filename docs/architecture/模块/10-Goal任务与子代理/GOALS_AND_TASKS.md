@@ -19,8 +19,6 @@ durable session 时不得返回本地“已暂停”成功。暂停分支采用 
 - 已选择会话的 `/goal resume` 只恢复该会话；只有尚无会话时才查找项目恢复快照。未完成目标不能被新的输入悄悄覆盖；先明确取消，再创建。终态投影优先于客户端残留变量。
 - 输入校验和控制提交错误保留草稿并返回 composer，不退出整个交互会话。普通消息仍是普通 user Turn，不自动视为 Goal continuation。
 
-CLI Goal 交互遵循独立目标输入、显式状态操作与多行原文保留契约，不引入隐式协议字段。
-
 ## 当前所有权与类型
 
 实体、数据/上下文所有权及本轮范围以[会话、Run、Goal 与子任务边界](AGENT_THREAD_ARCHITECTURE.md)为统一入口。`continue` 自动推进，`incomplete` 结束本次尝试并保留未完成 Goal，不自动唤醒；profile 轮次是默认值，Task 显式预算沿既有范围覆盖并冻结。

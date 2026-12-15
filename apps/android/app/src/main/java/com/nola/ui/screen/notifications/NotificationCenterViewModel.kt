@@ -91,7 +91,7 @@ class NotificationCenterViewModel @Inject constructor(
             _uiState.update { it.copy(isSaving = true, hasError = false) }
             try {
                 val res = withContext(Dispatchers.IO) {
-                    runtime.executeQuery(
+                    runtime.execute(
                         buildJsonObject {
                             put("type", "notifications_preferences_patch")
                             put("patch", patch)

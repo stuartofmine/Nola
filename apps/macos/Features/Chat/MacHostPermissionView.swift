@@ -315,12 +315,43 @@ struct MacHostPermissionCard: View {
         }
     }
 
+    private var hasSuggestedPrefix: Bool {
+        guard let prefix = request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines) else {
+            return false
+        }
+        return !prefix.isEmpty
+    }
+
     private var alwaysAllowTitle: String {
         if let prefix = request.suggestedPrefix?.trimmingCharacters(in: .whitespacesAndNewlines),
            !prefix.isEmpty {
             return String(format: String(localized: "Always Allow \"%@\"", table: "Permissions"), prefix)
         }
         return String(localized: "Always Allow", table: "Permissions")
+    }
+
+    @ViewBuilder
+    private var unifiedSessionAllowButton: some View {
+        if hasSuggestedPrefix, let allowAlways {
+            permissionActionPill(
+                title: alwaysAllowTitle,
+                symbol: "checkmark.seal",
+                isPrimary: false,
+                isDestructive: false,
+                action: allowAlways
+            )
+            .accessibilityIdentifier("chat.permission.allow-always")
+        } else {
+            permissionActionPill(
+                title: String(localized: "Allow in Conversation"),
+                symbol: "checkmark.shield",
+                isPrimary: false,
+                isDestructive: false,
+                action: allowConversation
+            )
+            .accessibilityIdentifier("chat.permission.allow-conversation")
+            .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+        }
     }
 
     @ViewBuilder
@@ -347,24 +378,7 @@ struct MacHostPermissionCard: View {
                 }
                 if requestedFolder == nil, request.allowConversation {
                     HStack(spacing: 8) {
-                        if let allowAlways {
-                            permissionActionPill(
-                                title: alwaysAllowTitle,
-                                symbol: "checkmark.seal",
-                                isPrimary: false,
-                                isDestructive: false,
-                                action: allowAlways
-                            )
-                            .accessibilityIdentifier("chat.permission.allow-always")
-                        }
-                        permissionActionPill(
-                            title: String(localized: "Allow in Conversation"),
-                            symbol: "checkmark.shield",
-                            isPrimary: false,
-                            isDestructive: false,
-                            action: allowConversation
-                        )
-                        .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+                        unifiedSessionAllowButton
                     }
                 }
             }
@@ -407,24 +421,7 @@ struct MacHostPermissionCard: View {
     @ViewBuilder
     private var approvalButtons: some View {
         if requestedFolder == nil, request.allowConversation {
-            if let allowAlways {
-                permissionActionPill(
-                    title: alwaysAllowTitle,
-                    symbol: "checkmark.seal",
-                    isPrimary: false,
-                    isDestructive: false,
-                    action: allowAlways
-                )
-                .accessibilityIdentifier("chat.permission.allow-always")
-            }
-            permissionActionPill(
-                title: String(localized: "Allow in Conversation"),
-                symbol: "checkmark.shield",
-                isPrimary: false,
-                isDestructive: false,
-                action: allowConversation
-            )
-            .help(String(localized: "Remembering this approval applies only to the requested operation and resource in this conversation.", table: "Chat"))
+            unifiedSessionAllowButton
         }
         primaryApproveButton
     }

@@ -6,6 +6,7 @@
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
     const ownDialog = workspaceDialog();
     const pageLocation = workspacePageLocation();
+    const hostedInWorkspace = Boolean(pageLocation.key);
     import { onMount, tick, untrack } from 'svelte';
     import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { builtin, capabilitySnapshot, capabilityName, capabilityDraft, capabilityMutation, updatedCapability, capabilityCatalog, capabilitySections, restoredSkill, stdioMcp, CapabilityValidationError } from '../lib/capabilities';
@@ -38,6 +39,9 @@
             if (next === 'skills' || next === 'mcp') {
                 mode = next;
             }
+        }
+        if (isCapabilityListTab && untrack(() => !settings && !busy)) {
+            void load();
         }
     });
     let settings = $state<CapabilitySettings>();
@@ -354,6 +358,7 @@
 <svelte:window onbeforeunload={beforeUnload} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : 'capability.title')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
+{#if !hostedInWorkspace}
 <header class="page-header">
     <div><h1>{t($locale, 'capability.title')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
     <div class="actions">
@@ -364,9 +369,19 @@
         {/if}
     </div>
 </header>
-<div class="content management-content">
-    <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
-        {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'toolsets' ? 'customTools.tabTitle' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
+{/if}
+<div class="content management-content" class:hosted-in-workspace={hostedInWorkspace}>
+    <div class="capabilities-toolbar">
+        <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
+            {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'toolsets' ? 'customTools.tabTitle' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
+        </div>
+        {#if hostedInWorkspace && isCapabilityListTab}
+            <div class="actions">
+                {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
+                {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
+                <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
+            </div>
+        {/if}
     </div>
     {#if plugins}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-plugins"><HarnessPlugins /></div>
@@ -537,8 +552,10 @@
     .notice button[aria-disabled="true"] { color: var(--muted); background: var(--panel); border-color: var(--border); cursor: progress; }
     .category { display: grid; gap: 12px; margin-bottom: 24px; }
     .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 12px; }
-    .management-content > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
-    .management-content > .tabs button { flex: none; padding-inline: 12px; }
+    .hosted-in-workspace { padding-top: 20px; }
+    .capabilities-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
+    .capabilities-toolbar > .tabs { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
+    .capabilities-toolbar > .tabs button { flex: none; padding-inline: 12px; }
     #capability-panel { min-width: 0; }
     .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
     .capability-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

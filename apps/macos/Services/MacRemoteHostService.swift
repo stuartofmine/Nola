@@ -1036,8 +1036,47 @@ enum MacRemoteHostError: LocalizedError {
 
 nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, Decodable {
     struct Capabilities: Hashable, Sendable, Decodable {
+        let streamsText: Bool
+        let streamsReasoning: Bool
+        let streamsTools: Bool
+        let supportsResume: Bool
+        let supportsCancel: Bool
         let supportsPermissionBridge: Bool
-        private enum CodingKeys: String, CodingKey { case supportsPermissionBridge = "supports_permission_bridge" }
+
+        private enum CodingKeys: String, CodingKey {
+            case streamsText = "streams_text"
+            case streamsReasoning = "streams_reasoning"
+            case streamsTools = "streams_tools"
+            case supportsResume = "supports_resume"
+            case supportsCancel = "supports_cancel"
+            case supportsPermissionBridge = "supports_permission_bridge"
+        }
+
+        init(
+            streamsText: Bool = false,
+            streamsReasoning: Bool = false,
+            streamsTools: Bool = false,
+            supportsResume: Bool = false,
+            supportsCancel: Bool = false,
+            supportsPermissionBridge: Bool = false
+        ) {
+            self.streamsText = streamsText
+            self.streamsReasoning = streamsReasoning
+            self.streamsTools = streamsTools
+            self.supportsResume = supportsResume
+            self.supportsCancel = supportsCancel
+            self.supportsPermissionBridge = supportsPermissionBridge
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.streamsText = try container.decodeIfPresent(Bool.self, forKey: .streamsText) ?? false
+            self.streamsReasoning = try container.decodeIfPresent(Bool.self, forKey: .streamsReasoning) ?? false
+            self.streamsTools = try container.decodeIfPresent(Bool.self, forKey: .streamsTools) ?? false
+            self.supportsResume = try container.decodeIfPresent(Bool.self, forKey: .supportsResume) ?? false
+            self.supportsCancel = try container.decodeIfPresent(Bool.self, forKey: .supportsCancel) ?? false
+            self.supportsPermissionBridge = try container.decodeIfPresent(Bool.self, forKey: .supportsPermissionBridge) ?? false
+        }
     }
     struct Model: Identifiable, Hashable, Sendable, Decodable {
         let id: String
@@ -1045,6 +1084,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         let providerID: String?
         let reasoningEfforts: [String]
         let defaultReasoningEffort: String?
+        let contextWindow: Int?
 
         private enum CodingKeys: String, CodingKey {
             case id
@@ -1052,6 +1092,7 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
             case providerID = "provider_id"
             case reasoningEfforts = "reasoning_efforts"
             case defaultReasoningEffort = "default_reasoning_effort"
+            case contextWindow = "context_window"
         }
 
         init(
@@ -1059,13 +1100,15 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
             displayName: String,
             providerID: String? = nil,
             reasoningEfforts: [String] = [],
-            defaultReasoningEffort: String? = nil
+            defaultReasoningEffort: String? = nil,
+            contextWindow: Int? = nil
         ) {
             self.id = id
             self.displayName = displayName
             self.providerID = providerID
             self.reasoningEfforts = reasoningEfforts
             self.defaultReasoningEffort = defaultReasoningEffort
+            self.contextWindow = contextWindow
         }
 
         init(from decoder: Decoder) throws {
@@ -1076,7 +1119,8 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
                 displayName: try container.decodeIfPresent(String.self, forKey: .displayName) ?? id,
                 providerID: try container.decodeIfPresent(String.self, forKey: .providerID),
                 reasoningEfforts: try container.decodeIfPresent([String].self, forKey: .reasoningEfforts) ?? [],
-                defaultReasoningEffort: try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort)
+                defaultReasoningEffort: try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort),
+                contextWindow: try container.decodeIfPresent(Int.self, forKey: .contextWindow)
             )
         }
     }
@@ -1108,27 +1152,49 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
             case hasCredits = "has_credits"
             case creditsBalance = "credits_balance"
         }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.available = (try? container.decodeIfPresent(Bool.self, forKey: .available)) ?? false
+            self.source = try? container.decodeIfPresent(String.self, forKey: .source)
+            self.planType = try? container.decodeIfPresent(String.self, forKey: .planType)
+            self.allowed = try? container.decodeIfPresent(Bool.self, forKey: .allowed)
+            self.limitReached = try? container.decodeIfPresent(Bool.self, forKey: .limitReached)
+            self.usedPercent = try? container.decodeIfPresent(Int.self, forKey: .usedPercent)
+            self.remainingPercent = try? container.decodeIfPresent(Int.self, forKey: .remainingPercent)
+            self.windowSeconds = try? container.decodeIfPresent(Int.self, forKey: .windowSeconds)
+            self.resetAfterSeconds = try? container.decodeIfPresent(Int.self, forKey: .resetAfterSeconds)
+            self.hasCredits = try? container.decodeIfPresent(Bool.self, forKey: .hasCredits)
+            self.unlimited = try? container.decodeIfPresent(Bool.self, forKey: .unlimited)
+            self.creditsBalance = try? container.decodeIfPresent(String.self, forKey: .creditsBalance)
+            self.summary = try? container.decodeIfPresent(String.self, forKey: .summary)
+            self.error = try? container.decodeIfPresent(String.self, forKey: .error)
+        }
     }
 
     let id: String
     let displayName: String
     let availability: String
+    let available: Bool?
     let version: String?
     let diagnostic: String?
+    let installCommands: [String]
     let models: [Model]
     let defaultModelID: String?
     let defaultReasoningEffort: String?
     let capabilities: Capabilities?
     let usageQuota: UsageQuota?
 
-    var isAvailable: Bool { availability == "available" }
+    var isAvailable: Bool { availability == "available" || available == true }
 
     private enum CodingKeys: String, CodingKey {
         case id
         case displayName = "display_name"
         case availability
+        case available
         case version
         case diagnostic
+        case installCommands = "install_commands"
         case models
         case capabilities
         case defaultModelID = "default_model_id"
@@ -1139,17 +1205,21 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let id = try container.decode(String.self, forKey: .id)
+        let available = try container.decodeIfPresent(Bool.self, forKey: .available)
+        let availability = try container.decodeIfPresent(String.self, forKey: .availability)
+            ?? (available == true ? "available" : "unavailable")
         self.init(
             id: id,
             displayName: try container.decodeIfPresent(String.self, forKey: .displayName) ?? id,
-            availability: try container.decodeIfPresent(String.self, forKey: .availability)
-                ?? "unavailable",
+            availability: availability,
+            available: available,
             version: try container.decodeIfPresent(String.self, forKey: .version),
             diagnostic: try container.decodeIfPresent(String.self, forKey: .diagnostic),
+            installCommands: try container.decodeIfPresent([String].self, forKey: .installCommands) ?? [],
             models: try container.decodeIfPresent([Model].self, forKey: .models) ?? [],
             defaultModelID: try container.decodeIfPresent(String.self, forKey: .defaultModelID),
             defaultReasoningEffort: try container.decodeIfPresent(String.self, forKey: .defaultReasoningEffort),
-            capabilities: try container.decode(Capabilities.self, forKey: .capabilities),
+            capabilities: try container.decodeIfPresent(Capabilities.self, forKey: .capabilities),
             usageQuota: try container.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
         )
     }
@@ -1158,8 +1228,10 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         id: String,
         displayName: String,
         availability: String,
+        available: Bool? = nil,
         version: String?,
         diagnostic: String?,
+        installCommands: [String] = [],
         models: [Model] = [],
         defaultModelID: String? = nil,
         defaultReasoningEffort: String? = nil,
@@ -1169,8 +1241,10 @@ nonisolated struct MacRemoteExecutionBackend: Identifiable, Hashable, Sendable, 
         self.id = id
         self.displayName = displayName
         self.availability = availability
+        self.available = available
         self.version = version
         self.diagnostic = diagnostic
+        self.installCommands = installCommands
         self.models = models
         self.defaultModelID = defaultModelID
         self.defaultReasoningEffort = defaultReasoningEffort
@@ -1928,6 +2002,10 @@ protocol MacRemoteAgentRunning: MacRemoteHostManaging {
         conversationID: String,
         patch: AppleConversationControlPatch
     ) async throws -> AppleConversationRuntimeSnapshot
+    func fetchExecutionBackendsUsage(
+        backendID: String?,
+        refresh: Bool
+    ) async throws -> [MacRemoteExecutionBackend]
 }
 
 extension MacRemoteAgentRunning {
@@ -1938,6 +2016,12 @@ extension MacRemoteAgentRunning {
         conversationID: String,
         patch: AppleConversationControlPatch
     ) async throws -> AppleConversationRuntimeSnapshot {
+        throw MacRemoteHostError.invalidResponse
+    }
+    func fetchExecutionBackendsUsage(
+        backendID: String? = nil,
+        refresh: Bool = false
+    ) async throws -> [MacRemoteExecutionBackend] {
         throw MacRemoteHostError.invalidResponse
     }
     func expertJournalMarkdown(at cursor: MacAssistantJournalCursor, target: MacRemoteSubmissionTarget) async throws -> String? { throw MacRemoteHostError.invalidResponse }
@@ -2331,6 +2415,62 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
         }
         return try JSONDecoder().decode([MacRemoteExecutionBackend].self,
             from: JSONSerialization.data(withJSONObject: values))
+    }
+
+    func fetchExecutionBackendsUsage(
+        backendID: String? = nil,
+        refresh: Bool = false
+    ) async throws -> [MacRemoteExecutionBackend] {
+        try await fetchExecutionBackendsUsage(backendID: backendID, refresh: refresh, configuration: nil)
+    }
+
+    func fetchExecutionBackendsUsage(
+        backendID: String? = nil,
+        refresh: Bool = false,
+        configuration: MacRemoteHostConfiguration?
+    ) async throws -> [MacRemoteExecutionBackend] {
+        struct UsageResponse: Decodable {
+            let backends: [MacRemoteExecutionBackend]
+            private enum CodingKeys: String, CodingKey { case backends }
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.backends = try container.decodeIfPresent([MacRemoteExecutionBackend].self, forKey: .backends) ?? []
+            }
+        }
+        guard let activeConfiguration = configuration ?? configurationStore.load() else {
+            throw MacRemoteHostError.notConfigured
+        }
+        var requestURL = apiURL(baseURL: activeConfiguration.baseURL, path: "execution-backends/usage")
+        if var components = URLComponents(url: requestURL, resolvingAgainstBaseURL: false) {
+            var queryItems: [URLQueryItem] = []
+            if let trimmed = backendID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                queryItems.append(URLQueryItem(name: "backend_id", value: trimmed))
+            }
+            if refresh {
+                queryItems.append(URLQueryItem(name: "refresh", value: "true"))
+            }
+            if !queryItems.isEmpty {
+                components.queryItems = queryItems
+                if let composed = components.url {
+                    requestURL = composed
+                }
+            }
+        }
+        var request = URLRequest(url: requestURL)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 25
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
+        applyAuthentication(to: &request, token: activeConfiguration.token)
+        let (data, response) = try await NolaTailcatTransport.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw MacRemoteHostError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw MacRemoteHostError.http(http.statusCode, Self.extractErrorMessage(from: data))
+        }
+        let decodedData = try unwrapMobileResponseData(data, token: activeConfiguration.token)
+        return try JSONDecoder().decode(UsageResponse.self, from: decodedData).backends
     }
 
     func fetchRemoteModelCatalog() async throws -> MacRemoteModelCatalogSnapshot {

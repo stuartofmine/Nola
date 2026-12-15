@@ -3,11 +3,12 @@
 //! (`security_policy_v1`) and synchronized with `agent_settings`, `assistant_memory_default`,
 //! `assistant_retrieval_default`, `permission_rules`, `data_source` records, and runtime PII redaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use nola_engine::EffectivePolicy;
 use nola_llm::{set_pii_redaction_mode_override, PiiRedactionModeOverride};
 use nola_store::Store;
-use nola_types::{now_ms, PermissionProfile};
+use nola_types::{now_ms, PermissionAction, PermissionProfile, PermissionRule, RuleScope};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -202,6 +203,8 @@ struct PersistedSecurityPolicy {
     connection_trust_tiers: BTreeMap<String, DataTrustTier>,
     #[serde(default)]
     domain_policies: ToolDomainPolicies,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    explicit_domains: BTreeSet<String>,
 }
 
 fn synthetic_rule_id(action: &str, tool_pattern: &str, resource_pattern: Option<&str>) -> String {
@@ -276,6 +279,118 @@ fn load_persisted(store: &Store) -> PersistedSecurityPolicy {
         .flatten()
         .and_then(|v| serde_json::from_value::<PersistedSecurityPolicy>(v).ok())
         .unwrap_or_default()
+}
+
+pub(crate) fn load_explicit_domain_policies(store: &Store) -> BTreeSet<String> {
+    load_persisted(store).explicit_domains
+}
+
+fn extract_grant_rule_fields(rec: &Value) -> Option<(String, String, Option<String>)> {
+    let rule_obj = rec.get("rule");
+    let tool_pattern = rule_obj
+        .and_then(|r| {
+            r.str_non_empty(&[
+                "tool_pattern",
+                "tool",
+                "tool_name",
+                "capability_pattern",
+                "capability_id",
+                "matcher",
+            ])
+        })
+        .or_else(|| {
+            rec.str_non_empty(&[
+                "tool_pattern",
+                "tool",
+                "tool_name",
+                "capability_pattern",
+                "capability_id",
+                "matcher",
+            ])
+        })?
+        .to_string();
+    let action = rule_obj
+        .and_then(|r| r.str_non_empty(&["action", "decision"]))
+        .unwrap_or_else(|| rec.str_or(&["action", "decision"], "allow"))
+        .trim()
+        .to_ascii_lowercase();
+    let resource_pattern = rule_obj
+        .and_then(|r| r.str_any(&["resource_pattern", "resource", "pattern"]))
+        .or_else(|| rec.str_any(&["resource_pattern", "resource", "pattern"]))
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "*")
+        .map(ToString::to_string);
+    Some((action, tool_pattern, resource_pattern))
+}
+
+fn parse_durable_permission_grant_rules(store: &Store) -> Vec<SavedPermissionRule> {
+    let Ok(records) = store.list_module_records::<Value>("permission_grant") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for rec in records {
+        if rec.bool_any(&["active"]) == Some(false)
+            || rec.get("deleted_at_ms").is_some_and(|v| !v.is_null())
+        {
+            continue;
+        }
+        let Some((action, tool_pattern, resource_pattern)) = extract_grant_rule_fields(&rec) else {
+            continue;
+        };
+        let id = rec
+            .str_non_empty(&["id", "grant_id"])
+            .map(ToString::to_string)
+            .unwrap_or_else(|| {
+                synthetic_rule_id(&action, &tool_pattern, resource_pattern.as_deref())
+            });
+        let source = rec
+            .str_non_empty(&["source"])
+            .map(ToString::to_string)
+            .or_else(|| {
+                let scoped = rec
+                    .str_non_empty(&["session_id", "conversation_id"])
+                    .is_some_and(|s| s != "global");
+                Some(if scoped {
+                    "session_grant".to_string()
+                } else {
+                    "permission_grant".to_string()
+                })
+            });
+        out.push(SavedPermissionRule {
+            id,
+            action,
+            tool_pattern,
+            resource_pattern,
+            enabled: true,
+            source,
+            created_at_ms: rec.i64_any(&["created_at_ms", "updated_at_ms"]),
+        });
+    }
+    out
+}
+
+/// Clear in-memory `InteractionHub.session_grants` for specific conversations or all known sessions
+/// without cancelling any pending user approval prompts.
+pub(crate) fn clear_hub_session_grants(store: &Store, conv_ids: &[String], all_sessions: bool) {
+    let hub = crate::shared_conversation_runtime().interactions();
+    let mut targets: HashSet<String> = conv_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "global")
+        .map(ToString::to_string)
+        .collect();
+    if all_sessions {
+        if let Ok(sessions) = store.list_sessions(10_000) {
+            for s in sessions {
+                if !s.id.trim().is_empty() {
+                    targets.insert(s.id);
+                }
+            }
+        }
+    }
+    for cid in targets {
+        let _ = hub.cancel_conversation_for_run(&cid, Some("__revoke_grants_only__"), true);
+    }
 }
 
 fn collect_string_array(val: Option<&Value>) -> Vec<String> {
@@ -457,7 +572,15 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
         }
     }
 
-    let permission_rules = parse_saved_permission_rules(store.get_kv("permission_rules").ok().flatten());
+    let mut permission_rules =
+        parse_saved_permission_rules(store.get_kv("permission_rules").ok().flatten());
+    let mut seen_rule_ids: HashSet<String> =
+        permission_rules.iter().map(|r| r.id.clone()).collect();
+    for grant_rule in parse_durable_permission_grant_rules(store) {
+        if seen_rule_ids.insert(grant_rule.id.clone()) {
+            permission_rules.push(grant_rule);
+        }
+    }
 
     SecurityPolicySnapshot {
         schema_version: SECURITY_POLICY_SCHEMA_VERSION,
@@ -746,6 +869,7 @@ pub fn patch_security_policy(
             }
 
             for (domain, decision) in &domain_patch_fields {
+                persisted.explicit_domains.insert((*domain).to_string());
                 match *domain {
                     "files" => persisted.domain_policies.files = *decision,
                     "shell" => persisted.domain_policies.shell = *decision,
@@ -837,12 +961,16 @@ pub fn patch_security_policy(
     Ok(load_security_policy(store, &cfg))
 }
 
-/// Revoke a single saved permission rule by ID, or clear all saved permission rules when `rule_id` is `None`.
+/// Revoke a single saved permission rule by ID or tool/pattern, or clear all saved permission
+/// rules and durable/session grants when `rule_id` is `None`.
 pub fn revoke_permission_rule(
     store: &Store,
     rule_id: Option<&str>,
 ) -> Result<SecurityPolicySnapshot, (&'static str, String)> {
     let target = rule_id.map(str::trim).filter(|s| !s.is_empty());
+    let mut removed_kv_rules: Vec<(String, Option<String>)> = Vec::new();
+    let mut clear_all_hub_grants = target.is_none();
+
     store
         .with_write_tx(|tx| {
             let Some(target_id) = target else {
@@ -861,9 +989,6 @@ pub fn revoke_permission_rule(
             if let Some(arr) = arr_opt {
                 arr.retain(|item| {
                     let stored_id = item.str_non_empty(&["id"]);
-                    if stored_id == Some(target_id) {
-                        return false;
-                    }
                     let tool_pattern = item
                         .str_non_empty(&[
                             "tool_pattern",
@@ -883,7 +1008,19 @@ pub fn revoke_permission_rule(
                         .map(str::trim)
                         .filter(|s| !s.is_empty() && *s != "*");
                     let synth = synthetic_rule_id(&action, tool_pattern, resource_pattern);
-                    synth != target_id
+                    let matched = stored_id == Some(target_id)
+                        || synth == target_id
+                        || (!tool_pattern.is_empty() && tool_pattern == target_id);
+                    if matched {
+                        removed_kv_rules.push((
+                            tool_pattern.to_string(),
+                            resource_pattern.map(ToString::to_string),
+                        ));
+                        clear_all_hub_grants = true;
+                        false
+                    } else {
+                        true
+                    }
                 });
                 tx.set_kv("permission_rules", &updated)?;
             }
@@ -891,6 +1028,337 @@ pub fn revoke_permission_rule(
         })
         .map_err(|e| ("storage_error", e.to_string()))?;
 
+    let mut affected_convs: Vec<String> = Vec::new();
+    let matches_grant_record = |rec_key: Option<&str>, rec: &Value, target_id: &str| -> bool {
+        if rec_key == Some(target_id) || rec.str_non_empty(&["id", "grant_id"]) == Some(target_id) {
+            return true;
+        }
+        if let Some((action, tool_pattern, resource_pattern)) = extract_grant_rule_fields(rec) {
+            if tool_pattern == target_id
+                || synthetic_rule_id(&action, &tool_pattern, resource_pattern.as_deref())
+                    == target_id
+            {
+                return true;
+            }
+            if removed_kv_rules.iter().any(|(tp, rp)| {
+                !tp.is_empty() && tp == &tool_pattern && rp.as_deref() == resource_pattern.as_deref()
+            }) {
+                return true;
+            }
+        }
+        false
+    };
+
+    // 1. Delete matching durable `module_records("permission_grant")` records.
+    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
+        for rec in records {
+            let Some(rec_id) = rec
+                .str_non_empty(&["id", "grant_id"])
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            match target {
+                None => {
+                    if let Some(cid) = rec.str_non_empty(&["session_id", "conversation_id"]) {
+                        affected_convs.push(cid.to_string());
+                    }
+                    let _ = store.delete_module_record("permission_grant", &rec_id);
+                }
+                Some(target_id) => {
+                    if matches_grant_record(Some(&rec_id), &rec, target_id) {
+                        if let Some(cid) = rec.str_non_empty(&["session_id", "conversation_id"]) {
+                            if cid == "global" {
+                                clear_all_hub_grants = true;
+                            } else {
+                                affected_convs.push(cid.to_string());
+                            }
+                        } else {
+                            clear_all_hub_grants = true;
+                        }
+                        let _ = store.delete_module_record("permission_grant", &rec_id);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Delete matching `conv_grants:*` KV entries.
+    if let Ok(conv_grant_entries) = store.list_kv_prefix("conv_grants:") {
+        for (kv_key, val) in conv_grant_entries {
+            let cid = kv_key.trim_start_matches("conv_grants:");
+            match target {
+                None => {
+                    if !cid.is_empty() && cid != "global" {
+                        affected_convs.push(cid.to_string());
+                    }
+                    let _ = store.delete_kv(&kv_key);
+                }
+                Some(target_id) => {
+                    let Some(mut arr) = val.as_array().cloned() else {
+                        continue;
+                    };
+                    let before = arr.len();
+                    arr.retain(|item| !matches_grant_record(None, item, target_id));
+                    if arr.len() < before {
+                        if cid == "global" {
+                            clear_all_hub_grants = true;
+                        } else if !cid.is_empty() {
+                            affected_convs.push(cid.to_string());
+                        }
+                        if arr.is_empty() {
+                            let _ = store.delete_kv(&kv_key);
+                        } else {
+                            let _ = store.set_kv(&kv_key, &Value::Array(arr));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Immediately clear in-memory `InteractionHub.session_grants` so revocations take effect now.
+    clear_hub_session_grants(store, &affected_convs, clear_all_hub_grants);
+
     let cfg = load_active_config(store);
     Ok(load_security_policy(store, &cfg))
+}
+
+const CANONICAL_AUTOMATION_DOMAINS: &[&str] = &[
+    "files",
+    "shell",
+    "network",
+    "mcp",
+    "browser_desktop",
+];
+
+fn domain_tool_pattern(domain: &str) -> Option<&'static str> {
+    match domain {
+        "files" => Some("write_file"),
+        "shell" => Some("bash"),
+        "network" => Some("web_fetch"),
+        "mcp" => Some("mcp__*"),
+        "browser_desktop" => Some("browser"),
+        _ => None,
+    }
+}
+
+pub fn automation_domain_tool_patterns(domain: &str) -> &'static [&'static str] {
+    match domain {
+        "files" => crate::turn_context::FILES_DOMAIN_TOOL_PATTERNS,
+        "shell" => crate::turn_context::SHELL_DOMAIN_TOOL_PATTERNS,
+        "network" => crate::turn_context::NETWORK_DOMAIN_TOOL_PATTERNS,
+        "mcp" => crate::turn_context::MCP_DOMAIN_TOOL_PATTERNS,
+        "browser_desktop" => crate::turn_context::BROWSER_DESKTOP_DOMAIN_TOOL_PATTERNS,
+        _ => &[],
+    }
+}
+
+fn automation_is_authorized(automation: &Value) -> bool {
+    let format = automation
+        .str_or(&["format"], "agent")
+        .trim()
+        .to_ascii_lowercase();
+    if format == "script" {
+        match automation.bool_any(&["authorizationApproved", "authorization_approved"]) {
+            Some(v) => v,
+            None => automation.bool_any(&["scriptApproved", "script_approved"]) == Some(true),
+        }
+    } else {
+        automation
+            .bool_any(&["authorizationApproved", "authorization_approved"])
+            .unwrap_or(true)
+    }
+}
+
+fn automation_declared_capabilities(automation: &Value) -> Vec<String> {
+    if let Some(arr) = automation
+        .get("approvedCapabilities")
+        .or_else(|| automation.get("approved_capabilities"))
+        .and_then(Value::as_array)
+    {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for item in arr {
+            if let Some(raw_dom) = item.as_str() {
+                if let Some(canon) = crate::web_api::canonical_automation_capability_domain(raw_dom) {
+                    if seen.insert(canon) {
+                        out.push(canon.to_string());
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    let format = automation
+        .str_or(&["format"], "agent")
+        .trim()
+        .to_ascii_lowercase();
+    crate::web_api::default_automation_capabilities(&format)
+        .into_iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn delete_automation_grant_records(store: &Store, automation_id: &str) {
+    let prefix = format!("automation_grant:{automation_id}:");
+    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
+        for rec in records {
+            let Some(rec_id) = rec
+                .str_non_empty(&["id", "grant_id"])
+                .map(ToString::to_string)
+            else {
+                continue;
+            };
+            if rec_id.starts_with(&prefix) {
+                let _ = store.delete_module_record("permission_grant", &rec_id);
+            }
+        }
+    }
+}
+
+/// Synchronize durable `module_records("permission_grant")` entries for a scheduled automation
+/// so creation-time and edit-time capability approvals appear in `GET /api/security/policy`
+/// and can be individually revoked via `revoke_permission_rule`.
+pub fn sync_automation_permission_grants(store: &Store, automation: &Value) {
+    let Some(id) = automation.str_non_empty(&["id"]) else {
+        return;
+    };
+    delete_automation_grant_records(store, id);
+    let _ = store.set_kv(&format!("automation_grants_synced:{id}"), &json!(true));
+    if !automation_is_authorized(automation) {
+        clear_hub_session_grants(store, &[format!("automation:{id}")], false);
+        return;
+    }
+    let caps = automation_declared_capabilities(automation);
+    let name = automation.str_non_empty(&["name", "title"]).unwrap_or(id);
+    let resource_pattern = automation
+        .pointer("/executionSpec/spec/execution_scope/root")
+        .or_else(|| automation.pointer("/execution_spec/spec/execution_scope/root"))
+        .and_then(Value::as_str)
+        .or_else(|| automation.str_any(&["scriptCwd", "cwd"]))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("*");
+    let conv_id = format!("automation:{id}");
+    let ts = now_ms();
+    for domain in caps {
+        let Some(cap_pat) = domain_tool_pattern(&domain) else {
+            continue;
+        };
+        let grant_id = format!("automation_grant:{id}:{domain}");
+        let grant = json!({
+            "id": grant_id,
+            "grant_id": grant_id,
+            "target": {
+                "type": "conversation",
+                "conversation_id": conv_id,
+            },
+            "session_id": conv_id,
+            "conversation_id": conv_id,
+            "automation_id": id,
+            "automation_name": name,
+            "domain": domain,
+            "capability_pattern": cap_pat,
+            "tool_pattern": cap_pat,
+            "resource_pattern": resource_pattern,
+            "decision": "allow",
+            "action": "allow",
+            "source": "automation_creation",
+            "active": true,
+            "created_at_ms": ts,
+            "updated_at_ms": ts,
+        });
+        let _ = store.put_module_record("permission_grant", &grant_id, &grant);
+    }
+}
+
+/// Remove all durable `automation_grant:{automation_id}:*` records when an automation is deleted.
+pub fn revoke_automation_permission_grants(store: &Store, automation_id: &str) {
+    let trimmed = automation_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    delete_automation_grant_records(store, trimmed);
+    let _ = store.delete_kv(&format!("automation_grants_synced:{trimmed}"));
+    clear_hub_session_grants(store, &[format!("automation:{trimmed}")], false);
+}
+
+/// Read live `automation_grant:{automation_id}:*` records from `store` to compute the currently
+/// active authorized capability domains for an automation. Falls back to
+/// `automation["approvedCapabilities"]` only if no grants were ever persisted for a legacy
+/// record; returns empty if explicitly revoked or unauthorized.
+pub fn active_automation_approved_capabilities(
+    store: &Store,
+    automation_id: &str,
+    automation: &Value,
+) -> Vec<String> {
+    if !automation_is_authorized(automation) {
+        return Vec::new();
+    }
+    let prefix = format!("automation_grant:{automation_id}:");
+    let mut live: HashSet<&'static str> = HashSet::new();
+    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
+        for rec in records {
+            if rec.bool_any(&["active"]) == Some(false)
+                || rec.get("deleted_at_ms").is_some_and(|v| !v.is_null())
+            {
+                continue;
+            }
+            let Some(rec_id) = rec.str_non_empty(&["id", "grant_id"]) else {
+                continue;
+            };
+            if !rec_id.starts_with(&prefix) {
+                continue;
+            }
+            let raw_dom = rec
+                .str_non_empty(&["domain"])
+                .unwrap_or_else(|| rec_id.trim_start_matches(&prefix));
+            if let Some(canon) = crate::web_api::canonical_automation_capability_domain(raw_dom) {
+                live.insert(canon);
+            }
+        }
+    }
+    if !live.is_empty() {
+        return CANONICAL_AUTOMATION_DOMAINS
+            .iter()
+            .filter(|dom| live.contains(**dom))
+            .map(|dom| (*dom).to_string())
+            .collect();
+    }
+    let ever_synced = store
+        .get_kv(&format!("automation_grants_synced:{automation_id}"))
+        .ok()
+        .flatten()
+        .is_some();
+    if ever_synced {
+        return Vec::new();
+    }
+    automation_declared_capabilities(automation)
+}
+
+/// Inject `RuleScope::User` `Allow` rules for each still-active authorized domain of an
+/// automation into `policy` so scheduled/manual executions honor creation-time approvals
+/// while global `SecurityPolicy` `CliOverride` `Deny` rules still take precedence.
+pub fn apply_automation_capability_grants(
+    store: &Store,
+    automation_id: &str,
+    automation: &Value,
+    policy: &mut EffectivePolicy,
+) -> Vec<String> {
+    let active_caps = active_automation_approved_capabilities(store, automation_id, automation);
+    for domain in &active_caps {
+        for &tool_pat in automation_domain_tool_patterns(domain) {
+            let rule = PermissionRule {
+                scope: RuleScope::User,
+                action: PermissionAction::Allow,
+                tool_pattern: tool_pat.to_string(),
+                resource_pattern: None,
+            };
+            if !policy.rules.contains(&rule) {
+                policy.rules.push(rule);
+            }
+        }
+    }
+    active_caps
 }

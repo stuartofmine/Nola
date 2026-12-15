@@ -16,7 +16,7 @@
         return loader ? observedPageLoad<Awaited<ReturnType<typeof loader>>>(path, loader, failure => console.error('[Nola] page load failed', JSON.stringify(failure))) : undefined;
     }
     import { locale, t } from './lib/i18n';
-    import { desktopPluginCatalog, desktopPluginPath } from './lib/desktopPluginPages';
+    import { desktopPluginCatalog, desktopPluginPath, extractPluginPageId, localizedPluginPageTitle } from './lib/desktopPluginPages';
     import { createWorkspaceDrafts, workspaceDraftsContext } from './lib/workspaceDrafts';
     import { initialWorkspaceLocation, workspaceClick, workspaceDestination, workspaceNavigationEvent, workspaceContentNavigationEvent } from './lib/workspaceNavigation';
     import { api } from './lib/api';
@@ -34,7 +34,7 @@
     let path = $state(initialLocation.pathname);
     let currentSearch = $state(initialLocation.search);
     const activePluginPageId = $derived(
-        path === '/plugin-page' ? new URLSearchParams(currentSearch).get('id') : null,
+        extractPluginPageId(path + currentSearch),
     );
     let routeVersion = $state(0);
     import { darkAppearance, toggleAppearance, initializeAppearance } from './lib/appearance';
@@ -79,6 +79,15 @@
         return false;
     }
     function show(target: URL) {
+        const isDesktopChatMounted = path === '/chat' && viewportWidth > 760;
+        if (isDesktopChatMounted && target.pathname !== '/login') {
+            const content = new CustomEvent(workspaceContentNavigationEvent, { detail: target.href, cancelable: true });
+            if (!window.dispatchEvent(content) || target.pathname === '/chat') {
+                currentSearch = target.search;
+                loadingDetail = isMobileDetail(target);
+                return;
+            }
+        }
         path = target.pathname; currentSearch = target.search; loadingDetail = isMobileDetail(target); routeVersion++;
         page = loadPage(path);
         window.scrollTo(0, 0);
@@ -132,12 +141,27 @@
         let navigationInFlight = false;
         history.replaceState({...history.state, nolaWorkspaceIndex: index}, '');
         const navigate = (href: string) => {
-            const target = workspaceDestination(href, location.href);
+            let normalizedHref = href;
+            try {
+                const candidate = new URL(href, location.href);
+                if (candidate.origin === location.origin && (candidate.pathname === '/' || candidate.pathname === '/ui' || candidate.pathname === '/ui/')) {
+                    candidate.pathname = '/chat';
+                    normalizedHref = candidate.href;
+                }
+            } catch { /* Let workspaceDestination handle malformed URLs. */ }
+            const target = workspaceDestination(normalizedHref, location.href);
             if (!target) return false;
             if (viewportWidth <= 760 && target.pathname === '/chat' && !target.searchParams.has('conversation')) target.pathname = '/conversations';
-            if (path === '/chat' && viewportWidth > 760 && (target.pathname !== '/chat' || !target.searchParams.has('conversation'))) {
+            if (path === '/chat' && viewportWidth > 760) {
                 const content = new CustomEvent(workspaceContentNavigationEvent, {detail: target.href, cancelable: true});
                 if (!window.dispatchEvent(content)) return true;
+                if (target.pathname === '/chat') {
+                    if (target.href !== location.href) {
+                        history.pushState({nolaWorkspaceIndex: ++index}, '', target);
+                    }
+                    currentSearch = target.search;
+                    return true;
+                }
             }
             if (navigationInFlight) return true;
             const token = ++navigationToken;
@@ -256,7 +280,7 @@
                             href={desktopPluginPath(pluginPage.id)}
                             aria-current={activePluginPageId === pluginPage.id ? 'page' : undefined}
                         >
-                            {pluginPage.title}
+                            {localizedPluginPageTitle(pluginPage, $locale)}
                         </a>
                     {/each}
                 </nav>

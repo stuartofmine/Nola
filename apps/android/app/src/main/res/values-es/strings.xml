@@ -1656,4 +1656,5 @@
     <string name="chat_error_device_tool_failed">Error al ejecutar la herramienta del dispositivo</string>
     <string name="chat_error_unable_load_member">No se pudo cargar este miembro</string>
     <string name="chat_error_unable_load_earlier_messages">No se pudieron cargar los mensajes anteriores</string>
+    <string name="chat_message_action_raw">Salida original</string>
 </resources>

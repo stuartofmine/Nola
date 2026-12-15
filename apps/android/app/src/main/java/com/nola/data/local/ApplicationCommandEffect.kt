@@ -15,23 +15,32 @@ internal object ApplicationCommandEffect {
 
     fun isObservation(command: JsonObject): Boolean {
         var node = command
-        var path = node.operation() ?: return false
+        var path = node.strField("type") ?: return false
         if (CoreCommandContract.writeGuards[path]?.any { field(command, it) != null } == true) return false
         if (path == "native_expert_host_operation" || path == "host_expert_template_operation") {
             val op = (command["operation"] ?: command["command"]) as? JsonObject ?: return false
             return isExpertObservation(op, path)
         }
         while (path !in CoreCommandContract.observations) {
-            node = node["command"] as? JsonObject ?: return false
-            val operation = node.operation() ?: return false
-            path += ".$operation"
+            val sub = node["command"] ?: node["operation"]
+            if (sub != null) {
+                val operation = sub.subCommandName() ?: return false
+                path += ".$operation"
+                if (sub is JsonObject) {
+                    node = sub
+                    continue
+                }
+                return path in CoreCommandContract.observations
+            }
+            val action = node.strField("action") ?: return false
+            path += ".$action"
+            return path in CoreCommandContract.observations
         }
         return true
     }
 
     fun isExpertObservation(op: JsonObject, kind: String = "native_expert_host_operation"): Boolean {
-        val name = ((op["kind"] ?: op["type"] ?: op["operation"]) as? JsonPrimitive)
-            ?.takeIf { it.isString && '.' !in it.content }?.content ?: return false
+        val name = op.subCommandName() ?: return false
         val path = if (name == "peer_task_action") {
             val action = field(op, "request.payload.input.action") as? JsonPrimitive ?: return false
             "$kind.$name.${action.content}"
@@ -39,6 +48,17 @@ internal object ApplicationCommandEffect {
         return path in CoreCommandContract.observations
     }
 
-    private fun JsonObject.operation() = (this["type"] as? JsonPrimitive)
-        ?.takeIf { it.isString && '.' !in it.content }?.content
+    private fun JsonElement.subCommandName(): String? = when (this) {
+        is JsonObject -> strField("type")
+            ?: strField("kind")
+            ?: strField("action")
+            ?: strField("operation")
+        is JsonPrimitive -> takeIf { it.isString && it.content.isNotEmpty() && '.' !in it.content }?.content
+        else -> null
+    }
+
+    private fun JsonObject.strField(key: String): String? =
+        (this[key] as? JsonPrimitive)
+            ?.takeIf { it.isString && it.content.isNotEmpty() && '.' !in it.content }
+            ?.content
 }

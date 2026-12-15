@@ -1286,11 +1286,28 @@ fun PermissionDialog(
             val stackPrimaryButtons = configuration.screenWidthDp < 500 || configuration.fontScale > 1.2f
             val optionShape = NolaDialogTokens.optionShape
             val allowOnceInteraction = remember { MutableInteractionSource() }
-            val allowAlwaysInteraction = remember { MutableInteractionSource() }
-            val allowConversationInteraction = remember { MutableInteractionSource() }
+            val unifiedAllowInteraction = remember { MutableInteractionSource() }
             val denyInteraction = remember { MutableInteractionSource() }
             val hasConversationAllow = conversationAllowLabel != null && onAllowConversation != null
             val hasAlwaysAllow = alwaysAllowLabel != null && onAllowAlways != null
+            val genericAlwaysAllow = stringResource(R.string.permission_allow_always)
+            val useAlwaysAllow = hasAlwaysAllow && (!hasConversationAllow || alwaysAllowLabel != genericAlwaysAllow)
+            val unifiedAllowLabel = when {
+                useAlwaysAllow -> alwaysAllowLabel
+                hasConversationAllow -> conversationAllowLabel
+                else -> null
+            }
+            val onUnifiedAllow: (() -> Unit)? = when {
+                useAlwaysAllow -> onAllowAlways
+                hasConversationAllow -> onAllowConversation
+                else -> null
+            }
+            val unifiedAllowTag = if (useAlwaysAllow) {
+                "permission.allow-always.$permissionIdentity"
+            } else {
+                "permission.allow-conversation.$permissionIdentity"
+            }
+            val hasUnifiedAllow = unifiedAllowLabel != null && onUnifiedAllow != null
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1317,15 +1334,15 @@ fun PermissionDialog(
                 ) {
                     Text(allowLabel, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (hasConversationAllow && hasAlwaysAllow && !stackPrimaryButtons) {
+                if (hasUnifiedAllow && !stackPrimaryButtons) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = {
                                 haptics.success()
-                                onAllowConversation()
+                                onUnifiedAllow()
                             },
                             enabled = allowEnabled,
-                            interactionSource = allowConversationInteraction,
+                            interactionSource = unifiedAllowInteraction,
                             shape = optionShape,
                             colors = nolaOptionButtonColors(),
                             border = nolaOptionButtonBorder(),
@@ -1333,34 +1350,58 @@ fun PermissionDialog(
                             modifier = Modifier
                                 .weight(1f)
                                 .nolaTactilePress(
-                                    interactionSource = allowConversationInteraction,
+                                    interactionSource = unifiedAllowInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
                                 .heightIn(min = 42.dp)
+                                .testTag(unifiedAllowTag)
                         ) {
-                            Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(unifiedAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = {
+                                haptics.warning()
+                                onDeny()
+                            },
+                            interactionSource = denyInteraction,
+                            shape = optionShape,
+                            colors = nolaDestructiveButtonColors(),
+                            border = nolaDestructiveButtonBorder(),
+                            elevation = nolaFlatButtonElevation(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .nolaTactilePress(
+                                    interactionSource = denyInteraction,
+                                    pressedScale = NolaMotion.tactileRowScale,
+                                )
+                                .heightIn(min = 42.dp)
+                        ) {
+                            Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    if (hasUnifiedAllow) {
+                        Button(
+                            onClick = {
                                 haptics.success()
-                                onAllowAlways()
+                                onUnifiedAllow()
                             },
                             enabled = allowEnabled,
-                            interactionSource = allowAlwaysInteraction,
+                            interactionSource = unifiedAllowInteraction,
                             shape = optionShape,
                             colors = nolaOptionButtonColors(),
                             border = nolaOptionButtonBorder(),
                             elevation = nolaFlatButtonElevation(),
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .nolaTactilePress(
-                                    interactionSource = allowAlwaysInteraction,
+                                    interactionSource = unifiedAllowInteraction,
                                     pressedScale = NolaMotion.tactileRowScale,
                                 )
                                 .heightIn(min = 42.dp)
-                                .testTag("permission.allow-always.$permissionIdentity")
+                                .testTag(unifiedAllowTag)
                         ) {
-                            Text(alwaysAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(unifiedAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Button(
@@ -1382,120 +1423,6 @@ fun PermissionDialog(
                             .heightIn(min = 42.dp)
                     ) {
                         Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                } else {
-                    if (hasAlwaysAllow) {
-                        Button(
-                            onClick = {
-                                haptics.success()
-                                onAllowAlways()
-                            },
-                            enabled = allowEnabled,
-                            interactionSource = allowAlwaysInteraction,
-                            shape = optionShape,
-                            colors = nolaOptionButtonColors(),
-                            border = nolaOptionButtonBorder(),
-                            elevation = nolaFlatButtonElevation(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .nolaTactilePress(
-                                    interactionSource = allowAlwaysInteraction,
-                                    pressedScale = NolaMotion.tactileRowScale,
-                                )
-                                .heightIn(min = 42.dp)
-                                .testTag("permission.allow-always.$permissionIdentity")
-                        ) {
-                            Text(alwaysAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    if (hasConversationAllow && !stackPrimaryButtons) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    haptics.success()
-                                    onAllowConversation()
-                                },
-                                enabled = allowEnabled,
-                                interactionSource = allowConversationInteraction,
-                                shape = optionShape,
-                                colors = nolaOptionButtonColors(),
-                                border = nolaOptionButtonBorder(),
-                                elevation = nolaFlatButtonElevation(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .nolaTactilePress(
-                                        interactionSource = allowConversationInteraction,
-                                        pressedScale = NolaMotion.tactileRowScale,
-                                    )
-                                    .heightIn(min = 42.dp)
-                            ) {
-                                Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Button(
-                                onClick = {
-                                    haptics.warning()
-                                    onDeny()
-                                },
-                                interactionSource = denyInteraction,
-                                shape = optionShape,
-                                colors = nolaDestructiveButtonColors(),
-                                border = nolaDestructiveButtonBorder(),
-                                elevation = nolaFlatButtonElevation(),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .nolaTactilePress(
-                                        interactionSource = denyInteraction,
-                                        pressedScale = NolaMotion.tactileRowScale,
-                                    )
-                                    .heightIn(min = 42.dp)
-                            ) {
-                                Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    } else {
-                        if (hasConversationAllow) {
-                            Button(
-                                onClick = {
-                                    haptics.success()
-                                    onAllowConversation()
-                                },
-                                enabled = allowEnabled,
-                                interactionSource = allowConversationInteraction,
-                                shape = optionShape,
-                                colors = nolaOptionButtonColors(),
-                                border = nolaOptionButtonBorder(),
-                                elevation = nolaFlatButtonElevation(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .nolaTactilePress(
-                                        interactionSource = allowConversationInteraction,
-                                        pressedScale = NolaMotion.tactileRowScale,
-                                    )
-                                    .heightIn(min = 42.dp)
-                            ) {
-                                Text(conversationAllowLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                haptics.warning()
-                                onDeny()
-                            },
-                            interactionSource = denyInteraction,
-                            shape = optionShape,
-                            colors = nolaDestructiveButtonColors(),
-                            border = nolaDestructiveButtonBorder(),
-                            elevation = nolaFlatButtonElevation(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .nolaTactilePress(
-                                    interactionSource = denyInteraction,
-                                    pressedScale = NolaMotion.tactileRowScale,
-                                )
-                                .heightIn(min = 42.dp)
-                        ) {
-                            Text(stringResource(R.string.common_deny), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
                     }
                 }
             }

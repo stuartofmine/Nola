@@ -3056,3 +3056,4 @@
 "runtime.error.incompatible_service_protocol" = "Le protocole de service de l'application Nola est incompatible (attendu : %u, reçu : %u).";
 "runtime.error.open_failed" = "Impossible d'ouvrir le stockage de l'application Nola : %@";
 "runtime.error.invalid_response" = "Le moteur d'exécution de l'application Nola a renvoyé une réponse invalide.";
+"chat.message.raw_output" = "Sortie brute";

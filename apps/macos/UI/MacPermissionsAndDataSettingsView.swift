@@ -417,6 +417,7 @@ struct MacPermissionsAndDataSettingsView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var newBashPrefix = ""
+    @State private var pendingMutationTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -509,8 +510,9 @@ struct MacPermissionsAndDataSettingsView: View {
                 selection: Binding(
                     get: { policy.piiRedactionMode },
                     set: { mode in
-                        policy.piiRedactionMode = mode
-                        patchPolicy(["pii_redaction_mode": mode.rawValue])
+                        patchPolicy(["pii_redaction_mode": mode.rawValue]) {
+                            $0.piiRedactionMode = mode
+                        }
                     }
                 )
             ) {
@@ -524,9 +526,10 @@ struct MacPermissionsAndDataSettingsView: View {
                 isOn: Binding(
                     get: { policy.memoryAutoRecall },
                     set: { enabled in
-                        policy.memoryAutoRecall = enabled
                         MacAssistantPreferences.setMemoryEnabled(enabled)
-                        patchPolicy(["auto_recall_memory_default": enabled])
+                        patchPolicy(["auto_recall_memory_default": enabled]) {
+                            $0.memoryAutoRecall = enabled
+                        }
                     }
                 )
             )
@@ -537,9 +540,10 @@ struct MacPermissionsAndDataSettingsView: View {
                 isOn: Binding(
                     get: { policy.retrievalEnabled },
                     set: { enabled in
-                        policy.retrievalEnabled = enabled
                         MacAssistantPreferences.setRetrievalEnabled(enabled)
-                        patchPolicy(["retrieval_default": ["mode": enabled ? "auto" : "off"]])
+                        patchPolicy(["retrieval_default": ["mode": enabled ? "auto" : "off"]]) {
+                            $0.retrievalEnabled = enabled
+                        }
                     }
                 )
             )
@@ -593,11 +597,10 @@ struct MacPermissionsAndDataSettingsView: View {
                 selection: Binding(
                     get: { policy.defaultPermissionProfile },
                     set: { profile in
-                        policy.defaultPermissionProfile = profile
-                        if profile == .cautious || profile == .allowAll {
-                            MacAssistantPreferences.setDefaultPermissionProfile(profile.rawValue)
+                        MacAssistantPreferences.setDefaultPermissionProfile(profile.rawValue)
+                        patchPolicy(["default_permission_profile": profile.rawValue]) {
+                            $0.defaultPermissionProfile = profile
                         }
-                        patchPolicy(["default_permission_profile": profile.rawValue])
                     }
                 )
             ) {
@@ -616,8 +619,9 @@ struct MacPermissionsAndDataSettingsView: View {
                 isOn: Binding(
                     get: { policy.localDevToolsEnabled },
                     set: { enabled in
-                        policy.localDevToolsEnabled = enabled
-                        patchPolicy(["enable_local_dev_tools": enabled])
+                        patchPolicy(["enable_local_dev_tools": enabled]) {
+                            $0.localDevToolsEnabled = enabled
+                        }
                     }
                 )
             )
@@ -643,11 +647,14 @@ struct MacPermissionsAndDataSettingsView: View {
                         selection: Binding(
                             get: { policy.domainDecisions[domain] ?? .ask },
                             set: { decision in
-                                policy.domainDecisions[domain] = decision
+                                var nextDecisions = policy.domainDecisions
+                                nextDecisions[domain] = decision
                                 let matrix = Dictionary(
-                                    uniqueKeysWithValues: policy.domainDecisions.map { ($0.key.rawValue, $0.value.rawValue) }
+                                    uniqueKeysWithValues: nextDecisions.map { ($0.key.rawValue, $0.value.rawValue) }
                                 )
-                                patchPolicy(["domain_policies": matrix])
+                                patchPolicy(["domain_policies": matrix]) {
+                                    $0.domainDecisions[domain] = decision
+                                }
                             }
                         )
                     ) {
@@ -787,101 +794,111 @@ struct MacPermissionsAndDataSettingsView: View {
         }
     }
 
-    private func patchPolicy(_ patch: [String: Any]) {
+    private func syncLocalPreferences(from state: MacSecurityPolicyState) {
+        MacAssistantPreferences.setDefaultPermissionProfile(state.defaultPermissionProfile.rawValue)
+        MacAssistantPreferences.setMemoryEnabled(state.memoryAutoRecall)
+        MacAssistantPreferences.setRetrievalEnabled(state.retrievalEnabled)
+    }
+
+    private func enqueueMutation(rollbackPolicy: MacSecurityPolicyState, commandData: Data) {
+        let previousTask = pendingMutationTask
+        pendingMutationTask = Task { @MainActor in
+            await previousTask?.value
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.executeRaw(commandData)
+            }.value
+            switch result {
+            case .success(let data):
+                if let decoded = MacSecurityPolicyState.decode(from: data) {
+                    policy = decoded
+                    syncLocalPreferences(from: decoded)
+                }
+                errorMessage = nil
+            case .failure(let error):
+                errorMessage = error.localizedDescription
+                let reloadResult = await Task.detached(priority: .userInitiated) {
+                    Self.executeCommand(["type": "security_policy_get"])
+                }.value
+                if case .success(let data) = reloadResult,
+                   let decoded = MacSecurityPolicyState.decode(from: data) {
+                    policy = decoded
+                    syncLocalPreferences(from: decoded)
+                } else {
+                    policy = rollbackPolicy
+                    syncLocalPreferences(from: rollbackPolicy)
+                }
+            }
+        }
+    }
+
+    private func patchPolicy(
+        _ patch: [String: Any],
+        optimistic: (inout MacSecurityPolicyState) -> Void
+    ) {
+        let previous = policy
+        optimistic(&policy)
         var payload: [String: Any] = ["type": "security_policy_patch"]
         payload["patch"] = patch
         for (key, value) in patch {
             payload[key] = value
         }
-        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.executeRaw(commandData)
-            }.value
-            switch result {
-            case .success(let data):
-                if let decoded = MacSecurityPolicyState.decode(from: data) {
-                    policy = decoded
-                }
-                errorMessage = nil
-            case .failure(let error):
-                if !policy.usingLocalFallback {
-                    errorMessage = error.localizedDescription
-                }
-            }
+        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else {
+            policy = previous
+            syncLocalPreferences(from: previous)
+            return
         }
+        enqueueMutation(rollbackPolicy: previous, commandData: commandData)
     }
 
     private func updateConnectionTrustTier(id: String, tier: MacDataTrustTier) {
-        if let idx = policy.connectionTrustTiers.firstIndex(where: { $0.id == id }) {
-            policy.connectionTrustTiers[idx].trustTier = tier
+        var nextTiers = policy.connectionTrustTiers
+        if let idx = nextTiers.firstIndex(where: { $0.id == id }) {
+            nextTiers[idx].trustTier = tier
         }
         let tiers = Dictionary(
-            uniqueKeysWithValues: policy.connectionTrustTiers.map { ($0.id, $0.trustTier.rawValue) }
+            uniqueKeysWithValues: nextTiers.map { ($0.id, $0.trustTier.rawValue) }
         )
-        patchPolicy(["connection_trust_tiers": tiers])
+        patchPolicy(["connection_trust_tiers": tiers]) {
+            if let idx = $0.connectionTrustTiers.firstIndex(where: { $0.id == id }) {
+                $0.connectionTrustTiers[idx].trustTier = tier
+            }
+        }
     }
 
     private func updateDataSourceDisclosure(id: String, allowCloud: Bool) {
-        if let idx = policy.dataSourceDisclosures.firstIndex(where: { $0.id == id }) {
-            policy.dataSourceDisclosures[idx].allowCloudContext = allowCloud
-        }
-        let disclosures = Dictionary(
-            uniqueKeysWithValues: policy.dataSourceDisclosures.map {
-                ($0.id, $0.allowCloudContext ? "allow-cloud-context" : "local-only")
+        patchPolicy(["data_source_privacy": [id: allowCloud ? "allow-cloud-context" : "local-only"]]) {
+            if let idx = $0.dataSourceDisclosures.firstIndex(where: { $0.id == id }) {
+                $0.dataSourceDisclosures[idx].allowCloudContext = allowCloud
             }
-        )
-        patchPolicy(["data_source_privacy": disclosures])
+        }
     }
 
     private func revokeRule(id: String) {
+        let previous = policy
         policy.savedRules.removeAll { $0.id == id }
         let payload: [String: Any] = [
             "type": "security_policy_revoke_rule",
             "rule_id": id,
         ]
-        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.executeRaw(commandData)
-            }.value
-            switch result {
-            case .success(let data):
-                if let decoded = MacSecurityPolicyState.decode(from: data) {
-                    policy = decoded
-                }
-                errorMessage = nil
-            case .failure(let error):
-                if !policy.usingLocalFallback {
-                    errorMessage = error.localizedDescription
-                }
-            }
+        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else {
+            policy = previous
+            return
         }
+        enqueueMutation(rollbackPolicy: previous, commandData: commandData)
     }
 
     private func clearAllRules() {
+        let previous = policy
         policy.savedRules.removeAll()
         let payload: [String: Any] = [
             "type": "security_policy_revoke_rule",
             "clear_all": true,
         ]
-        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        Task {
-            let result = await Task.detached(priority: .userInitiated) {
-                Self.executeRaw(commandData)
-            }.value
-            switch result {
-            case .success(let data):
-                if let decoded = MacSecurityPolicyState.decode(from: data) {
-                    policy = decoded
-                }
-                errorMessage = nil
-            case .failure(let error):
-                if !policy.usingLocalFallback {
-                    errorMessage = error.localizedDescription
-                }
-            }
+        guard let commandData = try? JSONSerialization.data(withJSONObject: payload) else {
+            policy = previous
+            return
         }
+        enqueueMutation(rollbackPolicy: previous, commandData: commandData)
     }
 
     private func addBashPrefix() {
@@ -890,14 +907,18 @@ struct MacPermissionsAndDataSettingsView: View {
             newBashPrefix = ""
             return
         }
-        policy.bashPrefixes.append(trimmed)
+        let nextPrefixes = policy.bashPrefixes + [trimmed]
         newBashPrefix = ""
-        patchPolicy(["bash_prefixes": policy.bashPrefixes])
+        patchPolicy(["bash_prefixes": nextPrefixes]) {
+            $0.bashPrefixes = nextPrefixes
+        }
     }
 
     private func removeBashPrefix(_ prefix: String) {
-        policy.bashPrefixes.removeAll { $0 == prefix }
-        patchPolicy(["bash_prefixes": policy.bashPrefixes])
+        let nextPrefixes = policy.bashPrefixes.filter { $0 != prefix }
+        patchPolicy(["bash_prefixes": nextPrefixes]) {
+            $0.bashPrefixes = nextPrefixes
+        }
     }
 
     nonisolated private static func executeCommand(_ payload: [String: Any]) -> Result<Data, Error> {

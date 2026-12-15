@@ -10,10 +10,11 @@
     import LanguagePreference from '../components/LanguagePreference.svelte';
     import { workspacePageLocation } from '../lib/workspacePageLocation';
     const pageLocation = workspacePageLocation();
+    const hostedInWorkspace = Boolean(pageLocation.key);
     $effect(() => { if (pageLocation.active()) untrack(resize); });
     import { onMount, untrack, tick } from 'svelte';
     import { settingsCategories as categories, resolveSettingsCategory, type SettingsCategory as Category } from '../lib/settingsCategories';
-    import { api as unscopedApi } from '../lib/api';
+    import { api as unscopedApi, errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
     import { settingsSession, logoutConfirmed } from '../lib/settingsSession';
@@ -25,16 +26,29 @@
     import HostDiagnostics from '../components/HostDiagnostics.svelte';
     import ProviderSettings from '../components/ProviderSettings.svelte';
     import NotificationSettings from '../components/NotificationSettings.svelte';
-    import { readWebPreferences, writeWebPreferences, type ResponseStylePreference, type SendShortcutMode } from '../lib/webPreferences';
+    import { readWebPreferences, writeWebPreferences, type SendShortcutMode } from '../lib/webPreferences';
     import type { V2ReasoningEffort } from '../lib/v2Chat';
+    const BASE_AUTO_COMPACT_OPTIONS = [50, 60, 70, 75, 80, 85, 90, 92] as const;
     let webPrefs = $state(readWebPreferences());
+    let agentPrefError = $state('');
+    const autoCompactOptions = $derived(
+        (BASE_AUTO_COMPACT_OPTIONS as readonly number[]).includes(webPrefs.autoCompactTriggerPercent)
+            ? [...BASE_AUTO_COMPACT_OPTIONS]
+            : [...BASE_AUTO_COMPACT_OPTIONS, webPrefs.autoCompactTriggerPercent].sort((a, b) => a - b)
+    );
     function updateWebPref<K extends keyof typeof webPrefs>(key: K, value: (typeof webPrefs)[K]) {
+        const previous = webPrefs[key];
         webPrefs = writeWebPreferences({ [key]: value });
         if (key === 'autoCompactTriggerPercent' && typeof value === 'number') {
+            agentPrefError = '';
             void api('/api/settings/compaction', {
                 method: 'PATCH',
                 body: JSON.stringify({ autoCompactTriggerPercent: value }),
-            }).catch(() => {});
+            }).catch((cause) => {
+                if (disposed) return;
+                webPrefs = writeWebPreferences({ autoCompactTriggerPercent: previous as number });
+                agentPrefError = errorMessage(cause) || t($locale, 'models.reloadFailed');
+            });
         }
     }
     let confirmation: ConfirmationDialog;
@@ -133,7 +147,7 @@
             .then(res => {
                 if (disposed) return;
                 const pct = res?.autoCompactTriggerPercent;
-                if (typeof pct === 'number' && pct >= 50 && pct <= 92) {
+                if (typeof pct === 'number' && Number.isFinite(pct) && pct >= 50 && pct <= 92) {
                     webPrefs = writeWebPreferences({ autoCompactTriggerPercent: Math.round(pct) });
                 }
             })
@@ -162,8 +176,12 @@
 <ConfirmationDialog bind:this={confirmation} />
 <div class="settings-container">
 {#if narrow && !overview}<div class="settings-back"><button type="button" onclick={showOverview}><PrototypeIcon name="back" size={18} />{t($locale, 'shell.settings')}</button></div>{/if}
+{#if !hostedInWorkspace || narrow}
 <header class="page-header" class:mobile-overview={showMobileOverview}><div><h1 id="settings-mobile-title">{t($locale, narrow && !overview ? `settings.category.${selected}` : 'shell.settings')}</h1></div></header>
-<div class="content management-content settings-layout" class:mobile-overview={showMobileOverview} class:overview={showMobileOverview}>
+{:else}
+<h1 id="settings-mobile-title" class="sr-only">{t($locale, 'shell.settings')}</h1>
+{/if}
+<div class="content management-content settings-layout" class:mobile-overview={showMobileOverview} class:overview={showMobileOverview} class:hosted-in-workspace={hostedInWorkspace && !narrow}>
     {#if showMobileOverview}
     <div class="settings-overview-groups">
         <nav class="settings-overview" aria-label={t($locale, 'settings.sections')}>
@@ -225,22 +243,14 @@
                         <option value="max">{t($locale, 'chatSession.max')}</option>
                     </select>
                 </label>
-                <label>{t($locale, 'settings.agentDefaults.responseStyle')}
-                    <select value={webPrefs.responseStyle} onchange={e => updateWebPref('responseStyle', e.currentTarget.value as ResponseStylePreference)}>
-                        <option value="concise">{t($locale, 'chatSession.concise')}</option>
-                        <option value="balanced">{t($locale, 'chatSession.balanced')}</option>
-                        <option value="detailed">{t($locale, 'chatSession.detailed')}</option>
-                    </select>
-                </label>
                 <label>{t($locale, 'settings.agentDefaults.autoCompact')}
                     <select value={String(webPrefs.autoCompactTriggerPercent)} onchange={e => updateWebPref('autoCompactTriggerPercent', Number(e.currentTarget.value))}>
-                        <option value="70">70%</option>
-                        <option value="75">75%</option>
-                        <option value="80">80%</option>
-                        <option value="85">85%</option>
-                        <option value="90">90%</option>
+                        {#each autoCompactOptions as pct (pct)}
+                            <option value={String(pct)}>{pct}%</option>
+                        {/each}
                     </select>
                 </label>
+                {#if agentPrefError}<p role="alert" class="error">{agentPrefError}</p>{/if}
             </section>
             <section class="card permissions-redirect-card">
                 <h2>{t($locale, 'settings.agentPermissionsLink.title')}</h2>
@@ -285,6 +295,8 @@
 </div>
 <style>
     .settings-container { container-type: inline-size; container-name: settings; min-width: 0; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .settings-layout.hosted-in-workspace { padding-top: 20px; }
     .preferences-card :global(label){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;min-height:56px}
     .preferences-card :global(select){width:min(260px,100%);min-width:min(160px,100%);min-height:38px}
     @media (pointer: coarse) { .preferences-card :global(select) { min-height: 44px; } }

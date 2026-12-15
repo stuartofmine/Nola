@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onDestroy } from 'svelte';
+    import { onDestroy, untrack } from 'svelte';
     import { api, errorMessage, isAbortError } from '../lib/api';
     import {
         conversationPdfUrl,
@@ -22,12 +22,14 @@
         section,
         messages,
         refreshToken = 0,
+        hideWhenConnected = false,
         onpreview,
     }: {
         conversationId: string;
         section: 'browser' | 'documents';
         messages: V2Message[];
         refreshToken?: number;
+        hideWhenConnected?: boolean;
         onpreview?: (item: InspectorPreviewItem) => void;
     } = $props();
 
@@ -46,11 +48,27 @@
     let loadToken = 0;
     let loadedConversationId = '';
 
+    // Structural key ignoring streaming text/reasoning deltas so regexes and attachment scans
+    // do not re-run at 60fps during active streaming.
+    const transcriptStructuralKey = $derived.by(() => {
+        let attachmentCount = 0;
+        let toolCount = 0;
+        for (let i = 0; i < messages.length; i++) {
+            const msg = messages[i];
+            if (msg.attachments) attachmentCount += msg.attachments.length;
+            if (msg.toolCalls) toolCount += msg.toolCalls.length;
+        }
+        const lastId = messages.length > 0 ? messages[messages.length - 1].id : '';
+        return `${conversationId}:${messages.length}:${lastId}:${attachmentCount}:${toolCount}`;
+    });
+
     // Extract browser URLs & parsed PDF/document attachments observed in the transcript
     const transcriptBrowserPages = $derived.by(() => {
+        transcriptStructuralKey;
+        const currentMessages = untrack(() => messages);
         const pages: Array<{ id: string; title: string; url: string }> = [];
         const seen = new Set<string>();
-        for (const msg of messages) {
+        for (const msg of currentMessages) {
             for (const tc of msg.toolCalls ?? []) {
                 if (!/browser|web_fetch|web_search|navigate|page/i.test(tc.name)) continue;
                 const args = tc.arguments && typeof tc.arguments === 'object' ? (tc.arguments as Record<string, unknown>) : null;
@@ -66,8 +84,10 @@
     });
 
     const parsedAttachments = $derived.by(() => {
+        transcriptStructuralKey;
+        const currentMessages = untrack(() => messages);
         const items: Array<{ id: string; name: string; mimeType: string; text?: string; dataUrl?: string }> = [];
-        for (const msg of messages) {
+        for (const msg of currentMessages) {
             const msgAttachments = msg.attachments ?? [];
             for (let attIdx = 0; attIdx < msgAttachments.length; attIdx++) {
                 const att = msgAttachments[attIdx];
@@ -88,6 +108,14 @@
         }
         return items;
     });
+
+    const browserHealthyAndHidden = $derived(
+        section === 'browser' &&
+            hideWhenConnected &&
+            !loading &&
+            !error &&
+            (browserState.nativeConnected || browserState.managedConnected),
+    );
 
     const CHROME_WEB_STORE_EXTENSION_URL =
         'https://chromewebstore.google.com/detail/jehlokkgfkkahdepoanebeonapkdbbic';
@@ -164,6 +192,7 @@
     });
 </script>
 
+{#if !browserHealthyAndHidden}
 <div class="browser-pdf-panel">
     {#if error}<p class="bp-error" role="alert">{error}</p>{/if}
     {#if section === 'browser'}
@@ -324,6 +353,7 @@
     </section>
     {/if}
 </div>
+{/if}
 
 <style>
     .browser-pdf-panel {

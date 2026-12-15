@@ -109,13 +109,41 @@ export function engineGuideUrl(raw?: string | null): string | undefined {
     } catch { /* No usable official guide was supplied. */ }
 }
 
+export type EngineSetupState = {
+    taskId: string;
+    engine: string;
+    variant?: string | null;
+    status: string;
+    phase: string;
+    downloadedBytes: number;
+    totalBytes?: number | null;
+    percent: number;
+    speedBytesPerSec: number;
+    message?: string | null;
+    error?: string | null;
+    startedAtMs?: number;
+    updatedAtMs?: number;
+};
+
+export function engineSetupActive(setup?: EngineSetupState | null): boolean {
+    const status = setup?.status;
+    return (
+        status === 'queued' ||
+        status === 'downloading' ||
+        status === 'verifying' ||
+        status === 'extracting' ||
+        status === 'cancelling'
+    );
+}
+
 export type ModelSource = 'huggingface' | 'modelscope';
 export type LocalHardware = {
     cpu: string | null; cores: number | null; memoryBytes: number | null; gpu: string | null;
     gpuMemoryBytes: number | null; unifiedMemory: boolean | null; freeDiskBytes: number | null;
 };
 export type ModelPlan = Record<string, unknown> & { repository: string };
-export const targetContextTokens = 128 * 1024;
+export const targetContextTokens = 256 * 1024;
+export const minLocalContextTokens = 64 * 1024;
 type ContextLimitReason = 'target_met' | 'native_limit' | 'memory_budget' | 'metadata_unknown' | 'starter_context';
 export type ModelCandidate = {
     id?: string;
@@ -180,14 +208,22 @@ export function modelMemorySize(bytes: number, locale: string): string {
 
 export type ModelDownload = {
     id: string;
+    downloadId?: string;
+    name?: string;
     engine: LocalEngine;
     source: ModelSource;
     repository: string;
     plan?: ModelPlan;
     status: 'queued' | 'downloading' | 'verifying' | 'cancelling' | 'installed' | 'completed' | 'cancelled' | 'failed';
     downloadedBytes: number;
-    totalBytes: number;
-    error?: string;
+    totalBytes?: number | null;
+    percent?: number;
+    speedBytesPerSec?: number | null;
+    modelId?: string | null;
+    destPath?: string;
+    startedAtMs?: number;
+    updatedAtMs?: number;
+    error?: string | null;
 };
 
 export function downloadActive(job?: ModelDownload | null) {

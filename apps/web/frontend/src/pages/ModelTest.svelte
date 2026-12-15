@@ -22,26 +22,53 @@
     const pageLocation = workspacePageLocation();
     const componentId = $props.id();
 
-    const requestedProfileId = untrack(() => pageLocation.read().searchParams.get('profile')?.trim() ?? '');
+    const initialParams = untrack(() => pageLocation.read().searchParams);
+    const requestedProfileId = initialParams.get('profile')?.trim() ?? '';
+    const requestedTarget = initialParams.get('target')?.trim() ?? '';
+    const requestedModelId = initialParams.get('model')?.trim() ?? '';
 
-    let target = $state<'local' | 'cloud'>('cloud');
+    let target = $state<'local' | 'cloud'>(
+        requestedTarget === 'local' || (!!requestedModelId && requestedTarget !== 'cloud') ? 'local' : 'cloud',
+    );
     let compactPane = $state<'setup' | 'output'>('setup');
     let prompt = $state(t(get(locale), 'modelTest.defaultPrompt'));
     let output = $state('');
     let error = $state('');
     let loading = $state(true);
     let busy = $state(false);
+    let startingLocal = $state(false);
     let firstTokenMs = $state<number | null>(null);
     let totalMs = $state<number | null>(null);
     let lastUsage = $state<V2TokenUsage | null>(null);
     let profiles = $state<RemoteProfile[]>([]);
     let localModels = $state<LocalTestModel[]>([]);
-    let selectedLocalId = $state('');
+    let selectedLocalId = $state(requestedModelId);
     let selectedRemoteId = $state(requestedProfileId);
     let activeConversationId: string | null = null;
     let controller: AbortController | null = null;
     let lastCompositionEndMs = 0;
     let disposed = false;
+
+    let lastAppliedSearch = untrack(() => pageLocation.read().search);
+    $effect(() => {
+        if (!pageLocation.active()) return;
+        const currentUrl = pageLocation.read();
+        if (currentUrl.search === lastAppliedSearch) return;
+        lastAppliedSearch = currentUrl.search;
+        const nextTarget = currentUrl.searchParams.get('target')?.trim() ?? '';
+        const nextModel = currentUrl.searchParams.get('model')?.trim() ?? '';
+        const nextProfile = currentUrl.searchParams.get('profile')?.trim() ?? '';
+        untrack(() => {
+            if (nextTarget === 'local' || (nextModel && nextTarget !== 'cloud')) {
+                target = 'local';
+                if (nextModel) selectedLocalId = nextModel;
+            } else if (nextTarget === 'cloud' || nextProfile) {
+                target = 'cloud';
+                if (nextProfile) selectedRemoteId = nextProfile;
+            }
+            if (!busy && !startingLocal) void load();
+        });
+    });
 
     const installedLocalModels = $derived(localModels.filter(m => m.installed));
     const availableRemoteProfiles = $derived(
@@ -90,7 +117,18 @@
     const contextFraction = $derived(
         usedTokens !== null && contextWindowTokens ? Math.min(1, usedTokens / contextWindowTokens) : null,
     );
-    const canRun = $derived(!loading && !!activeName && !!prompt.trim() && !busy && (target !== 'local' || !!activeLocal?.running));
+    const localNeedsStart = $derived(target === 'local' && !!activeLocal && !activeLocal.running);
+    const canRun = $derived(!loading && !!activeName && !!prompt.trim() && !busy && !startingLocal);
+    const primaryRunLabel = $derived(
+        startingLocal
+            ? t($locale, 'modelTest.startingModel')
+            : busy
+              ? t($locale, 'modelTest.stop')
+              : localNeedsStart
+                ? t($locale, 'modelTest.startAndTest')
+                : t($locale, 'modelTest.runTest'),
+    );
+    const backHref = $derived(target === 'local' ? '/models?tab=local' : '/models');
 
     function navigateTabs(event: KeyboardEvent) {
         const button = event.currentTarget as HTMLButtonElement;
@@ -133,7 +171,7 @@
             localModels = local.models ?? [];
             if (!selectedLocalId) selectedLocalId = activeLocalTestModel(localModels)?.id ?? installedLocalModels[0]?.id ?? '';
             if (!selectedRemoteId) selectedRemoteId = activeApiTestModel(profiles)?.id ?? availableRemoteProfiles[0]?.id ?? '';
-            if (!requestedProfileId && !availableRemoteProfiles.length && installedLocalModels.length) target = 'local';
+            if (!requestedProfileId && !requestedTarget && !requestedModelId && !availableRemoteProfiles.length && installedLocalModels.length) target = 'local';
         } catch (cause) {
             if (!disposed) error = errorMessage(cause);
         } finally {
@@ -145,9 +183,35 @@
         if (!canRun) return;
         const model = target === 'local' ? activeLocal : activeRemote;
         if (!model) return;
+        error = '';
+        if (target === 'local' && activeLocal && !activeLocal.running) {
+            startingLocal = true;
+            try {
+                await api(`/api/local-models/${encodeURIComponent(activeLocal.id)}/start`, {
+                    method: 'POST',
+                    body: JSON.stringify({ stopOthers: true }),
+                });
+                await api(`/api/local-models/${encodeURIComponent(activeLocal.id)}/select`, {
+                    method: 'POST',
+                    body: JSON.stringify({ waitReady: true }),
+                });
+                if (disposed) return;
+                window.dispatchEvent(new CustomEvent('nola:local-model-changed'));
+                window.dispatchEvent(new CustomEvent('nola:models-updated'));
+                const refreshed = await api<{ models?: LocalTestModel[] }>('/api/local-models');
+                if (!disposed && refreshed.models) {
+                    localModels = refreshed.models;
+                }
+            } catch (cause) {
+                if (!disposed) error = errorMessage(cause);
+                startingLocal = false;
+                return;
+            }
+            startingLocal = false;
+            if (disposed) return;
+        }
         busy = true;
         compactPane = 'output';
-        error = '';
         output = '';
         firstTokenMs = null;
         totalMs = null;
@@ -282,9 +346,15 @@
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, 'modelTest.title')} — Nola</title>{/if}</svelte:head>
 <div class="model-test-page">
     <header class="page-header">
-        <div>
-            <h1>{t($locale, 'modelTest.title')}</h1>
-            <p class="muted">{t($locale, 'modelTest.subtitle')}</p>
+        <div class="header-title-group">
+            <a class="button back-btn" href={backHref} data-testid="model-test-back">
+                <span aria-hidden="true">←</span>
+                <span>{t($locale, 'modelTest.back')}</span>
+            </a>
+            <div>
+                <h1>{t($locale, 'modelTest.title')}</h1>
+                <p class="muted">{t($locale, 'modelTest.subtitle')}</p>
+            </div>
         </div>
         <div class="actions">
             {#if target === 'local' ? activeLocal : activeRemote}
@@ -292,8 +362,8 @@
                     {t($locale, 'modelTest.parameters')}
                 </a>
             {/if}
-            <button type="button" class="primary" onclick={busy ? () => void stop() : run} disabled={loading || stopping || (!busy && !canRun)}>
-                {t($locale, busy ? 'modelTest.stop' : 'modelTest.run')}
+            <button type="button" class="primary" onclick={busy ? () => void stop() : () => void run()} disabled={loading || stopping || startingLocal || (!busy && !canRun)}>
+                {primaryRunLabel}
             </button>
         </div>
     </header>
@@ -356,16 +426,29 @@
             <div id="{componentId}-model-panel" class="model-select" role="tabpanel">
                 {#if target === 'local'}
                     {#if installedLocalModels.length}
-                        <select aria-label={t($locale, 'models.local')} value={activeLocal?.id ?? ''} onchange={e => (selectedLocalId = e.currentTarget.value)} disabled={busy}>
+                        <select aria-label={t($locale, 'models.local')} value={activeLocal?.id ?? ''} onchange={e => (selectedLocalId = e.currentTarget.value)} disabled={busy || startingLocal}>
                             {#each installedLocalModels as model (model.id)}
-                                <option value={model.id}>{model.displayName || model.name || model.id}</option>
+                                <option value={model.id}>
+                                    {model.displayName || model.name || model.id} · {t($locale, model.running ? 'models.running' : 'modelTest.stopped')}
+                                </option>
                             {/each}
                         </select>
+                        {#if activeLocal}
+                            <div class="local-status-row">
+                                <span class="local-status-badge" data-running={activeLocal.running || undefined}>
+                                    <span class="status-dot" aria-hidden="true"></span>
+                                    {t($locale, activeLocal.running ? 'models.running' : 'modelTest.stopped')}
+                                </span>
+                            </div>
+                            {#if !activeLocal.running}
+                                <p class="stopped-hint" role="note">{t($locale, 'modelTest.stoppedHint')}</p>
+                            {/if}
+                        {/if}
                     {:else}
                         <div class="model-name muted">{t($locale, 'modelTest.notConfigured')}</div>
                     {/if}
                 {:else if availableRemoteProfiles.length}
-                    <select aria-label={t($locale, 'models.api')} value={activeRemote?.id ?? ''} onchange={e => (selectedRemoteId = e.currentTarget.value)} disabled={busy}>
+                    <select aria-label={t($locale, 'models.api')} value={activeRemote?.id ?? ''} onchange={e => (selectedRemoteId = e.currentTarget.value)} disabled={busy || startingLocal}>
                         {#if !activeRemote}<option value="" disabled>{t($locale, 'modelTest.notConfigured')}</option>{/if}
                         {#each availableRemoteProfiles as profile (profile.id)}
                             <option value={profile.id}>{profile.displayName || profile.modelName}</option>
@@ -379,12 +462,23 @@
             <textarea
                 id="{componentId}-prompt"
                 bind:value={prompt}
-                disabled={busy}
+                disabled={busy || startingLocal}
                 rows="8"
                 oncompositionend={() => (lastCompositionEndMs = Date.now())}
                 onkeydown={handlePromptKeydown}
             ></textarea>
-            <p class="muted shortcut-hint">{t($locale, 'modelTest.shortcutRunHint')}</p>
+            <div class="setup-run-row">
+                <button
+                    type="button"
+                    class="primary inline-run-btn"
+                    data-testid="model-test-run-inline"
+                    onclick={busy ? () => void stop() : () => void run()}
+                    disabled={loading || stopping || startingLocal || (!busy && !canRun)}
+                >
+                    {primaryRunLabel}
+                </button>
+                <p class="muted shortcut-hint">{t($locale, 'modelTest.shortcutRunHint')}</p>
+            </div>
             <div class="metrics">
                 <h3>{t($locale, 'modelTest.metrics')}</h3>
                 <p>{t($locale, 'modelTest.firstToken')} <strong>{firstTokenMs === null ? '—' : `${(firstTokenMs / 1000).toFixed(2)} s`}</strong></p>
@@ -438,13 +532,24 @@
 <style>
     .model-test-page { min-height: 100%; container-type: inline-size; container-name: model-test; }
     .page-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 20px; }
+    .header-title-group { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+    .back-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
     .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .model-test-page > .notice { max-width: 1120px; margin: 0 auto 16px; padding: 12px 16px; }
     .compact-panes { display: none; max-width: 1120px; margin: 0 auto 12px; padding-inline: 16px; }
     .model-test-grid { display: grid; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 16px; max-width: 1120px; margin-inline: auto; padding: 0 32px 32px; }
     .card { min-width: 0; padding: 20px; }
     .setup { display: flex; flex-direction: column; gap: 12px; }
+    .model-select { display: flex; flex-direction: column; gap: 8px; }
     .model-select select { width: 100%; }
+    .local-status-row { display: flex; align-items: center; gap: 8px; }
+    .local-status-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 550; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
+    .local-status-badge[data-running] { color: var(--content); border-color: color-mix(in srgb, var(--success, #22c55e) 40%, var(--border)); background: color-mix(in srgb, var(--success, #22c55e) 12%, transparent); }
+    .local-status-badge .status-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); opacity: 0.65; }
+    .local-status-badge[data-running] .status-dot { background: var(--success, #22c55e); opacity: 1; }
+    .stopped-hint { margin: 0; font-size: 12px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
+    .setup-run-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .inline-run-btn { min-height: 38px; padding-inline: 18px; }
     .shortcut-hint { margin: 0; font-size: 12px; }
     .metrics p { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0; font-size: 13px; }
     .metrics .sub-metric { font-size: 12px; color: var(--muted); }

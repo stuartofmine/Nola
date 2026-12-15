@@ -157,6 +157,8 @@ fn check_single_path_sensitive(path: &Path) -> bool {
                     || next == "master.key"
                     || next == "secrets"
                     || next == "credentials"
+                    || next == "nola.db"
+                    || next.starts_with("nola.db-")
                 {
                     return true;
                 }
@@ -241,6 +243,13 @@ fn load_data_source_secret_from_store(store: &Store, source_id: &str) -> Option<
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
+        })
+        .or_else(|| {
+            store
+                .database_path()
+                .ok()
+                .flatten()
+                .and_then(|p| p.parent().map(|d| d.join("vault.enc")))
         })?;
     let vault = nola_store::Vault::open(vault_path).ok()?;
     vault
@@ -568,9 +577,11 @@ struct FeedItem {
 }
 
 fn strip_html_tags_basic(input: &str) -> String {
-    let without_scripts = regex::Regex::new(r"(?is)<(script|style|noscript)\b[^>]*>.*?</\1>")
-        .map(|re| re.replace_all(input, " ").into_owned())
-        .unwrap_or_else(|_| input.to_string());
+    let without_scripts = regex::Regex::new(
+        r"(?is)<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<noscript\b[^>]*>.*?</noscript>",
+    )
+    .map(|re| re.replace_all(input, " ").into_owned())
+    .unwrap_or_else(|_| input.to_string());
     let without_tags = regex::Regex::new(r"(?s)<[^>]+>")
         .map(|re| re.replace_all(&without_scripts, " ").into_owned())
         .unwrap_or(without_scripts);
@@ -617,12 +628,17 @@ fn extract_atom_link(block: &str) -> Option<String> {
 
 fn parse_feed_items(xml: &str, limit: usize) -> Vec<FeedItem> {
     let mut items = Vec::new();
-    let item_re = regex::Regex::new(r"(?is)<(item|entry)\b[^>]*>(.*?)</\1>").ok();
+    let item_re =
+        regex::Regex::new(r"(?is)<item\b[^>]*>(.*?)</item>|<entry\b[^>]*>(.*?)</entry>").ok();
     let Some(re) = item_re else {
         return items;
     };
     for cap in re.captures_iter(xml).take(limit) {
-        let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+        let body = cap
+            .get(1)
+            .or_else(|| cap.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
         let title = extract_xml_tag(body, "title").unwrap_or_default();
         let link = extract_xml_tag(body, "link")
             .or_else(|| extract_atom_link(body))
@@ -1399,7 +1415,8 @@ impl ToolHandler for DataSourceManageTool {
                 let Ok(Some(record)) = self.suite.get_record::<Value>(KIND_DATA_SOURCE, id) else {
                     return err_tool("not_found", "Data source not found");
                 };
-                let probe = test_data_source_connection(&record);
+                let secret = load_data_source_secret_from_store(&self.suite.store, id);
+                let probe = test_data_source_connection_with_secret(&record, secret.as_deref());
                 if probe["ok"].as_bool() == Some(true) {
                     ok_json(probe, "Data source connection verified")
                 } else {

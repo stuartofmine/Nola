@@ -3038,3 +3038,4 @@
 "runtime.error.incompatible_service_protocol" = "Das Nola-Anwendungsdienstprotokoll ist inkompatibel (erwartet: %u, erhalten: %u).";
 "runtime.error.open_failed" = "Der Nola-Anwendungsspeicher konnte nicht geöffnet werden: %@";
 "runtime.error.invalid_response" = "Die Nola-Anwendungslaufzeit hat eine ungültige Antwort zurückgegeben.";
+"chat.message.raw_output" = "Rohausgabe";

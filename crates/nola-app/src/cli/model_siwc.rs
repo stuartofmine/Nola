@@ -173,7 +173,7 @@ fn siwc_codex_client_version() -> String {
 
 /// Live-discover models available to the signed-in ChatGPT subscription via the
 /// official Codex OAuth endpoint (`chatgpt.com/backend-api/codex/models`).
-fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
+pub(crate) fn fetch_siwc_live_models(access_token: &str) -> Option<Vec<Value>> {
     let token = access_token.trim();
     if token.is_empty() {
         return None;
@@ -793,7 +793,7 @@ pub(super) fn handle_model_siwc_bridge_cmd(
                 let encoded_redirect: String =
                     url::form_urlencoded::byte_serialize(redirect_uri.as_bytes()).collect();
                 let auth_url = format!(
-                    "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri={encoded_redirect}&scope=openid+profile+email+offline_access&code_challenge={challenge}&code_challenge_method=S256&state={state}"
+                    "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann&redirect_uri={encoded_redirect}&scope=openid+profile+email+offline_access&code_challenge={challenge}&code_challenge_method=S256&id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=codex_cli_rs&state={state}"
                 );
                 let flow = SiwcFlowState {
                     owner_id: owner_id.clone(),

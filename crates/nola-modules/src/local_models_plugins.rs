@@ -2,9 +2,9 @@
 //! Local Models hardware probe, engine runtime process manager, recommendations,
 //! and Harness Plugins / Desktop Plugin Pages catalog.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +50,29 @@ const MAX_PLUGIN_HTML_BYTES: usize = 512 * 1024;
 const MAX_PLUGIN_STAGED_FILES: usize = 64;
 const MAX_PLUGIN_STAGED_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const KV_MODEL_DOWNLOAD_STATUS: &str = "local_model_download_status";
+const KV_MODEL_DOWNLOADS_V2: &str = "local_model_downloads_v2";
+const KV_PLUGIN_SIDEBAR_PREFS: &str = "plugin_sidebar_prefs";
+
+/// Unified default context window for local models (256K tokens).
+pub const DEFAULT_LOCAL_CONTEXT_TOKENS: u32 = 262_144;
+/// Unified minimum configurable context window for local models (64K tokens).
+pub const MIN_LOCAL_CONTEXT_TOKENS: u32 = 65_536;
+
+/// Effective default context window clamped to `native` when `native` is smaller and > 0.
+pub fn effective_default_local_context(native: Option<u32>) -> u32 {
+    match native.filter(|&n| n > 0) {
+        Some(n) => DEFAULT_LOCAL_CONTEXT_TOKENS.min(n),
+        None => DEFAULT_LOCAL_CONTEXT_TOKENS,
+    }
+}
+
+/// Effective minimum context window clamped to `native` when `native` is smaller and > 0.
+pub fn effective_min_local_context(native: Option<u32>) -> u32 {
+    match native.filter(|&n| n > 0) {
+        Some(n) => MIN_LOCAL_CONTEXT_TOKENS.min(n),
+        None => MIN_LOCAL_CONTEXT_TOKENS,
+    }
+}
 
 pub const KIND_LOCAL_MODEL: &str = "local_model";
 pub const KIND_PLUGIN: &str = "plugin";
@@ -705,6 +728,8 @@ pub fn probe_engine_status(engine: &str) -> Value {
     status
 }
 
+const MAX_LOCAL_MODEL_STDERR_LINES: usize = 40;
+
 struct RunningLocalModel {
     id: String,
     engine: String,
@@ -715,6 +740,7 @@ struct RunningLocalModel {
     started_at_ms: i64,
     child: Child,
     local_inference: bool,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl RunningLocalModel {
@@ -723,8 +749,20 @@ impl RunningLocalModel {
         let _ = self.child.wait();
     }
 
+    fn recent_stderr_lines(&self) -> Vec<String> {
+        self.stderr_tail
+            .lock()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn recent_stderr_summary(&self) -> String {
+        self.recent_stderr_lines().join("\n")
+    }
+
     fn to_json(&self) -> Value {
-        json!({
+        let recent_stderr = self.recent_stderr_lines();
+        let mut out = json!({
             "id": self.id,
             "engine": self.engine,
             "model": self.model,
@@ -733,13 +771,20 @@ impl RunningLocalModel {
             "pid": self.child.id(),
             "binaryPath": self.binary_path,
             "startedAtMs": self.started_at_ms
-        })
+        });
+        if !recent_stderr.is_empty() {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("recentStderr".into(), json!(recent_stderr));
+            }
+        }
+        out
     }
 }
 
 /// Manages local inference server child processes (`llama-server`, `ollama`, `vllm`, `mlx_lm.server`).
 pub struct LocalModelProcessManager {
     processes: Mutex<BTreeMap<String, RunningLocalModel>>,
+    last_exit_stderr: Mutex<BTreeMap<String, String>>,
 }
 
 fn local_inference_launch(engine: &str, weights: &Path, args: &[String]) -> bool {
@@ -876,6 +921,7 @@ impl LocalModelProcessManager {
     pub fn new() -> Self {
         Self {
             processes: Mutex::new(BTreeMap::new()),
+            last_exit_stderr: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -1049,7 +1095,7 @@ impl LocalModelProcessManager {
         cmd.args(extra_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
@@ -1061,9 +1107,36 @@ impl LocalModelProcessManager {
             }
         }
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn '{binary_path}': {e}"))?;
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOCAL_MODEL_STDERR_LINES)));
+        if let Some(stderr) = child.stderr.take() {
+            let tail_ref = Arc::clone(&stderr_tail);
+            let _ = std::thread::Builder::new()
+                .name(format!(
+                    "nola-local-stderr-{}",
+                    &entry_id[..entry_id.len().min(8)]
+                ))
+                .spawn(move || {
+                    let reader = BufReader::new(stderr);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let trimmed = line.trim_end();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(mut q) = tail_ref.lock() {
+                            if q.len() >= MAX_LOCAL_MODEL_STDERR_LINES {
+                                q.pop_front();
+                            }
+                            q.push_back(trimmed.chars().take(512).collect());
+                        }
+                    }
+                });
+        }
+        if let Ok(mut exited) = self.last_exit_stderr.lock() {
+            exited.remove(&entry_id);
+        }
         let entry = RunningLocalModel {
             id: entry_id.clone(),
             engine: canonical_engine.to_string(),
@@ -1074,6 +1147,7 @@ impl LocalModelProcessManager {
             started_at_ms: now_ms(),
             child,
             local_inference: local_inference_launch(canonical_engine, Path::new(model_trimmed), extra_args),
+            stderr_tail,
         };
         let out = entry.to_json();
         guard.insert(entry_id, entry);
@@ -1129,11 +1203,37 @@ impl LocalModelProcessManager {
     /// Wait for the same managed process to advertise its usable OpenAI model.
     /// Engines serving several models must identify the configured model by name.
     pub fn wait_for_served_model(&self, id: &str, preferred: &str, timeout: Duration) -> Result<(String, String), String> {
+        let format_with_stderr = |base_msg: &str, tail: String| -> String {
+            let trimmed = tail.trim();
+            if trimmed.is_empty() {
+                base_msg.to_owned()
+            } else {
+                format!("{base_msg}\nstderr:\n{trimmed}")
+            }
+        };
         let process = || {
-            let mut entries = self.processes.lock().map_err(|_| "process manager lock poisoned")?;
-            let entry = entries.get_mut(id).ok_or("local_model_not_running")?;
-            if entry.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                return Err("local_model_stopped".to_owned());
+            let mut entries = self.processes.lock().map_err(|_| "process manager lock poisoned".to_string())?;
+            let Some(entry) = entries.get_mut(id) else {
+                let cached = self
+                    .last_exit_stderr
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(id).cloned())
+                    .unwrap_or_default();
+                return Err(format_with_stderr("local_model_not_running", cached));
+            };
+            if let Some(status) = entry.child.try_wait().map_err(|e| e.to_string())? {
+                let tail = entry.recent_stderr_summary();
+                if !tail.is_empty() {
+                    if let Ok(mut exited) = self.last_exit_stderr.lock() {
+                        exited.insert(id.to_string(), tail.clone());
+                    }
+                }
+                let code_info = match status.code() {
+                    Some(c) => format!("local_model_stopped (exit code {c})"),
+                    None => "local_model_stopped (terminated by signal)".to_string(),
+                };
+                return Err(format_with_stderr(&code_info, tail));
             }
             Ok((entry.child.id(), entry.endpoint.clone()))
         };
@@ -1163,7 +1263,13 @@ impl LocalModelProcessManager {
                 }
             }
             if Instant::now() >= deadline {
-                return Err("local_model_not_ready".into());
+                let tail = self
+                    .processes
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(id).map(RunningLocalModel::recent_stderr_summary))
+                    .unwrap_or_default();
+                return Err(format_with_stderr("local_model_not_ready", tail));
             }
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -1173,7 +1279,25 @@ impl LocalModelProcessManager {
         let Ok(mut guard) = self.processes.lock() else {
             return Vec::new();
         };
-        guard.retain(|_, entry| !matches!(entry.child.try_wait(), Ok(Some(_))));
+        let mut exited_logs: Vec<(String, String)> = Vec::new();
+        guard.retain(|id, entry| {
+            if matches!(entry.child.try_wait(), Ok(Some(_))) {
+                let tail = entry.recent_stderr_summary();
+                if !tail.is_empty() {
+                    exited_logs.push((id.clone(), tail));
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if !exited_logs.is_empty() {
+            if let Ok(mut exited) = self.last_exit_stderr.lock() {
+                for (id, tail) in exited_logs {
+                    exited.insert(id, tail);
+                }
+            }
+        }
         guard.values().map(RunningLocalModel::to_json).collect()
     }
 }
@@ -1330,6 +1454,12 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                 Some(digest) => json!({ "path": variant, "bytes": dl_bytes, "sha256": digest }),
                 None => json!({ "path": variant, "bytes": dl_bytes }),
             };
+            let eff_ctx = effective_default_local_context(u32::try_from(*native_ctx).ok());
+            let limit_reason = if eff_ctx >= DEFAULT_LOCAL_CONTEXT_TOKENS {
+                "target_met"
+            } else {
+                "native_limit"
+            };
             json!({
                 "repository": repo,
                 "revision": revision,
@@ -1338,9 +1468,9 @@ pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Valu
                 "quantized": true,
                 "downloadBytes": dl_bytes,
                 "estimatedMemoryBytes": est_mem,
-                "contextTokens": 8192,
+                "contextTokens": eff_ctx,
                 "nativeContextTokens": native_ctx,
-                "contextLimitReason": "starter_context",
+                "contextLimitReason": limit_reason,
                 "plan": {
                     "engine": "llama.cpp",
                     "repository": repo,
@@ -1442,6 +1572,12 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
                     .is_none_or(|free| free >= *dl_bytes)
         })
         .map(|(repo, variant, quantized, dl_bytes, est_mem, native_ctx)| {
+            let eff_ctx = effective_default_local_context(u32::try_from(*native_ctx).ok());
+            let limit_reason = if eff_ctx >= DEFAULT_LOCAL_CONTEXT_TOKENS {
+                "target_met"
+            } else {
+                "native_limit"
+            };
             json!({
                 "repository": repo,
                 "revision": revision,
@@ -1450,9 +1586,9 @@ pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value
                 "quantized": quantized,
                 "downloadBytes": dl_bytes,
                 "estimatedMemoryBytes": est_mem,
-                "contextTokens": 32_768,
+                "contextTokens": eff_ctx,
                 "nativeContextTokens": native_ctx,
-                "contextLimitReason": "starter_context",
+                "contextLimitReason": limit_reason,
                 "plan": {
                     "engine": "vllm",
                     "repository": repo,
@@ -2008,6 +2144,8 @@ pub struct ModelDownloadState {
     pub total_bytes: Option<u64>,
     pub percent: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_bytes_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -2017,10 +2155,18 @@ pub struct ModelDownloadState {
     pub updated_at_ms: i64,
 }
 
-/// Resumable, SHA-256-verifying background local model downloader.
+const MAX_TRACKED_DOWNLOAD_TASKS: usize = 64;
+
+fn is_download_active_status(status: &str) -> bool {
+    matches!(status, "queued" | "downloading" | "verifying")
+}
+
+/// Resumable, SHA-256-verifying background local model downloader supporting
+/// concurrent multi-model downloads with per-destination collision guards.
 pub struct ModelDownloadManager {
     cancels: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
-    latest: Mutex<Option<ModelDownloadState>>,
+    tasks: Mutex<BTreeMap<String, ModelDownloadState>>,
+    active_dests: Mutex<BTreeMap<String, String>>,
 }
 
 impl Default for ModelDownloadManager {
@@ -2036,17 +2182,52 @@ fn compute_percent(downloaded: u64, total: Option<u64>) -> f64 {
     }
 }
 
+fn sort_download_states(list: &mut [ModelDownloadState]) {
+    list.sort_by(|a, b| {
+        let a_active = is_download_active_status(&a.status);
+        let b_active = is_download_active_status(&b.status);
+        b_active
+            .cmp(&a_active)
+            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+            .then_with(|| b.started_at_ms.cmp(&a.started_at_ms))
+    });
+}
+
 fn persist_download_state(
-    manager_latest: &Mutex<Option<ModelDownloadState>>,
+    manager_tasks: &Mutex<BTreeMap<String, ModelDownloadState>>,
     store: &Store,
     state: &ModelDownloadState,
 ) {
-    if let Ok(mut guard) = manager_latest.lock() {
-        *guard = Some(state.clone());
+    let mut snapshot: Vec<ModelDownloadState> = Vec::new();
+    if let Ok(mut guard) = manager_tasks.lock() {
+        guard.insert(state.download_id.clone(), state.clone());
+        if guard.len() > MAX_TRACKED_DOWNLOAD_TASKS {
+            let mut finished: Vec<(String, i64)> = guard
+                .iter()
+                .filter(|(_, s)| !is_download_active_status(&s.status))
+                .map(|(k, s)| (k.clone(), s.updated_at_ms))
+                .collect();
+            finished.sort_by_key(|(_, ts)| *ts);
+            let excess = guard.len().saturating_sub(MAX_TRACKED_DOWNLOAD_TASKS);
+            for (old_id, _) in finished.into_iter().take(excess) {
+                guard.remove(&old_id);
+            }
+        }
+        snapshot.extend(guard.values().cloned());
     }
+    sort_download_states(&mut snapshot);
     if let Ok(val) = serde_json::to_value(state) {
-        let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &val);
         let _ = store.set_kv(&format!("local_model_download:{}", state.download_id), &val);
+    }
+    if let Some(primary) = snapshot.first() {
+        if let Ok(val) = serde_json::to_value(primary) {
+            let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &val);
+        }
+    } else if let Ok(val) = serde_json::to_value(state) {
+        let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &val);
+    }
+    if let Ok(all_val) = serde_json::to_value(&snapshot) {
+        let _ = store.set_kv(KV_MODEL_DOWNLOADS_V2, &all_val);
     }
 }
 
@@ -2070,13 +2251,51 @@ impl ModelDownloadManager {
     pub fn new() -> Self {
         Self {
             cancels: Mutex::new(BTreeMap::new()),
-            latest: Mutex::new(None),
+            tasks: Mutex::new(BTreeMap::new()),
+            active_dests: Mutex::new(BTreeMap::new()),
         }
     }
 
     pub fn global() -> &'static Self {
         static GLOBAL: OnceLock<ModelDownloadManager> = OnceLock::new();
         GLOBAL.get_or_init(ModelDownloadManager::new)
+    }
+
+    /// Return all in-memory tracked download tasks (active first, then newest first).
+    pub fn list_downloads(&self) -> Vec<ModelDownloadState> {
+        let mut out: Vec<ModelDownloadState> = self
+            .tasks
+            .lock()
+            .map(|g| g.values().cloned().collect())
+            .unwrap_or_default();
+        sort_download_states(&mut out);
+        out
+    }
+
+    /// Return all tracked download tasks merging persisted KV state with live in-memory state.
+    pub fn list_downloads_with_store(&self, store: &Store) -> Vec<ModelDownloadState> {
+        let mut by_id: BTreeMap<String, ModelDownloadState> = BTreeMap::new();
+        if let Ok(Some(raw)) = store.get_kv(KV_MODEL_DOWNLOADS_V2) {
+            if let Ok(persisted) = serde_json::from_value::<Vec<ModelDownloadState>>(raw) {
+                for st in persisted {
+                    by_id.insert(st.download_id.clone(), st);
+                }
+            }
+        } else if let Ok(Some(raw)) = store.get_kv(KV_MODEL_DOWNLOAD_STATUS) {
+            if let Ok(st) = serde_json::from_value::<ModelDownloadState>(raw) {
+                if st.status != "idle" && !st.download_id.is_empty() {
+                    by_id.insert(st.download_id.clone(), st);
+                }
+            }
+        }
+        if let Ok(guard) = self.tasks.lock() {
+            for (k, v) in guard.iter() {
+                by_id.insert(k.clone(), v.clone());
+            }
+        }
+        let mut out: Vec<ModelDownloadState> = by_id.into_values().collect();
+        sort_download_states(&mut out);
+        out
     }
 
     /// Start (or resume via `Range: bytes=<existing>-`) a background local model download.
@@ -2109,14 +2328,34 @@ impl ModelDownloadManager {
         }
         // Re-validate after creating parent directories so no symlink appeared in parent chain.
         let dest_path = validate_model_dest_path(&dest_path.display().to_string())?;
-        let part_path = PathBuf::from(format!("{}.part", dest_path.display()));
+        let dest_key = dest_path.display().to_string();
+        let part_path = PathBuf::from(format!("{dest_key}.part"));
 
-        let existing_bytes = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
         let download_id = plan
             .id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(new_id);
+
+        // Guard against two concurrent downloads colliding on the same destination / .part file.
+        {
+            let mut dest_guard = self
+                .active_dests
+                .lock()
+                .map_err(|_| "download manager lock poisoned".to_string())?;
+            if let Some(existing_id) = dest_guard.get(&dest_key).cloned() {
+                if let Ok(tasks_guard) = self.tasks.lock() {
+                    if let Some(existing) = tasks_guard.get(&existing_id) {
+                        if is_download_active_status(&existing.status) {
+                            return Ok(existing.clone());
+                        }
+                    }
+                }
+            }
+            dest_guard.insert(dest_key.clone(), download_id.clone());
+        }
+
+        let existing_bytes = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
         let (repository, source) = derive_download_repo_and_source(&parsed, &plan.name);
         let started_at_ms = now_ms();
         let initial_state = ModelDownloadState {
@@ -2127,12 +2366,13 @@ impl ModelDownloadManager {
             source,
             engine: plan.engine.clone(),
             url: plan.url.clone(),
-            dest_path: dest_path.display().to_string(),
+            dest_path: dest_key.clone(),
             part_path: part_path.display().to_string(),
             status: "downloading".into(),
             downloaded_bytes: existing_bytes,
             total_bytes: plan.expected_bytes,
             percent: compute_percent(existing_bytes, plan.expected_bytes),
+            speed_bytes_per_sec: None,
             sha256: plan.sha256.clone(),
             error: None,
             model_id: None,
@@ -2144,12 +2384,13 @@ impl ModelDownloadManager {
         if let Ok(mut guard) = self.cancels.lock() {
             guard.insert(download_id.clone(), Arc::clone(&cancel_flag));
         }
-        persist_download_state(&self.latest, store, &initial_state);
+        persist_download_state(&self.tasks, store, &initial_state);
 
         let store_bg = store.clone();
         let mut state_bg = initial_state.clone();
         let plan_bg = plan;
-        std::thread::Builder::new()
+        let dest_key_bg = dest_key.clone();
+        let spawn_res = std::thread::Builder::new()
             .name(format!("nola-model-dl-{}", &download_id[..download_id.len().min(8)]))
             .spawn(move || {
                 let outcome: Result<(), String> = (|| {
@@ -2259,16 +2500,19 @@ impl ModelDownloadManager {
                         state_bg.total_bytes = total;
                         state_bg.percent = compute_percent(state_bg.downloaded_bytes, total);
                         state_bg.updated_at_ms = now_ms();
-                        persist_download_state(&self.latest, &store_bg, &state_bg);
+                        persist_download_state(&self.tasks, &store_bg, &state_bg);
 
                         let mut buf = [0u8; 65_536];
                         let mut since_flush_bytes = 0u64;
                         let mut last_persist = Instant::now();
+                        let transfer_start = Instant::now();
+                        let start_bytes = state_bg.downloaded_bytes;
                         loop {
                             if cancel_flag.load(Ordering::Relaxed) {
                                 state_bg.status = "cancelled".into();
+                                state_bg.speed_bytes_per_sec = None;
                                 state_bg.updated_at_ms = now_ms();
-                                persist_download_state(&self.latest, &store_bg, &state_bg);
+                                persist_download_state(&self.tasks, &store_bg, &state_bg);
                                 return Ok(());
                             }
                             let n = resp
@@ -2295,8 +2539,15 @@ impl ModelDownloadManager {
                             {
                                 state_bg.percent =
                                     compute_percent(state_bg.downloaded_bytes, state_bg.total_bytes);
+                                let elapsed = transfer_start.elapsed().as_secs_f64();
+                                if elapsed > 0.05 {
+                                    let session_bytes =
+                                        state_bg.downloaded_bytes.saturating_sub(start_bytes);
+                                    state_bg.speed_bytes_per_sec =
+                                        Some((session_bytes as f64 / elapsed) as u64);
+                                }
                                 state_bg.updated_at_ms = now_ms();
-                                persist_download_state(&self.latest, &store_bg, &state_bg);
+                                persist_download_state(&self.tasks, &store_bg, &state_bg);
                                 since_flush_bytes = 0;
                                 last_persist = Instant::now();
                             }
@@ -2308,19 +2559,21 @@ impl ModelDownloadManager {
 
                     if cancel_flag.load(Ordering::Relaxed) {
                         state_bg.status = "cancelled".into();
+                        state_bg.speed_bytes_per_sec = None;
                         state_bg.updated_at_ms = now_ms();
-                        persist_download_state(&self.latest, &store_bg, &state_bg);
+                        persist_download_state(&self.tasks, &store_bg, &state_bg);
                         return Ok(());
                     }
 
                     // Verification phase
                     state_bg.status = "verifying".into();
+                    state_bg.speed_bytes_per_sec = None;
                     state_bg.percent = compute_percent(
                         state_bg.downloaded_bytes,
                         state_bg.total_bytes.or(Some(state_bg.downloaded_bytes)),
                     );
                     state_bg.updated_at_ms = now_ms();
-                    persist_download_state(&self.latest, &store_bg, &state_bg);
+                    persist_download_state(&self.tasks, &store_bg, &state_bg);
 
                     let computed_sha = stream_file_sha256_hex(&part_path)?;
                     if let Some(expected_sha) = plan_bg
@@ -2371,67 +2624,111 @@ impl ModelDownloadManager {
                     state_bg.downloaded_bytes = final_size;
                     state_bg.total_bytes = Some(final_size);
                     state_bg.percent = 100.0;
+                    state_bg.speed_bytes_per_sec = None;
                     state_bg.model_id = Some(model_rec.id);
                     state_bg.updated_at_ms = now_ms();
-                    persist_download_state(&self.latest, &store_bg, &state_bg);
+                    persist_download_state(&self.tasks, &store_bg, &state_bg);
                     Ok(())
                 })();
 
                 if let Err(err) = outcome {
                     state_bg.status = "failed".into();
+                    state_bg.speed_bytes_per_sec = None;
                     state_bg.error = Some(err);
                     state_bg.updated_at_ms = now_ms();
-                    persist_download_state(&self.latest, &store_bg, &state_bg);
+                    persist_download_state(&self.tasks, &store_bg, &state_bg);
                 }
                 if let Ok(mut guard) = self.cancels.lock() {
                     guard.remove(&state_bg.download_id);
                 }
-            })
-            .map_err(|e| format!("failed to spawn download thread: {e}"))?;
+                if let Ok(mut dest_guard) = self.active_dests.lock() {
+                    if dest_guard.get(&dest_key_bg).map(String::as_str)
+                        == Some(state_bg.download_id.as_str())
+                    {
+                        dest_guard.remove(&dest_key_bg);
+                    }
+                }
+            });
+
+        if let Err(e) = spawn_res {
+            if let Ok(mut guard) = self.cancels.lock() {
+                guard.remove(&download_id);
+            }
+            if let Ok(mut dest_guard) = self.active_dests.lock() {
+                if dest_guard.get(&dest_key).map(String::as_str) == Some(download_id.as_str()) {
+                    dest_guard.remove(&dest_key);
+                }
+            }
+            return Err(format!("failed to spawn download thread: {e}"));
+        }
 
         Ok(initial_state)
     }
 
-    /// Cooperatively cancel an active download by ID (preserving `.part` for resume).
-    pub fn cancel_download(&self, store: &Store, download_id: &str) -> Result<Value, String> {
+    /// Cooperatively cancel an active download by ID (or the most recent active download
+    /// when `download_id` is `None`), preserving `.part` for resume.
+    pub fn cancel_download(&self, store: &Store, download_id: Option<&str>) -> Result<Value, String> {
+        let target_id = download_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                self.list_downloads()
+                    .into_iter()
+                    .find(|d| is_download_active_status(&d.status))
+                    .map(|d| d.download_id)
+            })
+            .unwrap_or_default();
+
         let mut found = false;
-        if let Ok(guard) = self.cancels.lock() {
-            if let Some(flag) = guard.get(download_id) {
-                flag.store(true, Ordering::Relaxed);
-                found = true;
-            }
-        }
-        if let Ok(mut guard) = self.latest.lock() {
-            if let Some(ref mut st) = *guard {
-                if st.download_id == download_id && st.status == "downloading" {
-                    st.status = "cancelled".into();
-                    st.updated_at_ms = now_ms();
+        if !target_id.is_empty() {
+            if let Ok(guard) = self.cancels.lock() {
+                if let Some(flag) = guard.get(&target_id) {
+                    flag.store(true, Ordering::Relaxed);
+                    found = true;
                 }
             }
-        }
-        if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{download_id}")) {
-            if let Some(obj) = st.as_object_mut() {
-                if obj.get("status").and_then(|v| v.as_str()) == Some("downloading") {
-                    obj.insert("status".into(), json!("cancelled"));
-                    obj.insert("updatedAtMs".into(), json!(now_ms()));
-                    let _ = store.set_kv(&format!("local_model_download:{download_id}"), &st);
-                    let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &st);
+            let updated_mem = if let Ok(mut guard) = self.tasks.lock() {
+                if let Some(st) = guard.get_mut(&target_id) {
+                    if is_download_active_status(&st.status) {
+                        st.status = "cancelled".into();
+                        st.speed_bytes_per_sec = None;
+                        st.updated_at_ms = now_ms();
+                        Some(st.clone())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(st) = updated_mem {
+                persist_download_state(&self.tasks, store, &st);
+            } else if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{target_id}")) {
+                if let Some(obj) = st.as_object_mut() {
+                    if obj.get("status").and_then(|v| v.as_str()) == Some("downloading") {
+                        obj.insert("status".into(), json!("cancelled"));
+                        obj.insert("updatedAtMs".into(), json!(now_ms()));
+                        let _ = store.set_kv(&format!("local_model_download:{target_id}"), &st);
+                        let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &st);
+                    }
                 }
             }
         }
         Ok(json!({
-            "downloadId": download_id,
+            "downloadId": target_id,
             "cancelRequested": found
         }))
     }
 
-    /// Return the latest download status (preferring live in-memory state, falling back to KV).
+    /// Return the latest download status (preferring most recent active live task, falling back to KV).
     pub fn current_status(&self, store: &Store) -> Value {
-        if let Ok(guard) = self.latest.lock() {
-            if let Some(ref st) = *guard {
-                if let Ok(v) = serde_json::to_value(st) {
-                    return v;
-                }
+        let live = self.list_downloads();
+        if let Some(primary) = live.first() {
+            if let Ok(v) = serde_json::to_value(primary) {
+                return v;
             }
         }
         let mut val = store
@@ -2659,9 +2956,391 @@ pub fn available_llama_cpp_variants() -> Vec<LlamaRuntimeVariant> {
     )
 }
 
+/// Live progress state for managed local engine runtime installation (`llama.cpp`, `vllm`, `mlx`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineSetupState {
+    pub task_id: String,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    pub status: String,
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub speed_bytes_per_sec: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+impl EngineSetupState {
+    pub fn idle(engine: &str) -> Self {
+        Self {
+            task_id: String::new(),
+            engine: engine.to_string(),
+            variant: None,
+            status: "idle".into(),
+            phase: "idle".into(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 0.0,
+            speed_bytes_per_sec: 0,
+            message: None,
+            error: None,
+            started_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self.status.as_str(), "downloading" | "verifying" | "extracting")
+    }
+}
+
+/// Singleton manager tracking asynchronous managed engine runtime setup progress and cancellation.
+pub struct ManagedEngineSetupManager {
+    state: Mutex<EngineSetupState>,
+    cancel_flag: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Default for ManagedEngineSetupManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ManagedEngineSetupManager {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(EngineSetupState::idle("llama.cpp")),
+            cancel_flag: Mutex::new(None),
+        }
+    }
+
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<ManagedEngineSetupManager> = OnceLock::new();
+        GLOBAL.get_or_init(ManagedEngineSetupManager::new)
+    }
+
+    pub fn current_status(&self) -> EngineSetupState {
+        self.state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| EngineSetupState::idle("llama.cpp"))
+    }
+
+    pub fn cancel(&self) -> EngineSetupState {
+        if let Ok(guard) = self.cancel_flag.lock() {
+            if let Some(flag) = guard.as_ref() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Ok(mut st) = self.state.lock() {
+            if st.is_active() {
+                st.status = "cancelled".into();
+                st.phase = "cancelled".into();
+                st.speed_bytes_per_sec = 0;
+                st.message = Some("Engine installation cancelled".into());
+                st.updated_at_ms = now_ms();
+            }
+            return st.clone();
+        }
+        EngineSetupState::idle("llama.cpp")
+    }
+
+    fn update_state(&self, f: impl FnOnce(&mut EngineSetupState)) {
+        if let Ok(mut st) = self.state.lock() {
+            f(&mut st);
+            st.updated_at_ms = now_ms();
+        }
+    }
+
+    pub fn start_async(
+        &'static self,
+        engine: &str,
+        opt_in_install: bool,
+        variant: Option<&str>,
+    ) -> EngineSetupState {
+        let probed = probe_engine_status(engine);
+        let canonical = probed
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .unwrap_or(engine)
+            .to_string();
+        let requested_variant = variant.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+
+        // If already running, return current active state without spawning a duplicate install.
+        if let Ok(st) = self.state.lock() {
+            if st.is_active() {
+                return st.clone();
+            }
+        }
+
+        let ready = probed.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+        let managed = probed.get("managed").and_then(|v| v.as_bool()).unwrap_or(false);
+        let installed_variant = probed.get("installedVariant").and_then(|v| v.as_str());
+        let wants_variant_switch = canonical == "llama.cpp"
+            && opt_in_install
+            && requested_variant.is_some()
+            && (!managed
+                || installed_variant
+                    .map(|cur| !cur.eq_ignore_ascii_case(requested_variant.as_deref().unwrap_or("")))
+                    .unwrap_or(true));
+
+        let now = now_ms();
+        if ready && !wants_variant_switch {
+            let done = EngineSetupState {
+                task_id: new_id(),
+                engine: canonical,
+                variant: installed_variant.map(ToString::to_string).or(requested_variant),
+                status: "completed".into(),
+                phase: "completed".into(),
+                downloaded_bytes: 0,
+                total_bytes: None,
+                percent: 100.0,
+                speed_bytes_per_sec: 0,
+                message: probed
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+                    .or_else(|| Some("Engine already ready".into())),
+                error: None,
+                started_at_ms: now,
+                updated_at_ms: now,
+            };
+            if let Ok(mut st) = self.state.lock() {
+                *st = done.clone();
+            }
+            return done;
+        }
+
+        if !opt_in_install {
+            let idle = EngineSetupState::idle(&canonical);
+            if let Ok(mut st) = self.state.lock() {
+                *st = idle.clone();
+            }
+            return idle;
+        }
+
+        let task_id = new_id();
+        let initial = EngineSetupState {
+            task_id: task_id.clone(),
+            engine: canonical.clone(),
+            variant: requested_variant.clone(),
+            status: "downloading".into(),
+            phase: "downloading".into(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            percent: 0.0,
+            speed_bytes_per_sec: 0,
+            message: Some(format!("Starting {canonical} runtime installation")),
+            error: None,
+            started_at_ms: now,
+            updated_at_ms: now,
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut st) = self.state.lock() {
+            *st = initial.clone();
+        }
+        if let Ok(mut cf) = self.cancel_flag.lock() {
+            *cf = Some(Arc::clone(&cancel_flag));
+        }
+
+        let task_id_bg = task_id.clone();
+        let canonical_bg = canonical.clone();
+        let variant_bg = requested_variant.clone();
+        let spawn_res = std::thread::Builder::new()
+            .name(format!("nola-engine-setup-{}", &task_id[..task_id.len().min(8)]))
+            .spawn(move || {
+                let is_cancelled = || cancel_flag.load(Ordering::Relaxed);
+                if canonical_bg == "llama.cpp" {
+                    let res = install_managed_llama_cpp_runtime_variant_with_progress(
+                        variant_bg.as_deref(),
+                        Some(&cancel_flag),
+                        Some(&|phase: &str, downloaded: u64, total: Option<u64>, speed: u64, msg: Option<&str>| {
+                            self.update_state(|st| {
+                                if st.task_id != task_id_bg {
+                                    return;
+                                }
+                                st.status = phase.to_string();
+                                st.phase = phase.to_string();
+                                st.downloaded_bytes = downloaded;
+                                if total.is_some() {
+                                    st.total_bytes = total;
+                                }
+                                st.percent = compute_percent(downloaded, st.total_bytes);
+                                st.speed_bytes_per_sec = speed;
+                                if let Some(m) = msg {
+                                    st.message = Some(m.to_string());
+                                }
+                            });
+                        }),
+                    );
+                    match res {
+                        Ok((_bin_path, installed_var)) => {
+                            let post = probe_engine_status(&canonical_bg);
+                            let post_ready =
+                                post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+                            self.update_state(|st| {
+                                if st.task_id != task_id_bg {
+                                    return;
+                                }
+                                st.variant = Some(installed_var.id);
+                                st.speed_bytes_per_sec = 0;
+                                if post_ready {
+                                    st.status = "completed".into();
+                                    st.phase = "completed".into();
+                                    st.percent = 100.0;
+                                    st.error = None;
+                                    st.message = post
+                                        .get("message")
+                                        .and_then(|v| v.as_str())
+                                        .map(ToString::to_string)
+                                        .or_else(|| Some("llama.cpp runtime installed".into()));
+                                } else {
+                                    let err_msg = post
+                                        .get("message")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("llama.cpp runtime installed but binary is not ready")
+                                        .to_string();
+                                    st.status = "failed".into();
+                                    st.phase = "failed".into();
+                                    st.error = Some(err_msg.clone());
+                                    st.message = Some(err_msg);
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            self.update_state(|st| {
+                                if st.task_id != task_id_bg {
+                                    return;
+                                }
+                                st.speed_bytes_per_sec = 0;
+                                if is_cancelled() || err == "cancelled" {
+                                    st.status = "cancelled".into();
+                                    st.phase = "cancelled".into();
+                                    st.error = None;
+                                    st.message = Some("Engine installation cancelled".into());
+                                } else {
+                                    st.status = "failed".into();
+                                    st.phase = "failed".into();
+                                    st.error = Some(err.clone());
+                                    st.message =
+                                        Some(format!("Managed llama.cpp runtime install failed: {err}"));
+                                }
+                            });
+                        }
+                    }
+                } else {
+                    let setup = run_engine_setup_with_opt_in_and_variant(
+                        &canonical_bg,
+                        true,
+                        variant_bg.as_deref(),
+                    );
+                    let post_ready = setup.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let err_opt = setup
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let msg_opt = setup
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    self.update_state(|st| {
+                        if st.task_id != task_id_bg {
+                            return;
+                        }
+                        st.speed_bytes_per_sec = 0;
+                        if is_cancelled() {
+                            st.status = "cancelled".into();
+                            st.phase = "cancelled".into();
+                            st.error = None;
+                            st.message = Some("Engine installation cancelled".into());
+                        } else if post_ready && err_opt.is_none() {
+                            st.status = "completed".into();
+                            st.phase = "completed".into();
+                            st.percent = 100.0;
+                            st.error = None;
+                            st.message = msg_opt.or_else(|| Some("Engine installed".into()));
+                        } else {
+                            let err_str = err_opt.unwrap_or_else(|| {
+                                msg_opt
+                                    .clone()
+                                    .unwrap_or_else(|| format!("Failed to install {canonical_bg}"))
+                            });
+                            st.status = "failed".into();
+                            st.phase = "failed".into();
+                            st.error = Some(err_str);
+                            st.message = msg_opt;
+                        }
+                    });
+                }
+                if let Ok(mut cf) = self.cancel_flag.lock() {
+                    *cf = None;
+                }
+            });
+
+        if let Err(e) = spawn_res {
+            let err_msg = format!("failed to spawn engine setup thread: {e}");
+            self.update_state(|st| {
+                st.status = "failed".into();
+                st.phase = "failed".into();
+                st.error = Some(err_msg.clone());
+                st.message = Some(err_msg);
+            });
+            if let Ok(mut cf) = self.cancel_flag.lock() {
+                *cf = None;
+            }
+            return self.current_status();
+        }
+
+        initial
+    }
+}
+
+pub fn start_managed_engine_setup_async(
+    engine: &str,
+    opt_in_install: bool,
+    variant: Option<&str>,
+) -> EngineSetupState {
+    ManagedEngineSetupManager::global().start_async(engine, opt_in_install, variant)
+}
+
+pub fn current_engine_setup_status() -> EngineSetupState {
+    ManagedEngineSetupManager::global().current_status()
+}
+
+pub fn cancel_managed_engine_setup() -> EngineSetupState {
+    ManagedEngineSetupManager::global().cancel()
+}
+
 fn install_managed_llama_cpp_runtime_variant(
     variant_id: Option<&str>,
 ) -> Result<(PathBuf, LlamaRuntimeVariant), String> {
+    install_managed_llama_cpp_runtime_variant_with_progress(variant_id, None, None)
+}
+
+type EngineSetupProgressCallback<'a> =
+    &'a dyn Fn(&str, u64, Option<u64>, u64, Option<&str>);
+
+fn install_managed_llama_cpp_runtime_variant_with_progress(
+    variant_id: Option<&str>,
+    cancel_flag: Option<&AtomicBool>,
+    progress: Option<EngineSetupProgressCallback<'_>>,
+) -> Result<(PathBuf, LlamaRuntimeVariant), String> {
+    let is_cancelled = || cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed));
+    let report = |phase: &str, downloaded: u64, total: Option<u64>, speed: u64, msg: Option<&str>| {
+        if let Some(cb) = progress {
+            cb(phase, downloaded, total, speed, msg);
+        }
+    };
     let available = available_llama_cpp_variants();
     if available.is_empty() {
         return Err("unsupported_platform_for_llama_cpp_download".to_string());
@@ -2706,8 +3385,15 @@ fn install_managed_llama_cpp_runtime_variant(
         .map_err(|e| format!("failed to create staging dir {}: {e}", staging_dir.display()))?;
 
     let mut staged_archives: Vec<(PathBuf, bool)> = Vec::new();
+    let mut cumulative_downloaded: u64 = 0;
+    let mut cumulative_total: Option<u64> = None;
+    let download_started = Instant::now();
+    const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
     let download_res: Result<(), String> = (|| {
         for (idx, asset) in variant.assets.iter().enumerate() {
+            if is_cancelled() {
+                return Err("cancelled".to_string());
+            }
             let url = format!("{}/{}/{}", base.trim_end_matches('/'), tag, asset);
             let parsed = Url::parse(&url).map_err(|e| format!("invalid release url: {e}"))?;
             let resp = client
@@ -2720,6 +3406,17 @@ fn install_managed_llama_cpp_runtime_variant(
                     resp.status().as_u16()
                 ));
             }
+            if let Some(cl) = resp.content_length() {
+                cumulative_total = Some(cumulative_total.unwrap_or(0).saturating_add(cl));
+            }
+            let dl_msg = format!("Downloading {asset}");
+            report(
+                "downloading",
+                cumulative_downloaded,
+                cumulative_total,
+                0,
+                Some(&dl_msg),
+            );
             let is_zip = asset.ends_with(".zip");
             let archive_path = staging_dir.join(if is_zip {
                 format!("llama-release-{idx}.zip")
@@ -2729,9 +3426,46 @@ fn install_managed_llama_cpp_runtime_variant(
             {
                 let mut out = fs::File::create(&archive_path)
                     .map_err(|e| format!("failed to write archive: {e}"))?;
-                let mut limited = resp.take(1024 * 1024 * 1024);
-                std::io::copy(&mut limited, &mut out)
-                    .map_err(|e| format!("failed to save archive: {e}"))?;
+                let mut limited = resp.take(MAX_ASSET_BYTES);
+                let mut buf = [0u8; 65_536];
+                let mut since_report_bytes = 0u64;
+                let mut last_report = Instant::now();
+                loop {
+                    if is_cancelled() {
+                        return Err("cancelled".to_string());
+                    }
+                    let n = limited
+                        .read(&mut buf)
+                        .map_err(|e| format!("failed to read archive stream: {e}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    out.write_all(&buf[..n])
+                        .map_err(|e| format!("failed to save archive: {e}"))?;
+                    cumulative_downloaded = cumulative_downloaded.saturating_add(n as u64);
+                    since_report_bytes = since_report_bytes.saturating_add(n as u64);
+                    if since_report_bytes >= 131_072
+                        || last_report.elapsed() >= Duration::from_millis(150)
+                    {
+                        let elapsed = download_started.elapsed().as_secs_f64();
+                        let speed = if elapsed > 0.05 {
+                            (cumulative_downloaded as f64 / elapsed) as u64
+                        } else {
+                            0
+                        };
+                        report(
+                            "downloading",
+                            cumulative_downloaded,
+                            cumulative_total,
+                            speed,
+                            Some(&dl_msg),
+                        );
+                        since_report_bytes = 0;
+                        last_report = Instant::now();
+                    }
+                }
+                out.flush()
+                    .map_err(|e| format!("failed to flush archive: {e}"))?;
             }
             staged_archives.push((archive_path, is_zip));
         }
@@ -2742,6 +3476,43 @@ fn install_managed_llama_cpp_runtime_variant(
         let _ = fs::remove_dir_all(&staging_dir);
         return Err(err);
     }
+
+    if is_cancelled() {
+        let _ = fs::remove_dir_all(&staging_dir);
+        return Err("cancelled".to_string());
+    }
+
+    report(
+        "verifying",
+        cumulative_downloaded,
+        cumulative_total.or(Some(cumulative_downloaded)),
+        0,
+        Some("Verifying downloaded llama.cpp archive"),
+    );
+    for (archive_path, _) in &staged_archives {
+        if is_cancelled() {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err("cancelled".to_string());
+        }
+        let size = fs::metadata(archive_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if size == 0 {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(format!(
+                "downloaded archive {} is empty",
+                archive_path.display()
+            ));
+        }
+    }
+
+    report(
+        "extracting",
+        cumulative_downloaded,
+        cumulative_total.or(Some(cumulative_downloaded)),
+        0,
+        Some("Extracting llama.cpp runtime"),
+    );
 
     // Clean any previous managed runtime files before extracting the new variant so
     // switching CPU <-> CUDA <-> Vulkan never leaves stale DLLs or shared libraries.
@@ -2763,6 +3534,10 @@ fn install_managed_llama_cpp_runtime_variant(
     }
 
     for (archive_path, is_zip) in &staged_archives {
+        if is_cancelled() {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err("cancelled".to_string());
+        }
         let extract_status = if *is_zip {
             #[cfg(windows)]
             {
@@ -3143,10 +3918,13 @@ pub struct PluginRuntimeSummary {
 }
 
 fn sanitize_plugin_dir_name(raw: &str) -> String {
-    raw.chars()
+    let cleaned: String = raw
+        .replace('/', "-")
+        .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .take(64)
-        .collect()
+        .collect();
+    cleaned.trim_matches('-').to_string()
 }
 
 fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, String), String> {
@@ -3164,6 +3942,13 @@ fn stage_plugin_directory(src_dir: &Path, dest_dir: &Path) -> Result<(usize, Str
                 continue;
             }
             if meta.is_dir() {
+                let skip_name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|name| matches!(name, ".git" | "node_modules"));
+                if skip_name {
+                    continue;
+                }
                 // When installing from the project root, exclude the package destination tree.
                 if Some(path.as_path()) != dest_dir.parent() {
                     stack.push(path);
@@ -3269,6 +4054,318 @@ fn run_harness_package_manager(store: &Store, runtime: &str, profile: &str, inst
     Ok(())
 }
 
+fn is_git_http_url(src: &str) -> bool {
+    let lower = src.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn clone_git_plugin_source(
+    store: &Store,
+    workspace_root: &Path,
+    url_str: &str,
+) -> Result<(PathBuf, String), String> {
+    if url_str.starts_with('-') {
+        return Err("invalid plugin URL: must not start with '-'".into());
+    }
+    let parsed = Url::parse(url_str).map_err(|e| format!("invalid plugin URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "unsupported plugin URL scheme '{}': only http:// and https:// are allowed",
+            parsed.scheme()
+        ));
+    }
+    // Block loopback, private RFC1918, link-local, and cloud metadata SSRF targets.
+    nola_tools::web::resolve_and_validate_public_url(url_str)
+        .map_err(|e| format!("plugin URL blocked by SSRF guard: {e}"))?;
+
+    let repo_hint = parsed
+        .path_segments()
+        .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
+        .map(|s| s.strip_suffix(".git").unwrap_or(s))
+        .map(sanitize_plugin_dir_name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "git-plugin".to_string());
+
+    let git_bin = find_binary_on_path("git")
+        .ok_or_else(|| "git is not installed on PATH; install git to clone plugin repositories".to_string())?;
+
+    let staging_base = store
+        .database_path()
+        .ok()
+        .flatten()
+        .map(|p| p.with_extension("plugins").join("staged"))
+        .unwrap_or_else(|| workspace_root.join(".nola/plugins/.staged"));
+    fs::create_dir_all(&staging_base)
+        .map_err(|e| format!("failed to create plugin staging root: {e}"))?;
+    let clone_dir = staging_base.join(format!("_clone_{}_{}", repo_hint, new_id()));
+
+    let output = Command::new(git_bin)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["clone", "--depth", "1", "--", url_str])
+        .arg(&clone_dir)
+        .output()
+        .map_err(|e| format!("failed to invoke git clone: {e}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_dir_all(&clone_dir);
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(format!("git clone failed ({}): {stderr}", output.status));
+    }
+    Ok((clone_dir, repo_hint))
+}
+
+fn install_staged_plugin_dir(
+    store: &Store,
+    workspace_root: &Path,
+    rt: &str,
+    prof: &str,
+    src_dir: &Path,
+    explicit_manifest_path: Option<&Path>,
+    origin_source: Option<&str>,
+    fallback_id: Option<&str>,
+) -> Result<PluginRecord, String> {
+    let nola_manifest_path = explicit_manifest_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| src_dir.join("nola-plugin.json"));
+    let pkg_manifest_path = src_dir.join("package.json");
+
+    let nola_manifest: Option<Value> = if nola_manifest_path.is_file() {
+        let raw = fs::read_to_string(&nola_manifest_path).map_err(|e| {
+            format!(
+                "local plugin missing readable nola-plugin.json at '{}': {e}",
+                nola_manifest_path.display()
+            )
+        })?;
+        Some(
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("invalid nola-plugin.json: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    let pkg_manifest: Option<Value> = if pkg_manifest_path.is_file() {
+        let raw = fs::read_to_string(&pkg_manifest_path).map_err(|e| {
+            format!(
+                "plugin missing readable package.json at '{}': {e}",
+                pkg_manifest_path.display()
+            )
+        })?;
+        Some(
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("invalid package.json: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    if nola_manifest.is_none() && pkg_manifest.is_none() {
+        return Err(format!(
+            "plugin directory '{}' must contain nola-plugin.json or package.json",
+            src_dir.display()
+        ));
+    }
+
+    let primary_manifest = nola_manifest
+        .as_ref()
+        .or(pkg_manifest.as_ref())
+        .expect("checked above");
+
+    let raw_id = nola_manifest
+        .as_ref()
+        .and_then(|m| m.get("id").or_else(|| m.get("name")).and_then(Value::as_str))
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            pkg_manifest
+                .as_ref()
+                .and_then(|m| m.get("name").and_then(Value::as_str))
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or(fallback_id)
+        .or_else(|| src_dir.file_name().and_then(|s| s.to_str()))
+        .unwrap_or("plugin");
+    let safe_name = sanitize_plugin_dir_name(raw_id);
+    if safe_name.is_empty() {
+        return Err("could not derive valid plugin directory name".into());
+    }
+
+    if let Some(existing) = store
+        .get_module_record::<PluginRecord>(KIND_PLUGIN, &safe_name)
+        .map_err(|e| e.to_string())?
+    {
+        if existing.capabilities.iter().any(|cap| {
+            cap.strip_prefix("runtime:").is_some_and(|old| old != rt)
+                || cap.strip_prefix("profile:").is_some_and(|old| old != prof)
+        }) {
+            return Err("plugin identifier belongs to another profile".into());
+        }
+    }
+
+    // Verify optional entry file path safety & SHA-256 digest declared in nola-plugin.json before staging
+    let entry_rel = nola_manifest
+        .as_ref()
+        .and_then(|m| m.get("entry_path").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let validated_entry_rel = if !entry_rel.is_empty() {
+        Some(validate_plugin_entry_rel(src_dir, &entry_rel)?)
+    } else {
+        None
+    };
+    if let Some(expected_sha) = nola_manifest
+        .as_ref()
+        .and_then(|m| m.get("sha256").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let target_to_hash = if let Some(ref rel) = validated_entry_rel {
+            src_dir.join(rel)
+        } else {
+            nola_manifest_path.clone()
+        };
+        let bytes = fs::read(&target_to_hash)
+            .map_err(|e| format!("failed to read plugin file for sha256 check: {e}"))?;
+        let actual = sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(expected_sha) {
+            return Err(format!(
+                "plugin SHA-256 digest mismatch: expected {expected_sha}, got {actual}"
+            ));
+        }
+    }
+
+    let workspace = workspace_root.canonicalize().map_err(|e| e.to_string())?;
+    let plugins_dir = workspace.join(".nola/plugins");
+    let dest_dir = plugins_dir.join(&safe_name);
+    if !path_within_workspace(&workspace, &dest_dir) {
+        return Err("invalid plugin staging directory".into());
+    }
+
+    // Validate contributions before changing a previously working installation.
+    let mut tools = PluginRuntimeSummary::default();
+    if let Some(ref manifest) = nola_manifest {
+        collect_plugin_tools(manifest, &safe_name, src_dir, &mut tools);
+        if !tools.errors.is_empty() {
+            return Err(tools.errors.join(", "));
+        }
+    }
+    let skill_dirs = tools
+        .skill_dirs
+        .iter()
+        .map(|dir| {
+            dir.strip_prefix(src_dir)
+                .map(|relative| dest_dir.join(relative))
+                .map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (_file_count, bundle_sha) = stage_plugin_directory(src_dir, &dest_dir)?;
+
+    let name = nola_manifest
+        .as_ref()
+        .and_then(|m| m.get("name").and_then(Value::as_str))
+        .or_else(|| {
+            pkg_manifest
+                .as_ref()
+                .and_then(|m| {
+                    m.get("dsh")
+                        .and_then(|d| d.get("displayName"))
+                        .or_else(|| m.get("displayName"))
+                        .or_else(|| m.get("name"))
+                        .and_then(Value::as_str)
+                })
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&safe_name)
+        .to_string();
+    let version = primary_manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("0.1.0")
+        .to_string();
+    let mut capabilities: Vec<String> = nola_manifest
+        .as_ref()
+        .and_then(|m| m.get("capabilities").and_then(Value::as_array))
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rt_cap = format!("runtime:{rt}");
+    if !capabilities.contains(&rt_cap) {
+        capabilities.push(rt_cap);
+    }
+    let prof_cap = format!("profile:{prof}");
+    if !capabilities.contains(&prof_cap) {
+        capabilities.push(prof_cap);
+    }
+    capabilities.push(format!("sha256:{bundle_sha}"));
+    if let Some(orig) = origin_source {
+        if !orig.trim().is_empty() {
+            capabilities.push(format!("source:{orig}"));
+        }
+    }
+
+    // If this is a pure package.json DSH package (no nola-plugin.json), invoke `dsh` when present;
+    // when `dsh` CLI is not installed on PATH, still register cleanly with `dsh_cli_available:false`.
+    if nola_manifest.is_none() && pkg_manifest.is_some() && rt == "dsh" {
+        let pkg_name = pkg_manifest
+            .as_ref()
+            .and_then(|m| m.get("name").and_then(Value::as_str))
+            .filter(|n| !n.is_empty() && !n.starts_with('-'))
+            .unwrap_or(&safe_name);
+        capabilities.push(format!("harness_remove:{pkg_name}"));
+        if find_binary_on_path("dsh").is_some() {
+            let install_arg = origin_source
+                .filter(|s| is_git_http_url(s))
+                .map(ToString::to_string)
+                .unwrap_or_else(|| dest_dir.to_string_lossy().into_owned());
+            if run_harness_package_manager(store, rt, prof, true, &install_arg).is_ok() {
+                capabilities.push("harness_registered:true".to_string());
+            }
+        } else {
+            capabilities.push("dsh_cli_available:false".to_string());
+        }
+    }
+
+    let prefix = format!("plugin:{safe_name}:");
+    for server in &mut tools.mcp_servers {
+        if !server.id.starts_with(&prefix) {
+            server.id = format!("{prefix}{}", server.id);
+        }
+    }
+    let installed_tools = InstalledPluginTools {
+        workspace,
+        bundle: format!("sha256:{bundle_sha}"),
+        servers: tools.mcp_servers,
+        skill_dirs,
+    };
+    let entry_path = if !entry_rel.is_empty() {
+        dest_dir.join(&entry_rel).display().to_string()
+    } else if nola_manifest.is_some() {
+        dest_dir.join("nola-plugin.json").display().to_string()
+    } else {
+        dest_dir.join("package.json").display().to_string()
+    };
+    let rec = PluginRecord {
+        id: safe_name,
+        name,
+        version,
+        entry_path,
+        enabled: nola_manifest
+            .as_ref()
+            .and_then(|m| m.get("enabled").and_then(Value::as_bool))
+            .unwrap_or(true),
+        capabilities,
+    };
+    store
+        .with_write_tx(|tx| {
+            tx.put_module_record(KIND_PLUGIN_TOOLS, &rec.id, &installed_tools)?;
+            tx.put_module_record(KIND_PLUGIN, &rec.id, &rec)
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rec)
+}
+
 pub fn install_plugin_package(
     store: &Store,
     workspace_root: &Path,
@@ -3292,188 +4389,69 @@ pub fn install_plugin_package(
     };
 
     let prof = if rt == "dsh" && prof == "tui" { "terminal" } else { prof };
+
+    // 1. Handle URL sources (only http:// and https:// allowed; SSRF-checked; shallow git clone)
+    if src_trimmed.contains("://") {
+        let (cloned_dir, repo_hint) = clone_git_plugin_source(store, workspace_root, src_trimmed)?;
+        let res = install_staged_plugin_dir(
+            store,
+            workspace_root,
+            rt,
+            prof,
+            &cloned_dir,
+            None,
+            Some(src_trimmed),
+            Some(&repo_hint),
+        );
+        let _ = fs::remove_dir_all(&cloned_dir);
+        return res;
+    }
+
+    // 2. Handle local file or directory (nola-plugin.json OR package.json)
     let src_path = Path::new(src_trimmed);
-    let native_local = src_path.is_dir() && !src_path.join("nola-plugin.json").exists() && src_path.join("package.json").is_file();
-    if src_path.exists() && !native_local {
-        let (src_dir, manifest_path) = if src_path.is_file() {
+    if src_path.exists() {
+        if src_path.is_file() {
             let parent = src_path
                 .parent()
                 .ok_or_else(|| "plugin manifest has no parent directory".to_string())?;
-            (parent.to_path_buf(), src_path.to_path_buf())
-        } else {
-            (src_path.to_path_buf(), src_path.join("nola-plugin.json"))
-        };
-
-        let raw_manifest = fs::read_to_string(&manifest_path).map_err(|e| {
-            format!(
-                "local plugin missing readable nola-plugin.json at '{}': {e}",
-                manifest_path.display()
-            )
-        })?;
-        let manifest: Value = serde_json::from_str(&raw_manifest)
-            .map_err(|e| format!("invalid nola-plugin.json: {e}"))?;
-
-        let raw_id = manifest
-            .get("id")
-            .or_else(|| manifest.get("name"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| src_dir.file_name().and_then(|s| s.to_str()))
-            .unwrap_or("plugin");
-        let safe_name = sanitize_plugin_dir_name(raw_id);
-        if safe_name.is_empty() {
-            return Err("could not derive valid plugin directory name".into());
+            return install_staged_plugin_dir(
+                store,
+                workspace_root,
+                rt,
+                prof,
+                parent,
+                Some(src_path),
+                Some(src_trimmed),
+                None,
+            );
         }
-
-        if let Some(existing) = store.get_module_record::<PluginRecord>(KIND_PLUGIN, &safe_name).map_err(|e| e.to_string())? {
-            if existing.capabilities.iter().any(|cap|
-                cap.strip_prefix("runtime:").is_some_and(|old| old != rt) ||
-                cap.strip_prefix("profile:").is_some_and(|old| old != prof)) {
-                return Err("plugin identifier belongs to another profile".into());
-            }
+        if src_path.is_dir() {
+            return install_staged_plugin_dir(
+                store,
+                workspace_root,
+                rt,
+                prof,
+                src_path,
+                None,
+                Some(src_trimmed),
+                None,
+            );
         }
-
-        // Verify optional entry file path safety & SHA-256 digest declared in manifest before staging
-        let entry_rel = manifest
-            .get("entry_path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let validated_entry_rel = if !entry_rel.is_empty() {
-            Some(validate_plugin_entry_rel(&src_dir, &entry_rel)?)
-        } else {
-            None
-        };
-        if let Some(expected_sha) = manifest
-            .get("sha256")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let target_to_hash = if let Some(ref rel) = validated_entry_rel {
-                src_dir.join(rel)
-            } else {
-                manifest_path.clone()
-            };
-            let bytes = fs::read(&target_to_hash)
-                .map_err(|e| format!("failed to read plugin file for sha256 check: {e}"))?;
-            let actual = sha256_hex(&bytes);
-            if !actual.eq_ignore_ascii_case(expected_sha) {
-                return Err(format!(
-                    "plugin SHA-256 digest mismatch: expected {expected_sha}, got {actual}"
-                ));
-            }
-        }
-
-        let workspace = workspace_root.canonicalize().map_err(|e| e.to_string())?;
-        let plugins_dir = workspace.join(".nola/plugins");
-        let dest_dir = plugins_dir.join(&safe_name);
-        if !path_within_workspace(&workspace, &dest_dir) {
-            return Err("invalid plugin staging directory".into());
-        }
-        // Validate contributions before changing a previously working installation.
-        let mut tools = PluginRuntimeSummary::default();
-        collect_plugin_tools(&manifest, &safe_name, &src_dir, &mut tools);
-        if !tools.errors.is_empty() {
-            return Err(tools.errors.join(", "));
-        }
-        let skill_dirs = tools.skill_dirs.iter().map(|dir| {
-            dir.strip_prefix(&src_dir).map(|relative| dest_dir.join(relative)).map_err(|e| e.to_string())
-        }).collect::<Result<Vec<_>, _>>()?;
-        let (_file_count, bundle_sha) = stage_plugin_directory(&src_dir, &dest_dir)?;
-
-        let name = manifest
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&safe_name)
-            .to_string();
-        let version = manifest
-            .get("version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0.1.0")
-            .to_string();
-        let mut capabilities: Vec<String> = manifest
-            .get("capabilities")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(ToString::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let rt_cap = format!("runtime:{rt}");
-        if !capabilities.contains(&rt_cap) {
-            capabilities.push(rt_cap);
-        }
-        let prof_cap = format!("profile:{prof}");
-        if !capabilities.contains(&prof_cap) {
-            capabilities.push(prof_cap);
-        }
-        capabilities.push(format!("sha256:{bundle_sha}"));
-
-        let prefix = format!("plugin:{safe_name}:");
-        for server in &mut tools.mcp_servers {
-            if !server.id.starts_with(&prefix) {
-                server.id = format!("{prefix}{}", server.id);
-            }
-        }
-        let installed_tools = InstalledPluginTools {
-            workspace,
-            bundle: format!("sha256:{bundle_sha}"),
-            servers: tools.mcp_servers,
-            skill_dirs,
-        };
-        let rec = PluginRecord {
-            id: safe_name,
-            name,
-            version,
-            entry_path: if entry_rel.is_empty() {
-                dest_dir.join("nola-plugin.json").display().to_string()
-            } else {
-                dest_dir.join(&entry_rel).display().to_string()
-            },
-            enabled: manifest
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-            capabilities,
-        };
-        store.with_write_tx(|tx| {
-            tx.put_module_record(KIND_PLUGIN_TOOLS, &rec.id, &installed_tools)?;
-            tx.put_module_record(KIND_PLUGIN, &rec.id, &rec)
-        })
-            .map_err(|e| e.to_string())?;
-        return Ok(rec);
     }
 
-    // Reject CLI flag injection (e.g. `--...` / `-...`) before invoking `pi`/`dsh`
+    // 3. Reject CLI flag injection (e.g. `--...` / `-...`) before invoking `pi`/`dsh`
     if src_trimmed.starts_with('-') {
         return Err(format!(
             "invalid plugin source '{src_trimmed}': package source must not start with '-'"
         ));
     }
 
-    let mut capabilities = vec![format!("runtime:{rt}"), format!("profile:{prof}")];
-    let source = if native_local {
-        let directory = src_path.canonicalize().map_err(|e| e.to_string())?;
-        if rt == "dsh" {
-            let bytes = fs::read(directory.join("package.json")).map_err(|e| e.to_string())?;
-            let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            let name = manifest["name"].as_str().filter(|name| !name.is_empty() && !name.starts_with('-'))
-                .ok_or("package.json requires a package name")?;
-            capabilities.push(format!("harness_remove:{name}"));
-        }
-        directory.to_string_lossy().into_owned()
-    } else {
-        src_trimmed.to_owned()
-    };
-    run_harness_package_manager(store, rt, prof, true, &source)?;
-    let id = format!("harness:{rt}:{prof}:{source}");
+    let capabilities = vec![format!("runtime:{rt}"), format!("profile:{prof}"), "harness_registered:true".into()];
+    run_harness_package_manager(store, rt, prof, true, src_trimmed)?;
+    let id = format!("harness:{rt}:{prof}:{src_trimmed}");
     let rec = PluginRecord {
         id: id.clone(),
-        name: source,
+        name: src_trimmed.to_owned(),
         version: "0.1.0".into(),
         entry_path: String::new(),
         enabled: true,
@@ -3490,10 +4468,20 @@ pub fn install_plugin_package(
 pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nola_store::StoreError> {
     if let Some(record) = suite.get_record::<PluginRecord>(KIND_PLUGIN, id)? {
         let scope = |prefix: &str| record.capabilities.iter().find_map(|item| item.strip_prefix(prefix));
-        if record.entry_path.is_empty() {
+        let harness_registered = record.entry_path.is_empty()
+            || record.capabilities.iter().any(|c| c == "harness_registered:true");
+        if harness_registered {
             if let (Some(runtime), Some(profile)) = (scope("runtime:"), scope("profile:")) {
-                run_harness_package_manager(&suite.store, runtime, profile, false, scope("harness_remove:").unwrap_or(&record.name))
+                if find_binary_on_path(runtime).is_some() || record.entry_path.is_empty() {
+                    run_harness_package_manager(
+                        &suite.store,
+                        runtime,
+                        profile,
+                        false,
+                        scope("harness_remove:").unwrap_or(&record.name),
+                    )
                     .map_err(nola_store::StoreError::Other)?;
+                }
             }
         }
     }
@@ -3510,6 +4498,16 @@ pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nol
             }
         }
     }
+    // Clean up isolated plugin storage and sidebar preferences on uninstall.
+    let storage_kind = plugin_storage_kind(id);
+    let _ = suite.store.with_write_tx(|tx| {
+        for k in tx.list_module_record_ids(&storage_kind)? {
+            tx.delete_module_record(&storage_kind, &k)?;
+        }
+        Ok(())
+    });
+    let _ = cleanup_plugin_sidebar_prefs(&suite.store, id);
+    let _ = suite.store.delete_module_record(KIND_PLUGIN_TOOLS, id);
     suite.delete_record(KIND_PLUGIN, id)
 }
 
@@ -3715,9 +4713,1005 @@ pub fn reconcile_enabled_plugins(store: &Store, workspace_root: &Path) -> Plugin
     summary
 }
 
-/// Scan `<workspace>/.nola/plugins/*/nola-plugin.json`, merge persisted `PluginRecord`s,
-/// probe `pi`/`dsh` CLI availability on `PATH`, and return `{profiles, plugins}` matching
-/// `HarnessPlugins.svelte`.
+fn read_json_file(path: &Path) -> Option<Value> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Value>(&raw).ok()
+}
+
+fn is_dsh_cordis_package(pkg: &Value) -> bool {
+    if pkg
+        .get("exports")
+        .and_then(|e| e.get("./client"))
+        .is_some()
+    {
+        return true;
+    }
+    if pkg
+        .get("dsh")
+        .and_then(|d| d.get("client"))
+        .is_some()
+    {
+        return true;
+    }
+    if pkg.get("cordis").is_some() {
+        return true;
+    }
+    for dep_key in ["dependencies", "peerDependencies", "devDependencies"] {
+        if let Some(deps) = pkg.get(dep_key).and_then(Value::as_object) {
+            if deps
+                .keys()
+                .any(|k| k.starts_with("@deepseek-ai/") || k == "cordis")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn normalize_render_mode(raw: Option<&str>, has_url: bool) -> &'static str {
+    match raw.map(str::trim).unwrap_or("") {
+        "html" => "html",
+        "a2ui" => "a2ui",
+        "dsh_cordis" => "dsh_cordis",
+        "local_service" => "local_service",
+        _ if has_url => "local_service",
+        _ => "html",
+    }
+}
+
+fn make_full_page_id(plugin_id: &str, raw_page_id: &str) -> String {
+    if raw_page_id.contains(':') {
+        raw_page_id.to_string()
+    } else {
+        format!("{plugin_id}:{raw_page_id}")
+    }
+}
+
+fn build_page_descriptor(
+    plugin_id: &str,
+    pkg_name: &str,
+    item: &Value,
+    default_order: i64,
+    default_render_mode: Option<&str>,
+    dsh_cli_available: bool,
+) -> Option<Value> {
+    let raw_page_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let full_id = make_full_page_id(plugin_id, raw_page_id);
+    let title = item
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(raw_page_id);
+    let title_i18n = item
+        .get("title_i18n")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let icon = item
+        .get("icon")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("puzzlepiece.extension");
+    let has_url = item
+        .get("url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let render_mode = normalize_render_mode(
+        item.get("render_mode")
+            .and_then(Value::as_str)
+            .or(default_render_mode),
+        has_url,
+    );
+    let entry = item
+        .get("entry")
+        .or_else(|| item.get("html_path"))
+        .or_else(|| item.get("file"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+    let sidebar_obj = item.get("sidebar");
+    let default_pinned = sidebar_obj
+        .and_then(|s| s.get("default_pinned"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let order = sidebar_obj
+        .and_then(|s| s.get("order"))
+        .and_then(Value::as_i64)
+        .unwrap_or(default_order);
+    let keep_alive = item
+        .get("keep_alive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let permissions: Vec<Value> = item
+        .get("permissions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_else(|| vec![json!("storage.plugin")]);
+    let package = item
+        .get("package")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(pkg_name);
+
+    Some(json!({
+        "id": full_id,
+        "page_id": raw_page_id,
+        "plugin_id": plugin_id,
+        "package": package,
+        "title": title,
+        "title_i18n": title_i18n,
+        "icon": icon,
+        "render_mode": render_mode,
+        "entry": entry,
+        "url": url,
+        "sidebar": {
+            "default_pinned": default_pinned,
+            "pinned": default_pinned,
+            "order": order
+        },
+        "keep_alive": keep_alive,
+        "permissions": permissions,
+        "dsh_cli_available": dsh_cli_available
+    }))
+}
+
+fn discover_plugin_pages_in_dir(
+    dir: &Path,
+    pkg_name: &str,
+    plugin_id: &str,
+    nola_manifest: Option<&Value>,
+    pkg_manifest: Option<&Value>,
+    dsh_cli_available: bool,
+) -> Vec<Value> {
+    // Priority 1: explicit `nola-plugin.json` `pages` OR `package.json` `nola.pages`
+    let p1_raw: Vec<Value> = nola_manifest
+        .and_then(|m| m.get("pages").and_then(Value::as_array))
+        .or_else(|| {
+            pkg_manifest
+                .and_then(|p| p.get("nola"))
+                .and_then(|n| n.get("pages"))
+                .and_then(Value::as_array)
+        })
+        .cloned()
+        .unwrap_or_default();
+    if !p1_raw.is_empty() {
+        return p1_raw
+            .iter()
+            .filter_map(|item| {
+                build_page_descriptor(plugin_id, pkg_name, item, 50, Some("html"), dsh_cli_available)
+            })
+            .collect();
+    }
+
+    // Priority 2: DeepSeek Harness (`dsh_cordis`) auto-discovery from `package.json`
+    if let Some(pkg) = pkg_manifest {
+        if is_dsh_cordis_package(pkg) {
+            let pkg_display_name = pkg
+                .get("dsh")
+                .and_then(|d| d.get("displayName"))
+                .or_else(|| pkg.get("displayName"))
+                .or_else(|| pkg.get("name"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(plugin_id);
+            let title_i18n = pkg
+                .get("dsh")
+                .and_then(|d| d.get("title_i18n"))
+                .or_else(|| pkg.get("title_i18n"))
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let icon = pkg
+                .get("dsh")
+                .and_then(|d| d.get("icon"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("puzzlepiece.extension");
+            let client_entry = pkg
+                .get("dsh")
+                .and_then(|d| d.get("client"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    pkg.get("exports")
+                        .and_then(|e| e.get("./client"))
+                        .and_then(|c| {
+                            c.as_str().or_else(|| {
+                                c.get("import")
+                                    .or_else(|| c.get("default"))
+                                    .and_then(Value::as_str)
+                            })
+                        })
+                })
+                .unwrap_or("");
+            let real_pkg_name = pkg
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(pkg_name);
+            return vec![json!({
+                "id": format!("{plugin_id}:main"),
+                "page_id": "main",
+                "plugin_id": plugin_id,
+                "package": real_pkg_name,
+                "title": pkg_display_name,
+                "title_i18n": title_i18n,
+                "icon": icon,
+                "render_mode": "dsh_cordis",
+                "entry": client_entry,
+                "url": "",
+                "sidebar": {
+                    "default_pinned": true,
+                    "pinned": true,
+                    "order": 50
+                },
+                "keep_alive": true,
+                "permissions": ["storage.plugin", "chat.send"],
+                "dsh_cli_available": dsh_cli_available
+            })];
+        }
+    }
+
+    // Priority 3: `web-pages.json` / `pages.json` -> `local_service` (or explicit render_mode)
+    for filename in ["web-pages.json", "pages.json"] {
+        if let Some(parsed) = read_json_file(&dir.join(filename)) {
+            let arr: Vec<Value> = match parsed {
+                Value::Array(a) => a,
+                Value::Object(map) => map
+                    .get("pages")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            if !arr.is_empty() {
+                let default_mode = if filename == "web-pages.json" {
+                    Some("local_service")
+                } else {
+                    None
+                };
+                return arr
+                    .iter()
+                    .filter_map(|item| {
+                        build_page_descriptor(
+                            plugin_id,
+                            pkg_name,
+                            item,
+                            60,
+                            default_mode,
+                            dsh_cli_available,
+                        )
+                    })
+                    .collect();
+            }
+        }
+    }
+
+    Vec::new()
+}
+
+fn read_safe_regular_plugin_file(dir: &Path, rel_path: &str) -> Result<String, String> {
+    let rel = validate_plugin_entry_rel(dir, rel_path)?;
+    let candidate = dir.join(&rel);
+    let meta = fs::symlink_metadata(&candidate)
+        .map_err(|e| format!("plugin file '{}' unreadable: {e}", rel_path))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("plugin file '{}' must be a regular file", rel_path));
+    }
+    if meta.len() > MAX_PLUGIN_HTML_BYTES as u64 {
+        return Err(format!(
+            "plugin file '{}' exceeds {} byte limit",
+            rel_path, MAX_PLUGIN_HTML_BYTES
+        ));
+    }
+    fs::read_to_string(&candidate)
+        .map_err(|e| format!("failed reading plugin file '{}': {e}", rel_path))
+}
+
+fn resolve_plugin_dir_for_id(
+    store: &Store,
+    workspace_root: &Path,
+    plugin_id: &str,
+) -> Option<PathBuf> {
+    if let Ok(Some(rec)) = store.get_module_record::<PluginRecord>(KIND_PLUGIN, plugin_id) {
+        if !rec.entry_path.trim().is_empty() {
+            let ep = PathBuf::from(&rec.entry_path);
+            if ep.is_dir() {
+                return Some(ep);
+            }
+            if let Some(parent) = ep.parent() {
+                if parent.is_dir() {
+                    return Some(parent.to_path_buf());
+                }
+            }
+        }
+    }
+    let ws_candidate = workspace_root.join(".nola/plugins").join(plugin_id);
+    if ws_candidate.is_dir() {
+        return Some(ws_candidate);
+    }
+    if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let folder = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("plugin");
+            let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
+            let id = nola_manifest
+                .as_ref()
+                .map(|m| plugin_manifest_id(m, folder))
+                .unwrap_or_else(|| folder.to_string());
+            if id == plugin_id {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
+fn collect_all_plugin_dirs(
+    store: &Store,
+    workspace_root: &Path,
+    records: &[PluginRecord],
+) -> Vec<(String, String, PathBuf, Option<Value>, Option<Value>)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for dir in dirs {
+            let Some(folder) = dir.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                continue;
+            };
+            if folder.starts_with('.') {
+                continue;
+            }
+            let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
+            let pkg_manifest = read_json_file(&dir.join("package.json"));
+            if nola_manifest.is_none() && pkg_manifest.is_none() && !dir.join("pages.json").is_file() && !dir.join("web-pages.json").is_file() {
+                continue;
+            }
+            let id = nola_manifest
+                .as_ref()
+                .map(|m| plugin_manifest_id(m, &folder))
+                .unwrap_or_else(|| folder.clone());
+            if seen.insert(id.clone()) {
+                out.push((id, folder, dir, nola_manifest, pkg_manifest));
+            }
+        }
+    }
+
+    for rec in records {
+        if seen.contains(&rec.id) || rec.entry_path.trim().is_empty() {
+            continue;
+        }
+        let ep = PathBuf::from(&rec.entry_path);
+        let dir = if ep.is_dir() {
+            ep
+        } else if let Some(parent) = ep.parent() {
+            parent.to_path_buf()
+        } else {
+            continue;
+        };
+        if !dir.is_dir() {
+            continue;
+        }
+        let folder = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&rec.id)
+            .to_string();
+        let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
+        let pkg_manifest = read_json_file(&dir.join("package.json"));
+        if seen.insert(rec.id.clone()) {
+            out.push((rec.id.clone(), folder, dir, nola_manifest, pkg_manifest));
+        }
+    }
+
+    // Also inspect `<db-stem>.plugins/staged/*` if present.
+    if let Ok(Some(db_path)) = store.database_path() {
+        let staged_root = db_path.with_extension("plugins").join("staged");
+        if let Ok(entries) = fs::read_dir(&staged_root) {
+            for entry in entries.flatten() {
+                let dir = entry.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                let Some(folder) = dir.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+                    continue;
+                };
+                if folder.starts_with("_clone_") || folder.starts_with('.') {
+                    continue;
+                }
+                let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
+                let pkg_manifest = read_json_file(&dir.join("package.json"));
+                let id = nola_manifest
+                    .as_ref()
+                    .map(|m| plugin_manifest_id(m, &folder))
+                    .unwrap_or_else(|| folder.clone());
+                if seen.insert(id.clone()) {
+                    out.push((id, folder, dir, nola_manifest, pkg_manifest));
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn plugin_storage_kind(plugin_id: &str) -> String {
+    format!("plugin_storage:{}", plugin_id.trim())
+}
+
+fn validate_plugin_storage_args(plugin_id: &str, key: &str) -> Result<(String, String), String> {
+    let pid = plugin_id.trim();
+    if pid.is_empty() || pid.len() > 128 || pid.contains("..") || pid.contains('\0') {
+        return Err("invalid plugin_id for plugin storage".into());
+    }
+    let k = key.trim();
+    if k.is_empty() || k.len() > 256 || k.contains('\0') {
+        return Err("invalid key for plugin storage".into());
+    }
+    Ok((plugin_storage_kind(pid), k.to_string()))
+}
+
+pub fn plugin_storage_get(store: &Store, plugin_id: &str, key: &str) -> Result<Option<Value>, String> {
+    let (kind, k) = validate_plugin_storage_args(plugin_id, key)?;
+    store
+        .get_module_record::<Value>(&kind, &k)
+        .map_err(|e| e.to_string())
+}
+
+pub fn plugin_storage_set(
+    store: &Store,
+    plugin_id: &str,
+    key: &str,
+    value: Value,
+) -> Result<Value, String> {
+    let (kind, k) = validate_plugin_storage_args(plugin_id, key)?;
+    store
+        .put_module_record(&kind, &k, &value)
+        .map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+pub fn plugin_storage_delete(store: &Store, plugin_id: &str, key: &str) -> Result<bool, String> {
+    let (kind, k) = validate_plugin_storage_args(plugin_id, key)?;
+    store
+        .delete_module_record(&kind, &k)
+        .map_err(|e| e.to_string())
+}
+
+fn cleanup_plugin_sidebar_prefs(store: &Store, plugin_id: &str) -> Result<(), String> {
+    let prefix = format!("{plugin_id}:");
+    let Some(mut prefs) = store
+        .get_kv(KV_PLUGIN_SIDEBAR_PREFS)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    if let Some(map) = prefs.as_object_mut() {
+        let before = map.len();
+        map.retain(|k, _| k != plugin_id && !k.starts_with(&prefix));
+        if map.len() != before {
+            store
+                .set_kv(KV_PLUGIN_SIDEBAR_PREFS, &prefs)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Update persisted sidebar pin / order preference for a plugin page in KV `plugin_sidebar_prefs`.
+pub fn patch_plugin_page_sidebar(
+    store: &Store,
+    full_page_id: &str,
+    pinned: Option<bool>,
+    order: Option<i64>,
+) -> Result<Value, String> {
+    let pid = full_page_id.trim();
+    if pid.is_empty() {
+        return Err("full_page_id must not be empty".into());
+    }
+    let mut prefs = store
+        .get_kv(KV_PLUGIN_SIDEBAR_PREFS)
+        .map_err(|e| e.to_string())?
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    let entry = prefs
+        .as_object_mut()
+        .expect("object")
+        .entry(pid.to_string())
+        .or_insert_with(|| json!({}));
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    if let Some(p) = pinned {
+        entry["pinned"] = json!(p);
+    }
+    if let Some(o) = order {
+        entry["order"] = json!(o);
+    }
+    let updated_entry = entry.clone();
+    store
+        .set_kv(KV_PLUGIN_SIDEBAR_PREFS, &prefs)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "ok": true,
+        "id": pid,
+        "pinned": updated_entry.get("pinned").and_then(Value::as_bool),
+        "order": updated_entry.get("order").and_then(Value::as_i64)
+    }))
+}
+
+/// List all enabled interactive plugin pages across Priority 1 (`nola-plugin.json` / `package.json`
+/// `nola.pages`), Priority 2 (`dsh_cordis`), and Priority 3 (`web-pages.json` / `pages.json`),
+/// merged with KV `plugin_sidebar_prefs` and `dsh_cli_available`.
+pub fn list_plugin_pages(store: &Store, workspace_root: &Path) -> Vec<Value> {
+    let dsh_cli_available = find_binary_on_path("dsh").is_some();
+    let records = store
+        .list_module_records::<PluginRecord>(KIND_PLUGIN)
+        .unwrap_or_default();
+    let prefs = store
+        .get_kv(KV_PLUGIN_SIDEBAR_PREFS)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+
+    let mut pages = Vec::new();
+    for (plugin_id, folder, dir, nola_manifest, pkg_manifest) in
+        collect_all_plugin_dirs(store, workspace_root, &records)
+    {
+        let fallback_manifest = Value::Null;
+        let enabled_manifest = nola_manifest.as_ref().unwrap_or(&fallback_manifest);
+        if !plugin_enabled_state(&records, &plugin_id, &folder, enabled_manifest) {
+            continue;
+        }
+        pages.extend(discover_plugin_pages_in_dir(
+            &dir,
+            &folder,
+            &plugin_id,
+            nola_manifest.as_ref(),
+            pkg_manifest.as_ref(),
+            dsh_cli_available,
+        ));
+    }
+
+    // Priority 3 global DSH web-pages registry (`<db-stem>.plugins/harness/dsh/web-pages.json`)
+    if let Ok(Some(db_path)) = store.database_path() {
+        let global_web_pages = db_path
+            .with_extension("plugins")
+            .join("harness")
+            .join("dsh")
+            .join("web-pages.json");
+        if let Some(parsed) = read_json_file(&global_web_pages) {
+            let arr: Vec<Value> = match parsed {
+                Value::Array(a) => a,
+                Value::Object(map) => map
+                    .get("pages")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for item in arr {
+                let pid = item
+                    .get("plugin_id")
+                    .or_else(|| item.get("package"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("dsh");
+                if let Some(desc) = build_page_descriptor(
+                    pid,
+                    pid,
+                    &item,
+                    60,
+                    Some("local_service"),
+                    dsh_cli_available,
+                ) {
+                    if !pages.iter().any(|existing| existing["id"] == desc["id"]) {
+                        pages.push(desc);
+                    }
+                }
+            }
+        }
+    }
+
+    // Merge sidebar pin/order overrides from KV `plugin_sidebar_prefs`
+    if let Some(prefs_map) = prefs.as_object() {
+        for page in &mut pages {
+            let full_id = page
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Some(override_obj) = prefs_map.get(&full_id).and_then(Value::as_object) {
+                if let Some(sidebar) = page.get_mut("sidebar").and_then(Value::as_object_mut) {
+                    if let Some(pinned) = override_obj.get("pinned").and_then(Value::as_bool) {
+                        sidebar.insert("pinned".into(), json!(pinned));
+                    }
+                    if let Some(order) = override_obj.get("order").and_then(Value::as_i64) {
+                        sidebar.insert("order".into(), json!(order));
+                    }
+                }
+            }
+        }
+    }
+
+    pages.sort_by(|a, b| {
+        let oa = a["sidebar"]["order"].as_i64().unwrap_or(50);
+        let ob = b["sidebar"]["order"].as_i64().unwrap_or(50);
+        oa.cmp(&ob).then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+    });
+    pages
+}
+
+/// Read an interactive plugin page document (safe regular HTML/A2UI entry file, or
+/// `dsh_cordis` / loopback-validated `local_service` launch descriptor).
+pub fn read_plugin_page_document(
+    store: &Store,
+    workspace_root: &Path,
+    full_page_id: &str,
+) -> Result<Value, String> {
+    let target = full_page_id.trim();
+    if target.is_empty() {
+        return Err("page id must not be empty".into());
+    }
+    let pages = list_plugin_pages(store, workspace_root);
+    let mut page = pages
+        .into_iter()
+        .find(|p| p["id"].as_str() == Some(target) || p["page_id"].as_str() == Some(target))
+        .ok_or_else(|| format!("plugin_page_not_found: {target}"))?;
+
+    let plugin_id = page["plugin_id"].as_str().unwrap_or("").to_string();
+    let render_mode = page["render_mode"].as_str().unwrap_or("html").to_string();
+    let entry = page["entry"].as_str().unwrap_or("").to_string();
+    let url_str = page["url"].as_str().unwrap_or("").to_string();
+    let dsh_cli_available = find_binary_on_path("dsh").is_some();
+
+    match render_mode.as_str() {
+        "html" => {
+            let dir = resolve_plugin_dir_for_id(store, workspace_root, &plugin_id)
+                .ok_or_else(|| format!("plugin directory not found for '{plugin_id}'"))?;
+            let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
+            let pkg_manifest = read_json_file(&dir.join("package.json"));
+            let page_id_short = page["page_id"].as_str().unwrap_or("");
+            let inline_html = nola_manifest
+                .as_ref()
+                .and_then(|m| m.get("pages").and_then(Value::as_array))
+                .or_else(|| {
+                    pkg_manifest
+                        .as_ref()
+                        .and_then(|p| p.get("nola"))
+                        .and_then(|n| n.get("pages"))
+                        .and_then(Value::as_array)
+                })
+                .and_then(|arr| {
+                    arr.iter().find(|item| {
+                        item.get("id").and_then(Value::as_str) == Some(page_id_short)
+                            || item.get("id").and_then(Value::as_str) == Some(target)
+                    })
+                })
+                .and_then(|item| item.get("html").and_then(Value::as_str))
+                .map(ToString::to_string);
+
+            let html = if let Some(inline) = inline_html {
+                if inline.len() > MAX_PLUGIN_HTML_BYTES {
+                    return Err("inline plugin html exceeds maximum size limit".into());
+                }
+                inline
+            } else if !entry.is_empty() {
+                read_safe_regular_plugin_file(&dir, &entry)?
+            } else {
+                String::new()
+            };
+            page["html"] = json!(html);
+        }
+        "a2ui" => {
+            let dir = resolve_plugin_dir_for_id(store, workspace_root, &plugin_id)
+                .ok_or_else(|| format!("plugin directory not found for '{plugin_id}'"))?;
+            let a2ui_doc = if !entry.is_empty() {
+                let raw = read_safe_regular_plugin_file(&dir, &entry)?;
+                serde_json::from_str::<Value>(&raw)
+                    .map_err(|e| format!("invalid a2ui document '{entry}': {e}"))?
+            } else {
+                json!({})
+            };
+            page["a2ui"] = a2ui_doc;
+            page["html"] = json!("");
+        }
+        "dsh_cordis" => {
+            page["dsh_cli_available"] = json!(dsh_cli_available);
+            page["launch"] = json!({
+                "runtime": "dsh",
+                "profile": "web",
+                "plugin": page["package"].as_str().unwrap_or(&plugin_id),
+                "client_entry": entry,
+                "install_package": "@deepseek-ai/dsh",
+                "ready": dsh_cli_available
+            });
+            page["html"] = json!("");
+        }
+        "local_service" => {
+            let parsed = Url::parse(&url_str)
+                .map_err(|e| format!("invalid local_service url '{url_str}': {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") || !is_loopback_parsed_url(&parsed) {
+                return Err(format!(
+                    "local_service url '{url_str}' must be a loopback http(s) address"
+                ));
+            }
+            page["launch"] = json!({
+                "runtime": "local_service",
+                "url": url_str,
+                "ready": true
+            });
+            page["html"] = json!("");
+        }
+        other => {
+            return Err(format!("unsupported plugin render_mode '{other}'"));
+        }
+    }
+
+    Ok(page)
+}
+
+/// Resolve and read a static asset file inside an installed plugin's root directory,
+/// enforcing strict canonical path containment (rejecting `..`, absolute paths,
+/// symlinks, non-regular files, and oversized payloads).
+pub fn read_plugin_page_asset(
+    store: &Store,
+    workspace_root: &Path,
+    plugin_id: &str,
+    page_slug: &str,
+    asset_rel: &str,
+) -> Result<(Vec<u8>, &'static str), (u16, String)> {
+    const MAX_PLUGIN_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+    let pid = plugin_id.trim();
+    let slug = page_slug.trim();
+    let rel_raw = asset_rel.trim();
+    if pid.is_empty() || slug.is_empty() || rel_raw.is_empty() {
+        return Err((400, "plugin_id, page_slug, and asset path are required".into()));
+    }
+    if rel_raw.contains('\0') || rel_raw.contains('\\') {
+        return Err((400, "invalid plugin asset path".into()));
+    }
+    let dir = resolve_plugin_dir_for_id(store, workspace_root, pid)
+        .ok_or_else(|| (404, format!("plugin_not_found: {pid}")))?;
+    let canon_root = fs::canonicalize(&dir)
+        .map_err(|e| (404, format!("plugin directory unavailable for '{pid}': {e}")))?;
+
+    let rel = validate_plugin_entry_rel(&canon_root, rel_raw).map_err(|e| (400, e))?;
+    let candidate = canon_root.join(&rel);
+    let meta = fs::symlink_metadata(&candidate).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            (404, format!("plugin asset '{rel_raw}' not found"))
+        } else {
+            (400, format!("plugin asset '{rel_raw}' unreadable: {e}"))
+        }
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err((
+            400,
+            format!("plugin asset '{rel_raw}' must be a regular file"),
+        ));
+    }
+    let canon_file = fs::canonicalize(&candidate)
+        .map_err(|e| (400, format!("failed to canonicalize plugin asset: {e}")))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err((
+            403,
+            format!("plugin asset '{rel_raw}' escapes plugin root directory"),
+        ));
+    }
+    if meta.len() > MAX_PLUGIN_ASSET_BYTES {
+        return Err((
+            413,
+            format!(
+                "plugin asset '{rel_raw}' exceeds {} byte limit",
+                MAX_PLUGIN_ASSET_BYTES
+            ),
+        ));
+    }
+    let bytes = fs::read(&canon_file)
+        .map_err(|e| (500, format!("failed reading plugin asset '{rel_raw}': {e}")))?;
+    let ext = canon_file
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let content_type = match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        _ => "application/octet-stream",
+    };
+    Ok((bytes, content_type))
+}
+
+/// Smoke-test an installed plugin: verify record, staged directory/manifest,
+/// safe regular HTML/A2UI entry files, loopback `local_service` URLs, and `dsh` CLI availability.
+pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
+    let target_id = id.trim();
+    let dsh_cli_available = find_binary_on_path("dsh").is_some();
+    let mut warnings: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let mut render_modes: Vec<String> = Vec::new();
+
+    let record = store
+        .get_module_record::<PluginRecord>(KIND_PLUGIN, target_id)
+        .ok()
+        .flatten();
+    let dir = resolve_plugin_dir_for_id(store, workspace_root, target_id);
+
+    if record.is_none() && dir.is_none() {
+        errors.push(format!("plugin not found: {target_id}"));
+        return json!({
+            "ok": false,
+            "plugin_id": target_id,
+            "runtime": "unknown",
+            "render_modes": [],
+            "pages": [],
+            "dsh_cli_available": dsh_cli_available,
+            "warnings": warnings,
+            "errors": errors
+        });
+    }
+
+    let runtime = record
+        .as_ref()
+        .and_then(|r| {
+            r.capabilities
+                .iter()
+                .find_map(|c| c.strip_prefix("runtime:"))
+        })
+        .unwrap_or("dsh")
+        .to_string();
+
+    let mut pages = Vec::new();
+    if let Some(ref plugin_dir) = dir {
+        let nola_path = plugin_dir.join("nola-plugin.json");
+        let pkg_path = plugin_dir.join("package.json");
+        let nola_manifest = if nola_path.exists() {
+            match fs::read_to_string(&nola_path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
+            {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    errors.push(format!("invalid nola-plugin.json: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let pkg_manifest = if pkg_path.exists() {
+            match fs::read_to_string(&pkg_path)
+                .map_err(|e| e.to_string())
+                .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
+            {
+                Ok(v) => Some(v),
+                Err(e) => {
+                    errors.push(format!("invalid package.json: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if nola_manifest.is_none() && pkg_manifest.is_none() && errors.is_empty() {
+            errors.push("plugin directory missing nola-plugin.json or package.json".into());
+        }
+
+        let folder = plugin_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(target_id);
+        pages = discover_plugin_pages_in_dir(
+            plugin_dir,
+            folder,
+            target_id,
+            nola_manifest.as_ref(),
+            pkg_manifest.as_ref(),
+            dsh_cli_available,
+        );
+
+        for p in &pages {
+            let mode = p["render_mode"].as_str().unwrap_or("html").to_string();
+            if !render_modes.contains(&mode) {
+                render_modes.push(mode.clone());
+            }
+            let entry = p["entry"].as_str().unwrap_or("");
+            let url_str = p["url"].as_str().unwrap_or("");
+            match mode.as_str() {
+                "html" => {
+                    if !entry.is_empty() {
+                        if let Err(e) = read_safe_regular_plugin_file(plugin_dir, entry) {
+                            errors.push(format!("page '{}': {e}", p["id"].as_str().unwrap_or("")));
+                        }
+                    }
+                }
+                "a2ui" => {
+                    if !entry.is_empty() {
+                        match read_safe_regular_plugin_file(plugin_dir, entry) {
+                            Ok(raw) => {
+                                if let Err(e) = serde_json::from_str::<Value>(&raw) {
+                                    errors.push(format!(
+                                        "page '{}': invalid a2ui JSON: {e}",
+                                        p["id"].as_str().unwrap_or("")
+                                    ));
+                                }
+                            }
+                            Err(e) => errors.push(format!("page '{}': {e}", p["id"].as_str().unwrap_or(""))),
+                        }
+                    }
+                }
+                "local_service" => {
+                    match Url::parse(url_str) {
+                        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && is_loopback_parsed_url(&parsed) => {}
+                        _ => errors.push(format!(
+                            "page '{}': local_service URL '{}' must be loopback http(s)",
+                            p["id"].as_str().unwrap_or(""),
+                            url_str
+                        )),
+                    }
+                }
+                "dsh_cordis" => {
+                    if !dsh_cli_available {
+                        warnings.push(
+                            "dsh CLI (@deepseek-ai/dsh) is not installed on PATH; install @deepseek-ai/dsh to run dsh_cordis pages".into(),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else if record.is_some() {
+        warnings.push("plugin is registered without a local staged directory".into());
+    }
+
+    json!({
+        "ok": errors.is_empty(),
+        "plugin_id": target_id,
+        "runtime": runtime,
+        "render_modes": render_modes,
+        "pages": pages,
+        "dsh_cli_available": dsh_cli_available,
+        "warnings": warnings,
+        "errors": errors
+    })
+}
+
+/// Scan `<workspace>/.nola/plugins/*` (`nola-plugin.json` and `package.json`), merge persisted
+/// `PluginRecord`s, probe `pi`/`dsh` CLI availability on `PATH`, and return `{profiles, plugins}`
+/// matching `HarnessPlugins.svelte`.
 pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Value {
     let pi_available = find_binary_on_path("pi").is_some();
     let dsh_available = find_binary_on_path("dsh").is_some();
@@ -3736,17 +5730,45 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
             if !dir.is_dir() {
                 continue;
             }
+            let folder_name = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("plugin")
+                .to_string();
+            if folder_name.starts_with('.') {
+                continue;
+            }
             let manifest_path = dir.join("nola-plugin.json");
-            let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            let pkg_path = dir.join("package.json");
+            let nola_manifest = read_json_file(&manifest_path);
+            let pkg_manifest = read_json_file(&pkg_path);
+            if nola_manifest.is_none() && pkg_manifest.is_none() {
                 continue;
-            };
-            let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
-                continue;
-            };
-            let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
-            let id = plugin_manifest_id(&manifest, &folder_name);
-            let m = Args(&manifest);
-            let name = m.str_trimmed("name").unwrap_or(&id).to_string();
+            }
+            let empty_obj = json!({});
+            let primary = nola_manifest
+                .as_ref()
+                .or(pkg_manifest.as_ref())
+                .unwrap_or(&empty_obj);
+            let id = nola_manifest
+                .as_ref()
+                .map(|m| plugin_manifest_id(m, &folder_name))
+                .unwrap_or_else(|| folder_name.clone());
+            let m = Args(primary);
+            let name = nola_manifest
+                .as_ref()
+                .and_then(|n| n.get("name").and_then(Value::as_str))
+                .or_else(|| {
+                    pkg_manifest.as_ref().and_then(|p| {
+                        p.get("dsh")
+                            .and_then(|d| d.get("displayName"))
+                            .or_else(|| p.get("name"))
+                            .and_then(Value::as_str)
+                    })
+                })
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&id)
+                .to_string();
             let version = m.str_or("version", "0.1.0").to_string();
             let stored = records.iter().find(|record| record.id == id);
             let scope = |prefix: &str| {
@@ -3754,22 +5776,29 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
             };
             let runtime = scope("runtime:").or_else(|| m.str("runtime")).unwrap_or("dsh");
             let profile = scope("profile:").or_else(|| m.str("profile")).unwrap_or("web");
-            let source = m.str("source").map(str::to_string).unwrap_or_else(|| format!("{name}@{version}"));
+            let source = scope("source:")
+                .or_else(|| m.str("source"))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{name}@{version}"));
 
-            let pages: Vec<Value> = manifest
-                .get("pages")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|p| {
-                            let pid = p.get("id").and_then(Value::as_str)?;
-                            let title = p.get("title").and_then(Value::as_str).unwrap_or(pid);
-                            Some(json!({ "id": pid, "title": title }))
-                        })
-                        .collect()
+            let pages: Vec<Value> = discover_plugin_pages_in_dir(
+                &dir,
+                &folder_name,
+                &id,
+                nola_manifest.as_ref(),
+                pkg_manifest.as_ref(),
+                dsh_available,
+            )
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "id": p["id"],
+                    "title": p["title"],
+                    "render_mode": p["render_mode"]
                 })
-                .unwrap_or_default();
-            let links: Vec<Value> = manifest
+            })
+            .collect();
+            let links: Vec<Value> = primary
                 .get("links")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -3783,7 +5812,7 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 })
                 .unwrap_or_default();
 
-            let enabled = plugin_enabled_state(&records, &id, &folder_name, &manifest);
+            let enabled = plugin_enabled_state(&records, &id, &folder_name, primary);
             let pkg_entry = json!({
                 "id": id,
                 "enabled": enabled,
@@ -3797,14 +5826,22 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 _ => dsh_web_packages.push(pkg_entry),
             }
 
+            let effective_manifest_path = if nola_manifest.is_some() {
+                manifest_path
+            } else {
+                pkg_path
+            };
             discovered_plugins.push(json!({
                 "id": id,
                 "name": name,
                 "version": version,
-                "entry_path": m.str_or("entry_path", ""),
-                "manifest_path": manifest_path.display().to_string(),
+                "entry_path": stored.map(|s| s.entry_path.as_str()).unwrap_or_else(|| m.str_or("entry_path", "")),
+                "manifest_path": effective_manifest_path.display().to_string(),
                 "enabled": enabled,
-                "capabilities": manifest.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+                "capabilities": stored
+                    .map(|s| json!(s.capabilities))
+                    .unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
+                "dsh_cli_available": dsh_available,
                 "source": "manifest"
             }));
         }
@@ -3835,6 +5872,7 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
             "entry_path": rec.entry_path,
             "enabled": rec.enabled,
             "capabilities": rec.capabilities,
+            "dsh_cli_available": dsh_available,
             "source": "store"
         }));
     }
@@ -3867,13 +5905,10 @@ pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecor
         let Some(package) = folder.to_str() else {
             continue;
         };
-        if !dir.is_dir() {
+        if !dir.is_dir() || package.starts_with('.') {
             continue;
         }
-        let manifest = fs::read(dir.join("nola-plugin.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .unwrap_or(Value::Null);
+        let manifest = read_json_file(&dir.join("nola-plugin.json")).unwrap_or(Value::Null);
         let id = plugin_manifest_id(&manifest, package);
         if plugin_enabled_state(records, &id, package, &manifest) {
             pages.extend(plugin_page_documents(&dir, package, &id, &manifest));
@@ -3924,19 +5959,12 @@ fn plugin_page_documents(
         let html = if let Some(inline) = item.get("html").and_then(|v| v.as_str()) {
             inline.to_string()
         } else if let Some(rel_file) = item
-            .get("html_path")
+            .get("entry")
+            .or_else(|| item.get("html_path"))
             .or_else(|| item.get("file"))
             .and_then(|v| v.as_str())
         {
-            let candidate = dir.join(rel_file);
-            if path_within_workspace(dir, &candidate) {
-                fs::read_to_string(&candidate)
-                    .ok()
-                    .filter(|s| s.len() <= MAX_PLUGIN_HTML_BYTES)
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            }
+            read_safe_regular_plugin_file(dir, rel_file).unwrap_or_default()
         } else {
             String::new()
         };
@@ -4139,7 +6167,7 @@ impl ToolHandler for LocalModelManageTool {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
-                match ModelDownloadManager::global().cancel_download(&self.suite.store, dl_id) {
+                match ModelDownloadManager::global().cancel_download(&self.suite.store, Some(dl_id)) {
                     Ok(res) => ok_json(res, format!("Cancelled model download '{dl_id}'")),
                     Err(e) => err_tool("download_error", e),
                 }
@@ -4209,11 +6237,11 @@ impl ToolHandler for PluginManageTool {
     fn spec(&self) -> ToolSpec {
         deferred_spec(
             "plugin_manage",
-            "Register, install, reconcile, list, inspect harness catalog/pages, or remove Harness Plugins.",
+            "Install, test, reconcile, list, inspect interactive pages/catalog, register, or remove plugins. When the user gives a plugin URL, GitHub repository URL, npm package, or local plugin directory in natural language, call action='install' with source=<url|pkg|path>, then call action='test' with id=<plugin_id> to verify the plugin and discovered pages, and call action='pages' to inspect interactive pages.",
             json!({
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "enum": ["register", "install", "reconcile", "list", "catalog", "pages", "delete"] },
+                    "action": { "type": "string", "enum": ["register", "install", "test", "reconcile", "list", "catalog", "pages", "delete"] },
                     "id": { "type": "string" },
                     "name": { "type": "string" },
                     "version": { "type": "string" },
@@ -4266,6 +6294,28 @@ impl ToolHandler for PluginManageTool {
                     Err(e) => err_tool("plugin_install_error", e),
                 }
             }
+            "test" => {
+                let id = match a.req_str("id") {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                };
+                let report = test_plugin(&self.suite.store, &self.suite.workspace_root, id);
+                if report["ok"].as_bool() == Some(true) {
+                    let count = report["pages"].as_array().map_or(0, Vec::len);
+                    ok_json(
+                        report,
+                        format!("Verified plugin '{id}' ({count} interactive page(s) discovered)"),
+                    )
+                } else {
+                    let msg = report["errors"]
+                        .as_array()
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or("plugin smoke test failed")
+                        .to_string();
+                    ToolExecutionResult::err_structured("plugin_test_failed", msg, Some(report))
+                }
+            }
             "reconcile" => {
                 let summary =
                     reconcile_enabled_plugins(&self.suite.store, &self.suite.workspace_root);
@@ -4277,15 +6327,11 @@ impl ToolHandler for PluginManageTool {
                 "Loaded harness plugin catalog",
             ),
             "pages" => {
-                let records = match self.suite.list_records::<PluginRecord>(KIND_PLUGIN) {
-                    Ok(records) => records,
-                    Err(err) => return err_tool("plugin_error", err.to_string()),
-                };
-                let pages = active_desktop_plugin_pages(&self.suite.workspace_root, &records);
+                let pages = list_plugin_pages(&self.suite.store, &self.suite.workspace_root);
                 let count = pages.len();
                 ok_json(
                     json!({"count": count, "pages": pages}),
-                    format!("Discovered {count} desktop plugin page(s)"),
+                    format!("Discovered {count} interactive plugin page(s)"),
                 )
             }
             "delete" => {

@@ -198,6 +198,147 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     var format: Format? = nil
     var cron: String? = nil
     var notifyChannelId: String? = nil
+    var approvedCapabilities: [String]? = nil
+    var authorizationApproved: Bool? = nil
+    var scriptApproved: Bool? = nil
+    var authorizationFingerprint: String? = nil
+    var authorizedAtMs: Int64? = nil
+
+    private static func canonicalAuthorizationFormat(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "agent" }
+        let lower = trimmed.lowercased()
+        switch lower {
+        case "prompt", "agent", "agent_prompt", "prompt_automation":
+            return "agent"
+        case "html", "search", "rss", "json", "icalendar", "file", "folder", "script",
+             "reminder", "data_source", "webhook":
+            return lower
+        default:
+            return trimmed
+        }
+    }
+
+    private static func canonicalCapabilityDomain(_ raw: String) -> String? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "files", "file":
+            return "files"
+        case "shell", "bash":
+            return "shell"
+        case "network", "web":
+            return "network"
+        case "mcp":
+            return "mcp"
+        case "browser_desktop", "browser-desktop", "browser", "desktop":
+            return "browser_desktop"
+        default:
+            return nil
+        }
+    }
+
+    private static func defaultAuthorizationCapabilities(for canonicalFormat: String) -> [String] {
+        switch canonicalFormat {
+        case "script":
+            return ["files", "shell"]
+        case "webhook":
+            return ["network"]
+        case "data_source":
+            return ["files", "network"]
+        default:
+            return ["files"]
+        }
+    }
+
+    static func computeAuthorizationFingerprint(
+        format: Format,
+        prompt: String,
+        workspaceRoot: String,
+        approvedCapabilities: [String]?,
+        script: String? = nil,
+        cwd: String? = nil,
+        url: String? = nil,
+        permissionProfile: String? = nil
+    ) -> String {
+        let canonicalFormat = canonicalAuthorizationFormat(format.rawValue)
+        let normalizedURL: String
+        if canonicalFormat == "agent" || canonicalFormat == "script" {
+            normalizedURL = ""
+        } else {
+            normalizedURL = (url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        let promptVal: String
+        let scriptVal: String
+        let cwdVal: String
+        if canonicalFormat == "script" {
+            let parsedScriptJSON = (try? JSONSerialization.jsonObject(with: Data(prompt.utf8))) as? [String: Any]
+            let resolvedScript = script
+                ?? (parsedScriptJSON?["script"] as? String)
+                ?? ""
+            let resolvedCwd = (cwd
+                ?? (parsedScriptJSON?["cwd"] as? String)
+                ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let isScriptAutomationKind = (parsedScriptJSON?["kind"] as? String) == "script_automation"
+            if !resolvedScript.isEmpty || isScriptAutomationKind {
+                promptVal = ""
+            } else {
+                promptVal = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            scriptVal = resolvedScript
+            cwdVal = resolvedCwd
+        } else {
+            promptVal = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            scriptVal = ""
+            cwdVal = ""
+        }
+
+        let normalizedCapabilities: [String]
+        if let approvedCapabilities {
+            normalizedCapabilities = Array(
+                Set(approvedCapabilities.compactMap { canonicalCapabilityDomain($0) })
+            ).sorted()
+        } else {
+            normalizedCapabilities = defaultAuthorizationCapabilities(for: canonicalFormat).sorted()
+        }
+
+        let payload: [String: Any] = [
+            "format": canonicalFormat,
+            "prompt": promptVal,
+            "script": scriptVal,
+            "cwd": cwdVal,
+            "url": normalizedURL,
+            "workspaceRoot": workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines),
+            "permissionProfile": (permissionProfile ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            "approvedCapabilities": normalizedCapabilities,
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: payload,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ) else {
+            return "\(canonicalFormat)|\(promptVal)|\(scriptVal)|\(cwdVal)|\(normalizedURL)|\(workspaceRoot)|\(permissionProfile ?? "")|\(normalizedCapabilities.joined(separator: ","))"
+        }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var currentAuthorizationFingerprint: String {
+        Self.computeAuthorizationFingerprint(
+            format: effectiveFormat,
+            prompt: prompt,
+            workspaceRoot: workspacePath,
+            approvedCapabilities: approvedCapabilities,
+            permissionProfile: executionSpec?.permissionProfile
+        )
+    }
+
+    var needsAuthorization: Bool {
+        if authorizationApproved == false { return true }
+        if effectiveFormat == .script && scriptApproved != true { return true }
+        if let stored = authorizationFingerprint, !stored.isEmpty, stored != currentAuthorizationFingerprint {
+            return true
+        }
+        return false
+    }
 
     var effectiveFormat: Format { format ?? .agent }
     var effectiveContextSources: Set<ContextSource> { contextSources ?? [] }
@@ -1471,6 +1612,21 @@ final class MacAutomationStore {
         else { fields.removeValue(forKey: "skillID") }
         if fields["notifyChannelId"] == nil, let snakeChannel = fields["notify_channel_id"] as? String {
             fields["notifyChannelId"] = snakeChannel
+        }
+        if fields["approvedCapabilities"] == nil, let snakeCaps = fields["approved_capabilities"] as? [String] {
+            fields["approvedCapabilities"] = snakeCaps
+        }
+        if fields["authorizationApproved"] == nil, let snakeAuth = fields["authorization_approved"] as? Bool {
+            fields["authorizationApproved"] = snakeAuth
+        }
+        if fields["scriptApproved"] == nil, let snakeScriptApproved = fields["script_approved"] as? Bool {
+            fields["scriptApproved"] = snakeScriptApproved
+        }
+        if fields["authorizationFingerprint"] == nil, let snakeFingerprint = fields["authorization_fingerprint"] as? String {
+            fields["authorizationFingerprint"] = snakeFingerprint
+        }
+        if fields["authorizedAtMs"] == nil, let snakeAuthorizedAtMs = fields["authorized_at_ms"] as? NSNumber {
+            fields["authorizedAtMs"] = snakeAuthorizedAtMs.int64Value
         }
         let automation = try JSONDecoder().decode(MacAutomation.self, from: JSONSerialization.data(withJSONObject: fields))
         try validateExecutionSpec(spec, for: automation)

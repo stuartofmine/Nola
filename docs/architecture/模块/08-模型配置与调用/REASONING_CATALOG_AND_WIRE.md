@@ -4,10 +4,12 @@
 
 推理支持、可选档位、推理开关、token 预算和公开摘要是不同能力。档位属于具体连接、模型及协议，不是全局枚举；`automatic` 表示省略控制、采用提供商默认，显式 `none` 只有服务端声明支持时才能发送。不能凭模型名猜档位，也不能在请求失败后静默改成 `none`、其他档位或另一种协议。
 
-## 协议能力建模原则
+## 参考实现核对
 
-- 推理开关、显式 effort 档位列表与 token 预算分属不同协议能力；提供商默认 `automatic`/`default` 不应编码为显式 variant，关闭推理也不得一律映射为 `reasoning_effort=none`。
-- 目录接口返回的 `supported_reasoning_levels` / `reasoning_levels` 仅作为实时发现快照；Nola 作为客户端严格按用户显式选择执行或明确拒绝，不做静默拟合降档。
+2026-11-14 核对了以下固定版本，避免本地参考副本过旧：
+
+- OpenCode `f6e0c2d0833ffe772035f221fed923e1cd5fb408`：[models-dev.ts](https://github.com/anomalyco/opencode/blob/f6e0c2d0833ffe772035f221fed923e1cd5fb408/packages/core/src/models-dev.ts) 读取 models.dev 的结构化 `capabilities.reasoning`；[variant.ts](https://github.com/anomalyco/opencode/blob/f6e0c2d0833ffe772035f221fed923e1cd5fb408/packages/core/src/variant.ts) 将 effort、toggle、budget 转成协议对应的 variants。提供商默认 `default` 不作为显式 variant，开关关闭不一律编码成 `reasoning_effort=none`。其供应商特定映射不能泛化为所有兼容端点的能力。
+- Magpie `6112dd37c14fb6c66d021c8a761f6fa7c9419485`：[接入契约](https://github.com/yetone/magpie/blob/6112dd37c14fb6c66d021c8a761f6fa7c9419485/docs/integrating.md) 公开 `/v1/models` 的 `supported_reasoning_levels` 对象数组及 `reasoning_levels` 字符串数组；[live.go](https://github.com/yetone/magpie/blob/6112dd37c14fb6c66d021c8a761f6fa7c9419485/internal/catalog/live.go) 读取实时目录；[ir.go](https://github.com/yetone/magpie/blob/6112dd37c14fb6c66d021c8a761f6fa7c9419485/internal/gateway/ir.go) 按目标协议转换，并可能拟合到目标模型支持的邻近档位。Nola 是客户端，不照搬网关的静默拟合策略；用户的显式选择必须原值执行或明确拒绝。
 
 ## Nola 的端到端约束
 

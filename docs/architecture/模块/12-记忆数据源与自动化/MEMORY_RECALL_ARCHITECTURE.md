@@ -7,18 +7,38 @@
 This document separates the implemented memory pipeline from the target recall contract. It is
 not evidence that the target contract is already available.
 
-## Design principles
+## Reference comparison
 
-Nola's long-term memory recall design follows three core principles:
+### Codex
 
-- **Separation of routing and evidence**: keep a very small always-loaded resident profile
-  separate from detailed memories retrieved explicitly on demand with provenance citations.
-- **Incremental, bounded consolidation**: inspect existing records before writing, merge
-  rather than duplicate, record absolute temporal validity, supersede contradicted facts,
-  and prune stale entries under Core ownership tokens, lease heartbeats, frozen input
-  digests, and completion watermarks.
-- **Typed Core policy and provenance**: retain Core-enforced namespace, scope, sensitivity,
-  and retention boundaries rather than unrestricted plugin-owned memory writes.
+The checked-in Codex memory implementation uses two write stages and progressive disclosure:
+
+- Stage 1 extracts bounded rollout-level evidence.
+- Stage 2 consolidates it into a compact always-loaded summary, a searchable handbook, rollout
+  summaries, and optional reusable skills.
+- The summary is an index, not a copy of memory content.
+- Detailed memory is retrieved explicitly and returned with file and rollout citations.
+- Input selection, ownership, watermarks, retention, metrics, and failure outcomes are persisted.
+
+The main idea Nola should absorb is not the file format. It is the separation between a very
+small routing layer and evidence that is loaded only when the current task needs it.
+
+### Claude Code
+
+The checked-in Claude prompts use a compact index plus topic files. Consolidation is explicitly
+incremental: inspect the index, gather recent signal, merge rather than duplicate, convert relative
+dates to absolute dates, remove contradicted facts, and prune stale index entries. Memory writes are
+restricted to the memory area and use a limited read-before-write workflow.
+
+The useful ideas for Nola are absolute temporal semantics, explicit correction and forgetting,
+compact routing metadata, and bounded consolidation. Nola's Core ownership token, lease heartbeat,
+frozen input digest, and completion watermark are already stronger than Claude's file-lock scheme.
+
+### OpenCode
+
+No equivalent staged durable-memory subsystem was found in the checked-in OpenCode tree. Its more
+relevant strength is extensibility and session/tool composition. Nola should retain typed Core
+policy and provenance rather than replacing them with unrestricted plugin-owned memory writes.
 
 ## Implemented Nola behavior
 

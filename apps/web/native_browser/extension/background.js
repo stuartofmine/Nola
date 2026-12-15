@@ -66,7 +66,39 @@ function setNativeStatus(state, detail) {
   console.log("Nola native status", nativeStatus);
 }
 
+const RECONNECT_ALARM_NAME = "nola_native_reconnect";
+
+function ensureReconnectAlarm() {
+  if (!chrome.alarms || typeof chrome.alarms.create !== "function") return;
+  try {
+    chrome.alarms.create(RECONNECT_ALARM_NAME, { periodInMinutes: 0.5 });
+  } catch (_) {}
+}
+
+if (chrome.alarms && chrome.alarms.onAlarm) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm && alarm.name === RECONNECT_ALARM_NAME && !nativePort) {
+      connectNativeHost();
+    }
+  });
+}
+
+if (chrome.tabs && chrome.tabs.onActivated) {
+  chrome.tabs.onActivated.addListener(() => {
+    if (!nativePort) connectNativeHost();
+  });
+}
+
+if (chrome.windows && chrome.windows.onFocusChanged) {
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId !== chrome.windows.WINDOW_ID_NONE && !nativePort) {
+      connectNativeHost();
+    }
+  });
+}
+
 function scheduleReconnect() {
+  ensureReconnectAlarm();
   if (reconnectTimer) return;
   const delay = Math.min(reconnectDelayMs, 30_000) + Math.floor(Math.random() * 250);
   reconnectDelayMs = Math.min(Math.round(reconnectDelayMs * 1.7), 30_000);
@@ -344,28 +376,88 @@ async function requireOwnedTab(ownerId) {
   return tab;
 }
 
+const DEFAULT_NOLA_TAB_GROUP_TITLE = "Nola";
+const DEFAULT_NOLA_TAB_GROUP_COLOR = "blue";
+const VALID_TAB_GROUP_COLORS = new Set(["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"]);
+const tabGroupQueues = new Map();
+
+function ensureTabInNolaGroup(tab, options = {}) {
+  if (!tab || !Number.isInteger(tab.id)) return Promise.resolve(null);
+  const windowKey = Number.isInteger(tab.windowId) ? tab.windowId : "default";
+  const previous = tabGroupQueues.get(windowKey) || Promise.resolve();
+  const task = previous.then(() => ensureTabInNolaGroupUnlocked(tab, options));
+  const tail = task.then(() => undefined, () => undefined);
+  tabGroupQueues.set(windowKey, tail);
+  tail.then(() => {
+    if (tabGroupQueues.get(windowKey) === tail) tabGroupQueues.delete(windowKey);
+  });
+  return task;
+}
+
+async function ensureTabInNolaGroupUnlocked(tab, options = {}) {
+  if (!tab || !Number.isInteger(tab.id)) return null;
+  if (options.group === false || tab.pinned) return null;
+  if (typeof chrome.tabs?.group !== "function" || !chrome.tabGroups) return null;
+  const preserveExistingGroup = options.preserveExistingGroup === true;
+  const noneGroupId = chrome.tabGroups.TAB_GROUP_ID_NONE ?? -1;
+  if (preserveExistingGroup && Number.isInteger(tab.groupId) && tab.groupId !== noneGroupId) {
+    return tab.groupId;
+  }
+  const title = String(options.group_title || DEFAULT_NOLA_TAB_GROUP_TITLE).trim() || DEFAULT_NOLA_TAB_GROUP_TITLE;
+  const rawColor = String(options.group_color || DEFAULT_NOLA_TAB_GROUP_COLOR).trim().toLowerCase();
+  const color = VALID_TAB_GROUP_COLORS.has(rawColor) ? rawColor : DEFAULT_NOLA_TAB_GROUP_COLOR;
+  try {
+    const existingGroups = await chrome.tabGroups.query({ windowId: tab.windowId, title });
+    const targetGroup = Array.isArray(existingGroups) && existingGroups.length ? existingGroups[0] : null;
+    if (targetGroup && Number.isInteger(targetGroup.id)) {
+      if (tab.groupId === targetGroup.id) return targetGroup.id;
+      const groupId = await chrome.tabs.group({ groupId: targetGroup.id, tabIds: [tab.id] });
+      return groupId;
+    }
+    const groupId = await chrome.tabs.group({
+      tabIds: [tab.id],
+      createProperties: Number.isInteger(tab.windowId) ? { windowId: tab.windowId } : undefined,
+    });
+    await chrome.tabGroups.update(groupId, { title, color, collapsed: false }).catch(() => null);
+    return groupId;
+  } catch (error) {
+    console.warn("Nola tab group assignment skipped:", error);
+    return null;
+  }
+}
+
 async function openPage(args) {
   const url = String(args.url || "").trim();
   if (!/^https?:\/\//i.test(url)) throw new Error("Only http(s) URLs can be opened");
   const owner = String(args.nola_owner_id || "").trim();
   if (!owner) throw new Error("Browser navigation requires an owner");
+  const shouldFocus = args.focus === true;
   let tab;
+  let reusedTab = false;
+  let previousUrl = "";
   if (args.new_tab) {
-    tab = await chrome.tabs.create({ url, active: true });
+    tab = await chrome.tabs.create({ url, active: shouldFocus });
   } else {
     const active = await requireOwnedTab(owner).catch(() => null);
-    tab = active ? await chrome.tabs.update(active.id, { url, active: true }) : await chrome.tabs.create({ url, active: true });
+    if (active) {
+      reusedTab = true;
+      previousUrl = active.url || "";
+      tab = await chrome.tabs.update(active.id, shouldFocus ? { url, active: true } : { url });
+    } else {
+      tab = await chrome.tabs.create({ url, active: shouldFocus });
+    }
   }
   await bindOwnedTab(owner, tab.id);
+  const groupId = await ensureTabInNolaGroup(tab, args);
   try {
-    await waitForTabComplete(tab.id, 30000);
+    await waitForTabComplete(tab.id, 30000, { expectNavigation: reusedTab, previousUrl, targetUrl: url });
     await installPageDiagnostics(tab.id);
     return { ...(await captureState({ tabId: tab.id, screenshot: args.screenshot !== false })),
-      action_receipt: { action: "open_page", state: "executed", tab_id: tab.id, url } };
+      action_receipt: { action: "open_page", state: "executed", tab_id: tab.id, url, group_id: groupId } };
   } catch (error) {
     // Navigation has happened. Observation failure must not invite replaying it.
     return { ok: true, url, final_url: tab.url || url, title: tab.title || "",
-      action_receipt: { action: "open_page", state: "executed", tab_id: tab.id, url },
+      action_receipt: { action: "open_page", state: "executed", tab_id: tab.id, url, group_id: groupId },
       observation: { state: "failed", error: String(error?.message || error), retry_action: "inspect" } };
   }
 }
@@ -552,23 +644,40 @@ async function diagnosticsEvents(kind, args = {}) {
 
 async function collectPages() {
   const tabs = await chrome.tabs.query({});
+  const groupMeta = new Map();
+  if (chrome.tabGroups?.query) {
+    const groups = await chrome.tabGroups.query({}).catch(() => []);
+    for (const group of groups || []) {
+      if (group && Number.isInteger(group.id)) {
+        groupMeta.set(group.id, { title: group.title || "", color: group.color || "" });
+      }
+    }
+  }
+  const noneGroupId = chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1;
   return (tabs || [])
     .slice()
     .sort((a, b) => {
       if ((a.windowId || 0) !== (b.windowId || 0)) return (a.windowId || 0) - (b.windowId || 0);
       return (a.index || 0) - (b.index || 0);
     })
-    .map((tab, index) => ({
-      index: index + 1,
-      tab_id: tab.id || 0,
-      window_id: tab.windowId || 0,
-      window_index: tab.index || 0,
-      active: Boolean(tab.active),
-      highlighted: Boolean(tab.highlighted),
-      pinned: Boolean(tab.pinned),
-      title: tab.title || "",
-      url: tab.url || "",
-    }));
+    .map((tab, index) => {
+      const hasGroup = Number.isInteger(tab.groupId) && tab.groupId !== noneGroupId;
+      const group = hasGroup ? groupMeta.get(tab.groupId) : null;
+      return {
+        index: index + 1,
+        tab_id: tab.id || 0,
+        window_id: tab.windowId || 0,
+        window_index: tab.index || 0,
+        active: Boolean(tab.active),
+        highlighted: Boolean(tab.highlighted),
+        pinned: Boolean(tab.pinned),
+        group_id: hasGroup ? tab.groupId : null,
+        group_title: group ? group.title : "",
+        group_color: group ? group.color : "",
+        title: tab.title || "",
+        url: tab.url || "",
+      };
+    });
 }
 
 async function listPages(args = {}) {
@@ -608,8 +717,13 @@ async function switchPage(args = {}) {
 
   const page = matches[0];
   await bindOwnedTab(args.nola_owner_id, page.tab_id);
-  if (page.window_id) await chrome.windows.update(page.window_id, { focused: true }).catch(() => null);
-  const tab = await chrome.tabs.update(page.tab_id, { active: true });
+  if (args.focus === true && page.window_id) {
+    await chrome.windows.update(page.window_id, { focused: true }).catch(() => null);
+  }
+  const tab = args.focus === true
+    ? await chrome.tabs.update(page.tab_id, { active: true })
+    : await chrome.tabs.get(page.tab_id);
+  await ensureTabInNolaGroup(tab, { ...args, preserveExistingGroup: true });
   await sleep(200);
   try {
     return await captureState({ tabId: page.tab_id, screenshot: args.screenshot !== false });
@@ -626,23 +740,99 @@ async function switchPage(args = {}) {
   }
 }
 
-function waitForTabComplete(tabId, timeoutMs) {
-  return new Promise((resolve) => {
+function waitForTabComplete(tabId, timeoutMs, options = {}) {
+  const expectNavigation = options.expectNavigation === true;
+  const previousUrl = String(options.previousUrl || "");
+  return new Promise((resolve, reject) => {
     let done = false;
-    const timer = setTimeout(finish, timeoutMs);
-    function finish() {
+    let sawLoading = false;
+    let graceTimer = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+    };
+    const finish = () => {
       if (done) return;
       done = true;
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
+      cleanup();
       resolve();
+    };
+    const fail = (error) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      reject(error instanceof Error ? error : new Error(String(error)));
+    };
+    const timer = setTimeout(() => {
+      fail(new Error(`Timed out waiting for tab ${tabId} to finish loading after ${timeoutMs}ms`));
+    }, timeoutMs);
+    function onUpdated(updatedTabId, info, updatedTab) {
+      if (updatedTabId !== tabId) return;
+      if (info.status === "loading") {
+        sawLoading = true;
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+        return;
+      }
+      if (info.status === "complete") {
+        if (!expectNavigation || sawLoading) {
+          finish();
+          return;
+        }
+        const currentUrl = String(info.url || (updatedTab && updatedTab.url) || "");
+        if (previousUrl && currentUrl && currentUrl !== previousUrl) {
+          finish();
+        }
+      }
     }
-    function listener(updatedTabId, info) {
-      if (updatedTabId === tabId && info.status === "complete") finish();
+    function onRemoved(removedTabId) {
+      if (removedTabId === tabId) {
+        fail(new Error(`Browser tab ${tabId} was closed before navigation completed`));
+      }
     }
-    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
     chrome.tabs.get(tabId, (tab) => {
-      if (chrome.runtime.lastError || !tab || tab.status === "complete") finish();
+      if (done) return;
+      if (chrome.runtime.lastError || !tab) {
+        fail(new Error(chrome.runtime.lastError?.message || `Browser tab ${tabId} is no longer available`));
+        return;
+      }
+      if (tab.status === "loading") {
+        sawLoading = true;
+        return;
+      }
+      if (tab.status === "complete") {
+        if (!expectNavigation) {
+          finish();
+          return;
+        }
+        const currentUrl = String(tab.url || "");
+        if (previousUrl && currentUrl && currentUrl !== previousUrl) {
+          finish();
+          return;
+        }
+        // Give Chrome a brief grace window to emit status="loading" for a
+        // reused tab; if it was a same-document/hash update, resolve once settled.
+        graceTimer = setTimeout(() => {
+          if (done || sawLoading) return;
+          chrome.tabs.get(tabId, (latest) => {
+            if (done || sawLoading) return;
+            if (chrome.runtime.lastError || !latest) {
+              fail(new Error(chrome.runtime.lastError?.message || `Browser tab ${tabId} is no longer available`));
+              return;
+            }
+            if (latest.status === "complete") finish();
+          });
+        }, 500);
+      }
     });
   });
 }
@@ -714,6 +904,7 @@ function actionStateFingerprint(state) {
   return [
     state.final_url || state.url || "",
     state.title || "",
+    `${Number(state.scroll_x || 0)},${Number(state.scroll_y || 0)}`,
     String(state.visible_text || "").slice(0, 20_000),
     controls,
   ].join("\n---\n");
@@ -1100,14 +1291,18 @@ function selectorConditionInPage(selector) {
   return { visible: nodes.filter(isVisible).length, total: nodes.length };
 }
 
+function notStartedError(message) {
+  return Object.assign(new Error(message), { actionStatus: "not_started" });
+}
+
 async function trustedInteract(tab, kind, args) {
   if (kind !== "type_text" && (!chrome.debugger || typeof chrome.debugger.attach !== "function")) {
-    throw new Error("chrome.debugger is unavailable");
+    throw notStartedError("chrome.debugger is unavailable");
   }
   if (kind === "hover") {
     const point = await resolveTargetPoint(tab.id, args);
     if (point.frameId && point.frameId !== 0) {
-      throw new Error("hover target is inside an iframe; using frame-local DOM fallback");
+      throw notStartedError("hover target is inside an iframe; using frame-local DOM fallback");
     }
     await withDebugger(tab.id, async (debuggee) => {
       await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
@@ -1127,17 +1322,33 @@ async function trustedInteract(tab, kind, args) {
     const button = mouseButtonName(args.button);
     const buttons = mouseButtonMask(button);
     const modifiers = debuggerModifierMask(args);
-    const clicks = intArg(args || {}, "clicks", 1, 1, 3);
+    const rawClicks = args && args.click_count !== undefined ? args.click_count : (args && args.clicks);
+    const clicks = intArg({ clicks: rawClicks }, "clicks", 1, 1, 3);
     const waitAfterMs = intArg(args || {}, "wait_after_ms", 500, 0, 5000);
-    const canUseFormControlFastPath = button === "left" && clicks === 1 && modifiers === 0;
-    const formControl = canUseFormControlFastPath ? await activateFormControl(tab.id, args) : null;
-    if (formControl && formControl.ok && formControl.handled) {
-      await sleep(waitAfterMs);
-      return captureAfterAction({ tabId: tab.id, screenshot: args.screenshot !== false });
-    }
-    const point = await resolveTargetPoint(tab.id, args);
-    if (point.frameId && point.frameId !== 0) {
-      throw new Error("target is inside an iframe; using frame-local DOM fallback");
+    const hasRawCoordinates = Boolean(
+      args && args.x != null && args.y != null && !args.selector && !args.ref
+    );
+    let point;
+    if (hasRawCoordinates) {
+      point = { x: Number(args.x), y: Number(args.y), frameId: 0 };
+    } else {
+      const canUseFormControlFastPath = button === "left" && clicks === 1 && modifiers === 0;
+      let formControl = null;
+      if (canUseFormControlFastPath) {
+        try {
+          formControl = await activateFormControl(tab.id, args);
+        } catch (_formError) {
+          formControl = null;
+        }
+      }
+      if (formControl && formControl.ok && formControl.handled) {
+        await sleep(waitAfterMs);
+        return captureAfterAction({ tabId: tab.id, screenshot: args.screenshot !== false });
+      }
+      point = await resolveTargetPoint(tab.id, args);
+      if (point.frameId && point.frameId !== 0) {
+        throw notStartedError("target is inside an iframe; using frame-local DOM fallback");
+      }
     }
     await withDebugger(tab.id, async (debuggee) => {
       await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
@@ -1177,7 +1388,7 @@ async function trustedInteract(tab, kind, args) {
   if (kind === "drag") {
     const points = await resolveDragPoints(tab.id, args);
     if (points.sourceFrameId !== 0 || points.targetFrameId !== 0 || points.sourceFrameId !== points.targetFrameId) {
-      throw new Error("drag target is inside an iframe; using frame-local DOM fallback");
+      throw notStartedError("drag target is inside an iframe; using frame-local DOM fallback");
     }
     const button = mouseButtonName(args.button);
     const buttons = mouseButtonMask(button);
@@ -1189,6 +1400,7 @@ async function trustedInteract(tab, kind, args) {
         x: points.startX,
         y: points.startY,
         button: "none",
+        buttons: 0,
         modifiers,
       });
       await sendDebuggerCommand(debuggee, "Input.dispatchMouseEvent", {
@@ -1234,14 +1446,15 @@ async function trustedInteract(tab, kind, args) {
   }
 
   if (kind === "press_key") {
+    const extraModifiers = debuggerModifierMask(args);
     await withDebugger(tab.id, async (debuggee) => {
-      await dispatchDebuggerKey(debuggee, String(args.key || ""));
+      await dispatchDebuggerKey(debuggee, String(args.key || ""), { modifiers: extraModifiers });
     });
     await sleep(350);
     return captureAfterAction({ tabId: tab.id, screenshot: args.screenshot !== false });
   }
 
-  throw new Error(`Unsupported trusted interaction: ${kind}`);
+  throw notStartedError(`Unsupported trusted interaction: ${kind}`);
 }
 
 async function activateFormControl(tabId, args) {
@@ -1249,18 +1462,23 @@ async function activateFormControl(tabId, args) {
 }
 
 async function resolveTargetPoint(tabId, args) {
-  const injected = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: findTargetPoint,
-    args: [args || {}],
-  });
+  let injected;
+  try {
+    injected = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: findTargetPoint,
+      args: [args || {}],
+    });
+  } catch (error) {
+    throw notStartedError(String(error && error.message ? error.message : error));
+  }
   const resultEntry = (injected || []).find((entry) => entry && entry.result && entry.result.ok) || (injected && injected[0]);
   const result = resultEntry && resultEntry.result;
   if (!result || !result.ok) {
     const candidates = result && Array.isArray(result.candidates) && result.candidates.length
       ? ` Candidates: ${JSON.stringify(result.candidates)}`
       : "";
-    throw new Error(`${result && result.error ? result.error : "No clickable target found"}${candidates}`);
+    throw notStartedError(`${result && result.error ? result.error : "No clickable target found"}${candidates}`);
   }
   return {
     x: result.x,
@@ -1271,14 +1489,24 @@ async function resolveTargetPoint(tabId, args) {
 }
 
 async function resolveDragPoints(tabId, args) {
-  const injected = await chrome.scripting.executeScript({
-    target: { tabId, allFrames: true },
-    func: findDragPoints,
-    args: [args || {}],
-  });
-  const resultEntry = (injected || []).find((entry) => entry && entry.result && entry.result.ok) || (injected && injected[0]);
+  let injected;
+  try {
+    injected = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: findDragPoints,
+      args: [args || {}],
+    });
+  } catch (error) {
+    throw notStartedError(String(error && error.message ? error.message : error));
+  }
+  const entries = Array.isArray(injected) ? injected : [];
+  const resultEntry = entries.find((entry) => entry && entry.result && entry.result.ok)
+    || entries.find((entry) => entry && entry.result && entry.result.error)
+    || entries[0];
   const result = resultEntry && resultEntry.result;
-  if (!result || !result.ok) throw new Error(result && result.error ? result.error : "No drag target found");
+  if (!result || !result.ok) {
+    throw notStartedError(result && result.error ? result.error : "No drag target found");
+  }
   return {
     startX: result.startX,
     startY: result.startY,
@@ -1337,37 +1565,82 @@ async function executeBoundPageInteraction(tabId, kind, args) {
   } finally { boundInteractionExecutions.delete(bindingID); }
 }
 
-async function withDebugger(tabId, callback) {
+const DEBUGGER_COMMAND_TIMEOUT_MS = 20_000;
+const attachedDebuggerTabs = new Set();
+
+if (chrome.debugger && chrome.debugger.onDetach) {
+  chrome.debugger.onDetach.addListener((source, reason) => {
+    if (source && Number.isInteger(source.tabId)) {
+      attachedDebuggerTabs.delete(source.tabId);
+      console.warn(`Nola debugger detached from tab ${source.tabId}: ${reason}`);
+    }
+  });
+}
+
+async function withDebugger(tabId, callback, options = {}) {
   const debuggee = { tabId };
   let attached = false;
   try {
     await chrome.debugger.attach(debuggee, "1.3");
     attached = true;
+    attachedDebuggerTabs.add(tabId);
   } catch (error) {
     const message = String(error && error.message ? error.message : error);
-    if (!message.includes("Another debugger is already attached")) throw error;
+    if (message.includes("Another debugger is already attached")) {
+      throw notStartedError(
+        "Cannot attach to tab because another debugger (such as Chrome DevTools or another extension) is already attached. Close DevTools on this tab and retry."
+      );
+    }
+    throw error;
   }
   try {
+    if (options.focusEmulation !== false) {
+      await sendDebuggerCommand(debuggee, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
+    }
     return await callback(debuggee);
   } finally {
-    if (attached) {
+    if (attached && attachedDebuggerTabs.has(tabId)) {
       try {
         await chrome.debugger.detach(debuggee);
       } catch (error) {
         console.warn("Nola debugger detach failed", error);
       }
     }
+    attachedDebuggerTabs.delete(tabId);
   }
 }
 
-function sendDebuggerCommand(debuggee, method, params) {
-  return chrome.debugger.sendCommand(debuggee, method, params || {});
+function sendDebuggerCommand(debuggee, method, params, timeoutMs = DEBUGGER_COMMAND_TIMEOUT_MS) {
+  const timeout = Math.max(1000, Number(timeoutMs || DEBUGGER_COMMAND_TIMEOUT_MS));
+  let timer = null;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`CDP command ${method} timed out after ${timeout}ms`));
+    }, timeout);
+    Promise.resolve(chrome.debugger.sendCommand(debuggee, method, params || {}))
+      .then((result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(result);
+      })
+      .catch((error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      });
+  });
 }
 
 async function dispatchDebuggerKey(debuggee, key, extra = {}) {
-  const normalized = key.split("+").pop();
+  const rawKey = String(key || "");
+  const normalized = rawKey === "+" ? "+" : rawKey.split("+").pop();
   const definition = keyDefinition(normalized);
-  const modifiers = Number(extra.modifiers || modifierMask(key));
+  const modifiers = Number(extra.modifiers || 0) | modifierMask(rawKey);
   await sendDebuggerCommand(debuggee, "Input.dispatchKeyEvent", {
     type: definition.text ? "keyDown" : "rawKeyDown",
     key: definition.key,
@@ -1417,25 +1690,42 @@ async function dispatchDebuggerText(debuggee, text) {
   }
 }
 
+function modifierBitForName(name) {
+  switch (String(name || "").trim().toLowerCase()) {
+    case "alt":
+    case "option":
+      return 1;
+    case "ctrl":
+    case "control":
+      return 2;
+    case "meta":
+    case "cmd":
+    case "command":
+    case "super":
+      return 4;
+    case "shift":
+      return 8;
+    default:
+      return 0;
+  }
+}
+
 function modifierMask(key) {
+  const raw = String(key || "");
+  if (!raw.includes("+") || raw === "+") return 0;
+  const parts = raw.split("+");
   let mask = 0;
-  if (key.includes("Alt+")) mask |= 1;
-  if (key.includes("Control+")) mask |= 2;
-  if (key.includes("Meta+")) mask |= 4;
-  if (key.includes("Shift+")) mask |= 8;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    mask |= modifierBitForName(parts[i]);
+  }
   return mask;
 }
 
 function debuggerModifierMask(args) {
-  const aliases = { Command: "Meta", Cmd: "Meta", Option: "Alt" };
   const raw = Array.isArray(args && args.modifiers) ? args.modifiers : [];
   let mask = 0;
   for (const item of raw) {
-    const modifier = aliases[String(item || "").trim()] || String(item || "").trim();
-    if (modifier === "Alt") mask |= 1;
-    else if (modifier === "Control") mask |= 2;
-    else if (modifier === "Meta") mask |= 4;
-    else if (modifier === "Shift") mask |= 8;
+    mask |= modifierBitForName(item);
   }
   return mask;
 }
@@ -1454,7 +1744,7 @@ function mouseButtonMask(button) {
 
 function keyDefinition(key) {
   const definitions = {
-    Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "" },
+    Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
     Tab: { key: "Tab", code: "Tab", keyCode: 9, text: "\t" },
     Escape: { key: "Escape", code: "Escape", keyCode: 27, text: "" },
     Backspace: { key: "Backspace", code: "Backspace", keyCode: 8, text: "" },
@@ -1476,8 +1766,14 @@ function keyDefinition(key) {
   };
   if (definitions[key]) return definitions[key];
   if (key.length === 1) {
-    const upper = key.toUpperCase();
-    return { key, code: `Key${upper}`, keyCode: upper.charCodeAt(0), text: key };
+    if (/^[0-9]$/.test(key)) {
+      return { key, code: `Digit${key}`, keyCode: key.charCodeAt(0), text: key };
+    }
+    if (/^[a-zA-Z]$/.test(key)) {
+      const upper = key.toUpperCase();
+      return { key, code: `Key${upper}`, keyCode: upper.charCodeAt(0), text: key };
+    }
+    return { key, code: "", keyCode: key.charCodeAt(0), text: key };
   }
   return { key, code: key, keyCode: 0, text: "" };
 }
@@ -1553,8 +1849,14 @@ async function captureState(options = {}) {
     try {
       // captureVisibleTab would photograph whichever tab is now foreground,
       // not the owner resolved above. CDP addresses the exact tab without focus.
-      const image = await withDebugger(tab.id, debuggee =>
-        sendDebuggerCommand(debuggee, "Page.captureScreenshot", { format: "png", fromSurface: true }));
+      const image = await withDebugger(
+        tab.id,
+        (debuggee) => sendDebuggerCommand(debuggee, "Page.captureScreenshot", { format: "png", fromSurface: true }),
+        { focusEmulation: false },
+      );
+      if (!image || typeof image.data !== "string" || !image.data.trim()) {
+        throw new Error("Page.captureScreenshot returned empty image data");
+      }
       screenshotDataUrl = `data:image/png;base64,${image.data}`;
     } catch (error) {
       screenshotError = { code: "owned_page_screenshot_failed", message: error?.message || String(error) };
@@ -1565,6 +1867,8 @@ async function captureState(options = {}) {
     url: tab.url || "",
     final_url: tab.url || "",
     title: tab.title || state.title || "",
+    scroll_x: Number(state.scrollX || 0),
+    scroll_y: Number(state.scrollY || 0),
     visible_text: state.visibleText || "",
     page_html: state.pageHtml || "",
     interactive_elements: state.interactiveElements || [],
@@ -1703,24 +2007,82 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function findTargetPoint(args) {
-  const resolution = resolveInteractionTarget(args, false);
+function findTargetPoint(args) {
+  // Self-contained helpers: this function is serialized and injected via
+  // chrome.scripting.executeScript and cannot reference service-worker globals.
+  const normalizeText = (value) => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+  const describeTarget = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      tag: String(el.tagName || "").toLowerCase(),
+      role: el.getAttribute && (el.getAttribute("role") || ""),
+      text: normalizeText(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").slice(0, 160),
+      label: el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("placeholder") || ""),
+      disabled: Boolean(el.disabled) || (el.getAttribute && el.getAttribute("aria-disabled") === "true"),
+      rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) },
+    };
+  };
+  const resolveTarget = (targetArgs) => {
+    const isVisible = (el) => {
+      const st = window.getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return st.display !== "none" && st.visibility !== "hidden" && r.width > 0 && r.height > 0;
+    };
+    const visible = (nodes) => Array.from(nodes || []).filter(isVisible);
+    const strict = (nodes, description) => {
+      const matches = visible(nodes);
+      if (matches.length === 1) return { target: matches[0], matchedBy: description, candidates: [] };
+      if (matches.length > 1) {
+        return {
+          target: null,
+          error: `Ambiguous ${description}: ${matches.length} visible targets matched. Inspect the page and use an exact selector.`,
+          candidates: matches.slice(0, 8).map(describeTarget),
+        };
+      }
+      return null;
+    };
+    if (targetArgs.selector) {
+      try {
+        const selected = strict(document.querySelectorAll(targetArgs.selector), `selector \`${targetArgs.selector}\``);
+        if (selected) return selected;
+      } catch (error) {
+        return { target: null, error: `Invalid selector: ${String(error && error.message ? error.message : error)}`, candidates: [] };
+      }
+    }
+    if (targetArgs.x !== undefined && targetArgs.x !== null && targetArgs.y !== undefined && targetArgs.y !== null) {
+      const atPoint = document.elementFromPoint(Number(targetArgs.x), Number(targetArgs.y));
+      if (atPoint) return { target: atPoint, matchedBy: "coordinates", candidates: [] };
+    }
+    if (targetArgs.text) {
+      const needle = normalizeText(targetArgs.text);
+      const nodes = document.querySelectorAll(
+        "button, a, summary, label, mat-checkbox, mat-radio-button, [role='button'], [role='link'], " +
+          "[role='checkbox'], [role='radio'], input[type='button'], input[type='submit']"
+      );
+      const values = Array.from(nodes).map((el) => ({
+        el,
+        value: normalizeText(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || ""),
+      }));
+      const exact = strict(values.filter((item) => item.value === needle).map((item) => item.el), `text \`${targetArgs.text}\``);
+      if (exact) return exact;
+      const contains = strict(values.filter((item) => item.value.includes(needle)).map((item) => item.el), `partial text \`${targetArgs.text}\``);
+      if (contains) return contains;
+    }
+    return { target: null, error: "No clickable target found", candidates: [] };
+  };
+
+  const resolution = resolveTarget(args || {});
   const target = resolution.target;
   if (!target) return { ok: false, error: resolution.error || "No clickable target found", candidates: resolution.candidates || [] };
-  target.scrollIntoView({ block: "center", inline: "center" });
-  const firstRect = target.getBoundingClientRect();
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  target.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const rect = target.getBoundingClientRect();
   if (!rect.width || !rect.height) return { ok: false, error: "Clickable target has no visible bounds" };
   if (target.disabled || target.getAttribute("aria-disabled") === "true") {
-    return { ok: false, error: "Target is disabled", candidates: [describeInteractionTarget(target)] };
+    return { ok: false, error: "Target is disabled", candidates: [describeTarget(target)] };
   }
   const style = window.getComputedStyle(target);
   if (style.pointerEvents === "none") return { ok: false, error: "Target does not receive pointer events" };
-  if (Math.abs(firstRect.left - rect.left) > 2 || Math.abs(firstRect.top - rect.top) > 2 ||
-      Math.abs(firstRect.width - rect.width) > 2 || Math.abs(firstRect.height - rect.height) > 2) {
-    return { ok: false, error: "Target is still moving; inspect or wait before retrying" };
-  }
   const centerX = Math.max(0, Math.min(window.innerWidth - 1, rect.left + rect.width / 2));
   const centerY = Math.max(0, Math.min(window.innerHeight - 1, rect.top + rect.height / 2));
   const hit = document.elementFromPoint(centerX, centerY);
@@ -1728,88 +2090,105 @@ async function findTargetPoint(args) {
     return {
       ok: false,
       error: "Target is covered by another element",
-      candidates: [describeInteractionTarget(target), describeInteractionTarget(hit)],
+      candidates: [describeTarget(target), describeTarget(hit)],
     };
   }
   return {
     ok: true,
-    x: args.x !== undefined ? Number(args.x) : centerX,
-    y: args.y !== undefined ? Number(args.y) : centerY,
-    matchedTarget: describeInteractionTarget(target),
+    x: args.x !== undefined && args.x !== null ? Number(args.x) : centerX,
+    y: args.y !== undefined && args.y !== null ? Number(args.y) : centerY,
+    matchedTarget: describeTarget(target),
   };
 }
 
 function findDragPoints(args) {
-  const isVisible = (el) => {
-    if (!el) return false;
-    const style = window.getComputedStyle(el);
-    const rect = el.getBoundingClientRect();
-    return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
-  };
-  const firstVisible = (nodes) => Array.from(nodes || []).find(isVisible);
-  const centerOf = (el) => {
-    el.scrollIntoView({ block: "center", inline: "center" });
-    const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    return {
-      x: Math.max(0, Math.min(window.innerWidth - 1, rect.left + rect.width / 2)),
-      y: Math.max(0, Math.min(window.innerHeight - 1, rect.top + rect.height / 2)),
+  try {
+    const isVisible = (el) => {
+      if (!el) return false;
+      const style = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
     };
-  };
-  const byText = (text) => {
-    const needle = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
-    if (!needle) return null;
-    const selectors = [
-      "button",
-      "a",
-      "summary",
-      "label",
-      "[draggable='true']",
-      "[role]",
-      "li",
-      "tr",
-      "[class*='card' i]",
-      "[class*='item' i]",
-      "[class*='row' i]",
-      "div",
-      "span",
-    ];
-    const nodes = Array.from(document.querySelectorAll(selectors.join(","))).filter((el) => {
-      const value = String(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
-      return value.includes(needle);
-    });
-    nodes.sort((a, b) => {
-      const ar = a.getBoundingClientRect();
-      const br = b.getBoundingClientRect();
-      return ar.width * ar.height - br.width * br.height;
-    });
-    return firstVisible(nodes);
-  };
-  const pointFrom = (kind) => {
-    const selector = String(args[`${kind}_selector`] || "").trim();
-    const text = String(args[`${kind}_text`] || "").trim();
-    const xKey = kind === "source" ? "start_x" : "end_x";
-    const yKey = kind === "source" ? "start_y" : "end_y";
-    if (selector) {
-      const el = firstVisible(document.querySelectorAll(selector));
-      const point = el ? centerOf(el) : null;
-      if (point) return point;
-      throw new Error(`No visible ${kind} selector target found`);
+    const firstVisible = (nodes) => Array.from(nodes || []).find(isVisible);
+    const inViewport = (el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 &&
+        rect.left >= 0 && rect.top >= 0 &&
+        rect.right <= window.innerWidth && rect.bottom <= window.innerHeight;
+    };
+    const centerOf = (el) => {
+      const rect = el.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      return {
+        x: Math.max(0, Math.min(window.innerWidth - 1, rect.left + rect.width / 2)),
+        y: Math.max(0, Math.min(window.innerHeight - 1, rect.top + rect.height / 2)),
+      };
+    };
+    const byText = (text) => {
+      const needle = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (!needle) return null;
+      const selectors = [
+        "button",
+        "a",
+        "summary",
+        "label",
+        "[draggable='true']",
+        "[role]",
+        "li",
+        "tr",
+        "[class*='card' i]",
+        "[class*='item' i]",
+        "[class*='row' i]",
+        "div",
+        "span",
+      ];
+      const nodes = Array.from(document.querySelectorAll(selectors.join(","))).filter((el) => {
+        const value = String(el.innerText || (el.type !== "password" && el.value) || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+        return value.includes(needle);
+      });
+      nodes.sort((a, b) => {
+        const ar = a.getBoundingClientRect();
+        const br = b.getBoundingClientRect();
+        return ar.width * ar.height - br.width * br.height;
+      });
+      return firstVisible(nodes);
+    };
+    const resolveEndpoint = (kind) => {
+      const selector = String(args[`${kind}_selector`] || "").trim();
+      const text = String(args[`${kind}_text`] || "").trim();
+      const xKey = kind === "source" ? "start_x" : "end_x";
+      const yKey = kind === "source" ? "start_y" : "end_y";
+      if (selector) {
+        const el = firstVisible(document.querySelectorAll(selector));
+        if (!el) throw new Error(`No visible ${kind} selector target found`);
+        return { el, point: null };
+      }
+      if (text) {
+        const el = byText(text);
+        if (!el) throw new Error(`No visible ${kind} text target found`);
+        return { el, point: null };
+      }
+      if (args[xKey] !== undefined && args[yKey] !== undefined) {
+        return { el: null, point: { x: Number(args[xKey]), y: Number(args[yKey]) } };
+      }
+      throw new Error(`Missing drag ${kind}`);
+    };
+    const source = resolveEndpoint("source");
+    const target = resolveEndpoint("target");
+    if (source.el) {
+      source.el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     }
-    if (text) {
-      const el = byText(text);
-      const point = el ? centerOf(el) : null;
-      if (point) return point;
-      throw new Error(`No visible ${kind} text target found`);
+    if (target.el && !inViewport(target.el)) {
+      target.el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     }
-    if (args[xKey] !== undefined && args[yKey] !== undefined) {
-      return { x: Number(args[xKey]), y: Number(args[yKey]) };
-    }
-    throw new Error(`Missing drag ${kind}`);
-  };
-  const start = pointFrom("source");
-  const end = pointFrom("target");
-  return { ok: true, startX: start.x, startY: start.y, endX: end.x, endY: end.y };
+    const start = source.el ? centerOf(source.el) : source.point;
+    const end = target.el ? centerOf(target.el) : target.point;
+    if (!start) throw new Error("No visible drag source bounds found");
+    if (!end) throw new Error("No visible drag target bounds found");
+    return { ok: true, startX: start.x, startY: start.y, endX: end.x, endY: end.y };
+  } catch (error) {
+    return { ok: false, error: String(error && error.message ? error.message : error) };
+  }
 }
 
 // This closure is self-contained: Chrome serializes only the injected function.
@@ -1832,6 +2211,13 @@ async function boundPageInteraction(phase, kind, args, bindingID) {
     const editable = node => Boolean(node?.isContentEditable || node?.tagName?.toLowerCase() === "textarea" ||
       node?.tagName?.toLowerCase() === "input" && !["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "image"].includes(node.type));
     const controlSelector = "input[type='checkbox'], input[type='radio'], [role='checkbox'], [role='radio'], [role='switch']";
+    const activeElementDeep = () => {
+      let el = document.activeElement;
+      while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+        el = el.shadowRoot.activeElement;
+      }
+      return el;
+    };
     const matches = () => {
       if (args.selector) return unique([...document.querySelectorAll(args.selector)]);
       // Coordinates belong to the top viewport, not every frame's local origin.
@@ -1858,7 +2244,8 @@ async function boundPageInteraction(phase, kind, args, bindingID) {
           "[role='checkbox'], [role='radio'], input[type='button'], input[type='submit']")].filter(node =>
           normalize(node.innerText || node.value || node.getAttribute("aria-label")).includes(needle)));
       }
-      return kind === "type_text" && editable(document.activeElement) ? unique([document.activeElement]) : [];
+      const active = activeElementDeep();
+      return kind === "type_text" && editable(active) ? unique([active]) : [];
     };
     const prepare = target => {
       if (target.disabled || target.getAttribute("aria-disabled") === "true") throw new Error("Target is disabled");
@@ -1875,11 +2262,17 @@ async function boundPageInteraction(phase, kind, args, bindingID) {
       if (control.disabled || control.getAttribute("aria-disabled") === "true") throw new Error("Form control is disabled");
       if (kind !== "select_option") return { target, control };
       const options = [...(control.options || [])];
+      const resolvedOptionLabel =
+        args.option_label !== undefined && args.option_label !== null && String(args.option_label).trim()
+          ? args.option_label
+          : (args.selector && args.label !== undefined && args.label !== null && String(args.label).trim()
+            ? args.label
+            : undefined);
       let selected;
       if (args.value !== undefined && args.value !== null && String(args.value).trim()) {
         selected = options.filter(option => option.value === String(args.value));
-      } else if (args.option_label !== undefined && args.option_label !== null && String(args.option_label).trim()) {
-        const needle = normalize(args.option_label);
+      } else if (resolvedOptionLabel !== undefined) {
+        const needle = normalize(resolvedOptionLabel);
         selected = options.filter(option => normalize(option.label || option.textContent) === needle);
         if (!selected.length) selected = options.filter(option => normalize(option.label || option.textContent).includes(needle));
       } else if (args.index !== undefined && args.index !== null && args.index !== "") {
@@ -1948,17 +2341,37 @@ async function boundPageInteraction(phase, kind, args, bindingID) {
         control.innerText = args.clear_first ? text : `${control.innerText || ""}${text}`;
       } else {
         const previous = String(control.value || "");
-        const start = args.clear_first ? 0 : typeof control.selectionStart === "number" ? control.selectionStart : previous.length;
-        const end = args.clear_first ? previous.length : typeof control.selectionEnd === "number" ? control.selectionEnd : start;
+        if (!args.clear_first && typeof control.setSelectionRange === "function") {
+          try { control.setSelectionRange(previous.length, previous.length); } catch (_e) {}
+        }
+        const start = args.clear_first ? 0 : previous.length;
+        const end = previous.length;
         // One native value mutation, never an execCommand-plus-fallback retry.
         nativeSet("value", previous.slice(0, start) + text + previous.slice(end));
-        if (typeof control.selectionStart === "number") control.setSelectionRange?.(start + text.length, start + text.length);
+        if (typeof control.setSelectionRange === "function") {
+          try { control.setSelectionRange(start + text.length, start + text.length); } catch (_e) {}
+        }
       }
       dispatchChange();
       if (args.press_enter) {
-        control.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
-        control.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
-        control.form?.requestSubmit?.();
+        let formSubmitted = false;
+        const form = control.form;
+        const onSubmit = () => { formSubmitted = true; };
+        if (form) form.addEventListener("submit", onSubmit, { capture: true, once: true });
+        try {
+          const keydownEvent = new KeyboardEvent("keydown", {
+            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true,
+          });
+          const notPrevented = control.dispatchEvent(keydownEvent);
+          control.dispatchEvent(new KeyboardEvent("keyup", {
+            key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true,
+          }));
+          if (notPrevented && !keydownEvent.defaultPrevented && !formSubmitted && form && typeof form.requestSubmit === "function") {
+            form.requestSubmit();
+          }
+        } finally {
+          if (form) form.removeEventListener("submit", onSubmit, { capture: true });
+        }
       }
     } else throw new Error("Unsupported bound document interaction");
     return { ok: true, handled: true, method: "dom", action_status: "completed" };
@@ -2096,45 +2509,61 @@ function collectPageState(limit) {
     }
     return parts.length ? `body > ${parts.join(" > ")}` : tag;
   };
+  const maxElements = Math.min(Math.max(Number(limit) || 80, 1), 80);
   const interactiveElements = Array.from(document.querySelectorAll(
     "a, button, input, textarea, select, summary, [role='button'], [role='link'], [contenteditable='true'], [tabindex]:not([tabindex='-1'])"
   ))
     .filter(isVisible)
-    .slice(0, limit)
-    .map((el, index) => ({
-      element_index: index + 1,
-      tag: el.tagName.toLowerCase(),
-      role: el.getAttribute("role") || "",
-      type: el.getAttribute("type") || "",
-      name: el.getAttribute("name") || "",
-      label: el.getAttribute("aria-label") || el.getAttribute("placeholder") || "",
-      text: textOf(el),
-      selector: selectorOf(el),
-      checked: typeof el.checked === "boolean" ? el.checked : undefined,
-      disabled: typeof el.disabled === "boolean" ? el.disabled : undefined,
-      ariaChecked: el.getAttribute("aria-checked") || "",
-      ariaDisabled: el.getAttribute("aria-disabled") || "",
-      rect: (() => {
-        const rect = el.getBoundingClientRect();
-        return {
+    .slice(0, maxElements)
+    .map((el, index) => {
+      const tag = el.tagName.toLowerCase();
+      const rect = el.getBoundingClientRect();
+      const item = {
+        element_index: index + 1,
+        tag,
+        selector: selectorOf(el),
+        rect: {
           x: Math.round(rect.left + rect.width / 2),
           y: Math.round(rect.top + rect.height / 2),
           width: Math.round(rect.width),
           height: Math.round(rect.height),
-        };
-      })(),
-    }));
+        },
+      };
+      const text = textOf(el);
+      if (text) item.text = text;
+      if (tag === "a") {
+        const href = el.getAttribute("href");
+        if (href && !href.startsWith("javascript:")) item.href = href.slice(0, 160);
+      }
+      const role = el.getAttribute("role");
+      if (role) item.role = role;
+      const type = el.getAttribute("type");
+      if (type) item.type = type;
+      const name = el.getAttribute("name");
+      if (name) item.name = name;
+      const label = el.getAttribute("aria-label") || el.getAttribute("placeholder");
+      if (label && label !== text) item.label = label.slice(0, 120);
+      if (typeof el.checked === "boolean") item.checked = el.checked;
+      if (typeof el.disabled === "boolean" && el.disabled) item.disabled = true;
+      const ariaChecked = el.getAttribute("aria-checked");
+      if (ariaChecked) item.ariaChecked = ariaChecked;
+      const ariaDisabled = el.getAttribute("aria-disabled");
+      if (ariaDisabled) item.ariaDisabled = ariaDisabled;
+      return item;
+    });
   const textCandidates = [
     document.body && document.body.innerText ? document.body.innerText : "",
     document.documentElement && document.documentElement.innerText ? document.documentElement.innerText : "",
     document.querySelector("[role='main']") ? document.querySelector("[role='main']").innerText || "" : "",
     document.querySelector("main") ? document.querySelector("main").innerText || "" : "",
   ];
-  const visibleText = textCandidates
+  const visibleText = (textCandidates
     .map((text) => String(text || "").replace(/\s+/g, " ").trim())
-    .sort((a, b) => b.length - a.length)[0] || "";
+    .sort((a, b) => b.length - a.length)[0] || "").slice(0, 4000);
   return {
     title: document.title || "",
+    scrollX: Math.round(window.scrollX || 0),
+    scrollY: Math.round(window.scrollY || 0),
     visibleText,
     // State observations need visible text and controls. Detailed markup is
     // available through the scoped, redacted DOM snapshot action.
@@ -3093,17 +3522,23 @@ function safePageInteraction(kind, args) {
 
     const options = Array.from(select.options || []);
     if (!options.length) throw new Error("Select element has no options");
+    const resolvedOptionLabel =
+      args.option_label !== undefined && args.option_label !== null && String(args.option_label).trim() !== ""
+        ? args.option_label
+        : (args.selector && args.label !== undefined && args.label !== null && String(args.label).trim() !== ""
+          ? args.label
+          : undefined);
     let option = null;
     if (args.value !== undefined && args.value !== null && String(args.value).trim() !== "") {
       const value = String(args.value);
       option = options.find((item) => item.value === value);
       if (!option) throw new Error(`No option value matched: ${value}`);
-    } else if (args.option_label !== undefined && args.option_label !== null && String(args.option_label).trim() !== "") {
-      const label = String(args.option_label).replace(/\s+/g, " ").trim().toLowerCase();
+    } else if (resolvedOptionLabel !== undefined) {
+      const label = String(resolvedOptionLabel).replace(/\s+/g, " ").trim().toLowerCase();
       option =
         options.find((item) => String(item.label || item.textContent || "").replace(/\s+/g, " ").trim().toLowerCase() === label) ||
         options.find((item) => String(item.label || item.textContent || "").replace(/\s+/g, " ").trim().toLowerCase().includes(label));
-      if (!option) throw new Error(`No option label matched: ${args.option_label}`);
+      if (!option) throw new Error(`No option label matched: ${resolvedOptionLabel}`);
     } else if (args.index !== undefined && args.index !== null && args.index !== "") {
       const index = Number(args.index);
       if (!Number.isInteger(index) || index < 0 || index >= options.length) throw new Error("option index is out of range");
@@ -3188,7 +3623,11 @@ function safePageInteraction(kind, args) {
   }
 
   if (kind === "type_text") {
-    const target = bySelector(args.selector) || byLabel(args.label) || byCoords() || document.activeElement;
+    let activeEl = document.activeElement;
+    while (activeEl && activeEl.shadowRoot && activeEl.shadowRoot.activeElement) {
+      activeEl = activeEl.shadowRoot.activeElement;
+    }
+    const target = bySelector(args.selector) || byLabel(args.label) || byCoords() || activeEl;
     if (!target) throw new Error("No editable target found");
     target.scrollIntoView({ block: "center", inline: "center" });
     target.focus();
@@ -3198,9 +3637,13 @@ function safePageInteraction(kind, args) {
       target.innerText += text;
       dispatchInput(target);
     } else if ("value" in target) {
-      setNativeValue(target, args.clear_first ? "" : target.value || "");
+      const previous = String(target.value || "");
+      setNativeValue(target, args.clear_first ? "" : previous);
       target.focus();
       if (args.clear_first && typeof target.select === "function") target.select();
+      else if (!args.clear_first && typeof target.setSelectionRange === "function") {
+        try { target.setSelectionRange(previous.length, previous.length); } catch (_e) {}
+      }
       let inserted = false;
       if (typeof document.execCommand === "function") {
         inserted = document.execCommand("insertText", false, text);
@@ -3211,9 +3654,20 @@ function safePageInteraction(kind, args) {
       throw new Error("Target is not editable");
     }
     if (args.press_enter) {
-      target.dispatchEvent(keyboardEvent("keydown", "Enter"));
-      target.dispatchEvent(keyboardEvent("keyup", "Enter"));
-      if (target.form && typeof target.form.requestSubmit === "function") target.form.requestSubmit();
+      let formSubmitted = false;
+      const form = target.form;
+      const onSubmit = () => { formSubmitted = true; };
+      if (form) form.addEventListener("submit", onSubmit, { capture: true, once: true });
+      try {
+        const kd = keyboardEvent("keydown", "Enter");
+        const notPrevented = target.dispatchEvent(kd);
+        target.dispatchEvent(keyboardEvent("keyup", "Enter"));
+        if (notPrevented && !kd.defaultPrevented && !formSubmitted && form && typeof form.requestSubmit === "function") {
+          form.requestSubmit();
+        }
+      } finally {
+        if (form) form.removeEventListener("submit", onSubmit, { capture: true });
+      }
     }
     return;
   }
@@ -3241,14 +3695,26 @@ function safePageInteraction(kind, args) {
   }
 
   if (kind === "scroll") {
-    const direction = String(args.direction || "down");
-    const amount = Number(args.amount || 800);
-    if (direction === "top") window.scrollTo({ top: 0, behavior: "instant" });
-    else if (direction === "bottom") window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
-    else if (direction === "left" || direction === "right") {
-      window.scrollBy({ top: 0, left: direction === "left" ? -amount : amount, behavior: "instant" });
+    const hasDeltaX = args.delta_x !== undefined && args.delta_x !== null && args.delta_x !== "";
+    const hasDeltaY = args.delta_y !== undefined && args.delta_y !== null && args.delta_y !== "";
+    if (hasDeltaX || hasDeltaY) {
+      const dx = hasDeltaX ? Number(args.delta_x) : 0;
+      const dy = hasDeltaY ? Number(args.delta_y) : 0;
+      window.scrollBy({
+        left: Number.isFinite(dx) ? dx : 0,
+        top: Number.isFinite(dy) ? dy : 0,
+        behavior: "instant",
+      });
     } else {
-      window.scrollBy({ top: direction === "up" ? -amount : amount, left: 0, behavior: "instant" });
+      const direction = String(args.direction || "down");
+      const amount = Number(args.amount || 800);
+      if (direction === "top") window.scrollTo({ top: 0, behavior: "instant" });
+      else if (direction === "bottom") window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+      else if (direction === "left" || direction === "right") {
+        window.scrollBy({ top: 0, left: direction === "left" ? -amount : amount, behavior: "instant" });
+      } else {
+        window.scrollBy({ top: direction === "up" ? -amount : amount, left: 0, behavior: "instant" });
+      }
     }
   }
   }

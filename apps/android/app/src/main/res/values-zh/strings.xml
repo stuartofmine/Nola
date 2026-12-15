@@ -1656,4 +1656,5 @@
     <string name="chat_error_device_tool_failed">设备工具执行失败</string>
     <string name="chat_error_unable_load_member">无法加载该成员</string>
     <string name="chat_error_unable_load_earlier_messages">无法加载更早的消息</string>
+    <string name="chat_message_action_raw">原始输出</string>
 </resources>

@@ -319,6 +319,94 @@ public final class ChatManager: ObservableObject {
     public var hybridDeviceToolsEnabled = false
     public var hybridDeviceCapabilities: Set<String> = []
     @Published public internal(set) var agentCoreSnapshot: AgentCoreSnapshot?
+    @Published internal(set) var runtimeSnapshotByConversation: [String: AppleConversationRuntimeSnapshot] = [:]
+
+    func runtimeSnapshot(for conversationID: String?) -> AppleConversationRuntimeSnapshot? {
+        guard let conversationID = conversationID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !conversationID.isEmpty else { return nil }
+        return runtimeSnapshotByConversation[conversationID]
+            ?? runtimeSnapshotByConversation[conversationID.lowercased()]
+    }
+
+    func runtimeSnapshot(for conversationID: UUID?) -> AppleConversationRuntimeSnapshot? {
+        runtimeSnapshot(for: conversationID?.uuidString)
+    }
+
+    func runtimePhase(for conversationID: String?) -> AppleConversationPhase {
+        runtimeSnapshot(for: conversationID)?.phase ?? .idle
+    }
+
+    func runtimePhase(for conversationID: UUID?) -> AppleConversationPhase {
+        runtimePhase(for: conversationID?.uuidString)
+    }
+
+    func runtimePendingInteractions(for conversationID: String?) -> [AppleRuntimePendingInteraction] {
+        runtimeSnapshot(for: conversationID)?.pendingInteractions ?? []
+    }
+
+    func runtimePendingInteractions(for conversationID: UUID?) -> [AppleRuntimePendingInteraction] {
+        runtimePendingInteractions(for: conversationID?.uuidString)
+    }
+
+    func runtimeLiveTurn(for conversationID: String?) -> AppleLiveTurnSnapshot? {
+        runtimeSnapshot(for: conversationID)?.liveTurn
+    }
+
+    func runtimeLiveTurn(for conversationID: UUID?) -> AppleLiveTurnSnapshot? {
+        runtimeLiveTurn(for: conversationID?.uuidString)
+    }
+
+    func recordRuntimeSnapshot(_ snapshot: AppleConversationRuntimeSnapshot, for conversationID: UUID? = nil) {
+        let rawKey = (conversationID?.uuidString ?? snapshot.conversationID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawKey.isEmpty else { return }
+        runtimeSnapshotByConversation[rawKey] = snapshot
+        runtimeSnapshotByConversation[rawKey.lowercased()] = snapshot
+
+        guard let currentID = currentConversationId,
+              currentID.uuidString.caseInsensitiveCompare(rawKey) == .orderedSame else {
+            return
+        }
+        guard !processingState.blocksInput else { return }
+
+        if snapshot.phase == .waitingInteraction || !snapshot.pendingInteractions.isEmpty {
+            for interaction in snapshot.pendingQuestions {
+                let question = interaction.question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !question.isEmpty else { continue }
+                enqueuePendingV2UserQuestion(
+                    V2UserQuestionPrompt(
+                        requestID: interaction.requestID,
+                        conversationID: interaction.conversationID,
+                        question: question,
+                        options: interaction.options ?? []
+                    )
+                )
+            }
+            if pendingHostPermissionRequest == nil,
+               let approval = snapshot.pendingApprovals.first {
+                pendingHostPermissionRequest = HostAgentPermissionRequest(
+                    id: approval.requestID,
+                    allowConversation: approval.allowSessionGrant ?? true,
+                    toolName: approval.toolName ?? "",
+                    argsPreview: approval.targetPreview ?? approval.targetKey ?? "",
+                    reason: approval.reason ?? "",
+                    sessionId: approval.conversationID,
+                    canonicalRunID: approval.runId,
+                    expiresAt: approval.expiresAtMs,
+                    suggestedPrefix: approval.suggestedPrefix
+                )
+                pendingHostPermissionConversationId = currentID
+            }
+        } else if snapshot.phase == .running {
+            if selectedModelInfo?.isWebBackend == true {
+                remoteRunNeedsResume = true
+            }
+        } else if snapshot.phase == .idle {
+            pendingV2UserQuestions.removeAll {
+                $0.conversationID.caseInsensitiveCompare(rawKey) == .orderedSame
+            }
+        }
+    }
     @Published var permissionConfigurationRevisions: [UUID: Int64] = [:]
     @Published internal(set) var remotePermissionConfigurations: [UUID: IOSRemotePermissionConfiguration] = [:]
     var permissionPolicyObservationTasks: [UUID: Task<Void, Never>] = [:]

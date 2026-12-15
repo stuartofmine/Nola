@@ -150,6 +150,34 @@ data class ExecutionBackendCapabilitiesDto(
 )
 
 @Serializable
+data class ExecutionBackendUsageQuotaDto(
+    val available: Boolean = false,
+    val source: String? = null,
+    val summary: String? = null,
+    @SerialName("plan_type") val planType: String? = null,
+    @SerialName("plan_name") val planName: String? = null,
+    val error: String? = null,
+    @SerialName("queried_at_ms") val queriedAtMs: Long? = null,
+)
+
+@Serializable
+data class ExecutionBackendUsageDto(
+    val id: String,
+    @SerialName("display_name") val displayName: String = "",
+    val available: Boolean = false,
+    val version: String? = null,
+    @SerialName("default_model_id") val defaultModelId: String? = null,
+    @SerialName("default_reasoning_effort") val defaultReasoningEffort: String? = null,
+    val models: List<ExecutionBackendModelDto> = emptyList(),
+    @SerialName("usage_quota") val usageQuota: ExecutionBackendUsageQuotaDto? = null,
+)
+
+@Serializable
+data class ExecutionBackendsUsageResponseDto(
+    val backends: List<ExecutionBackendUsageDto> = emptyList(),
+)
+
+@Serializable
 data class HostIdentityDto(
     val id: String,
     @SerialName("permission_protocol_version") val permissionProtocolVersion: Int

@@ -3,8 +3,12 @@
     import { api as unscopedApi, errorMessage } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, localizedToolName, t } from '../lib/i18n';
+    import { copyTextToClipboard } from '../lib/clipboard';
+    import ConfirmationDialog from './ConfirmationDialog.svelte';
+    import type { ConfirmationHandle } from '../lib/confirmation';
 
     const api = workspacePageApi(unscopedApi);
+    let confirmation: ConfirmationHandle;
 
     type DriverKind = 'http' | 'shell' | 'quick_js' | 'sqlite';
 
@@ -245,6 +249,14 @@
     }
 
     async function removeCustomTool(id: string) {
+        const target = tools.find(item => item.id === id);
+        const confirmed = await confirmation.ask({
+            title: t($locale, 'customTools.deleteToolTitle'),
+            description: t($locale, 'customTools.deleteToolBody', { name: target?.display_name || target?.name || id }),
+            confirmLabel: t($locale, 'customTools.delete'),
+            destructive: true,
+        });
+        if (!confirmed) return;
         busy = true;
         error = '';
         try {
@@ -317,6 +329,14 @@
     }
 
     async function removeToolset(id: string) {
+        const target = toolsets.find(item => item.id === id);
+        const confirmed = await confirmation.ask({
+            title: t($locale, 'customTools.deleteToolsetTitle'),
+            description: t($locale, 'customTools.deleteToolsetBody', { name: target ? localizedPresetName(target) : id }),
+            confirmLabel: t($locale, 'customTools.delete'),
+            destructive: true,
+        });
+        if (!confirmed) return;
         busy = true;
         error = '';
         try {
@@ -335,8 +355,10 @@
         try {
             const res = await api<{ bundle: unknown }>(`/api/toolsets/${encodeURIComponent(id)}/export`);
             const text = JSON.stringify(res.bundle, null, 2);
-            if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText(text);
+            const ok = await copyTextToClipboard(text);
+            if (!ok) {
+                error = t($locale, 'diagnostics.copyFailed');
+                return;
             }
             notice = t($locale, 'customTools.exportedToast');
         } catch (cause) {
@@ -375,6 +397,7 @@
     });
 </script>
 
+<ConfirmationDialog bind:this={confirmation} />
 <div class="ct-root">
     {#if error}
         <div class="ct-alert error" role="alert">{error}</div>

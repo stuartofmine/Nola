@@ -75,6 +75,7 @@ pub struct McpToolInfo {
     pub qualified_name: String,
     pub description: String,
     pub input_schema: Value,
+    pub read_only: bool,
 }
 
 /// Manages active pooled MCP connections and OAuth token refreshes.
@@ -278,6 +279,8 @@ impl McpManager {
         let conn = self.connect(cfg)?;
         let raw_tools = conn.list_tools()?;
         let mut out: Vec<Arc<dyn ToolHandler>> = Vec::new();
+        let mut used_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let server_prefix = sanitize_ident(&cfg.id);
         for tool in raw_tools {
             let orig = tool
                 .get("name")
@@ -287,9 +290,11 @@ impl McpManager {
             if orig.is_empty() {
                 continue;
             }
+            let base = format!("mcp_{server_prefix}_{}", sanitize_ident(&orig));
+            let qualified_name = allocate_unique_tool_name(base, &mut used_names);
             let info = McpToolInfo {
                 server_id: cfg.id.clone(),
-                qualified_name: format!("mcp_{}_{}", sanitize_ident(&cfg.id), sanitize_ident(&orig)),
+                qualified_name,
                 original_name: orig,
                 description: tool
                     .get("description")
@@ -300,6 +305,11 @@ impl McpManager {
                     .get("inputSchema")
                     .cloned()
                     .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
+                read_only: tool
+                    .get("annotations")
+                    .and_then(|a| a.get("readOnlyHint").or_else(|| a.get("read_only_hint")))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             };
             out.push(Arc::new(McpToolAdapter {
                 manager: Arc::clone(self),
@@ -308,10 +318,26 @@ impl McpManager {
             }));
         }
         if conn.supports_resources() {
-            out.push(self.resource_tool(cfg));
+            let res_name = allocate_unique_tool_name(
+                format!("mcp_{server_prefix}_resources"),
+                &mut used_names,
+            );
+            out.push(Arc::new(McpResourceTool::with_qualified_name(
+                Arc::clone(self),
+                cfg.clone(),
+                res_name,
+            )));
         }
         if conn.supports_prompts() {
-            out.push(self.prompt_tool(cfg));
+            let prompt_name = allocate_unique_tool_name(
+                format!("mcp_{server_prefix}_prompts"),
+                &mut used_names,
+            );
+            out.push(Arc::new(McpPromptTool::with_qualified_name(
+                Arc::clone(self),
+                cfg.clone(),
+                prompt_name,
+            )));
         }
         let mut registry = nola_tools::ToolRegistry::default();
         for handler in out {
@@ -319,6 +345,23 @@ impl McpManager {
         }
         Ok(registry.all_specs().into_iter()
             .filter_map(|spec| registry.get(&spec.schema.name)).collect())
+    }
+}
+
+fn allocate_unique_tool_name(
+    base: String,
+    used: &mut std::collections::HashSet<String>,
+) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 
@@ -365,11 +408,29 @@ fn mcp_tool_result(
 pub struct McpResourceTool {
     manager: Arc<McpManager>,
     config: McpServerConfig,
+    qualified_name: String,
 }
 
 impl McpResourceTool {
     pub fn new(manager: Arc<McpManager>, config: McpServerConfig) -> Self {
-        Self { manager, config }
+        let qualified_name = format!("mcp_{}_resources", sanitize_ident(&config.id));
+        Self {
+            manager,
+            config,
+            qualified_name,
+        }
+    }
+
+    pub fn with_qualified_name(
+        manager: Arc<McpManager>,
+        config: McpServerConfig,
+        qualified_name: String,
+    ) -> Self {
+        Self {
+            manager,
+            config,
+            qualified_name,
+        }
     }
 }
 
@@ -380,7 +441,7 @@ impl ToolHandler for McpResourceTool {
 
     fn spec(&self) -> ToolSpec {
         deferred_mcp_spec(
-            format!("mcp_{}_resources", sanitize_ident(&self.config.id)),
+            self.qualified_name.clone(),
             format!(
                 "[MCP:{}] List resources, list resource templates, or read a resource URI",
                 self.config.name
@@ -445,11 +506,29 @@ impl ToolHandler for McpResourceTool {
 pub struct McpPromptTool {
     manager: Arc<McpManager>,
     config: McpServerConfig,
+    qualified_name: String,
 }
 
 impl McpPromptTool {
     pub fn new(manager: Arc<McpManager>, config: McpServerConfig) -> Self {
-        Self { manager, config }
+        let qualified_name = format!("mcp_{}_prompts", sanitize_ident(&config.id));
+        Self {
+            manager,
+            config,
+            qualified_name,
+        }
+    }
+
+    pub fn with_qualified_name(
+        manager: Arc<McpManager>,
+        config: McpServerConfig,
+        qualified_name: String,
+    ) -> Self {
+        Self {
+            manager,
+            config,
+            qualified_name,
+        }
     }
 }
 
@@ -460,7 +539,7 @@ impl ToolHandler for McpPromptTool {
 
     fn spec(&self) -> ToolSpec {
         deferred_mcp_spec(
-            format!("mcp_{}_prompts", sanitize_ident(&self.config.id)),
+            self.qualified_name.clone(),
             format!(
                 "[MCP:{}] List available prompt templates or render a prompt by name",
                 self.config.name
@@ -545,7 +624,7 @@ impl ToolHandler for McpToolAdapter {
             self.info.qualified_name.clone(),
             format!("[MCP:{}] {}", self.config.name, self.info.description),
             self.info.input_schema.clone(),
-            false,
+            self.info.read_only,
         )
     }
 

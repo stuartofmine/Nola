@@ -2813,3 +2813,4 @@
 "runtime.error.incompatible_service_protocol" = "Nola 애플리케이션 서비스 프로토콜이 호환되지 않습니다(예상: %u, 수신됨: %u).";
 "runtime.error.open_failed" = "Nola 애플리케이션 저장소를 열 수 없습니다: %@";
 "runtime.error.invalid_response" = "Nola 애플리케이션 런타임이 잘못된 응답을 반환했습니다.";
+"chat.message.raw_output" = "원본 출력";
