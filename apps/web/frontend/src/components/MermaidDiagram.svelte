@@ -57,7 +57,7 @@
                 <button type="button" class="diag-btn" onclick={() => { zoom = Math.min(2.4, +(zoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
                 <button type="button" class="diag-btn" onclick={openModal} aria-label={t($locale, 'shell.markdown.expand')} title={t($locale, 'shell.markdown.expand')}>⤢</button>
             {/if}
-            <button type="button" class="diag-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
+            <button type="button" class="diag-btn diag-copy" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
             <button type="button" class="diag-btn" onclick={() => { showSource = !showSource; }}>{t($locale, 'a2ui.diagramSource')}</button>
         </div>
     </header>
@@ -84,7 +84,7 @@
             <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.max(0.6, +(modalZoom - 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomOut')}>−</button>
             <button type="button" class="diag-btn diag-zoom" onclick={() => { modalZoom = 1; }}>{Math.round(modalZoom * 100)}%</button>
             <button type="button" class="diag-btn" onclick={() => { modalZoom = Math.min(2.6, +(modalZoom + 0.2).toFixed(2)); }} aria-label={t($locale, 'a2ui.diagramZoomIn')}>+</button>
-            <button type="button" class="diag-btn" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
+            <button type="button" class="diag-btn diag-copy" onclick={copySource}>{copied ? t($locale, 'shell.markdown.copied') : t($locale, 'shell.markdown.copy')}</button>
             <button type="button" class="diag-btn" onclick={closeModal}>{t($locale, 'a2ui.close')}</button>
         </div>
     </div>
@@ -97,7 +97,9 @@
     .diagram-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--canvas); }
     .diagram-badge { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     .diagram-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-    .diag-btn { padding: 3px 8px; min-height: 28px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; cursor: pointer; }
+    .diag-btn { padding: 3px 8px; min-height: max(32px, var(--control-hit-size, 32px)); border-radius: 7px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 12px; cursor: pointer; }
+    .diag-btn.diag-copy { border-color: transparent; background: transparent; box-shadow: none; }
+    @media (pointer: coarse) { .diag-btn { min-height: 44px; } }
     .diag-btn:hover { color: var(--content); border-color: var(--outline); }
     .diag-zoom { min-width: 44px; font-variant-numeric: tabular-nums; }
     .diagram-stage { overflow: auto; max-height: 680px; }

@@ -388,7 +388,7 @@ fn search_duckduckgo_html(
 
 fn search_result_url(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw.trim()).ok()?;
-    (matches!(url.scheme(), "http" | "https")
+    (nola_types::presentation::EXTERNAL_WEB_SCHEMES.contains(&url.scheme())
         && url.host_str().is_some()
         && url.username().is_empty()
         && url.password().is_none())

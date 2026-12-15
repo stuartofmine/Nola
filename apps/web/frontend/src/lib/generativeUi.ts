@@ -52,64 +52,6 @@ export type UiSubmissionOutcome =
     | { status: 'rejected' | 'conflict'; message: string }
     | { status: 'unknown'; message: string };
 
-export interface UiSurfaceRevisionRef { identity: UiSurfaceIdentity; revision: number }
-
-/** Typed message anchor; part revision and surface revision are independent clocks. */
-export function uiSurfaceReference(value: Record<string, unknown>, conversationId: string, messageId: string): UiSurfaceRevisionRef | null {
-    if (value.kind === 'historical') {
-        const projection = value.projection as Record<string, any> | undefined;
-        if (projection?.schema !== 'message_part_view' || projection.canonical_kind !== 'ui_surface'
-            || projection.binding !== 'canonical' || projection.status?.state !== 'supported'
-            || projection.fields?.surface?.availability !== 'complete' || projection.fields?.summary?.availability !== 'complete') return null;
-        if (projection.owner?.conversation_id !== conversationId || projection.owner?.message_id !== messageId
-            || projection.owner?.part_id !== value.part_id) throw new Error('Historical UI owner mismatch');
-        return uiSurfaceReference({kind: 'ui_surface', surface: projection.fields.surface.value}, conversationId, messageId);
-    }
-    if (value.kind !== 'ui_surface') return null;
-    const reference = value.surface as UiSurfaceRevisionRef | undefined;
-    const identity = reference?.identity;
-    const owner = identity?.owner;
-    if (!owner || !Number.isSafeInteger(reference?.revision) || reference!.revision <= 0
-        || !Number.isSafeInteger(identity.generation) || identity.generation <= 0
-        || typeof identity.surface_id !== 'string' || !identity.surface_id.trim()
-        || ['authority_id', 'conversation_id', 'participant_id', 'context_id', 'originating_run_id', 'message_id', 'part_id']
-            .some(key => typeof owner[key as keyof UiSurfaceOwner] !== 'string' || !owner[key as keyof UiSurfaceOwner].trim())
-        || owner.conversation_id !== conversationId || owner.message_id !== messageId) {
-        throw new Error('Invalid UI surface message reference');
-    }
-    return reference!;
-}
-
-export interface UiChangeSet {
-    identity: UiSurfaceIdentity; base_revision: number; revision: number; catalog_digest: string;
-    phase: UiSnapshot['phase']; root_instance_id: string | null;
-    upserted_nodes: UiNodeSnapshot[]; removed_instance_ids: string[]; summary: string;
-}
-export type UiSurfaceUpdate = {type: 'snapshot'; snapshot: UiSnapshot} | {type: 'changes'; changes: UiChangeSet}
-    | {type: 'unchanged'; identity: UiSurfaceIdentity; revision: number} | {type: 'missing'; identity: UiSurfaceIdentity};
-/** Apply only Core-resolved nodes. No binding or protocol evaluation on the client. */
-export function applyUiSurfaceUpdate(identity: UiSurfaceIdentity, baseline: UiSnapshot | undefined, update: UiSurfaceUpdate): UiSnapshot | null {
-    const received = update.type === 'snapshot' ? update.snapshot.identity : update.type === 'changes' ? update.changes.identity : update.identity;
-    if (uiIdentityKey(received) !== uiIdentityKey(identity) || baseline && uiIdentityKey(baseline.identity) !== uiIdentityKey(identity)) throw new Error('UI update owner mismatch');
-    if (update.type === 'missing') return null;
-    if (update.type === 'snapshot') {
-        if (baseline && update.snapshot.revision < baseline.revision) throw new Error('UI snapshot regressed');
-        return update.snapshot;
-    }
-    if (update.type === 'unchanged') {
-        if (!baseline || baseline.revision !== update.revision) throw new Error('UI update baseline missing');
-        return baseline;
-    }
-    const change = update.changes;
-    if (!baseline || baseline.revision !== change.base_revision || baseline.catalog_digest !== change.catalog_digest
-        || !Number.isSafeInteger(change.revision) || change.revision <= change.base_revision) throw new Error('UI delta baseline mismatch');
-    const nodes = {...baseline.nodes};
-    for (const id of change.removed_instance_ids) delete nodes[id];
-    for (const node of change.upserted_nodes) nodes[node.instance_id] = node;
-    if (change.root_instance_id !== null && !nodes[change.root_instance_id]) throw new Error('UI root is missing');
-    return {...baseline, revision: change.revision, phase: change.phase, root_instance_id: change.root_instance_id, nodes, summary: change.summary};
-}
-
 export interface UiDraftPreviewInput {
     identity: UiSurfaceIdentity;
     expected_surface_revision: number;

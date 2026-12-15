@@ -76,34 +76,12 @@ struct MacInspectorDataSourcesView: View {
                         title: snapshot.title,
                         symbol: snapshot.symbol,
                         fallback: .conversationOptIn,
-                        isAvailable: snapshot.authorization == .available
+                        isAvailable: snapshot.authorization == .available,
+                        platform: snapshot
                     )
-                    if snapshot.kind != .health && snapshot.authorization == .notDetermined, let owner = key.conversationID {
-                        Button(String(localized: "mac.data_center.permission.continue", defaultValue: "Continue")) {
-                            Task {
-                                await platformData.requestAccess(for: snapshot.kind)
-                                guard model.selectedConversationID == owner else { return }
-                                do {
-                                    let permission = try await dataRegistry.displayedSelections(conversationID: owner, disclosesToCloud: key.disclosesToCloud)
-                                    if model.selectedConversationID == owner, permission[snapshot.sourceID]?.canSelect == true {
-                                        dataRegistry.setConversationOverride(true, sourceID: snapshot.sourceID, conversationID: owner)
-                                    }
-                                    activation &+= 1
-                                } catch { readError = error.localizedDescription }
-                            }
-                        }
-                        .disabled(platformData.requestingAccess.contains(snapshot.kind))
-                    } else if snapshot.authorization == .denied || snapshot.authorization == .restricted {
-                        Button(String(localized: "mac.data_center.permission.settings", defaultValue: "System Settings")) {
-                            if let url = URL(string: snapshot.kind.permissionSettingsURL) { NSWorkspace.shared.open(url) }
-                        }
-                    }
-                    if let error = platformData.permissionRequestErrors[snapshot.kind] {
-                        Text(error).font(.callout).foregroundStyle(.secondary)
-                    }
                     if snapshot.id != platformData.snapshots.filter({ $0.kind.supportsChatContext }).last?.id
                         || !webSources.sources.isEmpty {
-                        Divider().padding(.leading, 30)
+                        Divider().padding(.leading, 44)
                     }
                 }
                 ForEach(webSources.sources) { source in
@@ -115,7 +93,7 @@ struct MacInspectorDataSourcesView: View {
                         isAvailable: source.isEnabled
                     )
                     if source.id != webSources.sources.last?.id {
-                        Divider().padding(.leading, 30)
+                        Divider().padding(.leading, 44)
                     }
                 }
             }
@@ -156,7 +134,8 @@ struct MacInspectorDataSourcesView: View {
         title: String,
         symbol: String,
         fallback: MacDataSourceAccessPolicy,
-        isAvailable: Bool
+        isAvailable: Bool,
+        platform: MacDataSourceSnapshot? = nil
     ) -> some View {
         let conversationID = model.selectedConversationID
         let policy = dataRegistry.policy(for: sourceID, fallback: fallback)
@@ -176,48 +155,107 @@ struct MacInspectorDataSourcesView: View {
             }
         )
 
-        return HStack(spacing: 9) {
-            Image(systemName: symbol)
-                .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .semibold))
-                .foregroundStyle(isAvailable ? Color.accentColor : Color.secondary)
-                .frame(width: 26, height: 26)
-                .background(
-                    (isAvailable ? Color.accentColor : Color.primary).opacity(isAvailable ? 0.075 : 0.028),
-                    in: Circle()
-                )
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: MacDesignTokens.Typography.inspectorBody, weight: .medium))
-                    .lineLimit(1)
-                Text(sourcePolicyTitle(policy))
-                    .font(.system(size: MacDesignTokens.Typography.inspectorDetail))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 4)
-            if override != nil, let conversationID {
-                Button {
-                    dataRegistry.setConversationOverride(
-                        nil,
-                        sourceID: sourceID,
-                        conversationID: conversationID
+        let needsAccess = platform.map { $0.authorization != .available } ?? false
+        let status = needsAccess && policy != .blocked ? platform?.authorization.title : nil
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: MacDesignTokens.Typography.inspectorDetail, weight: .semibold))
+                    .foregroundStyle(isAvailable ? Color.accentColor : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        (isAvailable ? Color.accentColor : Color.primary).opacity(isAvailable ? 0.075 : 0.028),
+                        in: Circle()
                     )
-                } label: {
-                    Image(systemName: "arrow.uturn.backward.circle")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: MacDesignTokens.Typography.inspectorBody, weight: .medium))
+                        .lineLimit(1)
+                    Text(status ?? sourcePolicyTitle(policy))
                         .font(.system(size: MacDesignTokens.Typography.inspectorDetail))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(MacPressFeedbackButtonStyle())
-                .foregroundStyle(.secondary)
-                .help(String(localized: "Use Global Setting"))
-                .accessibilityLabel("\(title): \(String(localized: "Use Global Setting"))")
+                Spacer(minLength: 4)
+                if override != nil, let conversationID {
+                    Button {
+                        dataRegistry.setConversationOverride(
+                            nil,
+                            sourceID: sourceID,
+                            conversationID: conversationID
+                        )
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                            .font(.system(size: MacDesignTokens.Typography.inspectorDetail))
+                    }
+                    .buttonStyle(MacPressFeedbackButtonStyle())
+                    .foregroundStyle(.secondary)
+                    .help(String(localized: "Use Global Setting"))
+                    .accessibilityLabel("\(title): \(String(localized: "Use Global Setting"))")
+                }
+                if let platform, needsAccess, policy != .blocked {
+                    permissionControl(platform, key: displayKey)
+                } else {
+                    Toggle(title, isOn: binding)
+                        .toggleStyle(.macSwitchControl)
+                        .accessibilityLabel(title)
+                        .disabled(!isLoaded || conversationID == nil || (selections[sourceID]?.canSelect != true && override == nil) || (!isAvailable && selections[sourceID]?.enabled != true))
+                        .help(readError ?? title)
+                }
             }
-            Toggle(title, isOn: binding)
-                .toggleStyle(.macSwitchControl)
-                .accessibilityLabel(title)
-                .disabled(!isLoaded || conversationID == nil || (selections[sourceID]?.canSelect != true && override == nil) || (!isAvailable && selections[sourceID]?.enabled != true))
-                .help(readError ?? title)
+            if let platform, let error = platformData.permissionRequestErrors[platform.kind] {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 35)
+            }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
+    }
+
+    @ViewBuilder
+    private func permissionControl(_ source: MacDataSourceSnapshot, key: DisplayKey) -> some View {
+        Group {
+            if source.authorization == .notDetermined, source.kind != .health, let owner = key.conversationID {
+                if platformData.requestingAccess.contains(source.kind) {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(String(localized: "mac.data_center.permission.requesting", defaultValue: "Requesting access…"))
+                } else {
+                    let label = String(localized: "mac.inspector.source.authorize", defaultValue: "Allow & enable")
+                    Button(label) {
+                        Task {
+                            await platformData.requestAccess(for: source.kind)
+                            guard model.selectedConversationID == owner else { return }
+                            do {
+                                let resolved = try await dataRegistry.displayedSelections(
+                                    conversationID: owner, disclosesToCloud: key.disclosesToCloud)
+                                guard model.selectedConversationID == owner else { return }
+                                if resolved[source.sourceID]?.canSelect == true,
+                                   platformData.snapshots.contains(where: { $0.kind == source.kind && $0.authorization == .available }) {
+                                    dataRegistry.setConversationOverride(true, sourceID: source.sourceID, conversationID: owner)
+                                }
+                                activation &+= 1
+                            } catch {
+                                if model.selectedConversationID == owner { readError = error.localizedDescription }
+                            }
+                        }
+                    }
+                    .disabled(loadedKey != key)
+                    .accessibilityLabel("\(source.title), \(label)")
+                }
+            } else if source.authorization == .denied || source.authorization == .restricted {
+                let label = String(localized: "mac.data_center.permission.settings", defaultValue: "System Settings")
+                Button(label) {
+                    if let url = URL(string: source.kind.permissionSettingsURL) { NSWorkspace.shared.open(url) }
+                }
+                .accessibilityLabel("\(source.title), \(label)")
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.system(size: MacDesignTokens.Typography.inspectorCaption, weight: .medium))
+        .foregroundStyle(.tint)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func sourcePolicyTitle(_ policy: MacDataSourceAccessPolicy) -> String {

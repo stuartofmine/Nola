@@ -1404,7 +1404,6 @@ private struct MacAssistantSourcesView: View {
     @State private var expanded = false
     @Environment(\.openURL) private var openURL
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.macOpenFileReference) private var openFileReference
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -1424,7 +1423,8 @@ private struct MacAssistantSourcesView: View {
                             .frame(width: 14)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 7) {
-                                Text(source.displayTitle)
+                                Text(verbatim: source.displayTitle)
+                                    .underline(source.domain != nil)
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -1481,8 +1481,6 @@ private struct MacAssistantSourcesView: View {
         switch source.destination {
         case .web(let url):
             openURL(url)
-        case .file(let url, let line):
-            openFileReference(MacCodeReference(url: url, line: line, column: nil))
         case .memory(_):
             openWindow(id: "memory-center")
         case nil:

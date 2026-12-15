@@ -578,7 +578,7 @@ final class MacDataManagementService {
             }
             MacDebugLoggingConfiguration.reset()
             MacSecurityScopedBookmarkStore.shared.clearAllWorkspaces()
-            await LogFileStore.shared.clear()
+            try await LogFileStore.shared.clear()
             clearedSuccessfully = true
         } catch {
             errorMessage = error.localizedDescription

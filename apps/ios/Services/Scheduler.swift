@@ -1251,8 +1251,7 @@ public final class Scheduler {
                 after = page.last
             }
         } catch {
-            container.logger.log(.warn, "Scheduler", "Could not enumerate pending automation executions",
-                metadata: ["error": error.localizedDescription])
+            container.logger.recovery("automation_enumeration", error: error, owner: nil, category: "Scheduler")
         }
     }
 

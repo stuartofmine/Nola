@@ -131,11 +131,13 @@ internal fun CanonicalActivityCards(
     val completedStageCounts = summarizeCompletedStageCounts(visible)
     val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
     val collapsedNarrative = if (reasoningOnly) {
-        stringResource(R.string.thinking_process)
-    } else if (isLive && (hasStreamingText || completedStageCounts.isEmpty() || visible.any {
-        it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
-    })) {
-        stringResource(resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
+        stringResource(if (isLive && !hasStreamingText) R.string.chat_thinking else R.string.thinking_process)
+    } else if (isLive) {
+        val betweenTools = !hasStreamingText && completedStageCounts.isNotEmpty() && visible.none {
+            it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
+        }
+        stringResource(if (betweenTools) R.string.chat_thinking
+            else resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
     } else if (completedStageCounts.isNotEmpty()) {
         val partsSummary = mutableListOf<String>()
         for ((stage, count) in completedStageCounts) {
@@ -192,7 +194,7 @@ internal fun CanonicalActivityCards(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (stepCount > 0) {
+            if (!isLive && stepCount > 0) {
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.execution_steps_count, stepCount),

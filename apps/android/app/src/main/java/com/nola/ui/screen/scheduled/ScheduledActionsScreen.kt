@@ -125,7 +125,9 @@ fun ScheduledActionsScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> notificationPermissionDenied = !granted }
+    var scheduleNow by remember { mutableStateOf(System.currentTimeMillis()) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        scheduleNow = System.currentTimeMillis()
         if (androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             notificationPermissionDenied = false
         }
@@ -155,14 +157,24 @@ fun ScheduledActionsScreen(
     var searchText by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(ScheduledActionFilter.ALL) }
     var showsRecentActivity by rememberSaveable { mutableStateOf(false) }
-    val orderedActions = remember(state.actions) {
+    val timestamps = remember(state.actions, scheduleNow) {
+        state.actions.associate { it.id to nextScheduledAt(it, scheduleNow) }
+    }
+    val orderedActions = remember(state.actions, timestamps) {
         state.actions.sortedWith(
             compareBy<ScheduledActionEntity> { !it.enabled }
-                .thenBy { nextScheduledAt(it) ?: Long.MAX_VALUE }
+                .thenBy { timestamps[it.id] ?: Long.MAX_VALUE }
                 .thenBy { it.name.lowercase() }
         )
     }
-    val nextAction = orderedActions.firstOrNull { it.enabled && nextScheduledAt(it) != null }
+    val nextAction = orderedActions.firstOrNull { it.enabled && timestamps[it.id] != null }
+    val nextTime = nextAction?.let { timestamps[it.id] }
+    androidx.compose.runtime.LaunchedEffect(nextTime, scheduleNow) {
+        if (nextTime != null) {
+            kotlinx.coroutines.delay((nextTime - System.currentTimeMillis()).coerceIn(1L, 60_000L))
+            scheduleNow = System.currentTimeMillis()
+        }
+    }
     val latestResultsByAction = state.latestResultsByAction
     val attentionActionIds = latestResultsByAction.values
         .filter { scheduledResultNeedsAttention(it.status) }
@@ -338,8 +350,8 @@ fun ScheduledActionsScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            nextAction?.let { action ->
-                                nextScheduledAt(action)?.let { timestamp ->
+                            if (nextAction != null) {
+                                nextTime?.let { timestamp ->
                                     Text(
                                         java.text.DateFormat.getDateTimeInstance(
                                             java.text.DateFormat.MEDIUM,
@@ -490,6 +502,7 @@ fun ScheduledActionsScreen(
                     val latestResult = latestResultsByAction[action.id]
                     ScheduledActionCard(
                         action = action,
+                        nextTime = timestamps[action.id],
                         latestResult = latestResult,
                         isBusy = action.id in state.busyActionIds,
                         onToggle = { enabled ->
@@ -642,6 +655,7 @@ private fun ScheduledActionsFilterBar(
 @Composable
 fun ScheduledActionCard(
     action: ScheduledActionEntity,
+    nextTime: Long?,
     latestResult: ExecutionResultEntity?,
     isBusy: Boolean = false,
     onToggle: (Boolean) -> Unit,
@@ -826,7 +840,7 @@ fun ScheduledActionCard(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                nextScheduledAt(action)?.let { timestamp ->
+                nextTime?.let { timestamp ->
                     Text(
                         "${stringResource(R.string.scheduled_next_title)} · ${dateFormat.format(Date(timestamp))}",
                         style = MaterialTheme.typography.labelSmall,

@@ -55,9 +55,10 @@ data class DeviceModelDownloadState(
 
 @Singleton
 class DeviceModelStore @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
 ) {
     private val directory = File(context.filesDir, "models")
+    private val manifestLock = Any()
     private val manifest = File(directory, "manifest.json")
     private val json = NolaJson.Pretty
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -187,7 +188,6 @@ class DeviceModelStore @Inject constructor(
         require(recommendedRamBytes > 0) { "Recommended RAM must be positive" }
 
         directory.mkdirs()
-        val target = File(directory, "$id.gguf")
         val partial = partialFile(id)
 
         var existingBytes = if (partial.isFile) partial.length() else 0L
@@ -275,29 +275,70 @@ class DeviceModelStore @Inject constructor(
             throw IllegalArgumentException("Model checksum verification failed")
         }
         currentCoroutineContext().ensureActive()
-        check(partial.renameTo(target)) { "Could not atomically install model" }
+        synchronized(manifestLock) {
+            val records = readManifest()
+            val previous = records.firstOrNull { it.id == id }
+            // Leave the previous file reachable until the new manifest is committed.
+            val preferred = File(directory, "$id.gguf")
+            val target = if (preferred.exists()) File(directory, "${java.util.UUID.randomUUID()}.gguf") else preferred
+            val record = DeviceModelRecord(
+                id = id,
+                displayName = displayName,
+                fileName = target.name,
+                sourceUrl = sourceUrl,
+                sha256 = actualSha256,
+                byteSize = partial.length(),
+                contextWindow = contextWindow,
+                recommendedRamBytes = recommendedRamBytes,
+                installedAt = Instant.now().toString(),
+            )
+            val updated = records.filterNot { it.id == id } + record
+            check(partial.renameTo(target)) { "Could not atomically install model" }
+            try {
+                writeManifest(updated)
+            } catch (failure: Throwable) {
+                target.delete() // If removal fails, expose the file for confirmed cleanup.
+                throw failure
+            }
+            if (previous != null && updated.none { it.fileName == previous.fileName }) {
+                val oldFile = modelFile(previous)
+                if (oldFile.parentFile == directory && oldFile.isFile && oldFile.canonicalFile == oldFile.absoluteFile) {
+                    oldFile.delete()
+                }
+            }
+            record
+        }
+    }
 
-        val record = DeviceModelRecord(
-            id = id,
-            displayName = displayName,
-            fileName = target.name,
-            sourceUrl = sourceUrl,
-            sha256 = actualSha256,
-            byteSize = target.length(),
-            contextWindow = contextWindow,
-            recommendedRamBytes = recommendedRamBytes,
-            installedAt = Instant.now().toString(),
-        )
-        writeManifest(readManifest().filterNot { it.id == id } + record)
-        record
+    data class UnlistedFile(val name: String, val size: Long, val modified: Long)
+
+    private fun unlistedFilesLocked(): List<UnlistedFile> {
+        val listed = readManifest().mapTo(mutableSetOf()) { it.fileName }
+        return directory.listFiles().orEmpty().filter {
+            it.name.endsWith(".gguf") && it.name !in listed && it.isFile && it.canonicalFile == it.absoluteFile
+        }.map { UnlistedFile(it.name, it.length(), it.lastModified()) }
+    }
+
+    suspend fun unlistedFiles() = withContext(Dispatchers.IO) {
+        synchronized(manifestLock) { unlistedFilesLocked() }
+    }
+
+    suspend fun deleteUnlisted(file: UnlistedFile) = withContext(Dispatchers.IO) {
+        synchronized(manifestLock) {
+            check(file in unlistedFilesLocked() && File(directory, file.name).delete()) {
+                context.getString(com.nola.R.string.ui_edit_review_version)
+            }
+        }
     }
 
     suspend fun delete(id: String, activeModelId: String?) = withContext(Dispatchers.IO) {
-        require(id != activeModelId) { "Stop the model before deleting it" }
-        val records = readManifest()
-        val record = records.firstOrNull { it.id == id } ?: return@withContext
-        check(modelFile(record).delete() || !modelFile(record).exists()) { "Could not delete model file" }
-        writeManifest(records.filterNot { it.id == id })
+        synchronized(manifestLock) {
+            require(id != activeModelId) { "Stop the model before deleting it" }
+            val records = readManifest()
+            val record = records.firstOrNull { it.id == id } ?: return@synchronized
+            check(modelFile(record).delete() || !modelFile(record).exists()) { "Could not delete model file" }
+            writeManifest(records.filterNot { it.id == id })
+        }
     }
 
     fun modelPath(record: DeviceModelRecord): String = modelFile(record).absolutePath

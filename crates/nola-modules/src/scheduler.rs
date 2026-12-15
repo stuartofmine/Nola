@@ -65,7 +65,7 @@ pub fn cron_matches(expr: &str, dt: DateTime<Utc>) -> bool {
 }
 
 /// Check every comma-separated member with the same grammar used by the scheduler.
-pub fn valid_cron_expression(expression: &str) -> bool {
+pub fn valid_cron_syntax(expression: &str) -> bool {
     let mut fields = expression.split_whitespace();
     for (min, max, weekday) in [(0, 59, false), (0, 23, false), (1, 31, false),
                                (1, 12, false), (0, 7, true)] {
@@ -77,6 +77,27 @@ pub fn valid_cron_expression(expression: &str) -> bool {
         }
     }
     fields.next().is_none()
+}
+
+/// Reject unreachable new schedules. On read, preserve older syntactically valid
+/// expressions so that an impossible date never silently becomes a daily job.
+pub fn valid_cron_expression(expression: &str) -> bool {
+    if !valid_cron_syntax(expression) {
+        return false;
+    }
+    // Every valid month/day (including February 29) occurs on every weekday
+    // over a Gregorian cycle. A leap year therefore covers all reachable pairs.
+    let mut calendar = expression.split_whitespace().skip(2);
+    let (Some(day), Some(month)) = (calendar.next(), calendar.next()) else {
+        return false;
+    };
+    (1..=12).any(|m| {
+        field_matches(month, m, 1, 12, false)
+            && (1..=31).any(|d| {
+                chrono::NaiveDate::from_ymd_opt(2000, m, d).is_some()
+                    && field_matches(day, d, 1, 31, false)
+            })
+    })
 }
 
 fn field_matches(spec: &str, value: u32, min: u32, max: u32, is_dow: bool) -> bool {
@@ -232,7 +253,7 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
         String::new()
     } else {
         a.str_any_trimmed(&["cron", "schedule"])
-            .filter(|s| valid_cron_expression(s))
+            .filter(|s| valid_cron_syntax(s))
             .map(str::to_string)
             .unwrap_or_else(|| {
                 derive_cron_from_frequency(&freq_norm, a.str("time"), raw.get("weekday"))
@@ -261,11 +282,11 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
 const MAX_SEARCH_ITERATIONS: usize = 600_000;
 
 /// Compute the next timestamp (in ms) matching a 5-field cron expression after `after`
-/// evaluated in `after`'s timezone (scanning up to 366 days using calendar-date/hour stepping
-/// when month/day/hour do not match).
+/// evaluated in the supplied timezone. A full Gregorian cycle covers sparse
+/// combinations such as February 29 restricted to a specific weekday.
 pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz>) -> Option<i64> {
     let fields: Vec<&str> = cron_expr.split_whitespace().collect();
-    if fields.len() != 5 {
+    if !valid_cron_expression(cron_expr) {
         return None;
     }
     let tz = after.timezone();
@@ -275,10 +296,10 @@ pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz
         .and_then(|d| d.with_nanosecond(0))
         .unwrap_or(after)
         + ChronoDuration::minutes(1);
-    let end = start.clone() + ChronoDuration::days(366);
+    let end = start.clone().checked_add_signed(ChronoDuration::days(146_098));
     let mut candidate = start;
     let mut iterations = 0usize;
-    while candidate < end && iterations < MAX_SEARCH_ITERATIONS {
+    while iterations < MAX_SEARCH_ITERATIONS && end.as_ref().is_none_or(|limit| &candidate < limit) {
         iterations += 1;
         if !field_matches(fields[3], candidate.month(), 1, 12, false)
             || !field_matches(fields[2], candidate.day(), 1, 31, false)
@@ -339,7 +360,7 @@ pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz
 }
 
 /// Compute the next UTC timestamp (in ms) matching a 5-field cron expression after `after`
-/// (scanning up to 366 days using day/hour stepping when month/day/hour do not match).
+/// using calendar stepping across sparse schedules.
 pub fn next_scheduled_at_ms(cron_expr: &str, after: DateTime<Utc>) -> Option<i64> {
     next_scheduled_at_ms_tz(cron_expr, after)
 }
@@ -946,7 +967,14 @@ impl AutomationScheduler {
         Self::spawn_due_with_optional_llm(suite, Some((caller, route)), policy, at, cancel)
     }
 
-    fn spawn_due_with_optional_llm(
+    /// Skip model discovery and HTTP client setup on idle desktop wakeups.
+    pub fn has_scheduled_work(suite: &ModulesSuite, at: DateTime<Utc>) -> bool {
+        !Self::find_due(suite, at).is_empty()
+            || suite.store.list_module_records::<serde::de::IgnoredAny>(PENDING_OCCURRENCE)
+                .map_or(true, |ids| !ids.is_empty())
+    }
+
+    pub fn spawn_due_with_optional_llm(
         suite: &Arc<ModulesSuite>,
         llm_route: Option<(Arc<dyn ModelCaller>, ModelRouteConfig)>,
         policy: EffectivePolicy,

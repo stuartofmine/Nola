@@ -4,19 +4,41 @@ import Foundation
 import Combine
 import SwiftUI
 
-/// External Markdown links are inline references, including inside table cells.
-/// Style parsed destinations rather than matching localized labels such as “来源”.
+/// Model-provided destinations never confer local file access.
 enum AppleInlineReferenceStyle {
-    static func applying(to original: AttributedString, color: Color, font: Font = .subheadline) -> AttributedString {
-        var value = original
-        for run in Array(value.runs) {
-            guard let scheme = run.link?.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
-            value[run.range].font = font
-            value[run.range].foregroundColor = color
-            value[run.range].underlineStyle = nil
-            value[run.range].inlinePresentationIntent = run.inlinePresentationIntent?.subtracting(.stronglyEmphasized)
+    nonisolated static func safeWebURL(_ raw: String) -> URL? {
+        safeWebURL(URL(string: raw))
+    }
+
+    nonisolated static func safeWebURL(_ url: URL?) -> URL? {
+        guard let url, url.baseURL == nil,
+              let scheme = url.scheme?.lowercased(),
+              CorePresentationPolicy.externalWebSchemes.contains(scheme),
+              let host = url.host(), !host.isEmpty, !host.contains("%"),
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
+    static func applying(to original: AttributedString, color: Color) -> AttributedString {
+        guard original.runs.contains(where: { $0.link != nil }) else { return original }
+        var result = AttributedString()
+        // Group by destination so emphasis inside a label doesn't split its domain suffix.
+        for (link, range) in original.runs[\.link] {
+            var part = AttributedString(original[range])
+            if let url = safeWebURL(link), let host = url.host() {
+                let label = String(part.characters).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if label.isEmpty || CorePresentationPolicy.genericLinkLabels.contains(label) {
+                    part.append(AttributedString(label.isEmpty ? host : " (\(host))"))
+                    part.link = url
+                }
+                part.foregroundColor = color
+                part.underlineStyle = .single
+            } else if link != nil {
+                part.link = nil
+            }
+            result.append(part)
         }
-        return value
+        return result
     }
 }
 

@@ -16,8 +16,10 @@
 import Foundation
 import Combine
 import os.log
+import CryptoKit
 
-public final class Logger: ObservableObject {
+// Runtime settings are lock-protected. Only the debug ring is UI-bound.
+nonisolated public final class Logger: ObservableObject, @unchecked Sendable {
     // No actor-bound teardown: queued work holds only weak references and
     // ARC releases the stored values. Avoid synthesized isolated destruction
     // on older Swift runtimes (swiftlang/swift#88036).
@@ -33,7 +35,7 @@ public final class Logger: ObservableObject {
         public static func < (lhs: Level, rhs: Level) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    public struct Entry: Identifiable, Hashable {
+    public struct Entry: Identifiable, Hashable, Sendable {
         public let id = UUID()
         public let timestamp: Date
         public let level: Level
@@ -56,9 +58,13 @@ public final class Logger: ObservableObject {
     static let diagnostics = IOSDiagnosticLogPolicy()
     public static let shared = Logger()
 
-    @Published public private(set) var entries: [Entry] = []
+    @MainActor @Published public private(set) var entries: [Entry] = []
     private let capacity: Int
-    private let queue = DispatchQueue(label: "nola.logger", qos: .utility)
+    @MainActor private static let cached = NSHashTable<Logger>.weakObjects()
+
+    @MainActor static func clearCaches() {
+        for logger in cached.allObjects { logger.clear() }
+    }
     private let runtimeLock = NSLock()
     private var runtimeOverride: RuntimeLoggingState?
 
@@ -108,17 +114,18 @@ public final class Logger: ObservableObject {
             timestamp: Date(),
             level: level,
             category: Self.sanitizeCategory(category),
-            message: Self.sanitizeForDiagnostics(message),
+            message: Self.sanitizeForDiagnostics(message).replacingOccurrences(of: "\n", with: " "),
             metadata: Self.sanitizeMetadata(metadata)
         )
         let capacity = capacity
-        queue.async { [weak self] in
+        LogFileStore.shared.queue.async { [weak self] in
             let line = Self.formatLine(entry)
-            LogFileStore.shared.appendLine(line)
+            LogFileStore.shared.appendLineSync(line)
 
             #if DEBUG
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                Self.cached.add(self)
                 var copy = self.entries
                 copy.append(entry)
                 if copy.count > capacity { copy.removeFirst(copy.count - capacity) }
@@ -147,41 +154,52 @@ public final class Logger: ObservableObject {
         self.log(level, category, message, metadata: metadata)
     }
 
-    public func clear() { entries.removeAll() }
+    @MainActor public func clear() { entries.removeAll() }
 
-    public static func sanitizeForDiagnostics(_ text: String) -> String {
-        var sanitized = replacingMatches(
-            in: text,
-            pattern: #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"#
-        ) { _ in "Bearer <redacted>" }
-        sanitized = replacingMatches(
-            in: sanitized,
-            pattern: #"(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|cookie|prompt|response|thinking|content|preview|delta|payload|body)\b\s*(?:\([^)]*\))?\s*[:=]\s*[^\r\n,}]*"#
-        ) { match in
-            guard let separator = match.firstIndex(where: { $0 == ":" || $0 == "=" }) else {
-                return "<redacted>"
-            }
-            return String(match[..<separator]).trimmingCharacters(in: .whitespaces) + "=<redacted>"
-        }
-        sanitized = replacingMatches(
-            in: sanitized,
-            pattern: #"https?://[^\s,}\]\)]+"#
-        ) { sanitizedOrigin(from: $0) }
-        sanitized = replacingMatches(
-            in: sanitized,
-            pattern: #"(?<![A-Za-z0-9])/(?:Users|private|var|tmp|Volumes|Applications|opt|usr|home)/[^\s,}\]]+"#
-        ) { _ in "<path>" }
-        return sanitized
+    public nonisolated static func sanitizeForDiagnostics(_ text: String) -> String {
+        DiagnosticText.clean(text)
     }
 
-    private static let tsFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
-        return f
-    }()
+    func recovery(_ stage: StaticString, error: Error, owner: String? = nil, category: String = "ChatManager") {
+        guard shouldRecord(.warn) else { return }
+        var request: String?
+        var code = "error_\((error as NSError).code)"
+        #if os(macOS)
+        if let failure = error as? MacApplicationServiceError {
+            switch failure {
+            case .outcomePending(let id): request = id; code = "outcome_pending"
+            case .invalidResponse: code = "invalid_response"
+            case .rejected: code = "rejected"
+            case .revisionConflict: code = "revision_conflict"
+            case .connectionFailed: code = "connection_failed"
+            case .launchFailed: code = "launch_failed"
+            case .incompatibleStore: code = "incompatible_store"
+            case .executableUnavailable: code = "executable_unavailable"
+            }
+        }
+        #else
+        if let failure = error as? IOSApplicationRuntimeError {
+            switch failure {
+            case .outcomePending(let id): request = id; code = "outcome_pending"
+            case .invalidResponse: code = "invalid_response"
+            case .rejected: code = "rejected"
+            case .revisionConflict: code = "revision_conflict"
+            case .applicationUnavailable: code = "unavailable"
+            case .openFailed: code = "open_failed"
+            case .incompatibleABI: code = "incompatible_abi"
+            case .incompatibleServiceProtocol: code = "incompatible_protocol"
+            }
+        }
+        #endif
+        let correlation = request.map { "requestHash=\(DiagnosticText.digest($0))" }
+            ?? owner.map { "ownerHash=\(DiagnosticText.digest($0))" } ?? "scope=application"
+        let key = "stage=\(stage) code=\(code) \(correlation)"
+        guard let summary = LogFileStore.shared.failureSummary(key) else { return }
+        log(.warn, category, "Recovery \(key) \(summary)")
+    }
 
     private static func formatLine(_ entry: Entry) -> String {
-        let ts = tsFormatter.string(from: entry.timestamp)
+        let ts = DiagnosticText.iso.string(from: entry.timestamp)
         var line = "[\(ts)][\(entry.level)][\(entry.category)] \(entry.message)"
         if let meta = entry.metadata, !meta.isEmpty {
             let metaStr = meta
@@ -205,47 +223,83 @@ public final class Logger: ObservableObject {
         guard let metadata, !metadata.isEmpty else { return nil }
         return metadata.reduce(into: [String: String]()) { result, item in
             let key = sanitizeCategory(item.key)
-            let normalizedKey = key.lowercased()
-            if ["key", "token", "authorization", "cookie", "prompt", "response", "thinking", "content", "input", "output", "preview", "delta", "payload", "body", "text"]
-                .contains(where: normalizedKey.contains) {
+            let name = DiagnosticText.normalize(key)
+            if DiagnosticText.isCount(name, item.value) {
+                result[key] = item.value
+            } else if DiagnosticText.isSensitive(name) {
                 result[key] = "<redacted>"
-            } else if normalizedKey.contains("url") || normalizedKey.contains("endpoint") {
-                result[key] = sanitizedOrigin(from: item.value)
-            } else if normalizedKey.contains("path") || normalizedKey.contains("file") {
-                result[key] = "<path>"
+            } else if ["requestid", "conversationid", "runid", "taskid"].contains(name) {
+                result[key + "Hash"] = DiagnosticText.digest(item.value)
+            } else if ["count", "bytes", "total", "items", "durationms", "statuscode", "errorcode"].contains(name),
+                      Int64(item.value) != nil {
+                result[key] = item.value
             } else {
-                result[key] = sanitizeForDiagnostics(item.value)
+                result[key] = "<redacted>"
             }
         }
     }
+}
 
-    private static func sanitizedOrigin(from rawValue: String) -> String {
-        guard let components = URLComponents(string: rawValue),
-              let scheme = components.scheme,
-              let host = components.host else {
-            return rawValue.isEmpty ? "" : "<url>"
-        }
-        var origin = "\(scheme)://\(host)"
-        if let port = components.port { origin += ":\(port)" }
-        return origin
+nonisolated enum DiagnosticText {
+    static let iso: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"
+        return formatter
+    }()
+
+    static func local(_ stamp: String) -> String {
+        guard let date = iso.date(from: stamp) else { return stamp }
+        return date.formatted(.dateTime.year().month(.twoDigits).day().hour().minute().second().secondFraction(.fractional(3)))
     }
 
-    private static func replacingMatches(
-        in text: String,
-        pattern: String,
-        transform: (String) -> String
-    ) -> String {
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return text }
-        var result = text
-        let matches = expression.matches(
-            in: result,
-            range: NSRange(result.startIndex..<result.endIndex, in: result)
-        )
-        for match in matches.reversed() {
-            guard let range = Range(match.range, in: result) else { continue }
-            result.replaceSubrange(range, with: transform(String(result[range])))
-        }
-        return result
+    static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func normalize(_ key: String) -> String {
+        key.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    static func isSensitive(_ name: String) -> Bool {
+        CorePresentationPolicy.sensitiveKeys.contains { name.contains($0) }
+    }
+
+    static func isCount(_ name: String, _ value: String) -> Bool {
+        CorePresentationPolicy.countKeys.contains(name) && UInt64(value) != nil
+    }
+
+    private static let fields = try! NSRegularExpression(
+        pattern: #"(?i)([\w.-]{1,100})\\?["']?\s*(?:\([^)\r\n]{0,80}\))?\s*[:=]\s*"#)
+    private static let secrets = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:bearer|basic)\s+\S+|https?://\S+|/(?:Users|private|var|tmp|Volumes|Applications|opt|usr|home)/.*|\brequest[ _-]?id\s+[^\s,}]+"#)
+
+    // Untrusted free-form values may include nested JSON, quotes or commas.
+    // Stop at the first unsafe value instead of trying to guess its delimiter.
+    static func clean(_ input: String) -> String {
+        var hideContinuation = false
+        return input.split(whereSeparator: \Character.isNewline).map { part -> String in
+            if hideContinuation && !part.hasPrefix("[") { return "<redacted>" }
+            hideContinuation = false
+            var line = String(part)
+            let range = NSRange(line.startIndex..., in: line)
+            for match in fields.matches(in: line, range: range) {
+                guard let key = Range(match.range(at: 1), in: line),
+                      let field = Range(match.range, in: line) else { continue }
+                let name = normalize(String(line[key]))
+                guard isSensitive(name) || ["error", "detail", "requestid", "conversationid", "reason", "path", "file"].contains(name) else { continue }
+                let tail = line[field.upperBound...]
+                if tail == "<redacted>" || tail.hasPrefix("<redacted>, ") || tail.hasPrefix("<redacted>}") { continue }
+                let number = tail.prefix { $0.isASCII && $0.isNumber }
+                if isCount(name, String(number)), tail.dropFirst(number.count).first.map({ ",}]".contains($0) }) ?? true { continue }
+                hideContinuation = true
+                line = String(line[..<field.upperBound]) + "<redacted>"
+                break
+            }
+            return secrets.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "<redacted>")
+        }.joined(separator: "\n")
     }
 }
 

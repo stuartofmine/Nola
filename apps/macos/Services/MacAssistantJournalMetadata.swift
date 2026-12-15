@@ -16,11 +16,8 @@ nonisolated enum MacJournalArtifactDestination: Equatable {
     case web(URL), localFile(URL)
 
     static func resolve(_ uri: String, localJournal: Bool) -> Self? {
-        guard let url = URL(string: uri), let scheme = url.scheme?.lowercased() else { return nil }
-        if ["https", "http"].contains(scheme), let host = url.host, !host.isEmpty {
-            return .web(url)
-        }
-        if localJournal, url.isFileURL, url.path.hasPrefix("/"),
+        if let url = AppleInlineReferenceStyle.safeWebURL(uri) { return .web(url) }
+        if localJournal, let url = URL(string: uri), url.isFileURL, url.path.hasPrefix("/"),
            url.host == nil || url.host == "" || url.host == "localhost" {
             return .localFile(url)
         }

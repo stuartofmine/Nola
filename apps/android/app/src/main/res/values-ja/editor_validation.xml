@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_entry_duplicate">この項目はすでに存在します。</string>
+    <string name="schedule_future_required">現在より後の実行日時を選択してください。</string>
+    <string name="model_unlisted_file">一覧にないモデルファイル · %1$s (%2$s)</string>
+</resources>

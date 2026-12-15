@@ -2900,69 +2900,6 @@ struct MacChatWorkspaceView: View {
     }
 }
 
-private struct MacAgentTimelineRow: View {
-    let item: MacAgentActivity
-    let showsConnector: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 9) {
-            VStack(spacing: 0) {
-                Image(systemName: symbol)
-                    .foregroundStyle(color)
-                    .frame(width: 16, height: 16)
-                if showsConnector {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.09))
-                        .frame(width: 1, height: 28)
-                }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(item.title)
-                        .fontWeight(.medium)
-                    Spacer(minLength: 8)
-                    TimelineView(.periodic(from: item.startedAt, by: 1)) { context in
-                        Text(duration(at: context.date))
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Text(item.detail)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-            }
-        }
-        .font(.system(size: 11))
-    }
-
-    private var symbol: String {
-        switch item.state {
-        case .pending: return "circle"
-        case .running: return "circle.dotted"
-        case .waiting: return "hand.raised.circle.fill"
-        case .completed: return "checkmark.circle.fill"
-        case .failed: return "exclamationmark.circle.fill"
-        }
-    }
-
-    private var color: Color {
-        switch item.state {
-        case .pending: return .secondary
-        case .running: return .accentColor
-        case .waiting: return MacDesignColor.warning
-        case .completed: return MacDesignColor.success
-        case .failed: return MacDesignColor.danger
-        }
-    }
-
-    private func duration(at now: Date) -> String {
-        let end = item.finishedAt ?? now
-        let seconds = max(0, Int(end.timeIntervalSince(item.startedAt)))
-        if seconds < 60 { return "\(seconds)s" }
-        return "\(seconds / 60)m \(seconds % 60)s"
-    }
-}
-
 struct MacRunningLocalModelIndicator: View {
     let showsModelName: Bool
     let onOpenLocalModels: () -> Void
@@ -3156,32 +3093,4 @@ struct MacRunningLocalModelIndicator: View {
 }
 
 #if DEBUG
-struct MacChatWorkspaceSnapshotContent: View {
-    let inspectorTab: String?
-    let canonicalRepository: MacCanonicalConversationRepository
-
-    init(
-        inspectorTab: String? = nil,
-        canonicalRepository: MacCanonicalConversationRepository
-    ) {
-        self.inspectorTab = inspectorTab
-        self.canonicalRepository = canonicalRepository
-    }
-
-    var body: some View {
-        MacChatWorkspaceView(
-            initialInspectorCaptureTab: inspectorTab,
-            forcesInspectorVisible: inspectorTab != nil,
-            canonicalRepository: canonicalRepository,
-            localAgentRuntime: MacAgentHostRuntime.shared,
-            remoteHost: MacRemoteHostService.shared,
-            inspectorDependencies: MacInspectorDependencies(
-                dataRegistry: MacDataSourceRegistry.shared,
-                platformData: MacPlatformDataService.shared,
-                webSources: MacWebSourceStore.shared,
-                chromeMessaging: MacChromeMessagingService.shared
-            )
-        )
-    }
-}
 #endif

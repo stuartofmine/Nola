@@ -32,13 +32,7 @@ pub fn bump_endpoint_credential_revision(store: &Store, ep_id: &str) -> i64 {
 pub fn build_endpoint_credential_response(store: &Store, ep_id: &str) -> Option<Value> {
     let cfg = load_active_config(store);
     let conn = cfg.llm.connections.iter().find(|c| c.id == ep_id)?;
-    let wire_proto = match conn.protocol.as_deref().unwrap_or("chat_completions") {
-        "anthropic" | "anthropic_messages" => "anthropic",
-        "responses" | "openai_responses" => "responses",
-        "siwc_responses" => "siwc_responses",
-        "gemini" | "google_gemini" => "gemini",
-        _ => "chat_completions",
-    };
+    let wire_proto = conn.model_protocol().as_str();
     let configured = connection_has_api_key(conn);
     let rev = store
         .get_kv(&format!("endpoint_cred_rev:{ep_id}"))
@@ -75,6 +69,25 @@ pub fn build_endpoint_credential_response(store: &Store, ep_id: &str) -> Option<
     }))
 }
 
+pub(crate) fn load_enabled_selection_set(store: &Store, id: &str) -> Option<HashSet<String>> {
+    let selection = store.get_kv(&format!("model_conn_selections:{id}")).ok()??;
+    Some(selection.arr_any(&["enabled"])?.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+}
+
+/// Only strip an explicit catalog protocol or this connection's id. A provider
+/// model name can contain colons, for example a local model's quantization tag.
+pub(crate) fn split_model_key<'a>(key: &'a str, connection: &str) -> (Option<&'a str>, &'a str) {
+    let key = key.trim();
+    if let Some((prefix, model)) = key.split_once(':').filter(|(_, id)| !id.is_empty()) {
+        if matches!(prefix, "chat_completions" | "responses" | "siwc_responses" | "anthropic" | "gemini" | "antigravity_acp") {
+            return (Some(prefix), model);
+        }
+    }
+    let model = key.strip_prefix(connection).and_then(|s| s.strip_prefix(':'))
+        .filter(|id| !id.is_empty()).unwrap_or(key);
+    (None, model)
+}
+
 /// Apply enabled/selected model changes to a connection in `AppliedConfig`.
 /// Shared across WebHost (`POST /api/model-connections`) and Daemon (`configure_connection_models`).
 pub fn apply_connection_model_selection(
@@ -90,12 +103,7 @@ pub fn apply_connection_model_selection(
     };
     let normalized_enabled: Vec<String> = enabled_ids
         .iter()
-        .map(|key| {
-            key.split_once(':')
-                .map(|(_, m)| m)
-                .unwrap_or(key.as_str())
-                .to_string()
-        })
+        .map(|key| split_model_key(key, conn_id).1.to_owned())
         .filter(|m| !m.is_empty())
         .collect();
     if prune_disabled {
@@ -103,20 +111,10 @@ pub fn apply_connection_model_selection(
     }
     for model_id in &normalized_enabled {
         if !conn.models.iter().any(|m| m.id == *model_id) {
-            conn.models.push(ModelEntry {
-                id: model_id.clone(),
-                context_window: None,
-                compact_threshold_tokens: None,
-                max_output_tokens: None,
-                temperature: None,
-                top_p: None,
-                top_k: None,
-                reasoning_effort: None,
-                capabilities: None,
-            });
+            conn.models.push(ModelEntry { id: model_id.clone(), ..Default::default() });
         }
     }
-    let effective_sel = selected_id.or_else(|| {
+    let effective_sel = selected_id.map(|id| split_model_key(id, conn_id).1).or_else(|| {
         if auto_select_single_if_unset
             && cfg.llm.default_model.is_none()
             && normalized_enabled.len() == 1
@@ -126,8 +124,7 @@ pub fn apply_connection_model_selection(
             None
         }
     });
-    if let Some(sel) = effective_sel {
-        let model_id = sel.split_once(':').map(|(_, m)| m).unwrap_or(sel);
+    if let Some(model_id) = effective_sel {
         if !model_id.is_empty() && conn.models.iter().any(|m| m.id == model_id) {
             cfg.llm.default_model = Some(DefaultModelSelection {
                 connection: conn_id.to_string(),

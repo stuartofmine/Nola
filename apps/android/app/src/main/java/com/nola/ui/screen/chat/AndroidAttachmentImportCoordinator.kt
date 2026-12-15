@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import com.nola.core.DocumentLimits
 import com.nola.core.IntelligenceEvent
 import com.nola.core.IntelligenceIngestRequest
 import com.nola.core.PersonalIntelligenceCore
@@ -15,8 +16,9 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
-private const val MAX_CHAT_ATTACHMENT_CHARS = 64_000
 private const val MAX_CHAT_ATTACHMENT_BYTES = 30 * 1024 * 1024
 private const val CHAT_ATTACHMENT_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000L
 private const val CHAT_ATTACHMENT_MAX_FILES = 200
@@ -103,6 +105,18 @@ internal class AndroidAttachmentImportCoordinator(
             AndroidAttachmentImportResult(attachments, failures)
         }
 
+    // Context documents stay local. Reuse the chat parser without staging
+    // an attachment, emitting an ingestion event or contacting a Host.
+    suspend fun contextDocument(uri: Uri): Pair<String, String> = withContext(ioDispatcher) {
+        val name = displayName(uri) ?: uri.lastPathSegment ?: defaultAttachmentName()
+        val bytes = contentResolver.openInputStream(uri)?.use {
+            readLimitedAttachmentBytes(it, context = applicationContext)
+        } ?: throw java.io.IOException(applicationContext.getString(com.nola.R.string.chat_document_import_failed))
+        val parsed = parseAttachment(name, contentResolver.getType(uri).orEmpty(), bytes, null)
+        require(parsed.content.isNotBlank()) { applicationContext.getString(com.nola.R.string.chat_document_import_failed) }
+        name to parsed.content
+    }
+
     private suspend fun importOne(
         uri: Uri,
         hostDocumentParser: (suspend (filename: String, mimeType: String, bytes: ByteArray) -> String?)?,
@@ -157,47 +171,94 @@ internal class AndroidAttachmentImportCoordinator(
         }
 
         val metadata = org.json.JSONObject().put("name", name).put("mime", declaredMimeType)
-        val payload = requireNotNull(com.nola.core.AgentCoreNative.nativeExtractDocument(
+        val payload = com.nola.core.AgentCoreNative.nativeExtractDocument(
             metadata.toString().toByteArray(), bytes,
-        ))
-        val result = org.json.JSONObject(payload.decodeToString())
-        val format = result.getString("format")
+        )
+        val result = payload?.let { org.json.JSONObject(it.decodeToString()) }
+            ?: org.json.JSONObject().put("status", "unsupported")
+        val format = result.optString("format", if (bytes.size >= 5 && bytes.decodeToString(0, 5) == "%PDF-") "pdf" else "unknown")
         val extension = name.substringAfterLast('.', "").uppercase()
         val mime = when (format) {
             "pdf" -> "application/pdf"
             "docx" -> DOCX_MIME_TYPE
+            "ppt" -> "application/vnd.ms-powerpoint"
             "pptx" -> PPTX_MIME_TYPE
             "spreadsheet" -> if (extension == "XLSX") XLSX_MIME_TYPE else declaredMimeType
             "text" -> declaredMimeType.takeUnless { it.isBlank() || it == "*/*" } ?: "text/plain"
             else -> declaredMimeType
         }
         val coreText = result.optString("text").takeIf { result.optBoolean("extracted") && it.isNotBlank() }
-        val local = if (format == "pdf" && (coreText == null || result.optBoolean("truncated"))) {
-            runCatching {
-                com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
-                com.tom_roush.pdfbox.pdmodel.PDDocument.load(bytes).use { document ->
-                    com.tom_roush.pdfbox.text.PDFTextStripper().getText(document)
-                }.trim()
-            }.getOrNull()?.takeIf { it.isNotEmpty() }
-                ?: coreText
+        val local = if (format == "pdf" && (coreText == null || result.has("pdf_plan"))) {
+            try {
+                recoverPdfPages(bytes, result.optJSONObject("pdf_plan")) ?: coreText
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                coreText
+            }
         } else coreText
         val text = local ?: if (result.optString("status") == "unsupported" || format == "pdf") {
             hostDocumentParser?.invoke(name, mime, bytes)?.trim()
         } else null
-        require(!text.isNullOrBlank())
+        require(!text.isNullOrBlank()) {
+            applicationContext.getString(com.nola.R.string.chat_document_import_failed)
+        }
         val label = when (format) {
             "pdf", "docx", "pptx", "html" -> format.uppercase()
             else -> extension.ifBlank { "TEXT" }
         }
-        val count = minOf(MAX_CHAT_ATTACHMENT_CHARS, text.codePointCount(0, text.length))
         return ParsedAndroidAttachment(
             label,
             applicationContext.getString(
                 if (local != null) com.nola.R.string.chat_attachment_extractor_core
                 else com.nola.R.string.chat_attachment_extractor_host
             ),
-            text.substring(0, text.offsetByCodePoints(0, count)), resolvedMimeType = mime,
+            if (text.codePointCount(0, text.length) > DocumentLimits.MAX_DOCUMENT_CHARS) {
+                text.substring(0, text.offsetByCodePoints(0, DocumentLimits.MAX_DOCUMENT_CHARS))
+            } else text,
+            resolvedMimeType = mime,
         )
+    }
+
+    private suspend fun recoverPdfPages(bytes: ByteArray, plan: org.json.JSONObject?): String? {
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+        val supplements = org.json.JSONArray()
+        val recovery = com.tom_roush.pdfbox.pdmodel.PDDocument.load(bytes).use { document ->
+            val count = minOf(document.numberOfPages, DocumentLimits.MAX_PDF_ATTACHMENT_PAGES)
+            val base = plan ?: org.json.JSONObject()
+                .put("pages", org.json.JSONArray(List(count) { "" }))
+                .put("limited", count < document.numberOfPages)
+            val pages = base.getJSONArray("pages")
+            val stripper = com.tom_roush.pdfbox.text.PDFTextStripper()
+            var remaining = DocumentLimits.MAX_DOCUMENT_CHARS
+            for (index in 0 until minOf(pages.length(), count)) {
+                currentCoroutineContext().ensureActive()
+                if (pages.optString(index).isNotBlank()) continue
+                stripper.startPage = index + 1
+                stripper.endPage = index + 1
+                val text = try {
+                    stripper.getText(document).trim()
+                } catch (_: java.io.IOException) {
+                    continue
+                }
+                if (text.isEmpty()) continue
+                val length = minOf(remaining + 1, text.codePointCount(0, text.length))
+                val bounded = text.substring(0, text.offsetByCodePoints(0, length))
+                supplements.put(org.json.JSONObject().put("page", index + 1).put("text", bounded))
+                remaining -= length
+                if (remaining <= 0) break
+            }
+            org.json.JSONObject().put("plan", base).put("supplements", supplements)
+        }
+        if (supplements.length() == 0) return null
+        val merged = com.nola.core.AgentCoreNative.nativeExtractDocument(
+            org.json.JSONObject().put("operation", "merge_pdf_pages").toString().toByteArray(),
+            recovery.toString().toByteArray(),
+        ) ?: return null
+        val result = org.json.JSONObject(merged.decodeToString())
+        return result.optString("text").takeIf {
+            result.optString("format") == "pdf" && result.optBoolean("extracted") && it.isNotBlank()
+        }
     }
 
     private fun recordImport(attachment: AndroidChatAttachment) {

@@ -11,11 +11,10 @@ use chrono::Utc;
 use nola_engine::load_session_usage;
 use nola_modules::scheduler::{
     automation_stats_summary, next_scheduled_at_ms_for_raw, parse_automation_value,
-    AutomationRunStats, KIND_AUTOMATION_STATS,
 };
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
-use nola_types::{new_id, now_ms, MemoryItem, ModelCapabilities, PermissionProfile, Session};
+use nola_types::{new_id, now_ms, MemoryItem, PermissionProfile, Session};
 use serde_json::{json, Value};
 
 use crate::config::{load_active_config, redacted_llm_config, AppliedConfig};
@@ -456,66 +455,7 @@ pub(crate) fn session_usage_with_context(store: &Store, session_id: &str, ctx: &
     })
 }
 
-/// Infer default model capabilities when not explicitly declared.
-/// Multimodal `image_input` is NOT gated on a preset model-name allowlist: undeclared
-/// models default to `image_input: true` (matching `tool_calls: true`), explicit
-/// `image_input: false` declarations are honored, and `AgentEngine` automatically
-/// downgrades and retries without images if the provider rejects image input at runtime.
-pub fn infer_model_capabilities(
-    model_id: &str,
-    declared: Option<&ModelCapabilities>,
-) -> ModelCapabilities {
-    if let Some(c) = declared {
-        return c.clone();
-    }
-    let lower = model_id.trim().to_ascii_lowercase();
-    let base_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
-
-    let reasoning = base_name == "o1"
-        || base_name.starts_with("o1-")
-        || base_name == "o3"
-        || base_name.starts_with("o3-")
-        || base_name == "o4"
-        || base_name.starts_with("o4-")
-        || base_name.starts_with("gpt-5")
-        || base_name.starts_with("gpt-6")
-        || base_name.contains("deepseek-r1")
-        || base_name.contains("deepseek-reasoner")
-        || base_name.contains("deepseek-flash")
-        || base_name.contains("deepseek-v4")
-        || base_name.starts_with("qwq")
-        || base_name.contains("thinking")
-        || base_name.starts_with("claude-3-7")
-        || base_name.starts_with("claude-3.7")
-        || base_name.starts_with("claude-4")
-        || base_name.starts_with("claude-opus-4")
-        || base_name.starts_with("claude-sonnet-4")
-        || base_name.starts_with("claude-5")
-        || base_name.starts_with("claude-opus-5")
-        || base_name.starts_with("claude-sonnet-5")
-        || base_name.starts_with("claude-haiku-5")
-        || base_name.starts_with("claude-fable")
-        || base_name.starts_with("claude-mythos")
-        || base_name.starts_with("gemini-2.5")
-        || base_name.starts_with("gemini-3")
-        || base_name.starts_with("gemini-4");
-
-    ModelCapabilities {
-        tool_calls: true,
-        image_input: true,
-        native_pdf_input: false,
-        reasoning,
-        // Optional sampling controls require an explicit capability declaration.
-        sampling_parameters: false,
-        stream_reasoning: reasoning,
-        supported_reasoning_levels: if reasoning {
-            vec!["low".into(), "medium".into(), "high".into()]
-        } else {
-            Vec::new()
-        },
-        supports_reasoning_summary: reasoning,
-    }
-}
+pub use crate::model_catalog::infer_model_capabilities;
 
 pub fn session_to_conversation_json(store: &Store, s: &Session) -> Value {
     let history = history_summary(store, &s.id);
@@ -1239,13 +1179,40 @@ pub fn persist_memory_v2_metadata(
     kind: &str,
     kv_meta: &Value,
 ) {
-    let mut v2 = store
-        .get_module_record::<nola_modules::MemoryMetadata>(
-            nola_modules::memory::KIND_MEMORY_META,
-            id,
-        )
-        .ok()
-        .flatten()
+    let _ = store.with_write_tx(|tx| write_memory_metadata(tx, id, scope, kind, kv_meta));
+}
+
+/// Commit the indexed row and both metadata representations together.
+/// A failed revision check must leave all three untouched.
+pub(crate) fn commit_memory(
+    store: &Store,
+    item: &MemoryItem,
+    revision: Option<i64>,
+    scope: &str,
+    kind: &str,
+    metadata: Option<&Value>,
+) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        if !tx.write_memory(item, revision)? {
+            return Ok(false);
+        }
+        if let Some(meta) = metadata {
+            tx.set_kv(&memory_meta_key(&item.id), meta)?;
+        }
+        write_memory_metadata(tx, &item.id, scope, kind, metadata.unwrap_or(&Value::Null))?;
+        Ok(true)
+    })
+}
+
+pub(crate) fn write_memory_metadata(
+    store: &nola_store::StoreTx<'_>,
+    id: &str,
+    scope: &str,
+    kind: &str,
+    kv_meta: &Value,
+) -> Result<(), nola_store::StoreError> {
+    use nola_modules::memory::KIND_MEMORY_META;
+    let mut v2 = store.get_module_record::<nola_modules::MemoryMetadata>(KIND_MEMORY_META, id)?
         .unwrap_or_default();
     if !scope.trim().is_empty() {
         v2.scope = nola_modules::MemoryScope::parse(scope);
@@ -1275,7 +1242,7 @@ pub fn persist_memory_v2_metadata(
             v2.sensitivity = nola_modules::MemorySensitivity::Sensitive;
         }
     }
-    if let Some(src) = kv_meta.str_non_empty(&["source"])
+    if let Some(src) = kv_meta.str_non_empty(&["source"]).or_else(|| kv_meta.pointer("/provenance/source")?.as_str())
     {
         v2.provenance.source = src.to_string();
     }
@@ -1290,34 +1257,36 @@ pub fn persist_memory_v2_metadata(
         }
     }
     v2.provenance.supersedes.retain(|other| other != id);
-    let _ = store.put_module_record(nola_modules::memory::KIND_MEMORY_META, id, &v2);
-    if !v2.provenance.supersedes.is_empty() {
-        let now_ts = now_ms();
-        for old_id in &v2.provenance.supersedes {
-            let mut old_meta = nola_modules::load_memory_metadata(store, old_id);
-            old_meta.superseded_by = Some(id.to_string());
-            if old_meta.valid_until_ms.is_none() {
-                old_meta.valid_until_ms = Some(now_ts);
-            }
-            let _ = store.put_module_record(
-                nola_modules::memory::KIND_MEMORY_META,
-                old_id,
-                &old_meta,
-            );
-        }
+    store.put_module_record(KIND_MEMORY_META, id, &v2)?;
+    let now = now_ms();
+    for old_id in &v2.provenance.supersedes {
+        let mut old = store.get_module_record::<nola_modules::MemoryMetadata>(KIND_MEMORY_META, old_id)?
+            .unwrap_or_default();
+        old.superseded_by = Some(id.to_string());
+        old.valid_until_ms.get_or_insert(now);
+        store.put_module_record(KIND_MEMORY_META, old_id, &old)?;
     }
+    Ok(())
 }
 
 pub fn memory_item_to_record_with_store(store: &Store, item: &MemoryItem) -> Value {
-    let v2_meta = store
-        .get_module_record::<nola_modules::MemoryMetadata>(
-            nola_modules::memory::KIND_MEMORY_META,
-            &item.id,
-        )
-        .ok()
-        .flatten();
-    let kv_meta = store.get_kv(&memory_meta_key(&item.id)).ok().flatten();
-    memory_item_to_record_with_meta_v2(item, v2_meta.as_ref(), kv_meta.as_ref())
+    project_memory(store, item, None)
+        .ok().flatten().unwrap_or_else(|| memory_item_to_record(item))
+}
+
+pub(crate) fn project_memory(
+    store: &Store,
+    item: &MemoryItem,
+    active_at: Option<i64>,
+) -> Result<Option<Value>, nola_store::StoreError> {
+    let meta = store.get_module_record::<nola_modules::MemoryMetadata>(
+        nola_modules::memory::KIND_MEMORY_META, &item.id,
+    )?;
+    if active_at.is_some_and(|now| meta.as_ref().is_some_and(|m| !m.is_active_at(now))) {
+        return Ok(None);
+    }
+    let kv = store.get_kv(&memory_meta_key(&item.id))?;
+    Ok(Some(memory_item_to_record_with_meta_v2(item, meta.as_ref(), kv.as_ref())))
 }
 
 pub fn memory_item_to_record(item: &MemoryItem) -> Value {
@@ -2074,32 +2043,7 @@ fn scrub_secret_fields(val: &mut Value) {
     }
 }
 
-fn normalize_wire_protocol(raw: Option<&str>) -> &'static str {
-    match raw.unwrap_or("openai_chat") {
-        "anthropic" | "anthropic_messages" => "anthropic",
-        "responses" | "openai_responses" => "responses",
-        "siwc_responses" => "siwc_responses",
-        "gemini" | "google_gemini" => "gemini",
-        "antigravity_acp" | "antigravity" | "agy_acp" | "agy" => "antigravity_acp",
-        _ => "chat_completions",
-    }
-}
-
-fn load_enabled_selection_set(
-    store: &Store,
-    conn_id: &str,
-) -> Option<std::collections::HashSet<String>> {
-    store
-        .get_kv(&format!("model_conn_selections:{conn_id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.arr_any(&["enabled"]).cloned())
-        .map(|arr| {
-            arr.into_iter()
-                .filter_map(|x| x.as_str().map(ToString::to_string))
-                .collect()
-        })
-}
+use crate::model_control::remote::load_enabled_selection_set;
 
 fn project_connection_model_profile(
     conn: &crate::config::ConnectionConfig,
@@ -2110,7 +2054,7 @@ fn project_connection_model_profile(
     conn_rec: Option<&Value>,
     saved_enabled: Option<&std::collections::HashSet<String>>,
 ) -> Value {
-    let wire_protocol = normalize_wire_protocol(conn.protocol.as_deref());
+    let wire_protocol = conn.model_protocol().as_str();
     let catalog_key = format!("{wire_protocol}:{}", m.id);
     let enabled = match saved_enabled {
         Some(set) => set.contains(&catalog_key) || set.contains(&m.id),
@@ -2118,30 +2062,10 @@ fn project_connection_model_profile(
             .and_then(|r| r.bool_any(&["enabled"]))
             .unwrap_or(true),
     };
-    let selected = default_sel
+    let selected = enabled && default_sel
         .map(|d| d.connection == conn.id && d.model == m.id)
         .unwrap_or(false);
-    let mut caps = infer_model_capabilities(&m.id, m.capabilities.as_ref());
-    let (resolved_reasoning, resolved_reasoning_levels) =
-        crate::model_catalog::resolve_reasoning_capability(
-            m.capabilities.as_ref(),
-            &conn.endpoint,
-            &m.id,
-            caps.reasoning,
-            &caps.supported_reasoning_levels,
-            false,
-        );
-    caps.reasoning = resolved_reasoning;
-    caps.stream_reasoning = resolved_reasoning;
-    caps.supports_reasoning_summary = resolved_reasoning;
-    caps.supported_reasoning_levels = resolved_reasoning_levels;
-    caps.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
-        m.capabilities.as_ref(),
-        &conn.endpoint,
-        &m.id,
-        m.temperature.is_some() || m.top_p.is_some() || m.top_k.is_some(),
-        false,
-    );
+    let caps = conn.model_capabilities(&m.id, Some(m), false);
     let capabilities = vec!["chat".to_string()];
     let exec_caps = json!({
         "toolCalls": caps.tool_calls,
@@ -2314,6 +2238,11 @@ fn build_merged_model_profiles(
     let mut seen_pairs: std::collections::HashSet<(String, String)> =
         std::collections::HashSet::new();
 
+    // Each connection can have hundreds of profiles. Read its selection once per inventory.
+    let mut selections = std::collections::HashMap::new();
+    let mut enabled_for = |id: &str| {
+        selections.entry(id.to_owned()).or_insert_with(|| load_enabled_selection_set(store, id).map(std::sync::Arc::new)).clone()
+    };
     for mut p in stored_profiles {
         let ep_id = p
             .pointer("/endpoint/id")
@@ -2338,16 +2267,18 @@ fn build_merged_model_profiles(
                 );
             }
         }
-        if let Some(sel_set) = load_enabled_selection_set(store, &ep_id) {
+        if let Some(sel_set) = enabled_for(&ep_id) {
             let wire_proto = p
                 .get("protocol")
                 .or_else(|| p.pointer("/endpoint/wireProtocol"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("chat_completions");
+            let wire_proto = crate::model_catalog::wire_protocol(wire_proto);
             let ckey = format!("{wire_proto}:{model_name}");
             let is_en = sel_set.contains(&ckey) || sel_set.contains(&model_name);
             if let Some(obj) = p.as_object_mut() {
                 obj.insert("enabled".into(), json!(is_en));
+                if !is_en { obj.insert("selected".into(), json!(false)); }
             }
         }
         if !ep_id.is_empty() && !model_name.is_empty() {
@@ -2358,7 +2289,7 @@ fn build_merged_model_profiles(
 
     for (ep_idx, conn) in cfg.llm.connections.iter().enumerate() {
         let conn_rec = conn_records.get(&conn.id);
-        let saved_enabled = load_enabled_selection_set(store, &conn.id);
+        let saved_enabled = enabled_for(&conn.id);
         for (m_idx, m) in conn.models.iter().enumerate() {
             let pair = (conn.id.clone(), m.id.clone());
             if seen_pairs.contains(&pair) {
@@ -2372,7 +2303,7 @@ fn build_merged_model_profiles(
                 m_idx,
                 default_sel,
                 conn_rec,
-                saved_enabled.as_ref(),
+                saved_enabled.as_deref(),
             ));
         }
     }
@@ -2402,7 +2333,7 @@ fn build_merged_model_profiles(
         else {
             continue;
         };
-        let saved_enabled = load_enabled_selection_set(store, cid);
+        let saved_enabled = enabled_for(cid);
         let synth_conn = crate::config::ConnectionConfig {
             id: cid.clone(),
             endpoint: base_url,
@@ -2446,7 +2377,7 @@ fn build_merged_model_profiles(
                 m_idx,
                 default_sel,
                 Some(rec),
-                saved_enabled.as_ref(),
+                saved_enabled.as_deref(),
             ));
         }
     }
@@ -2858,8 +2789,9 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     } else {
         Value::Null
     };
-    let frequency = raw.str_non_empty(&["frequency"])
-        .unwrap_or("daily");
+    let frequency = raw.str_non_empty(&["frequency"]).unwrap_or_else(|| {
+        if raw.str_non_empty(&["cron", "schedule"]).is_some() { "custom_cron" } else { "daily" }
+    });
     let weekday = if frequency == "weekly" {
         raw.get("weekday").cloned().unwrap_or(Value::Null)
     } else {
@@ -2867,18 +2799,23 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
     };
     let time = raw.str_non_empty(&["time"])
         .unwrap_or("09:00");
-    let timezone = raw.str_non_empty(&["timezone"])
-        .unwrap_or("local");
+    let timezone = raw.str_non_empty(&["timezone"]).unwrap_or_else(|| {
+        if nola_modules::scheduler::should_use_local_timezone(raw) { "local" } else { "UTC" }
+    });
     let enabled = raw.bool_any(&["enabled"]).unwrap_or(true);
+    // A read must not manufacture a new revision for tool-created jobs.
     let updated_at = raw.str_non_empty(&["updatedAt"])
         .map(ToString::to_string)
-        .unwrap_or_else(|| Utc::now().to_rfc3339());
+        .or_else(|| raw.i64_any(&["updated_at_ms", "updatedAtMs"])
+            .and_then(chrono::DateTime::<Utc>::from_timestamp_millis)
+            .map(|ts| ts.to_rfc3339()))
+        .unwrap_or_default();
     let revision = raw.i64_any(&["revision"])
         .unwrap_or(1)
         .max(1);
     let cron = raw
         .str_non_empty(&["cron", "schedule"])
-        .filter(|s| nola_modules::scheduler::valid_cron_expression(s))
+        .filter(|s| nola_modules::scheduler::valid_cron_syntax(s))
         .map(ToString::to_string);
     let notify_channel_id = raw
         .str_non_empty(&["notifyChannelId", "notify_channel_id"])
@@ -2923,27 +2860,19 @@ pub fn normalize_automation_record(raw: &Value) -> Value {
 
 pub fn build_dashboard_snapshot(suite: &ModulesSuite) -> Value {
     let raw_items: Vec<Value> = suite.list_records("automation").unwrap_or_default();
-    let (success_count, failed_count, mut earliest_next_ms) =
-        automation_stats_summary(&suite.store);
+    let (success_count, failed_count, _) = automation_stats_summary(&suite.store);
+    // Historical stats can refer to a previous schedule or a disabled/deleted task.
+    let mut earliest_next_ms: Option<i64> = None;
     let now = Utc::now();
 
     let tasks: Vec<Value> = raw_items
         .iter()
         .map(|item| {
             let norm = normalize_automation_record(item);
-            let id = norm["id"].as_str().unwrap_or("");
             let enabled = norm["enabled"].as_bool().unwrap_or(true);
-            let persisted_next = suite
-                .store
-                .get_module_record::<AutomationRunStats>(KIND_AUTOMATION_STATS, id)
-                .ok()
-                .flatten()
-                .and_then(|st| st.next_scheduled_at_ms);
             let task_next_ms = if enabled {
-                persisted_next.or_else(|| {
-                    parse_automation_value(item, &suite.workspace_root)
-                        .and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, now, Some(item)))
-                })
+                parse_automation_value(item, &suite.workspace_root)
+                    .and_then(|rec| next_scheduled_at_ms_for_raw(&rec.schedule, now, Some(item)))
             } else {
                 None
             };

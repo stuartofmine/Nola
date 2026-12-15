@@ -123,7 +123,8 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
         let stopImmediately = shuttingDown
         if !stopImmediately { processes[processID] = process }
         lock.unlock()
-        if stopImmediately { Self.stopProcess(process, gracePeriod: 0); process.waitUntilExit() }
+        // waitUntilExit pumps the main run loop and can re-enter SwiftUI layout.
+        if stopImmediately { stop(process, gracePeriod: 0) }
 
     }
 
@@ -175,8 +176,7 @@ nonisolated final class MacOwnedChildProcessRegistry: @unchecked Sendable {
                     _ = Darwin.kill(pid, SIGKILL)
                 }
             }
-            process.waitUntilExit()
-            unregister(process)
+            observeExit(process)
         }
     }
 
@@ -1185,11 +1185,12 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     }
     private var lifecycleGates: [String: WeakLifecycleGate] = [:]
     private var activeStopOperations = 0
+    private var terminating = false
 
     var isStoppingServices: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return activeStopOperations > 0
+        return terminating || activeStopOperations > 0
     }
 
     private func lifecycleGate(for socketURL: URL) -> NSRecursiveLock {
@@ -1246,7 +1247,7 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     ) throws -> Bool {
         if !verifyExisting && archiveURL == nil {
             lock.lock()
-            let stopping = activeStopOperations > 0
+            let stopping = terminating || activeStopOperations > 0
             let running = ownedProcesses[socketURL.path]?.isRunning == true
             lock.unlock()
             if stopping {
@@ -1260,7 +1261,7 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
         gate.lock()
         defer { gate.unlock() }
         lock.lock()
-        guard activeStopOperations == 0 else {
+        guard !terminating, activeStopOperations == 0 else {
             lock.unlock()
             throw CancellationError()
         }
@@ -1310,6 +1311,9 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
         process.environment = MacAppEnvironment.shared.launchAgentEnvironment(
             projectURL: workingDirectoryURL
         )
+        if MacProcessRuntimePolicy.allowsStartupIntegrations {
+            process.environment?["NOLA_MAC_SCHEDULER_OWNER"] = "application"
+        }
         #if DEBUG
         if ProcessInfo.processInfo.environment["NOLA_SERVICE_QUERY_TIMING"] == "1" {
             process.environment?["NOLA_SERVICE_QUERY_TIMING"] = "1"
@@ -1462,8 +1466,11 @@ nonisolated final class MacApplicationServiceSupervisor: @unchecked Sendable {
     }
     #endif
 
-    func stopOwnedProcesses() {
+    func stopOwnedProcesses(permanently: Bool = false) {
         lock.lock()
+        // AppKit may request a final layout after applicationWillTerminate.
+        // A normal service restart can reopen the gate, application exit cannot.
+        if permanently { terminating = true }
         activeStopOperations += 1
         let keys = Set(ownedProcesses.keys).union(lifecycleGates.keys).sorted()
         let gates = keys.map { key -> NSRecursiveLock in

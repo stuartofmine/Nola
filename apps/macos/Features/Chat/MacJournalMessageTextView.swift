@@ -717,7 +717,7 @@ nonisolated struct MacJournalProcessProjection {
             return MacExecutionStage.draftingReplyNarrative
         }
         if toolCount > 0 {
-            return MacExecutionStage.betweenToolsNarrative(completedSteps: toolCount)
+            return String(localized: "Thinking")
         }
         if hasReasoning {
             return String(localized: "Thinking")
@@ -2260,16 +2260,14 @@ struct MacJournalProcessView<Content: View>: View {
             let trimmed = currentActivityTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Processing") == .orderedSame {
                 if toolCount > 0 {
-                    return MacExecutionStage.betweenToolsNarrative(completedSteps: toolCount)
+                    return String(localized: "Thinking")
                 }
                 return (reasoningOnly || hasReasoning)
                     ? String(localized: "Thinking")
                     : MacExecutionStage.analyzing.runningNarrative
             }
             if trimmed.caseInsensitiveCompare("Thinking") == .orderedSame {
-                return toolCount > 0
-                    ? MacExecutionStage.betweenToolsNarrative(completedSteps: toolCount)
-                    : String(localized: "Thinking")
+                return String(localized: "Thinking")
             }
             return trimmed
         }
@@ -2331,7 +2329,7 @@ struct MacJournalProcessView<Content: View>: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        if toolCount > 0 {
+                        if delivery != .running && toolCount > 0 {
                             HStack(spacing: 4) {
                                 Image(systemName: "wrench.and.screwdriver")
                                     .font(.system(size: 11, weight: .medium))
@@ -2700,7 +2698,7 @@ struct MacJournalArtifactList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(artifacts.enumerated()), id: \.offset) { index, artifact in
-                let destination = MacJournalArtifactDestination.resolve(artifact.uri, localJournal: localOwner == reference.ownerKey)
+                let destination = MacJournalArtifactDestination.resolve(artifact.uri, localJournal: !referenceStyle && localOwner == reference.ownerKey)
                 Group {
                     if referenceStyle, case .web(let url) = destination {
                         Link(destination: url) { referenceLabel(artifact, highlighted: hoveredReference == index) }
@@ -2745,7 +2743,7 @@ struct MacJournalArtifactList: View {
             proofFailed = false
             // Web references need no local-file provenance lookup, especially
             // when a research reply has dozens of citations.
-            if artifacts.allSatisfy({ if case .web = MacJournalArtifactDestination.resolve($0.uri, localJournal: false) { return true }; return false }) { return }
+            if referenceStyle || artifacts.allSatisfy({ if case .web = MacJournalArtifactDestination.resolve($0.uri, localJournal: false) { return true }; return false }) { return }
             do {
                 let local = try await MacJournalTextRead.isLocal(reference)
                 try Task.checkCancellation()
@@ -2788,8 +2786,8 @@ struct MacJournalArtifactList: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if let referenceNumber { Text(verbatim: "[\(referenceNumber)]").monospacedDigit() }
             Text(verbatim: artifact.name).lineLimit(2)
-                .underline(highlighted)
-            if let host = URL(string: artifact.uri)?.host {
+                .underline(highlighted || AppleInlineReferenceStyle.safeWebURL(artifact.uri) != nil)
+            if let host = AppleInlineReferenceStyle.safeWebURL(artifact.uri)?.host() {
                 Text(verbatim: host).lineLimit(1).truncationMode(.middle)
             }
         }

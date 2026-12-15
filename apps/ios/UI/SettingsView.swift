@@ -512,17 +512,8 @@ struct SettingsView: View {
                 logger.log(.warn, "SettingsView", "Failed to clear uploaded documents", metadata: ["error": error.localizedDescription])
             }
             do {
-                var previousIDs = Set<String>()
-                while true {
-                    let memories = try runtime.listMemories(limit: 1_000)
-                    if memories.isEmpty { break }
-                    let currentIDs = Set(memories.map(\.id))
-                    if currentIDs == previousIDs {
-                        ok = false
-                        logger.log(.warn, "SettingsView", "Memory deletion made no progress", metadata: ["remaining": String(memories.count)])
-                        break
-                    }
-                    previousIDs = currentIDs
+                let memories = try runtime.listMemories()
+                if !memories.isEmpty {
                     _ = try runtime.replaceMemories(
                         expected: memories,
                         candidates: [],
@@ -635,6 +626,7 @@ struct SettingsView: View {
         }
         ModelSelectionManager.clearSelectedModel()
         ModelSelectionManager.clearAllWebHostCredentials()
+        if !IOSPairedHostRoster.clearAll() { completelyCleared = false }
         _ = KeychainService.delete(service: "nola.llm", account: "baseURL")
         _ = KeychainService.delete(service: "nola.llm", account: "apiKey")
         container.chatManager.selectedModelInfo = nil

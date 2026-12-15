@@ -14,11 +14,12 @@
 //
 
 import Foundation
+import Darwin
 
 nonisolated public final class LogFileStore: @unchecked Sendable {
     public static let shared = LogFileStore()
 
-    private let queue = DispatchQueue(label: "nola.logfilestore", qos: .utility)
+    let queue = DispatchQueue(label: "nola.logfilestore", qos: .utility)
     private let fileManager = FileManager.default
 
     // Keep this modest to avoid storage bloat.
@@ -66,237 +67,197 @@ nonisolated public final class LogFileStore: @unchecked Sendable {
         #endif
     }
 
-    public func appendLine(_ line: String) {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.appendLineSync(line)
+    struct Snapshot: Sendable {
+        let text: String
+        let size: Int64?
+        let modified: Date?
+        let writeError: String?
+    }
+
+    private var lastWriteError: String?
+    private var failures: [String: (first: Date, last: Date, count: Int)] = [:]
+
+    func failureSummary(_ key: String) -> String? {
+        queue.sync {
+            let now = Date()
+            let previous = failures[key]
+            let first = previous?.first ?? now
+            let count = (previous?.count ?? 0) + 1
+            if previous == nil, failures.count >= 128,
+               let oldest = failures.min(by: { $0.value.last < $1.value.last }) {
+                failures.removeValue(forKey: oldest.key)
+            }
+            failures[key] = (first, now, count)
+            // Record the first two failures, then sample bursts exponentially.
+            // A failure after an idle period always gets a fresh entry.
+            if let previous, now.timeIntervalSince(previous.last) < 60, count.nonzeroBitCount != 1 {
+                return nil
+            }
+            return "count=\(count) first=\(DiagnosticText.iso.string(from: first)) last=\(DiagnosticText.iso.string(from: now))"
         }
     }
 
-    public func clear() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async { [weak self] in
-                defer { continuation.resume(returning: ()) }
-                guard let self else { return }
-                let url = self.logFileURL()
+    static func reason(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSPOSIXErrorDomain {
+            switch Int32(ns.code) {
+            case EACCES, EPERM, EROFS: return String(localized: "logs.denied")
+            case ENOSPC, EDQUOT: return String(localized: "logs.space")
+            default: break
+            }
+        }
+        if let cocoa = error as? CocoaError {
+            switch cocoa.code {
+            case .fileReadNoPermission, .fileWriteNoPermission, .fileWriteVolumeReadOnly:
+                return String(localized: "logs.denied")
+            case .fileWriteOutOfSpace: return String(localized: "logs.space")
+            case .fileReadInapplicableStringEncoding: return String(localized: "logs.encoding")
+            default: break
+            }
+        }
+        return String(localized: "logs.io")
+    }
+
+    private func files(_ url: URL) -> [URL] {
+        [url] + (1...maxArchives).map { url.appendingPathExtension(String($0)) }
+    }
+
+    private func validate(_ fd: Int32) throws {
+        var status = stat()
+        guard fstat(fd, &status) == 0, status.st_mode & S_IFMT == S_IFREG, status.st_nlink == 1 else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+    }
+
+    private func info(_ url: URL) throws -> (size: Int64, modified: Date?)? {
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else {
+            let code = errno
+            if code == ENOENT { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        guard status.st_mode & S_IFMT == S_IFREG, status.st_nlink == 1 else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return (status.st_size, Date(timeIntervalSince1970: Double(status.st_mtimespec.tv_sec)))
+    }
+
+    private func checkDirectory(_ url: URL) throws {
+        var status = stat()
+        if lstat(url.deletingLastPathComponent().path, &status) == 0 {
+            guard status.st_mode & S_IFMT == S_IFDIR else { throw CocoaError(.fileReadNoPermission) }
+        } else if errno != ENOENT {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
+    func clearFiles(at url: URL) throws {
+        try queue.sync {
+            failures.removeAll()
+            DispatchQueue.main.async { Logger.clearCaches() }
+            try checkDirectory(url)
+            var failure: Error?
+            for file in files(url) {
                 do {
-                    try self.ensureDirectoryExists(for: url)
-                    if self.fileManager.fileExists(atPath: url.path) {
-                        try self.fileManager.removeItem(at: url)
+                    if try info(file) != nil {
+                        guard unlink(file.path) == 0 else {
+                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                        }
                     }
-                } catch {
-                    // Best-effort: swallow errors.
-                }
+                    guard try info(file) == nil else { throw CocoaError(.fileWriteUnknown) }
+                } catch { failure = failure ?? error }
             }
+            if let failure { throw failure }
+            lastWriteError = nil
         }
     }
 
-    public func readTail(maxBytes: Int = 200_000) async -> String {
-        await withCheckedContinuation { continuation in
-            queue.async { [weak self] in
-                guard let self else {
-                    continuation.resume(returning: "")
-                    return
-                }
-                let url = self.logFileURL()
-                do {
-                    let data = try self.readTailData(from: url, maxBytes: maxBytes)
-                    let text = String(data: data, encoding: .utf8) ?? ""
-                    continuation.resume(returning: text)
-                } catch {
-                    continuation.resume(returning: "")
-                }
-            }
-        }
+    public func clear() async throws {
+        try await Task.detached(priority: .utility) {
+            try self.clearFiles(at: self.logFileURL())
+        }.value
     }
 
-    /// Read only the last `maxLines` lines from the log file.
-    ///
-    /// This is designed for UI display to avoid loading and rendering large logs.
-    public func readLastLines(maxLines: Int = 100, maxBytes: Int = 250_000) async -> String {
-        await withCheckedContinuation { continuation in
-            queue.async { [weak self] in
-                guard let self else {
-                    continuation.resume(returning: "")
-                    return
-                }
-
-                guard maxLines > 0 else {
-                    continuation.resume(returning: "")
-                    return
-                }
-
-                let url = self.logFileURL()
-                do {
-                    let (data, startOffset) = try self.readTailDataWithOffset(from: url, maxBytes: maxBytes)
-                    let sliced = Self.dataForLastLines(data, maxLines: maxLines, dropPartialFirstLine: startOffset > 0)
-                    let text = String(data: sliced, encoding: .utf8) ?? ""
-                    continuation.resume(returning: text)
-                } catch {
-                    continuation.resume(returning: "")
-                }
-            }
-        }
+    public func appendLine(_ line: String) {
+        queue.async { self.appendLineSync(DiagnosticText.clean(line)) }
     }
 
-    public func currentFileSizeBytes() async -> Int64 {
-        await withCheckedContinuation { continuation in
-            queue.async { [weak self] in
-                guard let self else {
-                    continuation.resume(returning: 0)
-                    return
-                }
-                let url = self.logFileURL()
-                let size = (try? self.fileSize(url: url)) ?? 0
-                continuation.resume(returning: size)
-            }
-        }
-    }
-
-    // MARK: - Internals
-
-    private func appendLineSync(_ line: String) {
+    func appendLineSync(_ line: String) {
+        dispatchPrecondition(condition: .onQueue(queue))
         let url = logFileURL()
         do {
-            try ensureDirectoryExists(for: url)
-            try rotateIfNeeded(url: url)
-
-            if !fileManager.fileExists(atPath: url.path) {
-                fileManager.createFile(atPath: url.path, contents: nil)
+            try checkDirectory(url)
+            try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = Data((line + "\n").utf8)
+            guard data.count <= maxBytesPerFile else { throw CocoaError(.fileWriteUnknown) }
+            if let current = try info(url), current.size > maxBytesPerFile - Int64(data.count) {
+                let paths = files(url)
+                let present = try paths.map { try info($0) != nil }
+                if present[maxArchives], unlink(paths[maxArchives].path) != 0 {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                for i in (0..<maxArchives).reversed() where present[i] {
+                    try fileManager.moveItem(at: paths[i], to: paths[i + 1])
+                }
             }
-
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-
-            // Always terminate lines for easier tail reading.
-            let lineWithNewline = line.hasSuffix("\n") ? line : (line + "\n")
-            if let data = lineWithNewline.data(using: .utf8) {
-                try handle.write(contentsOf: data)
-            }
+            let fd = open(url.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try validate(fd)
+            try handle.write(contentsOf: data)
+            try handle.close()
         } catch {
-            // Best-effort: swallow errors.
+            lastWriteError = String(localized: "logs.lastWrite") + " " + Self.reason(error)
         }
     }
 
-    private func ensureDirectoryExists(for fileURL: URL) throws {
-        let dir = fileURL.deletingLastPathComponent()
-        if !fileManager.fileExists(atPath: dir.path) {
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+    var writeError: String? { queue.sync { lastWriteError } }
+
+    func snapshot(at url: URL, maxLines: Int, maxBytes: Int) throws -> Snapshot {
+        let (data, attributes, warning) = try queue.sync {
+            try checkDirectory(url)
+            let attributes = try info(url)
+            let data = try read(url, size: attributes?.size ?? 0, limit: maxBytes)
+            return (data, attributes, lastWriteError)
         }
+        let text = try decoded(data).split(whereSeparator: \Character.isNewline)
+            .suffix(max(0, maxLines)).joined(separator: "\n")
+        return Snapshot(text: DiagnosticText.clean(text), size: attributes?.size,
+                        modified: attributes?.modified, writeError: warning)
     }
 
-    private func fileSize(url: URL) throws -> Int64 {
-        let attrs = try fileManager.attributesOfItem(atPath: url.path)
-        return (attrs[.size] as? NSNumber)?.int64Value ?? 0
-    }
-
-    private func rotateIfNeeded(url: URL) throws {
-        guard fileManager.fileExists(atPath: url.path) else { return }
-        let size = try fileSize(url: url)
-        guard size >= maxBytesPerFile else { return }
-
-        // Rotate: nola.log -> nola.log.1 -> nola.log.2 ...
-        for i in stride(from: maxArchives, through: 1, by: -1) {
-            let src = url.appendingPathExtension(String(i))
-            let dst = url.appendingPathExtension(String(i + 1))
-            if fileManager.fileExists(atPath: src.path) {
-                if i == maxArchives {
-                    try? fileManager.removeItem(at: src)
-                } else {
-                    try? fileManager.removeItem(at: dst)
-                    try fileManager.moveItem(at: src, to: dst)
-                }
+    func export(at url: URL) throws -> String {
+        let chunks = try queue.sync {
+            try checkDirectory(url)
+            return try files(url).reversed().map { file in
+                try read(file, size: info(file)?.size ?? 0, limit: nil)
             }
         }
-
-        let firstArchive = url.appendingPathExtension("1")
-        try? fileManager.removeItem(at: firstArchive)
-        try fileManager.moveItem(at: url, to: firstArchive)
-
-        // Create a fresh file for new logs.
-        fileManager.createFile(atPath: url.path, contents: nil)
+        return try chunks.map { DiagnosticText.clean(try decoded($0)) }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    private func readTailDataWithOffset(from url: URL, maxBytes: Int) throws -> (data: Data, startOffset: Int64) {
-        guard fileManager.fileExists(atPath: url.path) else { return (Data(), 0) }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-
-        let size = try fileSize(url: url)
-        let maxBytesI64 = Int64(max(0, maxBytes))
-        let startOffset = max(Int64(0), size - maxBytesI64)
-        try handle.seek(toOffset: UInt64(startOffset))
-        let data = try handle.readToEnd() ?? Data()
-        return (data, startOffset)
-    }
-
-    private static func dataForLastLines(_ data: Data, maxLines: Int, dropPartialFirstLine: Bool) -> Data {
-        guard maxLines > 0, !data.isEmpty else { return Data() }
-
-        // Trim trailing newlines to avoid returning an empty last line.
-        var end = data.count
-        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            while end > 0 {
-                let b = bytes[end - 1]
-                if b == 10 || b == 13 { // \n or \r
-                    end -= 1
-                } else {
-                    break
-                }
-            }
+    private func decoded(_ data: Data) throws -> String {
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
         }
-
-        guard end > 0 else { return Data() }
-
-        var start = 0
-        var newlineCount = 0
-
-        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            if end == 0 { return }
-
-            var i = end - 1
-            while true {
-                if bytes[i] == 10 { // \n
-                    newlineCount += 1
-                    if newlineCount == maxLines {
-                        start = i + 1
-                        break
-                    }
-                }
-                if i == 0 { break }
-                i -= 1
-            }
-
-            // If we started reading mid-file, the first line might be partial.
-            // Prefer dropping the partial first line for cleaner display.
-            if start == 0 && dropPartialFirstLine {
-                var j = 0
-                while j < end {
-                    if bytes[j] == 10 {
-                        start = min(j + 1, end)
-                        break
-                    }
-                    j += 1
-                }
-            }
-        }
-
-        guard start < end else { return Data() }
-        return data.subdata(in: start..<end)
+        return text
     }
 
-    private func readTailData(from url: URL, maxBytes: Int) throws -> Data {
-        guard fileManager.fileExists(atPath: url.path) else { return Data() }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-
-        let size = try fileSize(url: url)
-        let maxBytesI64 = Int64(max(0, maxBytes))
-        let startOffset = max(Int64(0), size - maxBytesI64)
-        try handle.seek(toOffset: UInt64(startOffset))
-        return try handle.readToEnd() ?? Data()
+    private func read(_ url: URL, size: Int64, limit: Int?) throws -> Data {
+        guard size > 0 else { return Data() }
+        let offset = max(0, size - Int64(limit ?? Int.max))
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try validate(fd)
+        try handle.seek(toOffset: UInt64(max(0, offset - 1)))
+        var data = try handle.readToEnd() ?? Data()
+        try handle.close()
+        if offset > 0 {
+            guard let newline = data.firstIndex(of: 10) else { throw CocoaError(.fileReadUnknown) }
+            data.removeSubrange(...newline)
+        }
+        return data
     }
 }

@@ -70,6 +70,7 @@
         getV2ConversationRuntimeSnapshot,
         getV2ExecutionBackendsUsage,
         hasConfiguredChatModel,
+        isActiveConversationPhase,
         listV2Conversations,
         listV2ModelChoices,
         listV2WorkspaceDirectories,
@@ -398,21 +399,18 @@
     let reasoningEffort = $state<V2ReasoningEffort>(readWebPreferences().defaultReasoningEffort);
     const availableReasoningEfforts = $derived.by((): V2ReasoningEffort[] => {
         const validEfforts = new Set<V2ReasoningEffort>(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+        let raw: string[];
         if (selectedExecutionBackend !== 'nola') {
             const backend = externalBackends.find(b => b.id === selectedExecutionBackend);
             if (!backend) return [];
             const model = selectedExternalModelId
                 ? backend.models?.find(m => m.id === selectedExternalModelId)
                 : backend.models?.find(m => m.is_default) ?? backend.models?.[0];
-            const raw = model?.reasoning_efforts ?? [];
-            const filtered = raw
-                .map(v => normalizeV2ReasoningEffort(v))
-                .filter(v => validEfforts.has(v));
-            return filtered.length ? ['automatic', ...Array.from(new Set(filtered))] : [];
+            raw = model?.reasoning_efforts ?? [];
+        } else {
+            if (!selectedModelId) return [];
+            raw = modelChoices.find(m => m.id === selectedModelId)?.efforts ?? [];
         }
-        if (!selectedModelId) return [];
-        const model = modelChoices.find(m => m.id === selectedModelId);
-        const raw = model?.efforts ?? [];
         const filtered = raw
             .map(v => normalizeV2ReasoningEffort(v))
             .filter(v => validEfforts.has(v));
@@ -926,6 +924,23 @@
         selectedExperts = saved ? [...saved.experts] : [];
     }
 
+    function restoreRuntimeDraft(key: string, control: V2ConversationRuntimeSnapshot['control']) {
+        const pending = readPendingDraft(key);
+        const serverUpdatedAtMs = control.updated_at_ms ?? 0;
+        const usePending = pending !== null && (pending.updatedAtMs ?? 0) >= serverUpdatedAtMs;
+        if (pending && !usePending) stageDraft(key, null);
+        draft = usePending ? pending.text : control.draft_text;
+        attachments = [...(usePending ? pending.attachments : control.draft_attachments)];
+        selectedExperts = [...(usePending ? pending.experts : control.draft_experts ?? [])];
+        conversationDrafts.set(key, {
+            text: draft,
+            attachments,
+            experts: selectedExperts,
+            updatedAtMs: usePending ? pending.updatedAtMs : serverUpdatedAtMs,
+        });
+        if (usePending) persistDraftToRuntime(key, pending.text, true);
+    }
+
     async function renameConversation(id: string, nextTitle: string): Promise<string | undefined> {
         const expectedRevision = active?.conversationId === id ? active.revision : 0;
         let body: { title: string; expectedRevision: number };
@@ -1250,6 +1265,10 @@
         }
     }
 
+    function fallbackModelId(choices: V2ModelChoice[]): string {
+        return choices.find(model => model.selected)?.id ?? choices[0]?.id ?? '';
+    }
+
     async function refreshModelChoices() {
         void getV2ExecutionBackendsUsage()
             .then(list => { externalBackends = list; })
@@ -1257,13 +1276,11 @@
         try {
             const list = await listV2ModelChoices();
             modelChoices = list;
-            const fallbackId = list.find(m => m.selected)?.id ?? list[0]?.id ?? '';
-            if (!active) {
-                if (!selectedModelId || !list.some(m => m.id === selectedModelId)) {
-                    selectedModelId = fallbackId;
-                }
-            } else if ((!selectedModelId && list.length === 1) || (selectedModelId && !list.some(m => m.id === selectedModelId))) {
-                selectedModelId = fallbackId;
+            const needsFallback = selectedModelId
+                ? !list.some(model => model.id === selectedModelId)
+                : !active || list.length === 1;
+            if (needsFallback) {
+                selectedModelId = fallbackModelId(list);
             }
             if (list.length > 0) {
                 needsModelConfig = false;
@@ -1334,6 +1351,17 @@
         return idx >= 0
             ? existing.map((s, i) => (i === idx ? surface : s))
             : [...existing, surface];
+    }
+
+    function recordTurnUsage(usage: V2TokenUsage) {
+        sessionUsage = mergeV2TokenUsage(sessionUsage, usage);
+        if (runtimeSnapshot) {
+            runtimeSnapshot = {
+                ...runtimeSnapshot,
+                conversation_cache_usage: sessionUsage,
+                cache_hit_rate: sessionUsage.input_tokens > 0 ? sessionUsage.cache_hit_rate : null,
+            };
+        }
     }
 
     function createLiveTurnStreamCallbacks(options: {
@@ -1693,14 +1721,7 @@
                             liveStream.flushDeltas();
                             if (outcome) liveStream.updateMessage(m => ({ ...m, outcome }));
                             if (turnUsage) {
-                                sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
-                                if (runtimeSnapshot) {
-                                    runtimeSnapshot = {
-                                        ...runtimeSnapshot,
-                                        conversation_cache_usage: sessionUsage,
-                                        cache_hit_rate: sessionUsage.input_tokens > 0 ? sessionUsage.cache_hit_rate : null,
-                                    };
-                                }
+                                recordTurnUsage(turnUsage);
                             }
                             streaming = false;
                             cancellationNotice = null;
@@ -1722,7 +1743,7 @@
                 pendingPermissions = pending.permissions;
                 pendingQuestions = pending.questions;
                 if (!pending.questions.length) questionAnswerDraft = '';
-                if (snapshot.phase === 'running' || snapshot.phase === 'waiting_interaction' || snapshot.phase === 'cancelling') {
+                if (isActiveConversationPhase(snapshot.phase)) {
                     queueObservation(convId, serial, 0);
                 } else {
                     await reloadActiveConversation(convId, serial);
@@ -1743,15 +1764,8 @@
             const terminalStatus =
                 cause instanceof ApiError &&
                 (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 410);
-            if (terminalStatus) {
-                streaming = false;
-                setStatusNotice('');
-                const detail = errorMessage(cause);
-                error = detail ? formatDisplayError(detail) : t($locale, 'chatInspector.reconnectFailed');
-                return;
-            }
             const nextAttempt = attempt + 1;
-            if (nextAttempt >= MAX_RECONNECT_ATTEMPTS) {
+            if (terminalStatus || nextAttempt >= MAX_RECONNECT_ATTEMPTS) {
                 streaming = false;
                 setStatusNotice('');
                 const detail = errorMessage(cause);
@@ -1964,7 +1978,7 @@
             const snap = await patchV2ConversationRuntimeState(targetId, { permission_profile: normalized });
             if (active?.conversationId === targetId) {
                 runtimeSnapshot = snap;
-                permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
+                permissionProfile = snap.control.permission_profile;
                 if (snap.control.reasoning_effort !== undefined) {
                     reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
                 }
@@ -2037,7 +2051,7 @@
             const snap = await patchV2ConversationRuntimeState(targetId, { reasoning_effort: normalized });
             if (active?.conversationId === targetId) {
                 runtimeSnapshot = snap;
-                permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
+                permissionProfile = snap.control.permission_profile;
                 reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
             }
         } catch (cause) {
@@ -2055,6 +2069,14 @@
     function rememberHistory(page: HistoryPage) {
         historyCursor = page.beforeOrdinal;
         historySequence = page.eventSequence;
+    }
+
+    function applyHistoryUsage(page: HistoryPage) {
+        rememberHistory(page);
+        sessionUsage = page.usage;
+        if (page.contextBreakdown) {
+            sessionContextBreakdown = page.contextBreakdown;
+        }
     }
 
     // Ordinals only address a single projection. Never join pages across a rewind.
@@ -2131,6 +2153,13 @@
         return loadV2MessagesWithUsage(id, undefined, { fromOrdinal: historyCursor ?? 0 });
     }
 
+    function refreshConversation(id: string, includePlan = true) {
+        return Promise.all([
+            refreshMessages(id),
+            includePlan ? getV2ConversationPlan(id).catch(() => null) : null,
+        ]);
+    }
+
     function leaveConversation() {
         historyAnchor = null;
         historyRequest?.abort();
@@ -2147,15 +2176,15 @@
         conversationLoadController = null;
         detachStream();
         sending = false;
-        cancellationNotice = null;
         reconnecting = false;
         loading = false;
     }
 
-    function startNewChat() {
+    function beginConversation(conv: ChatConversation | null) {
+        // Flush edits before switching the draft owner. Initial hydration must not schedule writes.
         flushAllDraftSyncTimers();
         leaveConversation();
-        active = null;
+        active = conv;
         messages = [];
         reasoningOpenByMessage = {};
         sessionUsage = emptyV2TokenUsage();
@@ -2168,54 +2197,32 @@
         expertPickerOpen = false;
         expertTriggerRange = null;
         closeSlashPicker();
-        conversationWorkspacePath = '';
-        attachedRoom = null;
+        conversationWorkspacePath = conv?.workspaceRoot ?? '';
+        attachedRoom = conv ? availableRooms.find(r => r.sessionId === conv.conversationId) ?? null : null;
         runtimeSnapshot = null;
         conversationPlan = { enabled: false, status: 'idle', steps: [] };
-        permissionProfile = defaultPermissionProfile;
         newChatPermissionTouched = false;
+        restoreDraftForKey(currentDraftKey());
+    }
+
+    function startNewChat() {
+        beginConversation(null);
+        permissionProfile = defaultPermissionProfile;
         const latestPrefs = readWebPreferences();
         selectedExecutionBackend = latestPrefs.defaultExecutionBackend;
         reasoningEffort = latestPrefs.defaultReasoningEffort;
-        const fallbackModel = modelChoices.find(m => m.selected)?.id ?? modelChoices[0]?.id ?? '';
-        selectedModelId = fallbackModel;
-        restoreDraftForKey(NEW_DRAFT_KEY);
+        selectedModelId = fallbackModelId(modelChoices);
         contentTabs = selectContentTab(contentTabs, conversationTabKey);
         syncUrl(null, null);
         void tick().then(() => composerEl?.focus());
     }
 
     async function openConversation(conv: ChatConversation, preserveTab = false) {
-        // Only edits schedule writes. An empty composer can still be waiting
-        // for its initial snapshot when the user switches conversations.
-        flushAllDraftSyncTimers();
-        leaveConversation();
+        beginConversation(conv);
         const serial = generation;
-        active = conv;
-        messages = [];
-        reasoningOpenByMessage = {};
-        restoreDraftForKey(conv.conversationId);
-        error = '';
-        lastFailedPrompt = null;
-        setStatusNotice('');
-        needsModelConfig = false;
-        pendingPermissions = [];
-        permissionSaving = false;
-        permissionSubmitting = false;
-        pendingQuestions = [];
-        questionSubmitting = false;
-        questionAnswerDraft = '';
-        confirmEditIndex = null;
-        expertPickerOpen = false;
-        expertTriggerRange = null;
-        closeSlashPicker();
-        conversationWorkspacePath = conv.workspaceRoot ?? '';
         isPinnedToBottom = true;
         lastScrollTop = 0;
-        sessionUsage = emptyV2TokenUsage();
-        sessionContextBreakdown = null;
         selectedModelId = conv.selectedModelId ?? '';
-        newChatPermissionTouched = false;
         if (!preserveTab) {
             contentTabs = selectContentTab(contentTabs, conversationTabKey);
             syncUrl(conv.conversationId, null);
@@ -2223,25 +2230,20 @@
             syncUrl(conv.conversationId);
         }
         loading = true;
-        runtimeSnapshot = null;
-        conversationPlan = { enabled: false, status: 'idle', steps: [] };
-        attachedRoom = availableRooms.find(r => r.sessionId === conv.conversationId) ?? null;
         const loadController = new AbortController();
         conversationLoadController = loadController;
         const loadSignal = loadController.signal;
-        const cfgPromise = getV2ConversationConfiguration(conv.conversationId, loadSignal);
-        const runtimePromise = getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal);
+        const hydration = Promise.allSettled([
+            getV2ConversationConfiguration(conv.conversationId, loadSignal),
+            getV2ConversationRuntimeSnapshot(conv.conversationId, loadSignal),
+        ]);
         try {
             // Unlock composer immediately as soon as messages arrive; hydrate config & runtime snapshot asynchronously.
             try {
                 const page = await loadV2MessagesWithUsage(conv.conversationId, loadSignal);
                 if (serial !== generation || loadSignal.aborted) return;
                 messages = page.messages;
-                rememberHistory(page);
-                sessionUsage = page.usage;
-                if (page.contextBreakdown) {
-                    sessionContextBreakdown = page.contextBreakdown;
-                }
+                applyHistoryUsage(page);
                 loading = false;
                 void scrollToBottom(true);
             } catch (cause) {
@@ -2250,11 +2252,11 @@
                 loading = false;
             }
 
-            const [cfgResult, runtimeResult] = await Promise.allSettled([cfgPromise, runtimePromise]);
+            const [cfgResult, runtimeResult] = await hydration;
             if (serial !== generation || loadSignal.aborted) return;
             if (cfgResult.status === 'fulfilled') {
-                permissionProfile = normalizeV2PermissionProfile(cfgResult.value.permissionProfile);
-                reasoningEffort = normalizeV2ReasoningEffort(cfgResult.value.reasoningEffort);
+                permissionProfile = cfgResult.value.permissionProfile;
+                reasoningEffort = cfgResult.value.reasoningEffort;
                 selectedModelId = cfgResult.value.selectedModelId ?? '';
             }
             if (cfgResult.status === 'rejected' && runtimeResult.status === 'rejected' && !error) {
@@ -2266,7 +2268,7 @@
                 runtimeSnapshot = snap;
                 activeToolsetIds = [...(snap.control.active_toolset_ids ?? [])];
                 if (cfgResult.status === 'rejected') {
-                    permissionProfile = normalizeV2PermissionProfile(snap.control.permission_profile);
+                    permissionProfile = snap.control.permission_profile;
                     reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
                     selectedModelId = snap.control.model_override ?? conv.selectedModelId ?? '';
                 }
@@ -2277,32 +2279,7 @@
                 for (const q of extracted.questions) {
                     pendingQuestions = enqueueByRequestId(pendingQuestions, q);
                 }
-                const pending = readPendingDraft(conv.conversationId);
-                const serverUpdatedAtMs = snap.control.updated_at_ms ?? 0;
-                const pendingIsNewer = pending !== null && (pending.updatedAtMs ?? 0) >= serverUpdatedAtMs;
-                if (pendingIsNewer) {
-                    draft = pending.text;
-                    attachments = [...pending.attachments];
-                    selectedExperts = [...pending.experts];
-                    conversationDrafts.set(conv.conversationId, {
-                        text: draft,
-                        attachments,
-                        experts: selectedExperts,
-                        updatedAtMs: pending.updatedAtMs,
-                    });
-                    persistDraftToRuntime(conv.conversationId, pending.text, true);
-                } else {
-                    if (pending !== null) stageDraft(conv.conversationId, null);
-                    draft = snap.control.draft_text;
-                    attachments = [...snap.control.draft_attachments];
-                    selectedExperts = [...(snap.control.draft_experts ?? [])];
-                    conversationDrafts.set(conv.conversationId, {
-                        text: draft,
-                        attachments,
-                        experts: selectedExperts,
-                        updatedAtMs: serverUpdatedAtMs,
-                    });
-                }
+                restoreRuntimeDraft(conv.conversationId, snap.control);
                 if (snap.control.plan_mode) {
                     conversationPlan = { ...conversationPlan, enabled: true };
                     void getV2ConversationPlan(conv.conversationId, loadSignal)
@@ -2316,10 +2293,7 @@
                 if (snap.phase === 'failed' && snap.last_error) {
                     error = snap.last_error;
                 }
-                shouldReconnect =
-                    snap.phase === 'running' ||
-                    snap.phase === 'waiting_interaction' ||
-                    snap.phase === 'cancelling';
+                shouldReconnect = isActiveConversationPhase(snap.phase);
                 if (
                     shouldReconnect &&
                     snap.live_turn &&
@@ -2464,17 +2438,10 @@
     }
 
     async function reloadActiveConversation(conversationId: string, serial = generation): Promise<void> {
-        const [canonical, plan] = await Promise.all([
-            refreshMessages(conversationId),
-            getV2ConversationPlan(conversationId).catch(() => null),
-        ]);
+        const [canonical, plan] = await refreshConversation(conversationId);
         if (serial !== generation || active?.conversationId !== conversationId) return;
         applyCanonicalMessages(canonical.messages);
-        rememberHistory(canonical);
-        sessionUsage = canonical.usage;
-        if (canonical.contextBreakdown) {
-            sessionContextBreakdown = canonical.contextBreakdown;
-        }
+        applyHistoryUsage(canonical);
         if (plan) {
             conversationPlan = plan;
         }
@@ -2697,6 +2664,25 @@
             }
             const sentAttachments = [...attached];
             const sentExperts = options.experts ?? (preserveDraft ? [] : [...selectedExperts]);
+            const sentConversationId = conv.conversationId;
+
+            function restoreSentDraft() {
+                if (preserveDraft || draft.trim() || !isCurrentConversation(sentConversationId, serial)) return;
+                draft = sentText;
+                attachments = [...sentAttachments];
+                selectedExperts = [...sentExperts];
+                saveDraftForKey(sentConversationId, sentText, sentAttachments, sentExperts);
+            }
+
+            function rememberFailedPrompt() {
+                lastFailedPrompt = {
+                    text: sentText,
+                    attachments: [...sentAttachments],
+                    experts: [...sentExperts],
+                    uiAction,
+                };
+            }
+
             const boundary = options.replacement?.fromSeq;
             const preSendMessageCount = boundary === undefined ? messages.length
                 : messages.filter(message => message.seq !== undefined && message.seq < boundary).length;
@@ -2793,14 +2779,7 @@
                                 });
                             }
                             if (turnUsage) {
-                                sessionUsage = mergeV2TokenUsage(sessionUsage, turnUsage);
-                                if (runtimeSnapshot) {
-                                    runtimeSnapshot = {
-                                        ...runtimeSnapshot,
-                                        conversation_cache_usage: sessionUsage,
-                                        cache_hit_rate: sessionUsage.input_tokens > 0 ? sessionUsage.cache_hit_rate : null,
-                                    };
-                                }
+                                recordTurnUsage(turnUsage);
                             }
                             streaming = false;
                         },
@@ -2813,12 +2792,7 @@
                             if (msg.includes('model_not_configured') || msg.includes('no_model_configured')) {
                                 needsModelConfig = true;
                             } else {
-                                lastFailedPrompt = {
-                                    text: sentText,
-                                    attachments: [...sentAttachments],
-                                    experts: [...sentExperts],
-                                    uiAction,
-                                };
+                                rememberFailedPrompt();
                             }
                             error = msg;
                         },
@@ -2843,17 +2817,12 @@
                         const snap = await getV2ConversationRuntimeSnapshot(conv.conversationId);
                         if (serial !== generation) return;
                         runtimeSnapshot = snap;
-                        if (snap.phase === 'running' || snap.phase === 'waiting_interaction' || snap.phase === 'cancelling') {
+                        if (isActiveConversationPhase(snap.phase)) {
                             reconnectAfterSendConvId = conv.conversationId;
                         } else if (snap.phase === 'failed' && snap.last_error) {
                             streamErrored = true;
                             error = snap.last_error;
-                            lastFailedPrompt = {
-                                text: sentText,
-                                attachments: [...sentAttachments],
-                                experts: [...sentExperts],
-                                uiAction,
-                            };
+                            rememberFailedPrompt();
                         }
                     } catch {
                         if (serial !== generation) return;
@@ -2875,24 +2844,14 @@
                         conversationPlan.steps.length > 0 ||
                         conversationPlan.status !== 'idle';
                     try {
-                        const [canonical, plan] = await Promise.all([
-                            refreshMessages(conv.conversationId),
-                            shouldFetchPlan
-                                ? getV2ConversationPlan(conv.conversationId).catch(() => null)
-                                : Promise.resolve(null),
-                        ]);
+                        const [canonical, plan] = await refreshConversation(conv.conversationId, shouldFetchPlan);
                         if (serial === generation && active?.conversationId === conv.conversationId) {
                             if (plan) {
                                 conversationPlan = plan;
                             }
                             if (streamErrored && canonical.messages.length <= preSendMessageCount && !hasAssistantOutput) {
                                 applyCanonicalMessages(canonical.messages);
-                                if (!preserveDraft && !draft.trim()) {
-                                    draft = sentText;
-                                    attachments = [...sentAttachments];
-                                    selectedExperts = [...sentExperts];
-                                    saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
-                                }
+                                restoreSentDraft();
                             } else if (canonical.messages.length) {
                                 applyCanonicalMessages(
                                     streamErrored
@@ -2906,18 +2865,9 @@
                                 );
                             } else if (streamErrored && !hasAssistantOutput) {
                                 messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
-                                if (!preserveDraft && !draft.trim()) {
-                                    draft = sentText;
-                                    attachments = [...sentAttachments];
-                                    selectedExperts = [...sentExperts];
-                                    saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
-                                }
+                                restoreSentDraft();
                             }
-                            rememberHistory(canonical);
-                            sessionUsage = canonical.usage;
-        if (canonical.contextBreakdown) {
-            sessionContextBreakdown = canonical.contextBreakdown;
-        }
+                            applyHistoryUsage(canonical);
                         }
                     } catch {
                         if (serial === generation && streamErrored && !hasAssistantOutput) {
@@ -2941,31 +2891,16 @@
                     if (acceptedByHost && !sawTerminalEvent) {
                         reconnectAfterSendConvId = conv.conversationId;
                     } else if (isBusyConflict) {
-                        if (!preserveDraft && !draft.trim()) {
-                            draft = sentText;
-                            attachments = [...sentAttachments];
-                            selectedExperts = [...sentExperts];
-                            saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
-                        }
+                        restoreSentDraft();
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                         reconnectAfterSendConvId = conv.conversationId;
                     } else if (missingModel) {
                         needsModelConfig = true;
-                        if (!preserveDraft && !draft.trim()) {
-                            draft = sentText;
-                            attachments = [...sentAttachments];
-                            selectedExperts = [...sentExperts];
-                            saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
-                        }
+                        restoreSentDraft();
                         messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
                     } else {
                         error = msg;
-                        lastFailedPrompt = {
-                            text: sentText,
-                            attachments: [...sentAttachments],
-                            experts: [...sentExperts],
-                            uiAction,
-                        };
+                        rememberFailedPrompt();
                         updateAssistant(markRunningToolCallsFailed);
                         const currentAssistant = messages.find(m => m.id === assistantId);
                         const hasAssistantOutput = currentAssistant
@@ -2973,56 +2908,30 @@
                             : false;
                         let canonicalReloaded = false;
                         try {
-                            const [canonical, plan] = await Promise.all([
-                                refreshMessages(conv.conversationId),
-                                getV2ConversationPlan(conv.conversationId).catch(() => null),
-                            ]);
+                            const [canonical, plan] = await refreshConversation(conv.conversationId);
                             if (serial !== generation || active?.conversationId !== conv.conversationId) return;
                             if (plan) {
                                 conversationPlan = plan;
                             }
                             canonicalReloaded = true;
-                            rememberHistory(canonical);
-                            sessionUsage = canonical.usage;
-        if (canonical.contextBreakdown) {
-            sessionContextBreakdown = canonical.contextBreakdown;
-        }
-                            if (canonical.messages.length > preSendMessageCount) {
-                                applyCanonicalMessages(
-                                    mergeCanonicalWithPartialAssistant(
-                                        canonical.messages,
-                                        preSendMessageCount,
-                                        currentAssistant,
-                                        hasAssistantOutput,
-                                    ),
-                                );
-                            } else {
-                                applyCanonicalMessages(
-                                    mergeCanonicalWithPartialAssistant(
-                                        canonical.messages,
-                                        preSendMessageCount,
-                                        currentAssistant,
-                                        hasAssistantOutput,
-                                    ),
-                                );
-                                if (!hasAssistantOutput && !preserveDraft && !draft.trim()) {
-                                    draft = sentText;
-                                    attachments = [...sentAttachments];
-                                    selectedExperts = [...sentExperts];
-                                    saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
-                                }
+                            applyHistoryUsage(canonical);
+                            applyCanonicalMessages(
+                                mergeCanonicalWithPartialAssistant(
+                                    canonical.messages,
+                                    preSendMessageCount,
+                                    currentAssistant,
+                                    hasAssistantOutput,
+                                ),
+                            );
+                            if (canonical.messages.length <= preSendMessageCount && !hasAssistantOutput) {
+                                restoreSentDraft();
                             }
                         } catch {
                             // Fall back to local cleanup when host is unreachable.
                         }
                         if (!canonicalReloaded && !hasAssistantOutput) {
                             messages = messages.filter(m => m.id !== userMsg.id && m.id !== assistantId);
-                            if (!preserveDraft && !draft.trim()) {
-                                draft = sentText;
-                                attachments = [...sentAttachments];
-                                selectedExperts = [...sentExperts];
-                                saveDraftForKey(conv.conversationId, sentText, sentAttachments, sentExperts);
-                            }
+                            restoreSentDraft();
                         }
                     }
                 }
@@ -4622,22 +4531,6 @@
         background: var(--canvas);
         color: var(--content);
     }
-    :global(:root[data-appearance='dark']) .chat-shell {
-        --canvas: #000;
-        --rail: #000;
-        --composer-bg: #050505;
-        --composer-border: #303033;
-        --glass-inset-highlight: inset 0 1px 0 rgb(255 255 255 / 0.025);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .chat-shell {
-            --canvas: #000;
-            --rail: #000;
-            --composer-bg: #050505;
-            --composer-border: #303033;
-            --glass-inset-highlight: inset 0 1px 0 rgb(255 255 255 / 0.025);
-        }
-    }
     .chat-shell.sidebar-collapsed {
         grid-template-columns: 56px minmax(0, 1fr);
     }
@@ -4649,7 +4542,7 @@
         min-height: 0;
         overflow: visible;
         border-right: 1px solid var(--hairline);
-        background: var(--rail);
+        background: var(--canvas);
         padding: 0 10px 12px;
         gap: 10px;
     }
@@ -4791,7 +4684,12 @@
         flex-direction: column;
         min-width: 0;
         min-height: 0;
-        background: var(--canvas);
+        --chat-paper: color-mix(in srgb, var(--surface) 72%, var(--canvas));
+        background: var(--chat-paper);
+    }
+    :global(:root[data-appearance='dark']) .chat-main { --chat-paper: var(--canvas); }
+    @media (prefers-color-scheme: dark) {
+        :global(:root:not([data-appearance='light'])) .chat-main { --chat-paper: var(--canvas); }
     }
     .workspace-topbar {
         position: relative;
@@ -4802,7 +4700,7 @@
         height: 48px;
         padding: 0 16px;
         border-bottom: 1px solid var(--hairline);
-        background: var(--canvas);
+        background: var(--chat-paper);
         gap: 8px;
         flex: none;
         overflow: visible;
@@ -4810,7 +4708,7 @@
     .workspace-topbar .icon-btn {
         background: var(--glass-bg);
         border: 1px solid var(--glass-rim);
-        box-shadow: var(--shadow-float);
+        box-shadow: var(--surface-shadow);
         color: var(--content);
         transition: transform 140ms var(--motion-spring), background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease;
     }
@@ -4935,7 +4833,7 @@
         border-radius: 14px;
         border: 1px solid var(--glass-rim);
         background: var(--surface);
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+        box-shadow: var(--shadow-float);
         display: flex;
         flex-direction: column;
         gap: 4px;
@@ -5440,10 +5338,10 @@
         padding: 12px 14px 10px;
         border: 1px solid var(--composer-border);
         border-radius: 20px;
-        background: color-mix(in srgb, var(--composer-bg) 90%, transparent);
+        background: var(--composer-bg);
         backdrop-filter: var(--glass-filter);
         -webkit-backdrop-filter: var(--glass-filter);
-        box-shadow: 0 4px 20px rgb(0 0 0 / 0.05), var(--glass-inset-highlight);
+        box-shadow: var(--composer-shadow);
         transition:
             border-color var(--motion-base) var(--motion-spring),
             box-shadow var(--motion-base) var(--motion-spring),
@@ -5984,8 +5882,8 @@
         gap: 2px;
         padding: 2px;
         border-radius: 999px;
-        border: 1px solid var(--hairline);
-        background: var(--composer-pill-bg);
+        border: 1px solid var(--glass-track-border);
+        background: var(--glass-track-bg);
     }
     .topbar-inspector-seg {
         display: inline-flex;
@@ -6009,12 +5907,12 @@
         color: var(--content);
     }
     .topbar-inspector-seg.active {
-        background: var(--surface);
+        background: var(--glass-pill-bg);
         color: var(--content);
         font-weight: 600;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        box-shadow: var(--glass-pill-shadow);
     }
-    @media (max-width: 960px) {
+    @media (max-width: 1520px) {
         .topbar-seg-label {
             display: none;
         }

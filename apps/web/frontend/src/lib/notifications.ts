@@ -102,16 +102,3 @@ export async function clearCoreNotifications(signal?: AbortSignal): Promise<{ ok
         signal,
     });
 }
-
-export async function reportCoreNotificationFocus(
-    appFocused: boolean,
-    activeConversationId?: string,
-): Promise<void> {
-    await api('/api/notifications/focus', {
-        method: 'POST',
-        body: JSON.stringify({
-            app_focused: appFocused,
-            ...(activeConversationId ? { active_conversation_id: activeConversationId } : {}),
-        }),
-    }).catch(() => {});
-}

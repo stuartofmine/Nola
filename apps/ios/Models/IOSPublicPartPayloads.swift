@@ -18,14 +18,7 @@ extension IOSConversationProjectionV1 {
         }
     }
 
-    nonisolated struct ReasoningPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let state: ActivityState
-        let title: String
-        let summary: String?
-        private enum CodingKeys: String, CodingKey { case revision, state, title, summary; case partID = "part_id" }
-    }
+    typealias ReasoningPart = AppleConversationProjectionV1.ReasoningPart
 
     /// Exact owner tuple, never a private host path or a read capability.
     nonisolated struct FullOutput: Decodable, Equatable, Sendable {
@@ -56,74 +49,8 @@ extension IOSConversationProjectionV1 {
         }
     }
 
-    nonisolated struct ToolExecutionSource: Decodable, Equatable, Sendable {
-        enum Kind: String, Decodable, Sendable { case model, codeCell = "code_cell" }
-        let kind: Kind
-        let cell: CodeCellIdentity?
-        private enum CodingKeys: String, CodingKey { case kind, cell }
-        private struct SourceKey: CodingKey {
-            let stringValue: String
-            let intValue: Int? = nil
-            init?(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { return nil }
-        }
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            kind = try values.decode(Kind.self, forKey: .kind)
-            let keys = try decoder.container(keyedBy: SourceKey.self)
-            let expected: Set<String> = kind == .model ? ["kind"] : ["kind", "cell"]
-            guard Set(keys.allKeys.map(\.stringValue)) == expected else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Unexpected tool execution source fields"))
-            }
-            cell = try values.decodeIfPresent(CodeCellIdentity.self, forKey: .cell)
-            guard (kind == .codeCell) == (cell != nil) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Tool execution source and cell identity disagree"))
-            }
-        }
-    }
-
-    nonisolated struct CodeCellIdentity: Decodable, Equatable, Sendable {
-        let hostID: String
-        let conversationID: String
-        let turnID: String
-        let parentCallID: String
-        let cellID: String
-        let generation: String
-        private enum CodingKeys: String, CodingKey, CaseIterable {
-            case hostID = "host_id", conversationID = "conversation_id", turnID = "turn_id"
-            case parentCallID = "parent_call_id", cellID = "cell_id", generation
-        }
-        private struct SourceKey: CodingKey {
-            let stringValue: String
-            let intValue: Int? = nil
-            init?(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { return nil }
-        }
-        init(from decoder: Decoder) throws {
-            let keys = try decoder.container(keyedBy: SourceKey.self)
-            guard Set(keys.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.map(\.rawValue)) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Code cell identity requires exactly six owner fields"))
-            }
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            hostID = try values.decode(String.self, forKey: .hostID)
-            conversationID = try values.decode(String.self, forKey: .conversationID)
-            turnID = try values.decode(String.self, forKey: .turnID)
-            parentCallID = try values.decode(String.self, forKey: .parentCallID)
-            cellID = try values.decode(String.self, forKey: .cellID)
-            generation = try values.decode(String.self, forKey: .generation)
-            guard [hostID, conversationID, turnID, parentCallID, cellID, generation].allSatisfy({
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && $0.utf8.count <= 512
-                    && $0.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
-            }) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Invalid code cell provenance identity"))
-            }
-        }
-    }
+    typealias ToolExecutionSource = AppleConversationProjectionV1.ToolExecutionSource
+    typealias CodeCellIdentity = AppleConversationProjectionV1.CodeCellIdentity
 
     nonisolated struct ToolPart: Decodable, Equatable, Sendable {
         let executionSource: ToolExecutionSource
@@ -182,20 +109,7 @@ extension IOSConversationProjectionV1 {
         }
     }
 
-    nonisolated struct SourcePart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let sourceID: String
-        let title: String
-        let uri: String
-        let mimeType: String?
-        let snippet: String?
-        let evidence: AgentCoreSourceEvidence?
-        private enum CodingKeys: String, CodingKey {
-            case revision, title, uri, snippet, evidence
-            case partID = "part_id", sourceID = "source_id", mimeType = "mime_type"
-        }
-    }
+    typealias SourcePart = AppleConversationProjectionV1.SourcePart<AgentCoreSourceEvidence>
 
     nonisolated struct CitationPart: Decodable, Equatable, Sendable {
         let partID: String
@@ -244,17 +158,5 @@ extension IOSConversationProjectionV1 {
         }
     }
 
-    nonisolated struct AttachmentPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let attachmentID: String
-        let name: String
-        let mimeType: String?
-        let uri: String
-        let operation: String?
-        private enum CodingKeys: String, CodingKey {
-            case revision, name, uri, operation
-            case partID = "part_id", attachmentID = "attachment_id", mimeType = "mime_type"
-        }
-    }
+    typealias AttachmentPart = AppleConversationProjectionV1.AttachmentPart
 }

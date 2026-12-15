@@ -55,7 +55,8 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         }
     }
 
-    enum Role: String, Decodable, Equatable, Sendable { case user, assistant, system }
+    typealias Role = AppleConversationProjectionV1.Role
+
     enum MessageState: String, Decodable, Equatable, Sendable {
         case pending, running, completed, cancelled, failed
 
@@ -76,165 +77,18 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
             }
         }
     }
-    enum ActivityState: String, Decodable, Equatable, Sendable {
-        case pending, running
-        case waitingForPermission = "waiting_for_permission"
-        case waitingForInput = "waiting_for_input"
-        case completed, sealed, cancelled, failed
-    }
 
-    struct AffectedResource: Decodable, Equatable, Sendable {
-        let resourceType: String
-        let uri: String
-        let operation: String
-        private enum CodingKeys: String, CodingKey {
-            case uri, operation
-            case resourceType = "resource_type"
-        }
-    }
+    typealias ActivityState = AppleConversationProjectionV1.ActivityState
+    typealias AffectedResource = AppleConversationProjectionV1.AffectedResource
 
     /// The public and Core paths share one lossless integer codec. Decoding
     /// through a second Double-only tree would round Tool and history facts.
     typealias StructuredValue = AgentCoreJSONValue
 
     /// Read-only historical data. Never converted into a live tool/permission Part.
-    struct HistoricalProjection: Decodable, Equatable, Sendable {
-        let owner: StructuredValue
-        let canonicalRevision: Int64
-        let source: StructuredValue?
-        let schema: String?
-        let canonicalKind: String
-        let binding: String?
-        let status: Status
-        let fields: [String: Field]
-        var expertMentions: AppleExpertMentions? {
-            guard canonicalKind == "text", case .complete(let value)? = fields["expert_mentions"] else { return nil }
-            return try? JSONDecoder().decode(AppleExpertMentions.self, from: JSONEncoder().encode(value))
-        }
-        let canonicalText: TextPreview?
-        struct TextPreview: Decodable, Equatable, Sendable {
-            let text: String
-            let totalUTF8Bytes: UInt64
-            private enum CodingKeys: String, CodingKey { case text; case totalUTF8Bytes = "total_utf8_bytes" }
-        }
-        struct Status: Decodable, Equatable, Sendable {
-            enum State: String, Decodable { case supported, deferred, unsupported; case notLoaded = "not_loaded" }
-            let state: State
-            let code: String?
-            let reason: String?
-        }
-        enum Field: Decodable, Equatable, Sendable {
-            case complete(StructuredValue)
-            case deferred(StructuredValue)
-            private enum Keys: String, CodingKey { case availability, value, locator }
-            init(from decoder: Decoder) throws {
-                let values = try decoder.container(keyedBy: Keys.self)
-                switch try values.decode(String.self, forKey: .availability) {
-                case "complete": self = .complete(try values.decode(StructuredValue.self, forKey: .value))
-                case "deferred": self = .deferred(try values.decode(StructuredValue.self, forKey: .locator))
-                default: throw DecodingError.dataCorruptedError(forKey: .availability, in: values, debugDescription: "Unknown historical availability")
-                }
-            }
-        }
-        private enum CodingKeys: String, CodingKey {
-            case owner, source, schema, binding, status, fields
-            case canonicalRevision = "canonical_revision"
-            case canonicalKind = "canonical_kind"
-            case canonicalText = "canonical_text"
-        }
-        /// A historical wrapper never grants edits. Decode only a complete,
-        /// canonically bound reference; partial/untrusted fields stay diagnostic.
-        var uiSurfaceReference: AppleUISurfaceReference? {
-            guard schema == "message_part_view", canonicalKind == "ui_surface", binding == "canonical",
-                  status.state == .supported,
-                  fields.values.allSatisfy({ if case .complete = $0 { return true }; return false }),
-                  case .complete(.string("ui_surface"))? = fields["kind"],
-                  case .complete(.string(let partID))? = fields["part_id"], !partID.isEmpty,
-                  case .complete(let revisionValue)? = fields["revision"],
-                  let revisionData = try? JSONEncoder().encode(revisionValue),
-                  (try? JSONDecoder().decode(UInt64.self, from: revisionData)) != nil,
-                  case .complete(let value)? = fields["surface"],
-                  case .complete(.string)? = fields["summary"],
-                  let encoded = try? JSONEncoder().encode(value) else { return nil }
-            return try? JSONDecoder().decode(AppleUISurfaceReference.self, from: encoded)
-        }
-
-        var uiActionSummary: String? {
-            guard schema == "message_part_view", canonicalKind == "ui_action",
-                  binding == "canonical", status.state == .supported,
-                  case .complete(.string(let summary))? = fields["summary"] else { return nil }
-            return summary
-        }
-
-        var decodedText: String? {
-            guard status.state != .unsupported, status.state != .notLoaded,
-                  ["text", "reasoning"].contains(canonicalKind) else { return nil }
-            let name: String
-            switch (schema, canonicalKind) {
-            case ("agent_part", "text"): name = "text"
-            case ("message_part_view", "text"): name = "markdown"
-            case ("agent_part", "reasoning"): name = "detail"
-            case ("message_part_view", "reasoning"): name = "summary"
-            default: return nil
-            }
-            if case .complete(.string(let value)) = fields[name] { return value }
-            return nil
-        }
-        /// User content suitable for the chat timeline. Decoder status and
-        /// schema diagnostics remain available to the explicit detail sheet.
-        var timelineText: String? {
-            guard canonicalKind != "reasoning" else { return nil }
-            if canonicalKind == "ui_action" { return uiActionSummary }
-            return decodedText ?? canonicalText?.text
-        }
-        /// Fully disclosed plain text is already visible in the timeline,
-        /// whether supplied by semantic decoding or a complete canonical body.
-        /// Partial previews and unknown part types retain the detail affordance.
-        var needsHistoricalDetail: Bool {
-            guard canonicalKind == "text" else { return true }
-            // Core's canonical text is independently disclosure-checked. A
-            // metadata-only JSON envelope can be unsupported while its entire
-            // plain-text body is already rendered. Count bytes, not characters.
-            if let preview = canonicalText, timelineText == preview.text,
-               UInt64(preview.text.utf8.count) == preview.totalUTF8Bytes {
-                return false
-            }
-            guard status.state == .supported, decodedText != nil else { return true }
-            return fields.values.contains { field in
-                if case .deferred = field { return true }
-                return false
-            }
-        }
-        var statusLabel: String {
-            let label = String(localized: "Historical content")
-            return "\(label) · \(canonicalKind) · \(status.state.rawValue)" + ((status.code ?? status.reason).map { " · \($0)" } ?? "") + (canonicalText.map { "\n" + $0.text } ?? "")
-        }
-    }
-
-    struct ModelAttemptFailure: Decodable, Equatable, Sendable {
-        let code: String
-        let message: String
-        let retryable: Bool
-    }
-
-    struct ModelAttemptPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let state: ActivityState
-        let attemptID: String
-        let provider: String?
-        let model: String?
-        let failure: ModelAttemptFailure
-        let fallbackAttemptID: String?
-        let fallbackProvider: String?
-        let fallbackModel: String?
-        private enum CodingKeys: String, CodingKey {
-            case revision, state, provider, model, failure
-            case partID = "part_id"; case attemptID = "attempt_id"
-            case fallbackAttemptID = "fallback_attempt_id"
-            case fallbackProvider = "fallback_provider"; case fallbackModel = "fallback_model"
-        }
-    }
+    typealias HistoricalProjection = AppleConversationProjectionV1.HistoricalProjection
+    typealias ModelAttemptFailure = AppleConversationProjectionV1.ModelAttemptFailure
+    typealias ModelAttemptPart = AppleConversationProjectionV1.ModelAttemptPart
 
     struct TaskControlPart: Decodable, Equatable, Sendable {
         let partID: String
@@ -324,10 +178,8 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         }
     }
 
-    struct RunActivity: Decodable, Equatable, Sendable {
-        let runID: String; let state: ActivityState; let activePartID: String?; let displayKey: String?; let progress: Double?
-        private enum CodingKeys: String, CodingKey { case state, progress; case runID = "run_id"; case activePartID = "active_part_id"; case displayKey = "display_key" }
-    }
+    typealias RunActivity = AppleConversationProjectionV1.RunActivity
+
     struct CacheUsage: Codable, Equatable, Sendable {
         let input_tokens: UInt64?
         let read_tokens: UInt64?
@@ -363,53 +215,7 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         }
     }
 
-    struct Surface: Decodable, Equatable, Sendable {
-        let revision: UInt64
-        let committedMessageIDs: [String]
-        let liveMessageID: String?
-        let currentActivityPartID: String?
-        let archivedActivityPartIDs: [String]
-        let showAssistantPlaceholder: Bool
-
-        private enum CodingKeys: String, CodingKey {
-            case revision
-            case committedMessageIDs = "committed_message_ids"
-            case liveMessageID = "live_message_id"
-            case currentActivityPartID = "current_activity_part_id"
-            case archivedActivityPartIDs = "archived_activity_part_ids"
-            case showAssistantPlaceholder = "show_assistant_placeholder"
-        }
-
-        static func derived(
-            revision: UInt64,
-            messages: [Message],
-            activeRun: RunActivity?
-        ) -> Surface {
-            let live = messages.last { message in
-                message.role == .assistant && (message.state == .pending || message.state == .running)
-            }
-            let archived = messages.flatMap(\.parts).compactMap { part -> String? in
-                guard let state = part.activityState,
-                      state == .completed || state == .sealed || state == .cancelled || state == .failed
-                else { return nil }
-                return part.partID
-            }
-            let hasVisibleText = live?.parts.contains { part in
-                guard case .text(let value) = part, value.isDisclosed else { return false }
-                return !value.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            } ?? false
-            return Surface(
-                revision: revision,
-                committedMessageIDs: messages
-                    .filter { $0.messageID != live?.messageID }
-                    .map(\.messageID),
-                liveMessageID: live?.messageID,
-                currentActivityPartID: activeRun?.activePartID,
-                archivedActivityPartIDs: archived,
-                showAssistantPlaceholder: live != nil && !hasVisibleText
-            )
-        }
-    }
+    typealias Surface = AppleConversationProjectionV1.Surface
 
     private enum CodingKeys: String, CodingKey { case revision, title, messages, surface; case contractVersion = "contract_version"; case conversationID = "conversation_id"; case executionOwnership = "execution_ownership"; case activeRun = "active_run"; case contextUsage = "context_usage" }
     init(from decoder: Decoder) throws {
@@ -425,6 +231,74 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         contextUsage = try v.decode(ContextUsage.self, forKey: .contextUsage)
         surface = try v.decodeIfPresent(Surface.self, forKey: .surface)
             ?? Surface.derived(revision: revision, messages: messages, activeRun: activeRun)
+    }
+}
+
+extension AppleConversationProjectionV1 {
+    typealias StructuredValue = AgentCoreJSONValue
+}
+
+extension AppleConversationProjectionV1.HistoricalProjection {
+    /// User content suitable for the chat timeline. Decoder status and
+    /// schema diagnostics remain available to the explicit detail sheet.
+    nonisolated var timelineText: String? {
+        guard canonicalKind != "reasoning" else { return nil }
+        if canonicalKind == "ui_action" { return uiActionSummary }
+        return decodedText ?? canonicalText?.text
+    }
+    /// Fully disclosed plain text is already visible in the timeline,
+    /// whether supplied by semantic decoding or a complete canonical body.
+    /// Partial previews and unknown part types retain the detail affordance.
+    nonisolated var needsHistoricalDetail: Bool {
+        guard canonicalKind == "text" else { return true }
+        // Core's canonical text is independently disclosure-checked. A
+        // metadata-only JSON envelope can be unsupported while its entire
+        // plain-text body is already rendered. Count bytes, not characters.
+        if let preview = canonicalText, timelineText == preview.text,
+           UInt64(preview.text.utf8.count) == preview.totalUTF8Bytes {
+            return false
+        }
+        guard status.state == .supported, decodedText != nil else { return true }
+        return fields.values.contains { field in
+            if case .deferred = field { return true }
+            return false
+        }
+    }
+    nonisolated var statusLabel: String {
+        let label = String(localized: "Historical content")
+        return "\(label) · \(canonicalKind) · \(status.state.rawValue)" + ((status.code ?? status.reason).map { " · \($0)" } ?? "") + (canonicalText.map { "\n" + $0.text } ?? "")
+    }
+}
+
+extension AppleConversationProjectionV1.Surface {
+    nonisolated static func derived(
+        revision: UInt64,
+        messages: [IOSConversationProjectionV1.Message],
+        activeRun: IOSConversationProjectionV1.RunActivity?
+    ) -> Self {
+        let live = messages.last { message in
+            message.role == .assistant && (message.state == .pending || message.state == .running)
+        }
+        let archived = messages.flatMap(\.parts).compactMap { part -> String? in
+            guard let state = part.activityState,
+                  state == .completed || state == .sealed || state == .cancelled || state == .failed
+            else { return nil }
+            return part.partID
+        }
+        let hasVisibleText = live?.parts.contains { part in
+            guard case .text(let value) = part, value.isDisclosed else { return false }
+            return !value.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } ?? false
+        return Self(
+            revision: revision,
+            committedMessageIDs: messages
+                .filter { $0.messageID != live?.messageID }
+                .map(\.messageID),
+            liveMessageID: live?.messageID,
+            currentActivityPartID: activeRun?.activePartID,
+            archivedActivityPartIDs: archived,
+            showAssistantPlaceholder: live != nil && !hasVisibleText
+        )
     }
 }
 

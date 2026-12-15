@@ -18,6 +18,7 @@ pub mod remote_host_client;
 pub mod runtime_state;
 pub mod security_policy;
 pub mod tui;
+mod turn_attachments;
 pub mod turn_context;
 pub mod web_api;
 pub mod web_server;

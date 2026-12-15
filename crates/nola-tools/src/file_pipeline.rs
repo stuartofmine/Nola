@@ -24,7 +24,7 @@ use nola_types::{
 };
 use serde_json::{json, Value};
 
-use crate::binary_docs::try_read_binary_document;
+use crate::binary_docs::read_with_options;
 use crate::{ToolContext, ToolHandler};
 
 pub(crate) const MAX_READ_TEXT_BYTES: u64 = 16 * 1024 * 1024;
@@ -592,16 +592,18 @@ impl ToolHandler for ReadFileTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "read_file".into(),
-                description: "Read UTF-8 text files (1-based line or byte ranges) or natively inspect images (PNG/JPEG/WebP/GIF as visual input), PDFs (.pdf, with page rendering), DOCX, spreadsheets (.xlsx/.xls/.ods), and audio.".into(),
+                description: "Read UTF-8 text files (1-based line or byte ranges) or natively inspect images (PNG/JPEG/WebP/GIF as visual input), PDFs (.pdf, with page rendering), DOC/DOCX, PPT/PPTX (slide order and speaker notes), spreadsheets (.xlsx/.xls/.ods), and audio.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "File path relative to workspace or absolute" },
+                        "path": { "type": "string", "description": "File path relative to workspace, absolute path or the exact attachment:// ID from this conversation" },
                         "start_line": { "type": "integer", "description": "1-based start line (default 1)" },
                         "end_line": { "type": "integer", "description": "1-based inclusive end line (default start_line + 399)" },
                         "start_byte": { "type": "integer", "description": "Optional 0-based UTF-8 byte offset for byte-range reading" },
                         "max_bytes": { "type": "integer", "description": "Optional maximum bytes to return for byte-range reading" },
-                        "page": { "type": "integer", "description": "Optional 1-based page number for PDFs" }
+                        "page": { "type": "integer", "description": "1-based PDF page or PPT/PPTX slide. For PDF query, first page to search; follow next_page for further matches." },
+                        "query": { "type": "string", "description": "Optional literal text to locate in a PDF, DOC/DOCX or PPT/PPTX. Case insensitive, up to 10 excerpts. Search PDF selectable text in 100-page batches. Empty for normal read." },
+                        "image_index": { "type": "integer", "description": "1-based embedded image number from a DOCX/PPTX read. Keep the same page selection. Sends that image to vision. Use 0 or omit for text. Do not combine with query." }
                     },
                     "required": ["path"]
                 }),
@@ -622,6 +624,11 @@ impl ToolHandler for ReadFileTool {
 impl ReadFileTool {
     fn execute_inner(&self, ctx: &ToolContext, args: Value) -> ToolResult<ToolExecutionResult> {
         let raw_path = req_str(&args, "path", "missing required 'path'")?;
+        if raw_path.starts_with("attachment://") {
+            let text = ctx.attachment_text.get(raw_path)
+                .ok_or_else(|| err_res("not_found", "Attachment unavailable in this conversation. Ask the user to reattach the file."))?;
+            return crate::binary_docs::search::read_attachment(text, &args);
+        }
         let path = resolve_path(&ctx.workspace_root, raw_path);
         if !path.exists() {
             return Err(err_res("not_found", format!("file does not exist: {}", path.display())));
@@ -634,7 +641,9 @@ impl ReadFileTool {
         }
         ensure_regular_file(&path).map_err(|e| err_res("not_regular_file", e))?;
         let page = args.get("page").and_then(Value::as_u64).filter(|&n| n > 0).map(|n| n as usize);
-        if let Some(binary_res) = try_read_binary_document(&path, page, 200) {
+        let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
+        let image = args.get("image_index").and_then(Value::as_u64).filter(|&n| n > 0).map(|n| n as usize);
+        if let Some(binary_res) = read_with_options(&path, page, 200, query, image) {
             return Ok(binary_res);
         }
         let (_, bytes) = bounded_read_to_result(&path, "io_error")?;

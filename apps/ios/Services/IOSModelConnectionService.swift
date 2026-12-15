@@ -337,10 +337,28 @@ nonisolated final class IOSModelConnectionService: Sendable {
         return snapshot
     }
 
+    func availableModels(for model: ModelInfo) async throws -> [AppleModelCatalogDiscovery.Model] {
+        guard let stored = try application.modelProfile(id: model.id), stored.enabled, stored.deletedAtMs == nil,
+              let current = ModelSelectionManager.modelInfo(from: stored),
+              let endpoint = current.baseURL, endpoint == model.baseURL,
+              let wire = current.wireProtocol, wire == model.wireProtocol,
+              let source = try JSONSerialization.jsonObject(with: Data(stored.sourceJSON.utf8)) as? [String: Any],
+              source["sourceKind"] as? String != "nola_chatgpt" else {
+            throw IOSCloudCredentialError.invalidReference
+        }
+        let secret: String
+        if let id = source["connectionID"] as? String {
+            secret = try credential(connectionID: id, endpoint: endpoint, wireProtocol: wire.rawValue).secret
+        } else {
+            secret = try credentials.resolve(model: current) ?? ""
+        }
+        return try await AppleModelCatalogDiscovery.discover(endpoint: endpoint, wireProtocol: wire.rawValue, secret: secret)
+    }
+
     /// Explicitly configure another API route. Never replace the old route or
     /// reuse a credential at a different endpoint; the new route gets its own
     /// protocol-scoped credential reference through the ordinary create path.
-    func configureProtocol(for model: ModelInfo, wireProtocol: ModelWireProtocol) throws -> ModelInfo {
+    func configureProtocol(for model: ModelInfo, wireProtocol: ModelWireProtocol, choice: AppleModelCatalogDiscovery.Model? = nil) throws -> ModelInfo {
         guard !model.isLocal, !model.isWebBackend,
               wireProtocol == .responses || wireProtocol == .chatCompletions || wireProtocol == .anthropic,
               let stored = try application.modelProfile(id: model.id), stored.enabled, stored.deletedAtMs == nil,
@@ -353,18 +371,29 @@ nonisolated final class IOSModelConnectionService: Sendable {
               source["sourceKind"] as? String != "nola_chatgpt" else {
             throw IOSCloudCredentialError.invalidReference
         }
-        if originalWire == wireProtocol { return current }
+        let requestedID = choice?.id ?? current.effectiveUpstreamModelId
+        if originalWire == wireProtocol && requestedID == current.effectiveUpstreamModelId { return current }
+        var name = ""
         let secret: String
         if let connectionID = source["connectionID"] as? String {
             secret = try credential(connectionID: connectionID, endpoint: endpoint, wireProtocol: originalWire.rawValue).secret
+            if originalWire == wireProtocol {
+                guard let saved = try connections().first(where: { $0.id == connectionID }),
+                      saved.document.connection.source == "manual",
+                      saved.document.connection.base_url == endpoint,
+                      saved.document.connection.protocols == [originalWire.rawValue] else {
+                    throw IOSCloudCredentialError.invalidReference
+                }
+                name = saved.document.connection.display_name
+            }
         } else {
             secret = try credentials.resolve(model: current) ?? ""
         }
-        let connection = try create(name: "", endpoint: endpoint, wireProtocol: wireProtocol.rawValue,
-            secret: secret, modelID: current.effectiveUpstreamModelId)
+        let connection = try create(name: name, endpoint: endpoint, wireProtocol: wireProtocol.rawValue,
+            secret: secret, modelID: requestedID, discoveredModel: choice)
         guard let profile = try application.listModelProfiles().first(where: { candidate in
             guard candidate.enabled, candidate.deletedAtMs == nil,
-                  candidate.modelName == current.effectiveUpstreamModelId,
+                  candidate.modelName == requestedID,
                   let source = try? JSONSerialization.jsonObject(with: Data(candidate.sourceJSON.utf8)) as? [String: Any] else { return false }
             return source["connectionID"] as? String == connection.id && source["wireProtocol"] as? String == wireProtocol.rawValue
         }), let configured = ModelSelectionManager.modelInfo(from: profile) else {

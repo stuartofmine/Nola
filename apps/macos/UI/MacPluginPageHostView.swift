@@ -6,6 +6,10 @@ import AppKit
 import SwiftUI
 import WebKit
 
+extension EnvironmentValues {
+    @Entry var desktopPluginClient = MacDesktopPluginClient()
+}
+
 struct MacPluginPageHostView: View {
     let page: MacPluginPageSummary
     var applicationPort: MacApplicationPort = .shared

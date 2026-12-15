@@ -113,7 +113,9 @@ import java.net.URI
 private data class IntelligenceEditor(
     val kind: IntelligenceEntryKind,
     val index: Int?,
-    val initialValue: String
+    val initialValue: String,
+    val recordId: String? = null,
+    val updatedAt: Long? = null,
 )
 
 internal data class SkillEditor(val index: Int?, val skill: UploadedContent, val isEditable: Boolean = true,
@@ -153,18 +155,6 @@ fun IntelligenceScreen(
     // Capture the profile and its access projections from the same emission for lazy items.
     val state = viewModel.uiState.collectAsStateWithLifecycle().value
     val profile = state.profile
-    val visibleSkillIndices = profile.uploadedSkills.indices.filter {
-        state.skillAccess.getOrNull(it)?.canReadMetadata == true
-    }
-    val visibleMcpIndices = profile.mcpServers.indices.filter {
-        state.mcpAccess.getOrNull(it)?.canReadMetadata == true
-    }
-    val readableEnabledSkillCount = visibleSkillIndices.count { index ->
-        profile.uploadedSkills[index].enabled && state.skillAccess.getOrNull(index)?.canReadContent == true
-    }
-    val readableEnabledMcpCount = visibleMcpIndices.count { index ->
-        profile.mcpServers[index].enabled && state.mcpAccess.getOrNull(index)?.canReadContent == true
-    }
     var pairingHost by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showGitHubSkillSheet by rememberSaveable { mutableStateOf(false) }
     if (pairingHost) {
@@ -180,12 +170,13 @@ fun IntelligenceScreen(
     val intelligenceEditorSaver = remember {
         listSaver<IntelligenceEditor?, Any?>(
             save = { item ->
-                if (item == null) emptyList() else listOf(item.kind.name, item.index, item.initialValue)
+                if (item == null) emptyList() else listOf(item.kind.name, item.index, item.initialValue, item.recordId, item.updatedAt)
             },
             restore = { saved ->
                 if (saved.size < 3) null else {
                     val kind = runCatching { IntelligenceEntryKind.valueOf(saved[0] as String) }.getOrNull()
-                    if (kind == null) null else IntelligenceEditor(kind, saved[1] as? Int, saved[2] as String)
+                    if (kind == null) null else IntelligenceEditor(kind, saved[1] as? Int, saved[2] as String,
+                        saved.getOrNull(3) as? String, saved.getOrNull(4) as? Long)
                 }
             },
         )
@@ -357,9 +348,7 @@ fun IntelligenceScreen(
                 IntelligenceHero(
                     preferences = profile.userPreferences.size,
                     memories = profile.longTermMemory.size,
-                    knowledge = profile.uploadedDocuments.count { it.enabled }
-                        + readableEnabledSkillCount
-                        + readableEnabledMcpCount
+                    documents = profile.uploadedDocuments.count { it.enabled }
                 )
             }
 
@@ -376,7 +365,11 @@ fun IntelligenceScreen(
                     entries = profile.userPreferences,
                     emptyText = stringResource(R.string.intelligence_preferences_empty),
                     onAdd = { editor = IntelligenceEditor(IntelligenceEntryKind.Preference, null, "") },
-                    onEdit = { index, value -> editor = IntelligenceEditor(IntelligenceEntryKind.Preference, index, value) },
+                    onEdit = { index, value ->
+                        val kind = IntelligenceEntryKind.Preference
+                        val record = profile.entryRecord(kind, index)
+                        editor = IntelligenceEditor(kind, index, value, record?.id, record?.updatedAt)
+                    },
                     onDelete = { pendingEntryDeletion = IntelligenceEditor(IntelligenceEntryKind.Preference, it, profile.userPreferences[it]) }
                 )
             }
@@ -390,7 +383,11 @@ fun IntelligenceScreen(
                     entries = profile.longTermMemory,
                     emptyText = stringResource(R.string.intelligence_memories_empty),
                     onAdd = { editor = IntelligenceEditor(IntelligenceEntryKind.Memory, null, "") },
-                    onEdit = { index, value -> editor = IntelligenceEditor(IntelligenceEntryKind.Memory, index, value) },
+                    onEdit = { index, value ->
+                        val kind = IntelligenceEntryKind.Memory
+                        val record = profile.entryRecord(kind, index)
+                        editor = IntelligenceEditor(kind, index, value, record?.id, record?.updatedAt)
+                    },
                     onDelete = { pendingEntryDeletion = IntelligenceEditor(IntelligenceEntryKind.Memory, it, profile.longTermMemory[it]) }
                 )
             }
@@ -531,7 +528,10 @@ fun IntelligenceScreen(
             errorMessage = state.errorMessage,
             onDismiss = { editor = null; viewModel.clearError() },
             onSave = { value ->
-                viewModel.saveEntry(activeEditor.kind, activeEditor.index, value) {
+                viewModel.saveEntry(
+                    activeEditor.kind, activeEditor.index, value,
+                    activeEditor.recordId, activeEditor.initialValue, activeEditor.updatedAt,
+                ) {
                     if (editor == activeEditor) editor = null
                 }
             }
@@ -753,7 +753,7 @@ private fun selectionBackground(selected: Boolean): Color {
 }
 
 @Composable
-private fun IntelligenceHero(preferences: Int, memories: Int, knowledge: Int) {
+private fun IntelligenceHero(preferences: Int, memories: Int, documents: Int) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -783,7 +783,7 @@ private fun IntelligenceHero(preferences: Int, memories: Int, knowledge: Int) {
             ) {
                 IntelligenceMetric(stringResource(R.string.intelligence_metric_preferences), preferences, Modifier.weight(1f))
                 IntelligenceMetric(stringResource(R.string.intelligence_metric_memories), memories, Modifier.weight(1f))
-                IntelligenceMetric(stringResource(R.string.intelligence_metric_knowledge), knowledge, Modifier.weight(1f))
+                IntelligenceMetric(stringResource(R.string.intelligence_documents_title), documents, Modifier.weight(1f))
             }
         }
     }

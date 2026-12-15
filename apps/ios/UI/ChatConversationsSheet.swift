@@ -163,7 +163,7 @@ nonisolated struct IOSConversationListPreview: Sendable {
     static func flattenMarkdownPreview(_ text: String) -> String {
         String(text.prefix(320))
             .replacingOccurrences(of: #"(?m)^[ \t]*(?:#{1,6}|>|[-+*])[ \t]+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"!?\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: CorePresentationPolicy.excerptLinkPattern, with: "$1", options: .regularExpression)
             .replacingOccurrences(of: #"(\*\*|`+|~~)(.+?)\1"#, with: "$2", options: .regularExpression)
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }

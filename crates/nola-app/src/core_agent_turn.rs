@@ -14,7 +14,7 @@
 //!    `skill_*`, `tool_output`, `tool_search`, and planning tools run natively in Rust.
 //! 3. `approval_request` / `user_question` — native OS permission & question sheets.
 
-use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use crate::turn_attachments::{parse_media_array, TurnAttachments};
 use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -42,7 +42,7 @@ use nola_types::{
 };
 use serde_json::{json, Value};
 
-use crate::core_llm_bridge::{make_attachment, parse_tool_schema};
+use crate::core_llm_bridge::parse_tool_schema;
 use crate::daemon::live_journal::LiveJournalPublisher;
 
 /// Desktop-only built-in tools disabled automatically when `mobile_safe_builtins: true`.
@@ -1349,12 +1349,9 @@ fn run_agent_turn_worker(
         None
     };
 
-    let (effective_prompt, effective_media) = compose_turn_user_input(
-        &req.prompt,
-        req.media,
-        &req.attachments,
-        req.route.capabilities.native_pdf_input,
-    );
+    let input = TurnAttachments::prepare(req.media, &req.attachments, req.route.capabilities.native_pdf_input, true);
+    let effective_prompt = input.render(&req.prompt, reg.get("read_file").map(|_| &mut ctx));
+    let effective_media = input.media;
 
     let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
     let run_id_ref = req.run_id.clone();
@@ -1750,235 +1747,6 @@ fn parse_token_usage(raw: Option<&Value>) -> TokenUsage {
         reasoning_tokens,
         usage_reported: input_tokens > 0 || output_tokens > 0,
     }
-}
-
-fn parse_media_array(raw: Option<&Value>) -> Vec<MediaAttachment> {
-    let Some(arr) = raw.and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .enumerate()
-        .filter_map(|(idx, item)| {
-            let fallback_name = format!("attachment_{idx}");
-            let name = item
-                .str_non_empty(&["filename", "name"])
-                .unwrap_or(&fallback_name);
-            let mime = item.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]);
-            decode_embedded_attachment_media(item, name, mime)
-        })
-        .collect()
-}
-
-fn decode_embedded_attachment_media(
-    att: &Value,
-    name: &str,
-    explicit_mime: Option<&str>,
-) -> Option<MediaAttachment> {
-    if let Some(data_url) = att.str_non_empty(&["data_url", "dataUrl"]) {
-        let rest = data_url.strip_prefix("data:")?;
-        let (meta, payload) = rest.split_once(',')?;
-        if !meta.to_ascii_lowercase().contains(";base64") {
-            return None;
-        }
-        let mime = meta
-            .split(';')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or(explicit_mime)
-            .unwrap_or("application/octet-stream");
-        let b64 = payload.trim();
-        if b64.is_empty() {
-            return None;
-        }
-        return Some(make_attachment(
-            name.to_string(),
-            mime.to_string(),
-            b64.to_string(),
-        ));
-    }
-    let b64 = att.str_non_empty(&["data_base64", "dataBase64", "bytes_base64", "base64", "data"])?;
-    let mime = explicit_mime.unwrap_or("image/png");
-    Some(make_attachment(
-        name.to_string(),
-        mime.to_string(),
-        b64.trim().to_string(),
-    ))
-}
-
-fn decode_base64_bytes(raw_b64: &str) -> Option<Vec<u8>> {
-    let cleaned: String = raw_b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    if cleaned.is_empty() {
-        return None;
-    }
-    BASE64_STANDARD.decode(cleaned.as_bytes()).ok()
-}
-
-fn append_prompt_block(prompt: &mut String, block: &str) {
-    if block.trim().is_empty() {
-        return;
-    }
-    if prompt.trim().is_empty() {
-        prompt.clear();
-        prompt.push_str(block);
-    } else {
-        prompt.push_str("\n\n");
-        prompt.push_str(block);
-    }
-}
-
-fn push_unique_media(out: &mut Vec<MediaAttachment>, media: MediaAttachment) {
-    if !out
-        .iter()
-        .any(|existing| existing.sha256 == media.sha256 && existing.mime_type == media.mime_type)
-    {
-        out.push(media);
-    }
-}
-
-fn compose_turn_user_input(
-    prompt: &str,
-    base_media: Vec<MediaAttachment>,
-    attachments: &[Value],
-    native_pdf_input: bool,
-) -> (String, Vec<MediaAttachment>) {
-    let mut effective_prompt = prompt.to_string();
-    let mut effective_media = Vec::with_capacity(base_media.len() + attachments.len());
-
-    for media in base_media {
-        if media.mime_type.eq_ignore_ascii_case("application/pdf") && !native_pdf_input {
-            if let Some(raw_bytes) = decode_base64_bytes(&media.bytes_base64) {
-                if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
-                    &media.filename,
-                    &media.mime_type,
-                    &raw_bytes,
-                ) {
-                    let clipped: String = extracted.chars().take(64_000).collect();
-                    append_prompt_block(
-                        &mut effective_prompt,
-                        &format!("[Attached PDF: {}]\n{}", media.filename, clipped),
-                    );
-                } else {
-                    append_prompt_block(
-                        &mut effective_prompt,
-                        &format!(
-                            "[Attached PDF: {} (no selectable text extracted)]",
-                            media.filename
-                        ),
-                    );
-                }
-            }
-        } else {
-            push_unique_media(&mut effective_media, media);
-        }
-    }
-
-    let mut file_ref_lines = Vec::new();
-    for (idx, att) in attachments.iter().enumerate() {
-        let fallback_name = format!("attachment_{idx}");
-        let name = att
-            .str_non_empty(&["name", "filename"])
-            .unwrap_or(&fallback_name);
-        let explicit_text = att.str_non_empty(&["extracted_text", "extractedText", "text"]);
-        let explicit_mime =
-            att.str_non_empty(&["mime_type", "mimeType", "media_type", "mediaType"]);
-        let explicit_path = att.str_non_empty(&["path"]);
-
-        if let Some(media) = decode_embedded_attachment_media(att, name, explicit_mime) {
-            let lower_mime = media.mime_type.to_ascii_lowercase();
-            if lower_mime.starts_with("image/") {
-                push_unique_media(&mut effective_media, media);
-                if let Some(text) = explicit_text {
-                    let clipped: String = text.chars().take(64_000).collect();
-                    append_prompt_block(
-                        &mut effective_prompt,
-                        &format!("[Attached file: {name}]\n{clipped}"),
-                    );
-                }
-            } else if lower_mime == "application/pdf" {
-                if native_pdf_input {
-                    push_unique_media(&mut effective_media, media);
-                } else if let Some(text) = explicit_text {
-                    let clipped: String = text.chars().take(64_000).collect();
-                    append_prompt_block(
-                        &mut effective_prompt,
-                        &format!("[Attached PDF: {name}]\n{clipped}"),
-                    );
-                } else if let Some(raw_bytes) = decode_base64_bytes(&media.bytes_base64) {
-                    if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
-                        &media.filename,
-                        &media.mime_type,
-                        &raw_bytes,
-                    ) {
-                        let clipped: String = extracted.chars().take(64_000).collect();
-                        append_prompt_block(
-                            &mut effective_prompt,
-                            &format!("[Attached PDF: {name}]\n{clipped}"),
-                        );
-                    } else {
-                        append_prompt_block(
-                            &mut effective_prompt,
-                            &format!("[Attached PDF: {name} (no selectable text extracted)]"),
-                        );
-                    }
-                }
-            } else if let Some(text) = explicit_text {
-                let clipped: String = text.chars().take(64_000).collect();
-                append_prompt_block(
-                    &mut effective_prompt,
-                    &format!("[Attached file: {name}]\n{clipped}"),
-                );
-            } else if let Some(raw_bytes) = decode_base64_bytes(&media.bytes_base64) {
-                if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
-                    &media.filename,
-                    &media.mime_type,
-                    &raw_bytes,
-                ) {
-                    let clipped: String = extracted.chars().take(64_000).collect();
-                    append_prompt_block(
-                        &mut effective_prompt,
-                        &format!("[Attached file: {name}]\n{clipped}"),
-                    );
-                } else {
-                    append_prompt_block(
-                        &mut effective_prompt,
-                        &format!("[Attached media: {name} ({})]", media.mime_type),
-                    );
-                }
-            } else {
-                append_prompt_block(
-                    &mut effective_prompt,
-                    &format!("[Attached media: {name} ({})]", media.mime_type),
-                );
-            }
-        } else if let Some(text) = explicit_text {
-            let clipped: String = text.chars().take(64_000).collect();
-            append_prompt_block(
-                &mut effective_prompt,
-                &format!("[Attached file: {name}]\n{clipped}"),
-            );
-        } else if let Some(path) = explicit_path {
-            let mime = explicit_mime.unwrap_or("application/octet-stream");
-            file_ref_lines.push(format!("- {name} ({mime}): {path}"));
-        } else if let Some(mime) = explicit_mime {
-            append_prompt_block(
-                &mut effective_prompt,
-                &format!("[Attached media: {name} ({mime})]"),
-            );
-        }
-    }
-
-    if !file_ref_lines.is_empty() {
-        append_prompt_block(
-            &mut effective_prompt,
-            &format!(
-                "[Attached files — inspect directly with read_file]\n{}",
-                file_ref_lines.join("\n")
-            ),
-        );
-    }
-
-    (effective_prompt, effective_media)
 }
 
 fn parse_approval_reply(reply: &Value) -> Option<ApprovalResolution> {

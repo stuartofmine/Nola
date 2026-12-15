@@ -159,11 +159,7 @@ nonisolated public struct ChatSourceReference: Codable, Equatable, Identifiable,
     }
 
     public var webURL: URL? {
-        guard let url = URL(string: uri),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              url.host != nil else { return nil }
-        return url
+        AppleInlineReferenceStyle.safeWebURL(uri)
     }
 
     public var fileURL: URL? {
@@ -172,7 +168,7 @@ nonisolated public struct ChatSourceReference: Codable, Equatable, Identifiable,
         return URL(fileURLWithPath: uri).standardizedFileURL
     }
 
-    public var canOpen: Bool { webURL != nil || fileURL != nil }
+    public var canOpen: Bool { webURL != nil }
 
     public static func encodeForConversationMeta(_ references: [ChatSourceReference]) -> String? {
         guard !references.isEmpty,

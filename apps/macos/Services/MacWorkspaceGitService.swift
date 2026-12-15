@@ -651,7 +651,7 @@ actor MacWorkspaceGitService {
 
     func stageFile(path: String, in workspaceRoot: URL) async throws {
         let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
-        _ = try await runGit(["add", "--", path], at: repositoryURL)
+        _ = try await runGit(["--literal-pathspecs", "add", "--", path], at: repositoryURL)
     }
 
     func stageFiles(paths: [String], in workspaceRoot: URL) async throws {
@@ -662,40 +662,28 @@ actor MacWorkspaceGitService {
         while offset < paths.count {
             let end = min(offset + chunkSize, paths.count)
             let batch = Array(paths[offset..<end])
-            _ = try await runGit(["add", "--"] + batch, at: repositoryURL)
+            _ = try await runGit(["--literal-pathspecs", "add", "--"] + batch, at: repositoryURL)
             offset = end
         }
     }
 
     func unstageFile(path: String, in workspaceRoot: URL) async throws {
+        try await unstageFiles(paths: [path], in: workspaceRoot)
+    }
+
+    func unstageFiles(paths: [String], in workspaceRoot: URL) async throws {
+        guard !paths.isEmpty else { return }
         let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
-        do {
-            _ = try await runGit(["restore", "--staged", "--", path], at: repositoryURL)
-        } catch {
-            do {
-                _ = try await runGit(["reset", "HEAD", "--", path], at: repositoryURL)
-            } catch {
-                _ = try await runGit(["rm", "--cached", "--", path], at: repositoryURL)
-            }
+        // Path-limited reset also works before the first commit.
+        for offset in stride(from: 0, to: paths.count, by: 100) {
+            let batch = Array(paths[offset..<min(offset + 100, paths.count)])
+            _ = try await runGit(["--literal-pathspecs", "reset", "--"] + batch, at: repositoryURL)
         }
     }
 
     func stageAll(in workspaceRoot: URL) async throws {
         let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
         _ = try await runGit(["add", "--all", "--", "."], at: repositoryURL)
-    }
-
-    func unstageAll(in workspaceRoot: URL) async throws {
-        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
-        do {
-            _ = try await runGit(["restore", "--staged", "--", "."], at: repositoryURL)
-        } catch {
-            do {
-                _ = try await runGit(["reset", "HEAD"], at: repositoryURL)
-            } catch {
-                _ = try await runGit(["rm", "-r", "--cached", "--", "."], at: repositoryURL)
-            }
-        }
     }
 
     func discardFile(change: MacGitChange, in workspaceRoot: URL) async throws {

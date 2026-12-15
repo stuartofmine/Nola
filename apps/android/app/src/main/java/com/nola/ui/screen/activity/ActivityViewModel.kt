@@ -55,15 +55,6 @@ internal data class ActivityEntry(
     val tier: String? = null,
     val actions: List<ActivityAction> = emptyList(),
 ) {
-    fun resolvedSection(): String {
-        if (!section.isNullOrBlank()) return section
-        if (needs_response || status == "failed" || status == "error" || status == "waiting" || status == "waiting_input" || status == "waiting_for_input") {
-            return "attention"
-        }
-        if (status == "running" || status == "in_progress") return "running"
-        return "outcome"
-    }
-
     fun displaySummary(): String = (summary ?: progress_text ?: "").trim()
 }
 @Serializable

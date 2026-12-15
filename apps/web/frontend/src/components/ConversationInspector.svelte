@@ -110,7 +110,6 @@
 
     let activeTab = $state<InspectorRegion>('tasks');
     let knowledgeSubTab = $state<'points' | 'wiki' | 'recall'>('points');
-    let dataSourcesSectionOpen = $state(true);
     let accessSectionOpen = $state(true);
     let memoryEnabledOverride = $state<boolean | null>(null);
     let useRetrieval = $state<boolean>(true);
@@ -128,7 +127,6 @@
         activeTab = normalizeInspectorTab(initialTab);
         if (initialTab === 'recall') knowledgeSubTab = 'recall';
         if (initialTab === 'knowledge') knowledgeSubTab = 'points';
-        if (initialTab === 'data-sources') dataSourcesSectionOpen = true;
     });
     let refreshToken = $state(0);
     let localPreview = $state<InspectorPreviewItem | null>(null);
@@ -595,19 +593,6 @@
         return displayedTasks.filter(item => item.parentId === parentId);
     }
 
-    const messageRoleCounts = $derived.by(() => {
-        transcriptStructureKey;
-        const currentMessages = untrack(() => messages);
-        let user = 0;
-        let assistant = 0;
-        for (const m of currentMessages) {
-            if (m.role === 'user') user++;
-            else if (m.role === 'assistant') assistant++;
-        }
-        return { user, assistant };
-    });
-    const userMsgCount = $derived(messageRoleCounts.user);
-    const assistantMsgCount = $derived(messageRoleCounts.assistant);
     const knowledgePointCount = $derived.by(() => {
         const text = keyPointsDraft.trim();
         if (!text) return 0;
@@ -1485,6 +1470,7 @@
 
     <div
         class="inspector-body"
+        class:context-panel={activeTab === 'context'}
         role="tabpanel"
         id={`inspector-panel-${activeTab}`}
         aria-labelledby={`inspector-tab-${activeTab}`}
@@ -1575,7 +1561,6 @@
                                     <span class="cache-hit-dot" aria-hidden="true"></span>
                                     <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
                                 </div>
-                                <strong class="cache-hit-value">--</strong>
                                 <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
                             </div>
                         </div>
@@ -2155,13 +2140,22 @@
                 onchanged={() => conversationId && void loadDiffAndCheckpoints(conversationId, nextTabSignal())}
             />
         {:else if activeTab === 'context'}
-            <!-- 1. Context Usage Ring Chart + Engine/Window + Expandable Cache Diagnostics (TOP) -->
             <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
                 <div class="section-row">
-                    <h3>{t($locale, 'chatInspector.contextStructure')}</h3>
-                    {#if resolvedBreakdown.estimated}
-                        <span class="context-est-pill">{t($locale, 'chatInspector.contextEstimated')}</span>
-                    {/if}
+                    <h3>
+                        {t($locale, 'chatInspector.contextStructure')}
+                        {#if resolvedBreakdown.estimated}
+                            <span class="context-est-pill">{t($locale, 'chatInspector.contextEstimated')}</span>
+                        {/if}
+                    </h3>
+                    <button
+                        type="button"
+                        class="context-action compact-btn"
+                        disabled={compacting || streaming || messages.length === 0}
+                        onclick={handleCompact}
+                    >
+                        {compacting ? t($locale, 'chatInspector.compacting') : t($locale, 'chatInspector.compactContext')}
+                    </button>
                 </div>
 
                 <div class="context-visual-card">
@@ -2209,35 +2203,33 @@
                             </div>
                         </div>
 
-                        <div class="cache-hit-card" data-tier={cacheHitTier}>
-                            <div class="cache-hit-head">
-                                <span class="cache-hit-dot" aria-hidden="true"></span>
-                                <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
-                            </div>
-                            {#if effectiveCacheHitRate !== null}
-                                <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
-                                <span class="cache-hit-sub">
-                                    {t($locale, 'chatInspector.cacheHitRatio', {
-                                        read: formatCompactTokens(effectiveCacheUsage.cache_read_tokens),
-                                        input: formatCompactTokens(effectiveCacheUsage.input_tokens),
-                                    })}
-                                </span>
-                            {:else}
-                                <strong class="cache-hit-value">--</strong>
-                                <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
-                            {/if}
-                        </div>
+                        <ul class="context-legend" aria-label={t($locale, 'chatInspector.contextStructure')}>
+                            {#each legendItems as item (item.key)}
+                                <li class="context-legend-item">
+                                    <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
+                                    <span class="context-legend-name">{t($locale, item.labelKey)}</span>
+                                    <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
+                                </li>
+                            {/each}
+                        </ul>
                     </div>
-
-                    <ul class="context-legend" aria-label={t($locale, 'chatInspector.contextStructure')}>
-                        {#each legendItems as item (item.key)}
-                            <li class="context-legend-item">
-                                <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
-                                <span class="context-legend-name">{t($locale, item.labelKey)}</span>
-                                <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
-                            </li>
-                        {/each}
-                    </ul>
+                    <div class="cache-hit-card" data-tier={cacheHitTier}>
+                        <div class="cache-hit-head">
+                            <span class="cache-hit-dot" aria-hidden="true"></span>
+                            <span class="cache-hit-label">{t($locale, 'chatInspector.cacheHitRate')}</span>
+                        </div>
+                        {#if effectiveCacheHitRate !== null}
+                            <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
+                            <span class="cache-hit-sub">
+                                {t($locale, 'chatInspector.cacheHitRatio', {
+                                    read: formatCompactTokens(effectiveCacheUsage.cache_read_tokens),
+                                    input: formatCompactTokens(effectiveCacheUsage.input_tokens),
+                                })}
+                            </span>
+                        {:else}
+                            <span class="cache-hit-sub">{t($locale, 'chatInspector.cacheNoData')}</span>
+                        {/if}
+                    </div>
 
                     <div class="context-engine-row">
                         <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
@@ -2247,39 +2239,6 @@
                     </div>
                 </div>
 
-                <details class="cache-diag-details">
-                    <summary class="cache-diag-summary">
-                        <span>{t($locale, 'chatInspector.cacheDiagnostics')}</span>
-                        <span class="inspector-muted">{messages.length} ({userMsgCount}/{assistantMsgCount})</span>
-                    </summary>
-                    <div class="cache-diag-body">
-                        <div class="metrics-grid compact-counters">
-                            <div class="metric-card">
-                                <span class="metric-label">{t($locale, 'chatInspector.inputTokens')}</span>
-                                <strong class="metric-value">{effectiveCacheUsage.input_tokens.toLocaleString()}</strong>
-                            </div>
-                            <div class="metric-card">
-                                <span class="metric-label">{t($locale, 'chatInspector.outputTokens')}</span>
-                                <strong class="metric-value">{effectiveCacheUsage.output_tokens.toLocaleString()}</strong>
-                            </div>
-                        </div>
-                        <div class="metric-card full-row">
-                            <span class="metric-label">{t($locale, 'chatInspector.messageCount')}</span>
-                            <strong class="metric-value">{messages.length} ({userMsgCount} / {assistantMsgCount})</strong>
-                        </div>
-                    </div>
-                </details>
-
-                <div class="inspector-btn-row">
-                    <button
-                        type="button"
-                        class="primary compact-btn"
-                        disabled={compacting || streaming || messages.length === 0}
-                        onclick={handleCompact}
-                    >
-                        {compacting ? t($locale, 'chatInspector.compacting') : t($locale, 'chatInspector.compactContext')}
-                    </button>
-                </div>
                 {#if compactNotice}
                     <p class="inspector-notice" role="status">{compactNotice}</p>
                 {/if}
@@ -2292,10 +2251,6 @@
             <section class="inspector-section knowledge-segmented-section" data-testid="inspector-knowledge-section">
                 <div class="section-row">
                     <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
-                    <div class="knowledge-count-pills">
-                        <span class="status-pill" title={t($locale, 'chatInspector.messageCount')}>{messages.length}</span>
-                        <span class="status-pill" title={t($locale, 'chatKnowledge.knowledgePoints')}>{knowledgePointCount}</span>
-                    </div>
                 </div>
                 <div class="knowledge-segmented-bar" role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
                     <button
@@ -2306,7 +2261,7 @@
                         aria-selected={knowledgeSubTab === 'points'}
                         onclick={() => (knowledgeSubTab = 'points')}
                     >
-                        {t($locale, 'chatInspector.knowledgeSegmentPoints')}
+                        {t($locale, 'chatInspector.knowledgeSegmentPoints')}{#if knowledgePointCount} · {knowledgePointCount}{/if}
                     </button>
                     <button
                         type="button"
@@ -2367,7 +2322,7 @@
                         </button>
                         <button
                             type="button"
-                            class="compact-btn"
+                            class="compact-btn context-action"
                             disabled={knowledgeSaving}
                             onclick={() => conversationId && void loadKnowledge(conversationId, nextTabSignal())}
                         >
@@ -2491,80 +2446,77 @@
             </section>
 
             <!-- 4. Data Sources Toggles -->
-            <details class="inspector-collapsible" bind:open={dataSourcesSectionOpen} data-testid="inspector-data-sources-section">
-                <summary class="inspector-collapsible-summary">
-                    <span>{t($locale, 'chatDataSources.title')}</span>
-                    {#if dataSources.length}
-                        <span class="status-pill">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
+            <section class="inspector-section source-settings" data-testid="inspector-data-sources-section">
+                <div class="section-row">
+                    <h3>
+                        {t($locale, 'chatDataSources.title')}
+                        {#if dataSources.length}
+                            <span class="inspector-muted">{dataSources.filter(s => s.enabled && !s.blocked).length}/{dataSources.length}</span>
+                        {/if}
+                    </h3>
+                    {#if onopenPage}
+                        <button type="button" class="context-action compact-btn" onclick={() => onopenPage?.('/data-sources')}>
+                            {t($locale, 'chatDataSources.manage')}
+                        </button>
                     {/if}
-                </summary>
-                <div class="inspector-collapsible-body">
-                    <section class="inspector-section source-settings">
-                        <div class="section-row">
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
-                            {#if onopenPage}
-                                <button type="button" class="compact-btn" onclick={() => onopenPage?.('/data-sources')}>
-                                    {t($locale, 'chatDataSources.manage')}
-                                </button>
-                            {/if}
-                        </div>
-                        {#if dataSourcesNotice}
-                            <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
-                        {/if}
-                        {#if dataSourcesLoading}
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
-                        {:else if dataSources.length === 0}
-                            <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
-                        {:else}
-                            <ul class="source-list">
-                                {#each dataSources as src (src.id)}
-                                    {@const isBlocked = src.blocked}
-                                    <li class="source-item" class:blocked={isBlocked}>
-                                        <label class="source-toggle">
-                                            <strong>{src.name}</strong>
-                                            {#if isBlocked}
-                                                <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
-                                            {/if}
-                                            <input
-                                                type="checkbox"
-                                                role="switch"
-                                                checked={!isBlocked && src.enabled}
-                                                disabled={dataSourcesSaving || isBlocked}
-                                                onchange={() => void toggleDataSource(src.id)}
-                                            />
-                                        </label>
-                                        <div class="source-row">
-                                            {#if src.location}
-                                                <details class="source-location inspector-muted">
-                                                    <summary>{sourceKindLabel(src.kind, $locale)}</summary>
-                                                    <bdi>{src.location}</bdi>
-                                                </details>
-                                            {:else}
-                                                <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
-                                            {/if}
-                                            {#if !isBlocked}
-                                                <button
-                                                    type="button"
-                                                    class="index-btn"
-                                                    disabled={Boolean(indexingSourceIds[src.id])}
-                                                    onclick={() => void handleIndexDataSource(src)}
-                                                >
-                                                    {indexingSourceIds[src.id]
-                                                        ? t($locale, 'chatInspector.indexing')
-                                                        : t($locale, 'chatInspector.indexNow')}
-                                                </button>
-                                            {/if}
-                                        </div>
-                                    </li>
-                                {/each}
-                            </ul>
-                        {/if}
-                        {#if dataSourcesError}
-                            <p class="inspector-error" role="alert">{dataSourcesError}</p>
-                        {/if}
-                    </section>
                 </div>
-            </details>
+                {#if dataSources.length}
+                    <p class="inspector-muted">{t($locale, 'chatDataSources.scope')}</p>
+                {/if}
+                {#if dataSourcesNotice}
+                    <p class="inspector-notice" role="status">{dataSourcesNotice}</p>
+                {/if}
+                {#if dataSourcesLoading}
+                    <p class="inspector-muted">{t($locale, 'chatDataSources.loading')}</p>
+                {:else if dataSources.length === 0}
+                    <p class="inspector-muted">{t($locale, 'chatDataSources.empty')}</p>
+                {:else}
+                    <ul class="source-list">
+                        {#each dataSources as src (src.id)}
+                            {@const isBlocked = src.blocked}
+                            <li class="source-item" class:blocked={isBlocked}>
+                                <label class="source-toggle">
+                                    <strong>{src.name}</strong>
+                                    <input
+                                        type="checkbox"
+                                        role="switch"
+                                        checked={!isBlocked && src.enabled}
+                                        disabled={dataSourcesSaving || isBlocked}
+                                        onchange={() => void toggleDataSource(src.id)}
+                                    />
+                                </label>
+                                <div class="source-row">
+                                    {#if src.location}
+                                        <details class="source-location inspector-muted">
+                                            <summary>{sourceKindLabel(src.kind, $locale)}</summary>
+                                            <bdi>{src.location}</bdi>
+                                        </details>
+                                    {:else}
+                                        <small class="inspector-muted">{sourceKindLabel(src.kind, $locale)}</small>
+                                    {/if}
+                                    {#if isBlocked}
+                                        <span class="source-blocked-badge">{t($locale, 'chatDataSources.blocked')}</span>
+                                    {:else}
+                                        <button
+                                            type="button"
+                                            class="index-btn"
+                                            disabled={Boolean(indexingSourceIds[src.id])}
+                                            onclick={() => void handleIndexDataSource(src)}
+                                        >
+                                            {indexingSourceIds[src.id]
+                                                ? t($locale, 'chatInspector.indexing')
+                                                : t($locale, 'chatInspector.indexNow')}
+                                        </button>
+                                    {/if}
+                                </div>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+                {#if dataSourcesError}
+                    <p class="inspector-error" role="alert">{dataSourcesError}</p>
+                {/if}
+            </section>
 
             <!-- 5. Conditional Managed Browser (hidden when healthy/connected) -->
             <InspectorBrowserPdfPanel section="browser" hideWhenConnected={true} {conversationId} {messages} {refreshToken} />
@@ -2844,9 +2796,10 @@
         color: var(--muted);
     }
     .inspector-collapsible {
-        border: 1px solid var(--glass-rim);
+        border: 1px solid var(--group-edge);
         border-radius: var(--radius-card);
         background: var(--surface);
+        box-shadow: var(--surface-shadow);
         overflow: hidden;
     }
     .inspector-collapsible-summary {
@@ -3109,20 +3062,48 @@
         font-size: 10.5px;
         font-weight: 500;
     }
+    .context-panel {
+        padding: 12px 16px 24px;
+        gap: 18px;
+    }
+    .context-panel .inspector-section h3 {
+        color: var(--content);
+        text-transform: none;
+        letter-spacing: normal;
+        font-size: 13px;
+        margin-inline-end: auto;
+        overflow-wrap: anywhere;
+    }
+    .context-panel .context-action {
+        background: transparent;
+        box-shadow: none;
+        border: none;
+        color: var(--info);
+        max-width: 55%;
+        flex-shrink: 1;
+        overflow-wrap: anywhere;
+        padding: 4px 6px;
+        white-space: normal;
+    }
+    .context-panel .context-action:hover:not(:disabled) {
+        background: var(--hairline);
+    }
+    .context-panel .source-list {
+        background: var(--surface);
+        padding: 0 12px;
+        border-radius: 12px;
+        gap: 0;
+    }
+    .source-item:first-child { border-top: none; }
     .context-visual-card {
         display: flex;
         flex-direction: column;
         gap: 12px;
-        padding: 14px;
-        border-radius: 16px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
     }
     .context-visual-row {
         display: flex;
         align-items: center;
         gap: 12px;
-        flex-wrap: wrap;
     }
     .context-donut-wrap {
         position: relative;
@@ -3169,23 +3150,13 @@
         margin-top: 2px;
     }
     .cache-hit-card {
-        flex: 1 1 120px;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        padding: 11px 12px;
-        border-radius: 14px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle);
-    }
-    .cache-hit-card[data-tier='high'] {
-        border-color: color-mix(in srgb, var(--success) 34%, var(--hairline));
-        background: color-mix(in srgb, var(--success) 9%, var(--surface-subtle));
-    }
-    .cache-hit-card[data-tier='medium'] {
-        border-color: color-mix(in srgb, var(--warning) 36%, var(--hairline));
-        background: color-mix(in srgb, var(--warning) 9%, var(--surface-subtle));
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 3px 8px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--content) 4%, transparent);
     }
     .cache-hit-head {
         display: flex;
@@ -3211,7 +3182,7 @@
         color: var(--muted);
     }
     .cache-hit-value {
-        font-size: 20px;
+        font-size: 14px;
         font-weight: 700;
         line-height: 1.15;
         font-variant-numeric: tabular-nums;
@@ -3223,25 +3194,23 @@
     .cache-hit-card[data-tier='medium'] .cache-hit-value {
         color: var(--warning);
     }
-    .cache-hit-card[data-tier='none'] .cache-hit-value {
-        color: var(--muted);
-    }
+    .cache-hit-card[data-tier='neutral'] { flex: 1; }
     .cache-hit-sub {
+        grid-column: 1 / -1;
+        padding-inline-start: 13px;
         font-size: 11px;
         color: var(--muted);
         font-variant-numeric: tabular-nums;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
     }
     .context-legend {
+        flex: 1;
+        min-width: 0;
         list-style: none;
         margin: 0;
-        padding: 10px 0 0;
-        border-top: 1px solid var(--hairline);
+        padding: 0;
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 6px 12px;
+        gap: 5px;
     }
     .context-legend-item {
         display: flex;
@@ -3258,9 +3227,7 @@
     }
     .context-legend-name {
         color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        overflow-wrap: anywhere;
     }
     .context-legend-val {
         margin-inline-start: auto;
@@ -3269,34 +3236,8 @@
         color: var(--content);
         flex: none;
     }
-    .metrics-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 8px;
-    }
-    .metric-card {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        padding: 12px 14px;
-        border-radius: 16px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-    }
-    .metric-card.full-row {
-        flex-direction: row;
-        align-items: center;
-        justify-content: space-between;
-    }
-    .metric-label {
-        font-size: 11px;
-        color: var(--muted);
-    }
-    .metric-value {
-        font-size: 14px;
-        font-variant-numeric: tabular-nums;
-    }
     .source-item {
+        padding-block: 8px;
         min-width: 0;
         border-top: 1px solid var(--hairline);
         overflow-wrap: anywhere;
@@ -3313,7 +3254,8 @@
         padding: 0;
         font-size: 13px;
     }
-    .source-toggle strong { flex: 1; }
+    .source-toggle strong { flex: 1; min-width: 0; }
+    .source-toggle input { flex-shrink: 0; }
     .source-row { flex-wrap: wrap; }
     .source-location { flex: 1 1 110px; min-width: 0; }
     .source-location[open] { flex-basis: 100%; }
@@ -3347,7 +3289,7 @@
         border-radius: var(--radius-card);
         border: 1px solid var(--glass-rim);
         background: var(--surface);
-        box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+        box-shadow: var(--surface-shadow);
     }
     .focus-spotlight[data-status='running'],
     .focus-spotlight[data-status='in_progress'],
@@ -3648,8 +3590,7 @@
     .source-settings .section-row {
         flex-wrap: wrap;
     }
-    .session-access-card .inspector-muted,
-    .source-settings .section-row > .inspector-muted { flex: 1 1 150px; }
+    .session-access-card .inspector-muted { flex: 1 1 150px; }
     .access-options {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
@@ -3698,35 +3639,6 @@
         text-overflow: ellipsis;
         white-space: nowrap;
     }
-    .cache-diag-details {
-        border: 1px solid var(--hairline);
-        border-radius: 12px;
-        background: var(--surface);
-        padding: 6px 10px;
-    }
-    .cache-diag-summary {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        cursor: pointer;
-        font-size: 12px;
-        font-weight: 500;
-        color: var(--content);
-        list-style: none;
-    }
-    .cache-diag-summary::-webkit-details-marker { display: none; }
-    .cache-diag-body {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        margin-top: 8px;
-    }
-    .knowledge-count-pills {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-    }
     .knowledge-segmented-bar,
     .wc-segmented {
         display: grid;
@@ -3734,8 +3646,15 @@
         gap: 2px;
         padding: 2px;
         border-radius: 10px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle, var(--canvas));
+        border: 1px solid var(--glass-track-border);
+        background: var(--glass-track-bg);
+    }
+    .wc-segmented {
+        display: flex;
+    }
+    .wc-seg-btn {
+        flex: 1 1 auto;
+        overflow-wrap: anywhere;
     }
     .knowledge-seg-btn,
     .wc-seg-btn {
@@ -3749,9 +3668,7 @@
         font-size: 11.5px;
         font-weight: 500;
         cursor: pointer;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+        white-space: normal;
         transition: background-color 120ms ease, color 120ms ease;
     }
     .knowledge-seg-btn:hover,
@@ -3760,13 +3677,20 @@
     }
     .knowledge-seg-btn.active,
     .wc-seg-btn.active {
-        background: var(--surface);
+        background: var(--glass-pill-bg);
         color: var(--content);
         font-weight: 600;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+        box-shadow: var(--glass-pill-shadow);
     }
     .knowledge-textarea.compact {
-        min-height: 84px;
+        min-height: 108px;
+        border-radius: 13px;
+        padding: 10px 12px;
+        line-height: 1.55;
+        font-size: 13px;
+    }
+    .knowledge-segmented-section .inspector-btn-row {
+        justify-content: flex-end;
     }
     .working-context-controls {
         display: flex;
@@ -3774,8 +3698,9 @@
         gap: 8px;
         padding: 10px 12px;
         border-radius: 14px;
-        border: 1px solid var(--glass-rim);
+        border: 1px solid var(--group-edge);
         background: var(--surface);
+        box-shadow: var(--surface-shadow);
     }
     .wc-row {
         display: flex;

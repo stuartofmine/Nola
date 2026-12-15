@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     let { embedded = false }: { embedded?: boolean } = $props();
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -49,12 +50,24 @@
     let skillsFailed = $state(false);
     let skillsLoading = $state(false);
     let availableDataSources = $state<DataSource[]>([]);
+    let sourceRequest = 0;
+    let sourceStatus = $state<'loading' | 'ready' | 'failed'>('loading');
+    const missingSource = $derived(sourceStatus === 'ready' && !!draft.source &&
+        !availableDataSources.some(ds => ds.id === draft.source));
+    const sourceBlocked = $derived(draft.format === 'data_source' &&
+        (sourceStatus !== 'ready' || missingSource || !draft.source));
     async function loadDataSources() {
+        const request = ++sourceRequest;
+        sourceStatus = 'loading';
         try {
             const next = parseSources(await api('/api/data-sources'));
-            if (!disposed) availableDataSources = next;
+            if (disposed || request !== sourceRequest) return;
+            availableDataSources = next;
+            sourceStatus = 'ready';
         } catch {
-            // Optional picker enrichment; fallback input remains usable.
+            if (disposed || request !== sourceRequest) return;
+            availableDataSources = [];
+            sourceStatus = 'failed';
         }
     }
     async function refreshSkills() {
@@ -169,6 +182,7 @@
         draftBaseline = JSON.stringify(draft);
         creating = true; error = ''; workspaceInvalid = false; revisionConflict = false;
         void refreshSkills();
+        void loadDataSources();
         await tick();
         if (!disposed && editorDialog && !editorDialog.open) editorDialog.showModal();
         if (!disposed && pageLocation.active()) formElement?.querySelector('input')?.focus();
@@ -188,6 +202,7 @@
     async function refresh() {
         if (busy) return;
         busy = true; error = ''; loadFailed = false;
+        void loadDataSources();
         controller = new AbortController();
         try { const payload = await api('/api/scheduled-actions', { signal: controller.signal }); const next = parseAutomations(payload); if (!disposed) { actions = next; capabilities = automationCapabilities(payload); loaded = true; } }
         catch { if (!disposed) loadFailed = true; }
@@ -207,6 +222,7 @@
             actions = latest; capabilities = automationCapabilities(payload);
             const current = latest.find(item => item.id === editing?.id);
             if (!current || !automationCanEdit(current)) { error = 'automation.editUnavailable'; return; }
+            void loadDataSources();
             const updated = automationEditDraft(current);
             editing = current; draft = updated; capabilitiesCustomized = true; draftBaseline = JSON.stringify(updated);
             revisionConflict = false; workspaceInvalid = false; error = '';
@@ -214,7 +230,7 @@
         finally { if (!disposed) busy = false; }
     }
     async function create() {
-        if (busy || revisionConflict) return;
+        if (busy || revisionConflict || sourceBlocked) return;
         if (!isAbsoluteWorkspaceRoot(draft.workspaceRoot)) {
             workspaceInvalid = true;
             await tick();
@@ -329,7 +345,6 @@
     onMount(() => { const initialDraft = pageLocation.read().searchParams.get('draft');
         if (initialDraft) { void openEditor(undefined, initialDraft); }
         void loadHostDefaultWorkspace();
-        void loadDataSources();
         void refresh(); return () => { disposed = true; controller?.abort(); }; });
 </script>
 
@@ -378,20 +393,20 @@
                     <p>{t($locale, 'automation.policyHint')}</p>
                 {:else if draft.format === 'data_source'}
                     <label>{t($locale, 'automation.dataSourceId')}
-                        {#if availableDataSources.length > 0}
-                            <select bind:value={draft.source} required>
-                                <option value="" disabled>{t($locale, 'automation.selectDataSource')}</option>
-                                {#each availableDataSources as ds (ds.id)}
-                                    <option value={ds.id}>{ds.name}</option>
-                                {/each}
-                                {#if draft.source && !availableDataSources.some(ds => ds.id === draft.source)}
-                                    <option value={draft.source}>{draft.source}</option>
-                                {/if}
-                            </select>
-                        {:else}
-                            <input bind:value={draft.source} required />
-                        {/if}
+                        <select bind:value={draft.source} required disabled={sourceStatus !== 'ready'}>
+                            <option value="" disabled>{t($locale, 'automation.selectDataSource')}</option>
+                            {#each availableDataSources as ds (ds.id)}
+                                <option value={ds.id}>{ds.name}</option>
+                            {/each}
+                            {#if draft.source && !availableDataSources.some(ds => ds.id === draft.source)}
+                                <option value={draft.source} disabled>{draft.source}</option>
+                            {/if}
+                        </select>
                     </label>
+                    {#if sourceStatus === 'failed' || missingSource || (sourceStatus === 'ready' && !availableDataSources.length)}
+                        <p role="alert">{t($locale, sourceStatus === 'failed' ? 'automation.loadFailed' : 'automation.sourceUnavailable')}</p>
+                        <button type="button" onclick={loadDataSources}>{t($locale, 'automation.refresh')}</button>
+                    {/if}
                 {:else if draft.format !== 'agent'}
                     <label>{t($locale, draft.format === 'search' ? 'automation.query' : ['file', 'folder'].includes(draft.format) ? 'automation.path' : 'automation.url')}<input bind:value={draft.source} required /></label>
                 {/if}
@@ -447,7 +462,7 @@
                     {#if revisionConflict}
                         <button type="button" class="primary" disabled={busy} onclick={reloadEditing}>{t($locale, 'automation.reloadTask')}</button>
                     {:else}
-                        <button class="primary" type="submit" disabled={busy}>{t($locale, busy ? 'models.saving' : 'automation.save')}</button>
+                        <button class="primary" type="submit" disabled={busy || sourceBlocked}>{t($locale, busy ? 'models.saving' : 'automation.save')}</button>
                     {/if}
                 </div>
             </footer>
@@ -532,7 +547,7 @@
         {@const script = automationScript(action)}
         {@const statusKind = automationNeedsAuthorization(action) ? 'pending' : action.enabled ? 'enabled' : 'disabled'}
         <article class="automation-row">
-            <div class="heading"><div class="action-identity"><h2>{action.name}</h2><span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span></div><button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={() => openEditor(action)}>{t($locale, 'automation.edit')}</button></div>
+            <div class="heading"><div class="action-identity"><span class="task-icon"><PrototypeIcon name="clock" size={18} /></span><h2>{action.name}</h2><span class="badge" data-status={statusKind}>{t($locale, `automation.${statusKind}`)}</span></div><button type="button" disabled={busy || creating || !automationCanEdit(action)} onclick={() => openEditor(action)}>{t($locale, 'automation.edit')}</button></div>
             {#if action.url && action.url !== executionSpec?.root}<p class="source">{action.url}</p>{/if}
             {#if executionSpec}<p class="task-prompt">{executionSpec.prompt}</p><dl class="execution-context"><div><dt>{t($locale, 'automation.workspaceRoot')}</dt><dd>{executionSpec.root}</dd></div><div><dt>{t($locale, 'automation.permissionProfile')}</dt><dd>{t($locale, `automation.permission.${executionSpec.permission}`)}</dd></div></dl>{/if}
             {#if action.approvedCapabilities?.length}
@@ -593,7 +608,7 @@
         gap: 14px;
     }
     .hosted-empty .mac-empty-icon { border-radius: 50%; }
-    .automation-row { display: grid; gap: 12px; border-top: 1px solid var(--border); padding: 24px 0; min-width: 0; }
+
     .task-prompt { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }
     .execution-context > div { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
@@ -607,13 +622,58 @@
     .mac-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .mac-search-pill { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; max-width: 360px; height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--muted); }
     .mac-search-pill input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--content); font-size: 13px; padding: 0; outline: none; box-shadow: none; }
-    .mac-search-pill:focus-within { border-color: var(--glass-rim); }
+    .mac-search-pill:focus-within { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); }
     .mac-filter-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--hairline); }
     .mac-filter-tabs button { min-height: 28px; padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: none; }
-    .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--hairline); color: var(--content); font-weight: 600; }
+    .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .mac-empty-card { display: grid; justify-items: center; gap: 12px; padding: 48px 24px; border-radius: 18px; border: 1px solid var(--hairline); background: var(--surface); text-align: center; }
     .mac-empty-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); color: var(--muted); }
     .mac-empty-title { margin: 0; font-size: 14px; font-weight: 500; color: var(--muted); }
     .skill-option{display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere}.skill-option input{width:auto;flex:none;margin:0}.skill-option span{min-width:0}
     .heading,.buttons,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.heading{justify-content:space-between}aside{padding:12px 0;border-bottom:1px solid var(--border);color:var(--muted);line-height:1.6}fieldset{border:0;padding:0;display:grid;gap:14px;min-width:0}label{font-size:.875rem;flex:1;min-width:min(180px,100%)}.readonly-field{display:grid;gap:4px;font-size:.875rem}.field-label{color:var(--muted)}.readonly-value{padding:8px 12px;border-radius:var(--radius-control);background:var(--panel);border:1px solid var(--glass-rim);color:var(--content);font-size:.875rem}textarea{box-sizing:border-box;width:100%;padding:10px 12px;border:1px solid var(--input-border);border-radius:var(--radius-control);background:var(--input-bg);color:inherit;resize:vertical}a{color:var(--accent)}.source{overflow-wrap:anywhere;font-size:13px}.badge{display:inline-flex;align-items:center;padding:2px 10px;border:1px solid var(--glass-rim);border-radius:999px;font-size:12px;font-weight:500;background:var(--panel);color:var(--muted)}.badge[data-status="enabled"]{color:var(--success);background:color-mix(in srgb, var(--success) 12%, transparent);border-color:color-mix(in srgb, var(--success) 24%, transparent)}.badge[data-status="pending"]{color:var(--warning);background:color-mix(in srgb, var(--warning) 14%, transparent);border-color:color-mix(in srgb, var(--warning) 28%, transparent);font-weight:600}.grid{display:flex;gap:12px;flex-wrap:wrap}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:14px;background:var(--panel);border:1px solid var(--glass-rim);border-radius:14px;max-height:360px;overflow:auto}summary{cursor:pointer;font-size:13px}
+    .automation-row {
+        min-width: 0;
+        display: grid;
+        gap: 10px;
+        background: var(--surface);
+        box-shadow: var(--surface-shadow);
+        border: 1px solid var(--group-edge);
+        border-radius: 16px;
+        padding: 16px 18px 12px;
+        overflow-wrap: anywhere;
+    }
+    .action-identity { align-items: center; flex: 1; gap: 8px; }
+    .task-icon {
+        display: grid;
+        place-items: center;
+        width: 32px;
+        height: 32px;
+        background: var(--surface-subtle);
+        color: var(--muted);
+        border-radius: 10px;
+    }
+    .action-identity .badge { border: 0; background: transparent; padding: 0; color: var(--muted); }
+    .action-identity [data-status=enabled] { color: var(--success); }
+    .action-identity [data-status=pending] { color: var(--warning); }
+    .automation-row > .buttons {
+        border-top: 1px solid var(--hairline);
+        padding-top: 10px;
+        justify-content: flex-end;
+        gap: 6px;
+    }
+    .automation-row .buttons > button:not(.primary),
+    .automation-row .buttons > a {
+        background: var(--surface-subtle);
+        border-radius: 9px;
+        color: var(--content);
+        padding: 6px 10px;
+        text-decoration: none;
+        font-size: 13px;
+    }
+    .automation-row .buttons > :is(a, button):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
+    .mac-filter-tabs { flex-wrap: wrap; border-radius: 16px; }
+    @media(max-width: 520px) {
+        .automation-row { padding: 12px; }
+        .automation-row > .buttons { justify-content: flex-start; }
+    }
 </style>

@@ -773,6 +773,11 @@
 			);
 			inputPaths = (
 				"$(BUILT_PRODUCTS_DIR)/NolaRuntime/nola",
+				"$(SRCROOT)/scripts/embed_mac_helper.sh",
+				"$(SRCROOT)/apple/MacHelper/NolaHelper.swift",
+				"$(SRCROOT)/apps/macos/Services/MacAppEnvironment.swift",
+				"$(SRCROOT)/apps/macos/Services/MacChromeNativeHostProcess.swift",
+				"$(SRCROOT)/apps/macos/Services/MacProcessRuntimePolicy.swift",
 				"$(SRCROOT)/scripts/embed_mac_runtime.sh",
 				"$(SRCROOT)/scripts/lib/install_mac_executable.sh",
 				"$(BUILT_PRODUCTS_DIR)/NolaRuntime/com.gaojc.Nola.background-scheduler.plist",
@@ -783,6 +788,7 @@
 			outputFileListPaths = (
 			);
 			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/NolaHelper.app",
 				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/MacOS/nola-runtime",
 				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/MacOS/nola-runtime.nola-staging",
 				"$(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/MacOS/nola-mlx-runtime.nola-staging",

@@ -49,6 +49,3 @@ internal data class CanonicalActivityDisclosureChoices(
 internal fun canonicalBibliography(parts: List<ConversationProjectionV1.Part>) = parts.mapNotNull { part ->
     part.sourceCardFacts()?.let { part to it }
 }.distinctBy { (_, facts) -> listOf(facts.uri.ifBlank { facts.sourceId }, facts.location, facts.range) }
-
-internal fun executionProcessHeading(live: Boolean, currentTitle: String?, processing: String, history: String): String =
-    if (live) currentTitle?.takeIf { it.isNotBlank() } ?: processing else history

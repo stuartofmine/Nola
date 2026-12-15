@@ -1022,11 +1022,7 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         }
     }
 
-    enum Role: String, Decodable, Equatable, Sendable {
-        case user
-        case assistant
-        case system
-    }
+    typealias Role = AppleConversationProjectionV1.Role
 
     enum MessageState: String, Decodable, Equatable, Sendable {
         case pending
@@ -1036,16 +1032,7 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         case failed
     }
 
-    enum ActivityState: String, Decodable, Equatable, Sendable {
-        case pending
-        case running
-        case waitingForPermission = "waiting_for_permission"
-        case waitingForInput = "waiting_for_input"
-        case completed
-        case sealed
-        case cancelled
-        case failed
-    }
+    typealias ActivityState = AppleConversationProjectionV1.ActivityState
 
     struct TextPart: Decodable, Equatable, Sendable {
         enum Review: String, Codable, Hashable, Sendable { case pending, approved, rejected, interrupted }
@@ -1064,89 +1051,9 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         }
     }
 
-    struct ReasoningPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let state: ActivityState
-        let title: String
-        let summary: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case revision, state, title, summary
-            case partID = "part_id"
-        }
-    }
-
-    nonisolated struct ToolExecutionSource: Decodable, Equatable, Sendable {
-        static let model = ToolExecutionSource()
-        private init() { kind = .model; cell = nil }
-        enum Kind: String, Decodable, Sendable { case model, codeCell = "code_cell" }
-        let kind: Kind
-        let cell: CodeCellIdentity?
-        private enum CodingKeys: String, CodingKey { case kind, cell }
-        private struct SourceKey: CodingKey {
-            let stringValue: String
-            let intValue: Int? = nil
-            init?(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { return nil }
-        }
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            kind = try values.decode(Kind.self, forKey: .kind)
-            let keys = try decoder.container(keyedBy: SourceKey.self)
-            let expected: Set<String> = kind == .model ? ["kind"] : ["kind", "cell"]
-            guard Set(keys.allKeys.map(\.stringValue)) == expected else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Unexpected tool execution source fields"))
-            }
-            cell = try values.decodeIfPresent(CodeCellIdentity.self, forKey: .cell)
-            guard (kind == .codeCell) == (cell != nil) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Tool execution source and cell identity disagree"))
-            }
-        }
-    }
-
-    nonisolated struct CodeCellIdentity: Decodable, Equatable, Sendable {
-        let hostID: String
-        let conversationID: String
-        let turnID: String
-        let parentCallID: String
-        let cellID: String
-        let generation: String
-        private enum CodingKeys: String, CodingKey, CaseIterable {
-            case hostID = "host_id", conversationID = "conversation_id", turnID = "turn_id"
-            case parentCallID = "parent_call_id", cellID = "cell_id", generation
-        }
-        private struct SourceKey: CodingKey {
-            let stringValue: String
-            let intValue: Int? = nil
-            init?(stringValue: String) { self.stringValue = stringValue }
-            init?(intValue: Int) { return nil }
-        }
-        init(from decoder: Decoder) throws {
-            let keys = try decoder.container(keyedBy: SourceKey.self)
-            guard Set(keys.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.map(\.rawValue)) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Code cell identity requires exactly six owner fields"))
-            }
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            hostID = try values.decode(String.self, forKey: .hostID)
-            conversationID = try values.decode(String.self, forKey: .conversationID)
-            turnID = try values.decode(String.self, forKey: .turnID)
-            parentCallID = try values.decode(String.self, forKey: .parentCallID)
-            cellID = try values.decode(String.self, forKey: .cellID)
-            generation = try values.decode(String.self, forKey: .generation)
-            guard [hostID, conversationID, turnID, parentCallID, cellID, generation].allSatisfy({
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && $0.utf8.count <= 512
-                    && $0.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
-            }) else {
-                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
-                    debugDescription: "Invalid code cell provenance identity"))
-            }
-        }
-    }
+    typealias ReasoningPart = AppleConversationProjectionV1.ReasoningPart
+    typealias ToolExecutionSource = AppleConversationProjectionV1.ToolExecutionSource
+    typealias CodeCellIdentity = AppleConversationProjectionV1.CodeCellIdentity
 
     struct ToolPart: Decodable, Equatable, Sendable {
         let executionSource: ToolExecutionSource
@@ -1219,34 +1126,8 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         }
     }
 
-    struct AffectedResource: Decodable, Equatable, Sendable {
-        let resourceType: String
-        let uri: String
-        let operation: String
-
-        private enum CodingKeys: String, CodingKey {
-            case uri, operation
-            case resourceType = "resource_type"
-        }
-    }
-
-    struct SourcePart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let sourceID: String
-        let title: String
-        let uri: String
-        let mimeType: String?
-        let snippet: String?
-        let evidence: MacCoreSourceEvidence?
-
-        private enum CodingKeys: String, CodingKey {
-            case revision, title, uri, snippet, evidence
-            case partID = "part_id"
-            case sourceID = "source_id"
-            case mimeType = "mime_type"
-        }
-    }
+    typealias AffectedResource = AppleConversationProjectionV1.AffectedResource
+    typealias SourcePart = AppleConversationProjectionV1.SourcePart<MacCoreSourceEvidence>
 
     struct CitationPart: Decodable, Equatable, Sendable {
         let partID: String
@@ -1307,22 +1188,7 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         }
     }
 
-    struct AttachmentPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let attachmentID: String
-        let name: String
-        let mimeType: String?
-        let uri: String
-        let operation: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case revision, name, uri, operation
-            case partID = "part_id"
-            case attachmentID = "attachment_id"
-            case mimeType = "mime_type"
-        }
-    }
+    typealias AttachmentPart = AppleConversationProjectionV1.AttachmentPart
 
     struct TaskPart: Decodable, Equatable, Sendable {
         let partID: String
@@ -1373,33 +1239,8 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         }
     }
 
-    struct ModelAttemptFailure: Decodable, Equatable, Sendable {
-        let code: String
-        let message: String
-        let retryable: Bool
-    }
-
-    struct ModelAttemptPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let state: ActivityState
-        let attemptID: String
-        let provider: String?
-        let model: String?
-        let failure: ModelAttemptFailure
-        let fallbackAttemptID: String?
-        let fallbackProvider: String?
-        let fallbackModel: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case revision, state, provider, model, failure
-            case partID = "part_id"
-            case attemptID = "attempt_id"
-            case fallbackAttemptID = "fallback_attempt_id"
-            case fallbackProvider = "fallback_provider"
-            case fallbackModel = "fallback_model"
-        }
-    }
+    typealias ModelAttemptFailure = AppleConversationProjectionV1.ModelAttemptFailure
+    typealias ModelAttemptPart = AppleConversationProjectionV1.ModelAttemptPart
 
     struct CompactionPart: Decodable, Equatable, Sendable {
         let partID: String
@@ -1451,100 +1292,7 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
     }
 
     /// Read-only historical data. Never converted into a live tool/permission Part.
-    struct HistoricalProjection: Decodable, Equatable, Sendable {
-        let owner: MacCanonicalJSONValue
-        let canonicalRevision: Int64
-        let source: MacCanonicalJSONValue?
-        let schema: String?
-        let canonicalKind: String
-        let binding: String?
-        let status: Status
-        let fields: [String: Field]
-        var expertMentions: AppleExpertMentions? {
-            guard canonicalKind == "text", case .complete(let value)? = fields["expert_mentions"] else { return nil }
-            return try? JSONDecoder().decode(AppleExpertMentions.self, from: JSONEncoder().encode(value))
-        }
-        let canonicalText: TextPreview?
-        struct TextPreview: Decodable, Equatable, Sendable {
-            let text: String
-            let totalUTF8Bytes: UInt64
-            private enum CodingKeys: String, CodingKey { case text; case totalUTF8Bytes = "total_utf8_bytes" }
-        }
-        struct Status: Decodable, Equatable, Sendable {
-            enum State: String, Decodable { case supported, deferred, unsupported; case notLoaded = "not_loaded" }
-            let state: State
-            let code: String?
-            let reason: String?
-        }
-        enum Field: Decodable, Equatable, Sendable {
-            case complete(MacCanonicalJSONValue)
-            case deferred(MacCanonicalJSONValue)
-            private enum Keys: String, CodingKey { case availability, value, locator }
-            init(from decoder: Decoder) throws {
-                let values = try decoder.container(keyedBy: Keys.self)
-                switch try values.decode(String.self, forKey: .availability) {
-                case "complete": self = .complete(try values.decode(MacCanonicalJSONValue.self, forKey: .value))
-                case "deferred": self = .deferred(try values.decode(MacCanonicalJSONValue.self, forKey: .locator))
-                default: throw DecodingError.dataCorruptedError(forKey: .availability, in: values, debugDescription: "Unknown historical availability")
-                }
-            }
-        }
-        private enum CodingKeys: String, CodingKey {
-            case owner, source, schema, binding, status, fields
-            case canonicalRevision = "canonical_revision"
-            case canonicalKind = "canonical_kind"
-            case canonicalText = "canonical_text"
-        }
-        /// A historical wrapper never grants edits. Decode only a complete,
-        /// canonically bound reference; partial/untrusted fields stay diagnostic.
-        var uiSurfaceReference: AppleUISurfaceReference? {
-            guard schema == "message_part_view", canonicalKind == "ui_surface", binding == "canonical",
-                  status.state == .supported,
-                  fields.values.allSatisfy({ if case .complete = $0 { return true }; return false }),
-                  case .complete(.string("ui_surface"))? = fields["kind"],
-                  case .complete(.string(let partID))? = fields["part_id"], !partID.isEmpty,
-                  case .complete(let revisionValue)? = fields["revision"],
-                  let revisionData = try? JSONEncoder().encode(revisionValue),
-                  (try? JSONDecoder().decode(UInt64.self, from: revisionData)) != nil,
-                  case .complete(let value)? = fields["surface"],
-                  case .complete(.string)? = fields["summary"],
-                  let encoded = try? JSONEncoder().encode(value) else { return nil }
-            return try? JSONDecoder().decode(AppleUISurfaceReference.self, from: encoded)
-        }
-
-        var uiActionSummary: String? {
-            guard schema == "message_part_view", canonicalKind == "ui_action",
-                  binding == "canonical", status.state == .supported,
-                  case .complete(.string(let summary))? = fields["summary"] else { return nil }
-            return summary
-        }
-
-        var decodedText: String? {
-            guard status.state != .unsupported, status.state != .notLoaded,
-                  ["text", "reasoning"].contains(canonicalKind) else { return nil }
-            let name: String
-            switch (schema, canonicalKind) {
-            case ("agent_part", "text"): name = "text"
-            case ("message_part_view", "text"): name = "markdown"
-            case ("agent_part", "reasoning"): name = "detail"
-            case ("message_part_view", "reasoning"): name = "summary"
-            default: return nil
-            }
-            if case .complete(.string(let value)) = fields[name] { return value }
-            return nil
-        }
-        /// Chat text remains readable when an older structured envelope cannot
-        /// be interpreted. The canonical text preview is an owner-bound Store
-        /// read, so the unsupported envelope can remain available in details.
-        var visibleText: String? {
-            if canonicalKind == "ui_action" { return uiActionSummary }
-            return decodedText ?? (canonicalKind == "text" ? canonicalText?.text : nil)
-        }
-        var statusLabel: String {
-            let label = String(localized: "Historical content", table: "Chat")
-            return "\(label) · \(canonicalKind) · \(status.state.rawValue)" + ((status.code ?? status.reason).map { " · \($0)" } ?? "") + (canonicalText.map { "\n" + $0.text } ?? "")
-        }
-    }
+    typealias HistoricalProjection = AppleConversationProjectionV1.HistoricalProjection
 
     struct HistoricalPart: Decodable, Equatable, Sendable {
         let partID: String
@@ -1618,38 +1366,8 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         }
     }
 
-    struct RunActivity: Decodable, Equatable, Sendable {
-        let runID: String
-        let state: ActivityState
-        let activePartID: String?
-        let displayKey: String?
-        let progress: Double?
-
-        private enum CodingKeys: String, CodingKey {
-            case state, progress
-            case runID = "run_id"
-            case activePartID = "active_part_id"
-            case displayKey = "display_key"
-        }
-    }
-
-    struct Surface: Decodable, Equatable, Sendable {
-        let revision: UInt64
-        let committedMessageIDs: [String]
-        let liveMessageID: String?
-        let currentActivityPartID: String?
-        let archivedActivityPartIDs: [String]
-        let showAssistantPlaceholder: Bool
-
-        private enum CodingKeys: String, CodingKey {
-            case revision
-            case committedMessageIDs = "committed_message_ids"
-            case liveMessageID = "live_message_id"
-            case currentActivityPartID = "current_activity_part_id"
-            case archivedActivityPartIDs = "archived_activity_part_ids"
-            case showAssistantPlaceholder = "show_assistant_placeholder"
-        }
-    }
+    typealias RunActivity = AppleConversationProjectionV1.RunActivity
+    typealias Surface = AppleConversationProjectionV1.Surface
 
     struct ContextUsage: Codable, Equatable, Sendable {
         struct ContextBreakdown: Codable, Equatable, Hashable, Sendable {
@@ -1737,6 +1455,24 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
         case activeRun = "active_run"
         case surface
         case contextUsage = "context_usage"
+    }
+}
+
+extension AppleConversationProjectionV1 {
+    typealias StructuredValue = MacCanonicalJSONValue
+}
+
+extension AppleConversationProjectionV1.HistoricalProjection {
+    /// Chat text remains readable when an older structured envelope cannot
+    /// be interpreted. The canonical text preview is an owner-bound Store
+    /// read, so the unsupported envelope can remain available in details.
+    nonisolated var visibleText: String? {
+        if canonicalKind == "ui_action" { return uiActionSummary }
+        return decodedText ?? (canonicalKind == "text" ? canonicalText?.text : nil)
+    }
+    nonisolated var statusLabel: String {
+        let label = String(localized: "Historical content", table: "Chat")
+        return "\(label) · \(canonicalKind) · \(status.state.rawValue)" + ((status.code ?? status.reason).map { " · \($0)" } ?? "") + (canonicalText.map { "\n" + $0.text } ?? "")
     }
 }
 

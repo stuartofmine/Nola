@@ -7,10 +7,6 @@ import com.nola.domain.model.ModelParameters
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
@@ -20,7 +16,6 @@ class ModelParametersStore @Inject constructor(
     private val applicationRuntime: AndroidApplicationRuntime,
 ) {
     private val json = NolaJson.Strict
-    private val revision = MutableStateFlow(0L)
 
     companion object {
         val defaultParameters = ModelParameters(
@@ -36,16 +31,6 @@ class ModelParametersStore @Inject constructor(
             streamOutput = true,
             customSystemPrompt = "",
         )
-    }
-
-    fun getParameters(modelID: String): Flow<ModelParameters> = revision.map {
-        loadParametersNow(modelID)
-    }.flowOn(Dispatchers.IO)
-
-    suspend fun saveParameters(modelID: String, params: ModelParameters) {
-        withContext(Dispatchers.IO) {
-            saveParametersNow(parameterSnapshot(modelID), params)
-        }
     }
 
     data class ParameterSnapshot(val parameters: ModelParameters, internal val profile: CanonicalModelProfile, val reasoningEfforts: List<String> = emptyList())
@@ -92,7 +77,6 @@ class ModelParametersStore @Inject constructor(
         val input = snapshot.profile.copy(parametersJson = json.encodeToString(params),
             selected = false, enabled = true, deletedAtMs = null, updatedAtMs = System.currentTimeMillis())
         val committed = applicationRuntime.configureModelParameters(input, snapshot.profile.revision)
-        revision.value += 1
         return snapshot.copy(parameters = params, profile = snapshot.profile.copy(parametersJson = input.parametersJson,
             revision = committed, updatedAtMs = input.updatedAtMs))
     }
@@ -145,7 +129,6 @@ class ModelParametersStore @Inject constructor(
             parametersJson = json.encodeToString(defaultParameters),
             updatedAtMs = System.currentTimeMillis(),
         )
-        revision.value += 1
     }
 
     suspend fun exportSnapshot(): Map<String, ModelParameters> = withContext(Dispatchers.IO) {

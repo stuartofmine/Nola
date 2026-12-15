@@ -323,22 +323,25 @@ private fun WaitingForReply(modifier: Modifier) {
             label = "waiting-wave",
         )
     } else null
-    androidx.compose.foundation.Canvas(
-        modifier = modifier.padding(vertical = 6.dp).size(20.dp, 12.dp),
-        contentDescription = stringResource(R.string.chat_processing),
-    ) {
-        // Read animation state while drawing, without recomposing the transcript.
-        repeat(3) { index ->
-            val wave = phase?.let {
-                (0.5 + 0.5 * kotlin.math.cos((it.value - index * 0.16) * 2 * Math.PI)).toFloat()
-            } ?: 0.5f
-            drawCircle(
-                color = ink.copy(alpha = 0.32f + 0.60f * wave),
-                radius = 1.75.dp.toPx(),
-                center = androidx.compose.ui.geometry.Offset(
-                    (3 + index * 7).dp.toPx(), center.y + (0.5f - wave) * 2.dp.toPx()
-                ),
-            )
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(stringResource(R.string.chat_thinking), style = MaterialTheme.typography.labelLarge, color = ink)
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier.padding(vertical = 6.dp).size(20.dp, 12.dp),
+        ) {
+            // Read animation state while drawing, without recomposing the transcript.
+            repeat(3) { index ->
+                val wave = phase?.let {
+                    (0.5 + 0.5 * kotlin.math.cos((it.value - index * 0.16) * 2 * Math.PI)).toFloat()
+                } ?: 0.5f
+                drawCircle(
+                    color = ink.copy(alpha = 0.32f + 0.60f * wave),
+                    radius = 1.75.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(
+                        (3 + index * 7).dp.toPx(), center.y + (0.5f - wave) * 2.dp.toPx()
+                    ),
+                )
+            }
         }
     }
 }

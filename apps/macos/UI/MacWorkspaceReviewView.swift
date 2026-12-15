@@ -258,6 +258,14 @@ struct MacWorkspaceReviewView: View {
     @Environment(\.macActivityApplicationClient) private var activityClient
 
     @State private var activePath: String
+    private struct CommitDraft {
+        let subject: String
+        let description: String
+        let suggestion: String
+    }
+
+    @State private var commitDrafts: [String: CommitDraft] = [:]
+    @State private var snapshotToken: MacWorkspaceSnapshotToken?
     @State private var snapshotGeneration: UInt64 = 0
     @State private var snapshot: MacGitWorkspaceSnapshot?
     @State private var worktrees: [MacGitWorktree] = []
@@ -335,6 +343,7 @@ struct MacWorkspaceReviewView: View {
     }
 
     var body: some View {
+        let token = snapshotToken
         VStack(spacing: 0) {
             if let snapshot {
                 topHeaderBar(snapshot)
@@ -380,7 +389,7 @@ struct MacWorkspaceReviewView: View {
                     role: .destructive
                 ) {
                     discardTarget = nil
-                    Task { await discardFile(target) }
+                    runMutation(token) { await discardFile(target) }
                 }
             }
             Button(macWorkspaceReviewText("mac.workspace.cancel", "Cancel"), role: .cancel) {
@@ -412,7 +421,7 @@ struct MacWorkspaceReviewView: View {
             isPresented: $showsPushConfirmation,
             titleVisibility: .visible
         ) {
-            Button(macWorkspaceReviewText("mac.workspace.push", "Push")) { Task { await push() } }
+            Button(macWorkspaceReviewText("mac.workspace.push", "Push")) { runMutation(token) { await push() } }
             Button(macWorkspaceReviewText("mac.workspace.cancel", "Cancel"), role: .cancel) {}
         } message: {
             Text(macWorkspaceReviewText("mac.workspace.push.confirm_detail", "The current branch will be published to its upstream remote."))
@@ -423,6 +432,7 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private func topHeaderBar(_ snapshot: MacGitWorkspaceSnapshot) -> some View {
+        let token = snapshotToken
         HStack(spacing: 10) {
             // Repository name
             HStack(spacing: 6) {
@@ -486,6 +496,7 @@ struct MacWorkspaceReviewView: View {
 
             // Push button
             Button {
+                guard !mutationBlocked, token == snapshotToken else { return }
                 showsPushConfirmation = true
             } label: {
                 HStack(spacing: 5) {
@@ -515,7 +526,7 @@ struct MacWorkspaceReviewView: View {
                 .foregroundStyle(snapshot.canPush ? MacDesignColor.brand : .secondary)
             }
             .buttonStyle(.plain)
-            .disabled(operation != nil || !snapshot.canPush)
+            .disabled(mutationBlocked || !snapshot.canPush)
             .help(publishHelpText(snapshot))
             .accessibilityLabel(macWorkspaceReviewText("mac.workspace.push", "Push"))
 
@@ -540,7 +551,7 @@ struct MacWorkspaceReviewView: View {
                 }
             }
             .macToolbarIcon()
-            .disabled(isLoading || operation != nil)
+            .disabled(mutationBlocked)
             .help(macWorkspaceReviewText("mac.workspace.refresh", "Refresh Changes"))
             .accessibilityLabel(macWorkspaceReviewText("mac.workspace.refresh", "Refresh Changes"))
         }
@@ -617,6 +628,7 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private var leftPane: some View {
+        let token = snapshotToken
         VStack(spacing: 0) {
             if let snapshot {
                 // Search / Filter bar
@@ -706,9 +718,9 @@ struct MacWorkspaceReviewView: View {
                                     count: staged.count,
                                     isExpanded: $stagedSectionExpanded,
                                     actionTitle: macWorkspaceReviewText("mac.workspace.action.unstage_all", "Unstage All"),
-                                    actionDisabled: operation != nil
+                                    actionDisabled: mutationBlocked
                                 ) {
-                                    Task { await unstageAll() }
+                                    runMutation(token) { await unstagePaths(staged) }
                                 } content: {
                                     ForEach(staged) { change in
                                         changeRowView(change, snapshot: snapshot)
@@ -722,9 +734,9 @@ struct MacWorkspaceReviewView: View {
                                     count: unstaged.count,
                                     isExpanded: $changesSectionExpanded,
                                     actionTitle: macWorkspaceReviewText("mac.workspace.action.stage_all", "Stage All"),
-                                    actionDisabled: operation != nil
+                                    actionDisabled: mutationBlocked
                                 ) {
-                                    Task { await stagePaths(unstaged.map(\.path)) }
+                                    runMutation(token) { await stagePaths(unstaged.map(\.path)) }
                                 } content: {
                                     ForEach(unstaged) { change in
                                         changeRowView(change, snapshot: snapshot)
@@ -738,9 +750,9 @@ struct MacWorkspaceReviewView: View {
                                     count: untracked.count,
                                     isExpanded: $untrackedSectionExpanded,
                                     actionTitle: macWorkspaceReviewText("mac.workspace.action.stage_all", "Stage All"),
-                                    actionDisabled: operation != nil
+                                    actionDisabled: mutationBlocked
                                 ) {
-                                    Task { await stagePaths(untracked.map(\.path)) }
+                                    runMutation(token) { await stagePaths(untracked.map(\.path)) }
                                 } content: {
                                     ForEach(untracked) { change in
                                         changeRowView(change, snapshot: snapshot)
@@ -833,25 +845,27 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private func changeRowView(_ change: MacGitChange, snapshot: MacGitWorkspaceSnapshot) -> some View {
+        let token = snapshotToken
         MacGitChangeRow(
             change: change,
             isSelected: selectedChangeID == change.id,
-            isBusy: operation != nil,
+            isBusy: mutationBlocked,
             onSelect: { selectedChangeID = change.id },
             onStageToggle: {
                 if change.isStaged {
-                    Task { await unstageFile(change) }
+                    runMutation(token) { await unstagePaths([change]) }
                 } else {
-                    Task { await stageFile(change) }
+                    runMutation(token) { await stageFile(change) }
                 }
             },
-            onDiscard: { discardTarget = change }
+            onDiscard: { if !mutationBlocked, token == snapshotToken { discardTarget = change } }
         )
         .contextMenu { fileActions(change, snapshot: snapshot) }
     }
 
     @ViewBuilder
     private var orchestrationBanner: some View {
+        let token = snapshotToken
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "person.2.wave.2")
@@ -898,17 +912,17 @@ struct MacWorkspaceReviewView: View {
                             Spacer()
                             if item.status == "ready_to_merge" {
                                 Button(macWorkspaceReviewText("mac.workspace.merge", "Merge")) {
-                                    Task { await runOrchestrationCommand("orchestration_merge", key: "work_id", value: item.id) }
+                                    runMutation(token) { await runOrchestrationCommand("orchestration_merge", key: "work_id", value: item.id) }
                                 }
                                 .buttonStyle(.nolaProminent)
                                 .controlSize(.mini)
-                                .disabled(orchestrationBusyID != nil)
+                                .disabled(mutationBlocked)
                                 Button(macWorkspaceReviewText("mac.workspace.discard", "Discard")) {
-                                    Task { await runOrchestrationCommand("orchestration_discard", key: "work_id", value: item.id) }
+                                    runMutation(token) { await runOrchestrationCommand("orchestration_discard", key: "work_id", value: item.id) }
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
-                                .disabled(orchestrationBusyID != nil)
+                                .disabled(mutationBlocked)
                             }
                         }
                     }
@@ -925,6 +939,7 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private var rightPane: some View {
+        let token = snapshotToken
         Group {
             if let change = selectedChange, let snapshot {
                 MacGitDiffDetail(
@@ -933,16 +948,16 @@ struct MacWorkspaceReviewView: View {
                     rawDiff: diff,
                     hunks: parsedHunks,
                     isLoading: isLoadingDiff,
-                    isBusy: operation != nil,
+                    isBusy: mutationBlocked,
                     wrapLines: $wrapDiffLines,
                     onStageToggle: {
                         if change.isStaged {
-                            Task { await unstageFile(change) }
+                            runMutation(token) { await unstagePaths([change]) }
                         } else {
-                            Task { await stageFile(change) }
+                            runMutation(token) { await stageFile(change) }
                         }
                     },
-                    onDiscard: { discardTarget = change }
+                    onDiscard: { if !mutationBlocked, token == snapshotToken { discardTarget = change } }
                 )
             } else if snapshot?.changes.isEmpty == true {
                 ContentUnavailableView(
@@ -967,6 +982,7 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private func commitComposer(_ snapshot: MacGitWorkspaceSnapshot) -> some View {
+        let token = snapshotToken
         let stagedCount = snapshot.stagedChanges.count
         let commitStagedOnly = stagedCount > 0
         let targetCount = commitStagedOnly ? stagedCount : snapshot.uniqueChangedFileCount
@@ -987,7 +1003,7 @@ struct MacWorkspaceReviewView: View {
                 .accessibilityIdentifier("mac-git-commit-summary")
                 .onSubmit {
                     if canCommit(snapshot) {
-                        Task { await performCommit(stagedOnly: commitStagedOnly) }
+                        runMutation(token) { await performCommit(stagedOnly: commitStagedOnly) }
                     }
                 }
 
@@ -1000,8 +1016,7 @@ struct MacWorkspaceReviewView: View {
 
                 Button {
                     Task {
-                        guard !isSuggestingCommit else { return }
-                        let token = MacWorkspaceSnapshotToken(generation: snapshotGeneration, path: activePath)
+                        guard let token, token == snapshotToken, !mutationBlocked, !isSuggestingCommit else { return }
                         isSuggestingCommit = true
                         defer { isSuggestingCommit = false }
                         let suggestion = await MacWorkspaceGitService.shared.suggestedCommitMessage(
@@ -1026,7 +1041,7 @@ struct MacWorkspaceReviewView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .disabled(isSuggestingCommit || operation != nil)
+                .disabled(isSuggestingCommit || mutationBlocked)
                 .help(macWorkspaceReviewText("mac.workspace.commit.regenerate", "Generate commit message"))
                 .accessibilityLabel(macWorkspaceReviewText("mac.workspace.commit.regenerate", "Generate commit message"))
             }
@@ -1058,7 +1073,7 @@ struct MacWorkspaceReviewView: View {
 
             // Primary Commit CTA (frictionless — no modal dialog!)
             Button {
-                Task { await performCommit(stagedOnly: commitStagedOnly) }
+                runMutation(token) { await performCommit(stagedOnly: commitStagedOnly) }
             } label: {
                 HStack(spacing: 6) {
                     if operation == .commit {
@@ -1097,9 +1112,10 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private var checkpointControls: some View {
+        let token = snapshotToken
         HStack(spacing: 4) {
             Button {
-                Task { await undoCheckpoint() }
+                runMutation(token) { await undoCheckpoint() }
             } label: {
                 HStack(spacing: 3) {
                     if operation == .undo {
@@ -1122,7 +1138,7 @@ struct MacWorkspaceReviewView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(operation != nil || undoCount == 0)
+            .disabled(mutationBlocked || undoCount == 0)
             .help(
                 undoCount > 0
                     ? String(format: macWorkspaceReviewText("mac.workspace.checkpoint.undo_available", "Undo last turn checkpoint (%lld available)"), Int64(undoCount))
@@ -1132,7 +1148,7 @@ struct MacWorkspaceReviewView: View {
             .accessibilityIdentifier("mac-git-checkpoint-undo")
 
             Button {
-                Task { await redoCheckpoint() }
+                runMutation(token) { await redoCheckpoint() }
             } label: {
                 HStack(spacing: 3) {
                     if operation == .redo {
@@ -1155,7 +1171,7 @@ struct MacWorkspaceReviewView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(operation != nil || redoCount == 0)
+            .disabled(mutationBlocked || redoCount == 0)
             .help(
                 redoCount > 0
                     ? String(format: macWorkspaceReviewText("mac.workspace.checkpoint.redo_available", "Redo turn checkpoint (%lld available)"), Int64(redoCount))
@@ -1168,11 +1184,13 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private func worktreeMenu(_ snapshot: MacGitWorkspaceSnapshot) -> some View {
+        let token = snapshotToken
         Menu {
             if !worktrees.isEmpty {
                 Section(macWorkspaceReviewText("mac.workspace.worktrees.section", "Worktrees")) {
                     ForEach(worktrees) { worktree in
                         Button {
+                            guard !mutationBlocked, token == snapshotToken else { return }
                             switchToWorktree(worktree)
                         } label: {
                             let mainSuffix = worktree.isMain
@@ -1184,12 +1202,13 @@ struct MacWorkspaceReviewView: View {
                                 systemImage: worktree.isCurrent ? "checkmark" : "arrow.triangle.branch"
                             )
                         }
-                        .disabled(operation != nil)
+                        .disabled(mutationBlocked)
                     }
                 }
                 Divider()
             }
             Button {
+                guard !mutationBlocked, token == snapshotToken else { return }
                 newWorktreeBranch = ""
                 worktreeCreationError = nil
                 showsNewWorktreeSheet = true
@@ -1199,7 +1218,7 @@ struct MacWorkspaceReviewView: View {
                     systemImage: "plus.rectangle.on.folder"
                 )
             }
-            .disabled(operation != nil || !snapshot.hasCommits)
+            .disabled(mutationBlocked || !snapshot.hasCommits)
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.triangle.branch")
@@ -1230,7 +1249,8 @@ struct MacWorkspaceReviewView: View {
     }
 
     private var newWorktreeSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let token = snapshotToken
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.branch")
                     .foregroundStyle(MacDesignColor.brand)
@@ -1248,7 +1268,7 @@ struct MacWorkspaceReviewView: View {
             .textFieldStyle(.roundedBorder)
             .accessibilityIdentifier("mac-git-new-worktree-branch")
             .onSubmit {
-                if canCreateWorktree { Task { await createWorktree() } }
+                if canCreateWorktree { runMutation(token) { await createWorktree() } }
             }
             if let worktreeCreationError {
                 Text(worktreeCreationError)
@@ -1264,7 +1284,7 @@ struct MacWorkspaceReviewView: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(operation == .createWorktree)
                 Button {
-                    Task { await createWorktree() }
+                    runMutation(token) { await createWorktree() }
                 } label: {
                     if operation == .createWorktree {
                         ProgressView().controlSize(.small)
@@ -1283,19 +1303,34 @@ struct MacWorkspaceReviewView: View {
     }
 
     private var canCreateWorktree: Bool {
-        operation == nil && !newWorktreeBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !mutationBlocked && !newWorktreeBranch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // MARK: - Actions & Data Loading
 
+    private var mutationBlocked: Bool {
+        isLoading || operation != nil || orchestrationBusyID != nil || snapshot?.requestedURL.path != activePath
+            || snapshotToken?.generation != snapshotGeneration || snapshotToken?.path != activePath
+    }
+
+    // Capture the version rendered by the control, before its Task is queued.
+    private func runMutation(_ token: MacWorkspaceSnapshotToken?, action: @escaping @MainActor () async -> Void) {
+        Task { @MainActor in
+            guard !Task.isCancelled, !mutationBlocked, token == snapshotToken else { return }
+            await action()
+        }
+    }
+
     private func refresh() {
         Task {
+            guard !mutationBlocked else { return }
             await loadSnapshot()
             await loadOrchestrationRuns()
         }
     }
 
     private func loadOrchestrationRuns() async {
+        let token = snapshotToken
         let client = activityClient
         let loaded: [MacOrchestrationRun] = await Task.detached {
             guard let data = try? JSONSerialization.data(withJSONObject: ["type": "orchestration_list"]),
@@ -1305,6 +1340,7 @@ struct MacWorkspaceReviewView: View {
             }
             return decoded.runs
         }.value
+        guard token == snapshotToken, !Task.isCancelled else { return }
         orchestrationRuns = loaded
     }
 
@@ -1352,6 +1388,7 @@ struct MacWorkspaceReviewView: View {
             let value = try await MacWorkspaceGitService.shared.snapshot(at: targetURL)
             guard isCurrent() else { return }
             let previousPath = preferredPath ?? selectedChange?.path
+            snapshotToken = token
             snapshot = value
             if let currentID = selectedChangeID, value.changes.contains(where: { $0.id == currentID }) {
                 // Keep exact selection
@@ -1383,6 +1420,7 @@ struct MacWorkspaceReviewView: View {
             lastSuggestedCommitMessage = suggestion
         } catch {
             guard isCurrent() else { return }
+            snapshotToken = nil
             snapshot = nil
             worktrees = []
             undoCount = 0
@@ -1439,29 +1477,19 @@ struct MacWorkspaceReviewView: View {
         }
     }
 
-    private func unstageFile(_ change: MacGitChange) async {
-        guard let snapshot else { return }
-        operation = .unstage
-        defer { operation = nil }
-        do {
-            try await MacWorkspaceGitService.shared.unstageFile(path: change.path, in: snapshot.repositoryURL)
-            await loadSnapshot(preferredPath: change.path)
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.unstage.failed", "Unstage failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+    private func unstagePaths(_ changes: [MacGitChange]) async {
+        guard let snapshot, !changes.isEmpty else { return }
+        let paths = changes.flatMap { change -> [String] in
+            if change.indexStatus == "R", let original = change.originalPath {
+                return [original, change.path]
+            }
+            return [change.path]
         }
-    }
-
-    private func unstageAll() async {
-        guard let snapshot else { return }
         operation = .unstage
         defer { operation = nil }
         do {
-            try await MacWorkspaceGitService.shared.unstageAll(in: snapshot.repositoryURL)
-            await loadSnapshot()
+            try await MacWorkspaceGitService.shared.unstageFiles(paths: paths, in: snapshot.repositoryURL)
+            await loadSnapshot(preferredPath: changes.count == 1 ? changes.first?.path : nil)
         } catch {
             feedback = MacGitOperationReceipt(
                 title: macWorkspaceReviewText("mac.workspace.unstage.failed", "Unstage failed"),
@@ -1492,13 +1520,13 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func canCommit(_ snapshot: MacGitWorkspaceSnapshot) -> Bool {
-        operation == nil
+        !mutationBlocked
             && !snapshot.changes.isEmpty
             && !commitSubject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func performCommit(stagedOnly: Bool) async {
-        guard let snapshot else { return }
+        guard let snapshot, canCommit(snapshot) else { return }
         operation = .commit
         defer { operation = nil }
         do {
@@ -1539,6 +1567,33 @@ struct MacWorkspaceReviewView: View {
 
     private func switchToWorktree(_ worktree: MacGitWorktree) {
         let targetPath = worktree.path.standardizedFileURL.path
+        guard let snapshot, targetPath != activePath else { return }
+        let currentRoot = snapshot.repositoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+        commitDrafts[currentRoot] = CommitDraft(
+            subject: commitSubject, description: commitDescription, suggestion: lastSuggestedCommitMessage
+        )
+        let draft = commitDrafts[worktree.id]
+        commitSubject = draft?.subject ?? ""
+        commitDescription = draft?.description ?? ""
+        lastSuggestedCommitMessage = draft?.suggestion ?? ""
+
+        snapshotGeneration &+= 1
+        snapshotToken = nil
+        self.snapshot = nil
+        isLoading = true
+        worktrees = []
+        orchestrationRuns = []
+        undoCount = 0
+        redoCount = 0
+        selectedChangeID = nil
+        diffRequestID = nil
+        isLoadingDiff = false
+        loadedDiffKey = nil
+        diff = ""
+        parsedHunks = []
+        discardTarget = nil
+        showsPushConfirmation = false
+        showsNewWorktreeSheet = false
         activePath = targetPath
         NotificationCenter.default.post(
             name: .nolaMacWorkspaceDirectoryDidSwitch,
@@ -1552,7 +1607,7 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func createWorktree() async {
-        let baseURL = snapshot?.repositoryURL ?? activeWorkspaceURL
+        guard canCreateWorktree, let baseURL = snapshot?.repositoryURL else { return }
         operation = .createWorktree
         worktreeCreationError = nil
         defer { operation = nil }
@@ -1570,7 +1625,7 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func undoCheckpoint() async {
-        let targetURL = snapshot?.repositoryURL ?? activeWorkspaceURL
+        guard let targetURL = snapshot?.repositoryURL else { return }
         operation = .undo
         defer { operation = nil }
         do {
@@ -1590,7 +1645,7 @@ struct MacWorkspaceReviewView: View {
     }
 
     private func redoCheckpoint() async {
-        let targetURL = snapshot?.repositoryURL ?? activeWorkspaceURL
+        guard let targetURL = snapshot?.repositoryURL else { return }
         operation = .redo
         defer { operation = nil }
         do {
@@ -1722,18 +1777,19 @@ struct MacWorkspaceReviewView: View {
 
     @ViewBuilder
     private func fileActions(_ change: MacGitChange, snapshot: MacGitWorkspaceSnapshot) -> some View {
+        let token = snapshotToken
         let fileURL = snapshot.repositoryURL.appendingPathComponent(change.path)
         if change.isStaged {
             Button(macWorkspaceReviewText("mac.workspace.action.unstage", "Unstage")) {
-                Task { await unstageFile(change) }
+                runMutation(token) { await unstagePaths([change]) }
             }
         } else {
             Button(macWorkspaceReviewText("mac.workspace.action.stage", "Stage")) {
-                Task { await stageFile(change) }
+                runMutation(token) { await stageFile(change) }
             }
         }
         Button(macWorkspaceReviewText("mac.workspace.discard", "Discard"), role: .destructive) {
-            discardTarget = change
+            if !mutationBlocked, token == snapshotToken { discardTarget = change }
         }
         Divider()
         Button(macWorkspaceReviewText("mac.workspace.open", "Open")) { NSWorkspace.shared.open(fileURL) }

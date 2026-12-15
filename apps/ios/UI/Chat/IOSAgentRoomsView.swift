@@ -460,6 +460,7 @@ struct IOSAgentRoomsView: View {
                 .listRowSeparatorTint(DesignTokens.borderColor)
             }
             .nolaGroupedSurface()
+            .disabled(isSaving)
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle(String(localized: editing == nil ? "room.create_agent" : "experts.edit.title"))
             .navigationBarTitleDisplayMode(.inline)

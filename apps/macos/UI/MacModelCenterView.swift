@@ -266,13 +266,11 @@ struct MacModelCenterView: View {
         remoteHost: any MacRemoteHostManaging,
         navigationAction: (() -> Void)? = nil,
         navigation: MacModelCenterNavigationState = MacModelCenterNavigationState(),
-        remoteDraft: MacRemoteModelEditingState? = nil,
         localEditing: MacLocalModelEditingState? = nil,
         preference: MacDefaultChatModelPresentation? = nil
     ) {
         _preference = StateObject(wrappedValue: preference ?? MacDefaultChatModelPresentation())
         _ = remoteHost
-        _ = remoteDraft
         self.navigationAction = navigationAction
         _navigation = StateObject(wrappedValue: navigation)
         _visitedSources = State(initialValue: [navigation.selectedTab])

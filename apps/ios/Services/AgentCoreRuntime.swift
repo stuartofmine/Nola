@@ -946,13 +946,6 @@ nonisolated public struct AgentCorePendingPermissionRequest: Codable, Sendable {
     }
 }
 
-nonisolated public struct AgentCoreDispatchResponse: Codable, Sendable {
-    public let ok: Bool
-    public let events: [AgentCoreEvent]
-    public let snapshot: AgentCoreSnapshot
-    public let error: String?
-}
-
 nonisolated public struct AgentCoreContextPlanInput: Codable, Sendable {
     public var contextWindowTokens: Int?
     public var tokenThreshold: Int?
@@ -1471,45 +1464,6 @@ nonisolated public enum AgentCoreRuntimeError: LocalizedError {
         case .core(let message): return message
         case .coreProtocol(let message, _, _): return message
         }
-    }
-}
-
-nonisolated private struct AgentCoreCommandEnvelope: Encodable {
-    let type: String
-    var sessionId: String?
-    var input: String?
-    var history: [AgentCoreMessage]?
-    var tools: [AgentCoreJSONValue]?
-    var turnId: String?
-    var content: String?
-    var thinking: String?
-    var toolCalls: [AgentCoreToolCall]?
-    var usage: AgentCoreTokenUsage?
-    var error: String?
-    var capability: AgentCoreCapability?
-    var authorization: AgentCoreAuthorization?
-    var rationale: String?
-    var scope: String?
-    var arguments: AgentCoreJSONValue?
-    var requestId: String?
-    var decision: AgentCorePermissionDecision?
-    var callId: String?
-    var toolName: String?
-    var output: AgentCoreJSONValue?
-    var grant: AgentCoreJSONValue?
-    var isError: Bool?
-    var reason: String?
-
-    enum CodingKeys: String, CodingKey {
-        case type, input, history, tools, content, thinking, usage, error, capability, authorization
-        case rationale, scope, arguments, decision, output, grant, reason
-        case sessionId = "session_id"
-        case turnId = "turn_id"
-        case toolCalls = "tool_calls"
-        case requestId = "request_id"
-        case callId = "call_id"
-        case toolName = "tool_name"
-        case isError = "is_error"
     }
 }
 

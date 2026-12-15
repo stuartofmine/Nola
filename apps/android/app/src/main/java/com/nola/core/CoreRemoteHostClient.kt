@@ -204,14 +204,4 @@ object CoreRemoteHostClient {
             )
         }
     }
-
-    fun planAutomation(request: JsonObject): JsonObject? {
-        if (!isAvailable) return null
-        val raw = runCatching {
-            AgentCoreNative.nativeAutomationPlan(request.toString().toByteArray(Charsets.UTF_8))
-        }.getOrNull() ?: return null
-        return runCatching {
-            json.parseToJsonElement(raw.toString(Charsets.UTF_8)) as? JsonObject
-        }.getOrNull()
-    }
 }

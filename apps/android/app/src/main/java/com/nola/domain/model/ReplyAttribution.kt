@@ -3,7 +3,6 @@ package com.nola.domain.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -27,15 +26,6 @@ data class ReplyAttribution(
 
     val isNola: Boolean
         get() = normalizedKind == KIND_NOLA
-
-    val isExpert: Boolean
-        get() = normalizedKind == KIND_EXPERT
-
-    val isExternalAgent: Boolean
-        get() = normalizedKind == KIND_EXTERNAL_AGENT
-
-    val isExpertViaExternal: Boolean
-        get() = normalizedKind == KIND_EXPERT_VIA_EXTERNAL
 
     val displayBackendName: String?
         get() = backendName?.trim()?.takeIf { it.isNotEmpty() }
@@ -115,29 +105,6 @@ data class ReplyAttribution(
                 backendId = backendId,
                 backendName = backendName ?: displayNameForBackend(backendId),
                 modelId = modelId,
-            )
-        }
-
-        fun fromJsonElement(element: JsonElement?): ReplyAttribution? {
-            val obj = element as? JsonObject ?: return null
-            return fromJsonObject(obj)
-        }
-
-        fun parseFromMessageJson(
-            messageObj: JsonObject,
-            fallbackExecutionBackend: String? = null,
-        ): ReplyAttribution {
-            val explicit = (messageObj["reply_attribution"] ?: messageObj["replyAttribution"]) as? JsonObject
-            if (explicit != null) {
-                return fromJsonObject(explicit)
-            }
-            return derive(
-                expertId = messageObj.optStr("expert_id", "expertId"),
-                expertName = messageObj.optStr("expert_name", "expertName"),
-                executionBackend = messageObj.optStr("execution_backend", "executionBackend", "backend_id", "backendId")
-                    ?: fallbackExecutionBackend,
-                backendName = messageObj.optStr("backend_name", "backendName"),
-                modelId = messageObj.optStr("model_id", "modelId", "model"),
             )
         }
 

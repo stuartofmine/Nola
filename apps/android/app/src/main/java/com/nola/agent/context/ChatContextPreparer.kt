@@ -5,23 +5,22 @@ import com.nola.R
 import com.nola.core.AgentCoreContextComponent
 import com.nola.core.AgentCoreContextComponentSource
 import com.nola.core.AgentCoreContextPrepareBudget
-import com.nola.core.AgentCoreContextPrepareOutput
 import com.nola.core.AndroidContextRequest
 import com.nola.core.AndroidContextRoute
 import com.nola.core.AndroidPreparedContext
 import com.nola.core.PersonalIntelligenceCore
 import com.nola.core.toContextUsage
 import com.nola.data.repository.ContextRepository
+import com.nola.data.repository.contextComponent
+import com.nola.data.repository.skillContextComponent
 import com.nola.domain.model.ContextUsage
 import com.nola.domain.model.Conversation
 import com.nola.domain.model.ConversationMessage
-import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.ModelParameters
 import com.nola.domain.model.UploadedContent
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import javax.inject.Inject
@@ -43,13 +42,11 @@ internal data class ChatContextPreparationRequest(
     val parameters: ModelParameters,
     val uploadedSkills: List<UploadedContent>,
     val uploadedDocuments: List<UploadedContent>,
-    val mcpServers: List<McpServerConfig>,
     val access: com.nola.data.local.AndroidConversationAccess = com.nola.data.local.AndroidConversationAccess(),
 )
 
 internal data class ChatContextPreparationResult(
     val prepared: AndroidPreparedContext,
-    val responseBasis: Set<String>,
     val usage: ContextUsage,
 )
 
@@ -66,11 +63,8 @@ class ChatContextPreparer @Inject constructor(
     ): ChatContextPreparationResult {
         val conversation = request.conversation
         val builtContext = contextRepository.buildContext(
-            conversationId = conversation.id,
-            messages = request.messages,
             sessionMemory = conversation.sessionMemory,
             compactedEntries = conversation.compactedMemoryEntries,
-            disclosesToCloud = disclosesContextToCloud(request.route),
             access = request.access,
         )
         val personalContext = if ("personal_intelligence" in request.access.blockedContextKinds) null else intelligence.recallContext(request.currentUserText)
@@ -88,7 +82,7 @@ class ChatContextPreparer @Inject constructor(
         }
         val components = assembleChatContextComponents(
             systemPrompt = systemPrompt,
-            builtComponents = builtContext.components,
+            builtComponents = builtContext,
             conversation = conversation,
             knowledgeTitle = context.getString(R.string.chat_conversation_knowledge),
             wikiTitle = context.getString(R.string.chat_conversation_wiki),
@@ -97,7 +91,6 @@ class ChatContextPreparer @Inject constructor(
             uploadedDocuments = if ("document" in request.access.blockedContextKinds) emptyList() else request.uploadedDocuments,
             attachments = payload.attachments,
         ).filterNot { it.kind in request.access.blockedContextKinds }
-        val responseBasis = deriveResponseBasis(components)
         val prepared = archiveWriter.prepare(
             conversationId = conversation.id, projectMessages = { extractConversationPayload(it).messages }, request = AndroidContextRequest(
                 route = request.route,
@@ -117,7 +110,6 @@ class ChatContextPreparer @Inject constructor(
         )
         return ChatContextPreparationResult(
             prepared = prepared,
-            responseBasis = responseBasis,
             usage = prepared.output.toContextUsage(),
         )
     }
@@ -218,47 +210,13 @@ internal fun assembleChatContextComponents(
     val existingDocumentTitles = builtComponents
         .filter { it.kind == "document" }
         .mapNotNullTo(mutableSetOf()) { it.source?.title }
-    uploadedSkills
-        .filter { it.enabled && it.name.isNotBlank() }
-        .filter { skill ->
-            val skillId = skill.resourceId?.trim()?.takeIf(String::isNotEmpty) ?: skill.name
-            existingSkillComponentIds.add("skill:$skillId") && existingSkillTitles.add(skill.name)
+    uploadedSkills.forEach { skill ->
+        if (!skill.enabled || skill.name.isBlank()) return@forEach
+        val skillId = skill.resourceId?.trim()?.takeIf(String::isNotEmpty) ?: skill.name
+        if (existingSkillComponentIds.add("skill:$skillId") && existingSkillTitles.add(skill.name)) {
+            add(skillContextComponent(skill, skillId))
         }
-        .forEach { skill ->
-            val skillId = skill.resourceId?.trim()?.takeIf(String::isNotEmpty) ?: skill.name
-            val summary = skill.description.trim()
-                .ifEmpty {
-                    skill.content.lineSequence()
-                        .map(String::trim)
-                        .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-                        ?.take(240)
-                        .orEmpty()
-                }
-                .ifEmpty { skill.name }
-            val metadata = buildJsonObject {
-                put("schema_version", 1)
-                put("type", "available_skill")
-                put("id", skillId)
-                put("name", skill.name)
-                put("summary", summary)
-                put("usage_contract", "Metadata summary only; call skill_invoke before claiming Skill instructions.")
-                put(
-                    "invocation",
-                    buildJsonObject {
-                        put("tool", "skill_invoke")
-                        put("arguments", buildJsonObject { put("skill", skill.name) })
-                    },
-                )
-            }.toString()
-            add(
-                contextComponent(
-                    "skill",
-                    "skill:$skillId",
-                    metadata,
-                    AgentCoreContextComponentSource(platform = "android", title = skill.name),
-                )
-            )
-        }
+    }
     uploadedDocuments
         .filter { it.enabled && it.content.isNotBlank() }
         .filter { document -> existingDocumentTitles.add(document.name) }
@@ -281,26 +239,3 @@ internal fun nonSystemTurnContextComponents(
 
 internal fun shouldIncludeSystemPrompt(route: AndroidContextRoute): Boolean =
     route != AndroidContextRoute.Local
-
-internal fun disclosesContextToCloud(route: AndroidContextRoute): Boolean =
-    route != AndroidContextRoute.Local
-
-internal fun deriveResponseBasis(components: List<AgentCoreContextComponent>): Set<String> = buildSet {
-    val kinds = components.mapTo(mutableSetOf()) { it.kind }
-    if ("attachment" in kinds) add("file")
-    if (kinds.any { it in setOf("memory", "user_preference", "personal_intelligence") }) {
-        add("memory")
-    }
-    if (kinds.any { it in setOf("document", "mcp", "web_retrieval", "platform_data") }) {
-        add("knowledge")
-    }
-    if ("skill" in kinds) add("skills")
-}
-
-private fun contextComponent(
-    kind: String,
-    id: String,
-    content: String,
-    source: AgentCoreContextComponentSource? = null,
-    systemSource: String? = null,
-) = AgentCoreContextComponent(kind, id, JsonPrimitive(content), source, contextSystemSource = systemSource)

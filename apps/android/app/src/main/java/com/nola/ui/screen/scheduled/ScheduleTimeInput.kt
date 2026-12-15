@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter
 
 /** Editor validation only; recurrence execution remains owned by the scheduler. */
 internal sealed interface ScheduleTimeValidation {
+    data object Past : ScheduleTimeValidation
     data class Valid(val wireValue: String) : ScheduleTimeValidation
     data object Invalid : ScheduleTimeValidation
     data object Gap : ScheduleTimeValidation
@@ -59,6 +60,7 @@ internal fun validateScheduleTime(frequency: String, value: String, zone: String
     val existing = runCatching { OffsetDateTime.parse(value).atZoneSameInstant(zoneId).offset }.getOrNull()
     val offset = existing?.takeIf { it in offsets } ?: offsets.singleOrNull()
         ?: return ScheduleTimeValidation.Overlap(offsets)
+    if (!local.atOffset(offset).toInstant().isAfter(java.time.Instant.now())) return ScheduleTimeValidation.Past
     return ScheduleTimeValidation.Valid(local.atOffset(offset).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME))
 }
 

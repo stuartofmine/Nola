@@ -90,6 +90,7 @@ if [[ -n "${NOLA_DEPENDENCY_FILE:-}" ]]; then
     printf '%s:' "$(printf '%s' "$OUT_LIB" | sed 's/[\\ #]/\\&/g')"
     {
       find "$ROOT/crates" -type f \( -name '*.rs' -o -name '*.h' -o -name 'Cargo.toml' \) -print
+      printf '%s\n' "$ROOT/apps/web/native_browser/extension/page-state.js" "$ROOT/apps/web/native_browser/extension/scroll.js"
       printf '%s\n' "$ROOT/Cargo.toml" "$ROOT/Cargo.lock" "$ROOT/rust-toolchain.toml" "$ROOT/scripts/build_apple_core.sh"
     } | LC_ALL=C sort -u | sed 's/[\\ #]/\\&/g' | awk '{ printf " %s", $0 }'
     printf '\n'

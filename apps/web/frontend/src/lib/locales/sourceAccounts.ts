@@ -694,12 +694,3 @@ const entries: Record<string, string[]> = {
 export const sourceAccountMessages = Object.fromEntries(languages.map((language, index) => [language,
     Object.fromEntries(Object.entries(entries).map(([key, values]) => [`sourceAccounts.${key}`, values[index]])),
 ])) as Record<Locale, Record<string, string>>;
-export function sourceAccountStateKey(state: string): string {
-    const key = 'state.' + state;
-    return Object.hasOwn(entries, key) ? 'sourceAccounts.' + key : 'sourceAccounts.state.unknown';
-}
-export function sourceAccountActionKey(action: string | null): string {
-    const key = 'action.' + action;
-    return Object.hasOwn(entries, key) ? 'sourceAccounts.' + key : 'sourceAccounts.readAction';
-}
-

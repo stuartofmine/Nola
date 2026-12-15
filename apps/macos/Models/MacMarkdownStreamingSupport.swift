@@ -56,96 +56,6 @@ struct MacStreamingSentenceFragment: Identifiable, Equatable, Sendable {
     let text: String
 }
 
-enum MacMarkdownSentenceSegmenter {
-    static func fragments(text: String, identitySeed: String) -> [MacStreamingSentenceFragment] {
-        guard !text.isEmpty else { return [] }
-        var result: [MacStreamingSentenceFragment] = []
-        var buffer = ""
-        var ordinal = 0
-        var inlineCode = false
-        var squareDepth = 0
-        var roundDepth = 0
-        var previous: Character?
-        let characters = Array(text)
-
-        func appendBuffer() {
-            guard !buffer.isEmpty else { return }
-            result.append(.init(id: "\(identitySeed):sentence:\(ordinal)", text: buffer))
-            ordinal += 1
-            buffer = ""
-        }
-
-        for index in characters.indices {
-            let character = characters[index]
-            buffer.append(character)
-            let escaped = previous == "\\"
-            if character == "`", !escaped {
-                inlineCode.toggle()
-            } else if !inlineCode {
-                switch character {
-                case "[": squareDepth += 1
-                case "]": squareDepth = max(0, squareDepth - 1)
-                case "(": roundDepth += 1
-                case ")": roundDepth = max(0, roundDepth - 1)
-                default: break
-                }
-            }
-
-            let next = index < characters.index(before: characters.endIndex)
-                ? characters[characters.index(after: index)]
-                : nil
-            if isSentenceBoundary(
-                character,
-                previous: previous,
-                next: next,
-                buffer: buffer,
-                inlineCode: inlineCode,
-                squareDepth: squareDepth,
-                roundDepth: roundDepth
-            ) {
-                appendBuffer()
-            }
-            previous = character
-        }
-        appendBuffer()
-        return result
-    }
-
-    private static func isSentenceBoundary(
-        _ character: Character,
-        previous: Character?,
-        next: Character?,
-        buffer: String,
-        inlineCode: Bool,
-        squareDepth: Int,
-        roundDepth: Int
-    ) -> Bool {
-        guard !inlineCode, squareDepth == 0, roundDepth == 0 else { return false }
-        if character == "\n" {
-            return buffer.count > 1
-        }
-        let cjkTerminators: Set<Character> = ["。", "！", "？", "；"]
-        if cjkTerminators.contains(character) {
-            return inlineMarkersAreBalanced(buffer)
-        }
-        guard ".!?;".contains(character), buffer.count >= 8 else { return false }
-        if character == ".", previous?.isNumber == true, next?.isNumber == true {
-            return false
-        }
-        guard next == nil || next?.isWhitespace == true else { return false }
-        return inlineMarkersAreBalanced(buffer)
-    }
-
-    private static func inlineMarkersAreBalanced(_ source: String) -> Bool {
-        let unescaped = source.replacingOccurrences(of: "\\*", with: "")
-            .replacingOccurrences(of: "\\_", with: "")
-            .replacingOccurrences(of: "\\~", with: "")
-        let strongCount = unescaped.components(separatedBy: "**").count - 1
-        let strikeCount = unescaped.components(separatedBy: "~~").count - 1
-        return strongCount.isMultiple(of: 2) && strikeCount.isMultiple(of: 2)
-    }
-}
-
 enum MacMarkdownInlinePreprocessor {
     /// Foundation leaves some CJK-adjacent strong spans literal when their
     /// closing punctuation is followed immediately by a Han character. Repair
@@ -186,7 +96,7 @@ enum MacMarkdownInlinePreprocessor {
     private static let htmlInlineTagRegex = try! NSRegularExpression(
         pattern: #"(?is)<(b|strong|i|em|code|s|del)>([\s\S]*?)</\1>"#
     )
-    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
+    private static let markdownLinkRegex = try! NSRegularExpression(pattern: CorePresentationPolicy.excerptLinkPattern)
 
     /// Converts HTML `<br>`, `<br/>`, and `<br />` tags outside inline code
     /// spans into newlines so Markdown tables and prose render clean line breaks.

@@ -224,7 +224,13 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
     rec
 }
 
-pub(super) fn save_memory_extra_meta(store: &Store, id: &str, payload: &Value) {
+pub(super) fn save_memory(
+    tx: &nola_store::StoreTx<'_>,
+    item: &MemoryItem,
+    payload: &Value,
+) -> Result<(), nola_store::StoreError> {
+    tx.write_memory(item, None)?;
+    let id = &item.id;
     let input = payload.get("input").unwrap_or(payload);
     let rec = input.get("record").unwrap_or(input);
     let mut meta = serde_json::Map::new();
@@ -246,35 +252,13 @@ pub(super) fn save_memory_extra_meta(store: &Store, id: &str, payload: &Value) {
         }
     }
     if !meta.is_empty() {
-        let scope = meta
-            .get("scope")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let kind = meta
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let mut v2_patch = meta.clone();
-        if !v2_patch.contains_key("source") {
-            if let Some(src) = meta
-                .get("provenance")
-                .and_then(|p| p.get("source"))
-                .and_then(Value::as_str)
-            {
-                v2_patch.insert("source".to_string(), json!(src));
-            }
-        }
-        crate::web_api::persist_memory_v2_metadata(
-            store,
-            id,
-            &scope,
-            &kind,
-            &Value::Object(v2_patch),
-        );
-        let _ = store.set_kv(&format!("mem_meta:{id}"), &Value::Object(meta));
+        let meta = Value::Object(meta);
+        crate::web_api::write_memory_metadata(
+            tx, id, meta.str_or(&["scope"], ""), meta.str_or(&["kind"], ""), &meta,
+        )?;
+        tx.set_kv(&format!("mem_meta:{id}"), &meta)?;
     }
+    Ok(())
 }
 
 fn canonical_memory_envelope_with_meta(store: &Store, item: &MemoryItem) -> Value {
@@ -563,16 +547,7 @@ pub(crate) fn github_skills_install(
 }
 
 pub(crate) fn normalize_wire_protocol(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "anthropic" | "anthropic_messages" | "anthropic-messages" => "anthropic".to_string(),
-        "responses" | "openai_responses" | "openai-responses" => "responses".to_string(),
-        "siwc_responses" | "siwc-responses" => "siwc_responses".to_string(),
-        "gemini" | "google_gemini" | "google-gemini" => "gemini".to_string(),
-        "antigravity_acp" | "antigravity-acp" | "antigravity" | "agy_acp" | "agy" => {
-            "antigravity_acp".to_string()
-        }
-        _ => "chat_completions".to_string(),
-    }
+    crate::model_catalog::wire_protocol(raw).to_owned()
 }
 
 pub(crate) fn normalize_catalog_model_entry(raw: &Value, default_protocol: &str) -> Option<Value> {
@@ -704,17 +679,10 @@ fn config_connection_to_canonical_record(
     .into_iter()
     .flatten()
     .any(|value| !value.trim().is_empty());
-    let raw_proto = connection
-        .protocol
-        .as_deref()
-        .or(connection.provider.as_deref())
-        .unwrap_or("chat_completions");
-    let canonical_proto = match raw_proto.trim().to_ascii_lowercase().as_str() {
-        "anthropic" | "anthropic_messages" => "anthropic_messages",
-        "gemini" | "gemini_generate_content" => "gemini_generate_content",
-        "responses" | "openai_responses" => "responses",
-        "siwc" | "siwc_responses" => "siwc_responses",
-        _ => "chat_completions",
+    let canonical_proto = match connection.model_protocol().as_str() {
+        "anthropic" => "anthropic_messages",
+        "gemini" => "gemini_generate_content",
+        protocol => protocol,
     };
     let models_arr: Vec<Value> = connection
         .models
@@ -796,23 +764,34 @@ fn parse_enabled_model_key(
     conn_id: &str,
     default_protocol: &str,
 ) -> (String, String, String) {
-    let trimmed = raw_key.trim();
-    if let Some((prefix, rest)) = trimmed.split_once(':') {
-        if matches!(
-            prefix,
-            "chat_completions" | "responses" | "siwc_responses" | "anthropic" | "gemini" | "antigravity_acp"
-        ) && !rest.is_empty()
-        {
-            let proto = normalize_wire_protocol(prefix);
-            return (format!("{proto}:{rest}"), proto, rest.to_string());
-        }
-        if prefix == conn_id && !rest.is_empty() {
-            let proto = normalize_wire_protocol(default_protocol);
-            return (format!("{proto}:{rest}"), proto, rest.to_string());
-        }
+    let (protocol, model) = crate::model_control::remote::split_model_key(raw_key, conn_id);
+    let proto = normalize_wire_protocol(protocol.unwrap_or(default_protocol));
+    (format!("{proto}:{model}"), proto, model.to_owned())
+}
+
+fn refresh_enabled_profiles(
+    store: &Store,
+    suite: &ModulesSuite,
+    rec: &Value,
+    ts: i64,
+) -> Result<(), (&'static str, String)> {
+    let conn_id = rec.str_or(&["id"], "");
+    let keys: Vec<String> = suite.list_records::<Value>("model").storage_err()?
+        .into_iter()
+        .filter(|p| p.bool_any(&["enabled"]) == Some(true)
+            && p.get("deleted_at_ms").is_none_or(Value::is_null))
+        .filter_map(|p| {
+            let src: Value = serde_json::from_str(p.str_any(&["source_json"])?).ok()?;
+            if src.str_any(&["connectionID"])? != conn_id {
+                return None;
+            }
+            src.str_any(&["catalogKey"]).or_else(|| p.str_any(&["model_name"])).map(str::to_owned)
+        })
+        .collect();
+    if keys.is_empty() {
+        return Ok(());
     }
-    let proto = normalize_wire_protocol(default_protocol);
-    (format!("{proto}:{trimmed}"), proto, trimmed.to_string())
+    sync_connection_model_profiles(store, suite, rec, &keys, None, ts)
 }
 
 pub(crate) fn sync_connection_model_profiles(
@@ -1022,10 +1001,10 @@ pub(crate) fn sync_connection_model_profiles(
         let created_at = existing
             .and_then(|p| p.i64_any(&["created_at_ms"]))
             .unwrap_or(ts);
-        let is_selected = selected_catalog_key.as_deref() == Some(catalog_key.as_str())
-            || existing
-                .and_then(|p| p.bool_any(&["selected"]))
-                .unwrap_or(false);
+        let is_selected = match &selected_catalog_key {
+            Some(key) => key == catalog_key,
+            None => existing.and_then(|p| p.bool_any(&["selected"])).unwrap_or(false),
+        };
 
         let mut source_obj = serde_json::Map::new();
         source_obj.insert("schemaVersion".into(), json!(1));
@@ -1366,6 +1345,212 @@ fn overlay_connection_catalog_on_profile(
             }
         }
     }
+}
+
+pub(crate) fn set_connection_capability_override(
+    store: &Store,
+    suite: &ModulesSuite,
+    payload: &Value,
+    args: &Value,
+) -> Result<Value, (&'static str, String)> {
+    let input = payload.get("input").unwrap_or(payload);
+    let conn_id = input
+        .get("connection_id")
+        .or_else(|| input.get("connectionId"))
+        .or_else(|| args.get("connection_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
+    let model_id = input
+        .get("model_id")
+        .or_else(|| input.get("modelId"))
+        .or_else(|| args.get("model_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(("invalid_argument", "missing 'model_id'".into()))?;
+    let protocol = normalize_wire_protocol(
+        input.str_or(&["protocol"], "chat_completions"),
+    );
+    let caps = input
+        .get("capabilities")
+        .or_else(|| input.get("override"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let ts = input.i64_any(&["updated_at_ms"])
+        .unwrap_or_else(now_ms);
+    let kv_key = format!("model_cap_override:{conn_id}:{model_id}");
+    let stored = if caps.is_null() {
+        store
+            .set_kv(&kv_key, &Value::Null)
+            .storage_err()?;
+        Value::Null
+    } else {
+        let rec = json!({
+            "connection_id": conn_id,
+            "model_id": model_id,
+            "protocol": protocol,
+            "user_override": caps,
+            "updated_at_ms": ts
+        });
+        store
+            .set_kv(&kv_key, &rec)
+            .storage_err()?;
+        rec
+    };
+    if let Ok(Some(mut conn_rec)) = suite.get_record::<Value>("model_connection", conn_id) {
+        let prev_rev = conn_rec.i64_any(&["revision"])
+            .unwrap_or(1);
+        let mut assessments: Vec<Value> = conn_rec.arr_any(&["capability_assessments"])
+            .cloned()
+            .unwrap_or_default();
+        let mut matched = false;
+        for item in &mut assessments {
+            if item.str_any(&["model_id"]) == Some(model_id)
+                && item.str_any(&["protocol"])
+                    .map(normalize_wire_protocol)
+                    .as_deref()
+                    == Some(protocol.as_str())
+            {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.insert("user_override".into(), caps.clone());
+                }
+                matched = true;
+                break;
+            }
+        }
+        if !matched && !caps.is_null() {
+            assessments.push(json!({
+                "model_id": model_id,
+                "protocol": protocol,
+                "evidence": Value::Null,
+                "user_override": caps
+            }));
+        }
+        if let Some(obj) = conn_rec.as_object_mut() {
+            obj.insert("capability_assessments".into(), json!(assessments));
+            obj.insert("revision".into(), json!(prev_rev + 1));
+            obj.insert("updated_at_ms".into(), json!(ts));
+        }
+        suite.upsert_record("model_connection", conn_id, &conn_rec).storage_err()?;
+        // Re-sync active model profiles for this connection so overrides take effect immediately.
+        refresh_enabled_profiles(store, suite, &conn_rec, ts)?;
+        let mut snap = build_connection_snapshot(&conn_rec);
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("connection_id".into(), json!(conn_id));
+            obj.insert("model_id".into(), json!(model_id));
+            obj.insert("protocol".into(), json!(protocol));
+            obj.insert("override".into(), stored);
+        }
+        return Ok(snap);
+    }
+    Ok(json!({
+        "ok": true,
+        "connection_id": conn_id,
+        "model_id": model_id,
+        "protocol": protocol,
+        "override": stored
+    }))
+}
+
+pub(crate) fn configure_connection_models(
+    store: &Store,
+    suite: &ModulesSuite,
+    payload: &Value,
+    args: &Value,
+    auto_select: bool,
+) -> Result<Value, (&'static str, String)> {
+    let input = payload.get("input").unwrap_or(payload);
+    let conn_id = input
+        .get("connection_id")
+        .or_else(|| input.get("connectionId"))
+        .or_else(|| args.get("connection_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
+    let enabled_ids: Vec<String> = input.arr_any(&["enabled_model_ids", "models"])
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(ToString::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let selected_id = input.str_any(&["selected_model_id"])
+        .filter(|s| !s.trim().is_empty())
+        .map(ToString::to_string);
+    let ts = pick_i64(&[input, payload], &["updated_at_ms"])
+        .unwrap_or_else(now_ms);
+    let mut cfg = crate::config::load_active_config(store);
+    let stored_connection = suite
+        .get_record::<Value>("model_connection", conn_id)
+        .storage_err()?;
+    let is_managed = stored_connection.is_some();
+    let mut connection = stored_connection
+        .or_else(|| configured_connection_record(&cfg, conn_id))
+        .ok_or_else(|| {
+            (
+                "not_found",
+                format!("model connection '{conn_id}' not found"),
+            )
+        })?;
+    let prune_disabled = input.arr_any(&["enabled_model_ids", "models"]).is_some();
+    let enabled_ids = if prune_disabled {
+        enabled_ids
+    } else {
+        let saved = store.get_kv(&format!("model_conn_selections:{conn_id}")).storage_err()?;
+        if let Some(keys) = saved.as_ref().and_then(|v| v.arr_any(&["enabled"])) {
+            keys.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+        } else {
+            cfg.llm.connections.iter().find(|c| c.id == conn_id)
+                .ok_or(("invalid_argument", "missing enabled_model_ids".into()))?
+                .models.iter().map(|m| m.id.clone()).collect()
+        }
+    };
+    if crate::model_control::remote::apply_connection_model_selection(
+        &mut cfg,
+        conn_id,
+        &enabled_ids,
+        prune_disabled,
+        selected_id.as_deref(),
+        auto_select,
+    ) {
+        crate::config::save_applied_config(store, &cfg)
+            .map_err(|e| ("storage_error", e))?;
+    }
+    // File-declared connections share the model picker, while their endpoint and
+    // catalog continue to come from the active config after a reload.
+    sync_connection_model_profiles(
+        store,
+        suite,
+        &connection,
+        &enabled_ids,
+        selected_id.as_deref().or_else(|| cfg.llm.default_model.as_ref()
+            .filter(|d| d.connection == conn_id).map(|d| d.model.as_str())),
+        ts,
+    )?;
+    if is_managed {
+        let prev_rev = connection.i64_any(&["revision"])
+            .unwrap_or(1);
+        if let Some(obj) = connection.as_object_mut() {
+            obj.insert("revision".into(), json!(prev_rev + 1));
+            obj.insert("updated_at_ms".into(), json!(ts));
+        }
+        suite
+            .upsert_record("model_connection", conn_id, &connection)
+            .storage_err()?;
+    }
+    let selection = json!({
+        "connection_id": conn_id,
+        "enabled": enabled_ids,
+        "selected_model_id": selected_id,
+        "updated_at_ms": ts
+    });
+    store
+        .set_kv(&format!("model_conn_selections:{conn_id}"), &selection)
+        .storage_err()?;
+    Ok(json!({
+        "ok": true,
+        "connection_id": conn_id,
+        "enabled_model_ids": enabled_ids,
+        "selected_model_id": selected_id,
+        "selection": selection
+    }))
 }
 
 pub(super) fn dispatch_domain_command(
@@ -1811,129 +1996,7 @@ pub(super) fn dispatch_domain_command(
             }))
         }
         ("model", "set_connection_capability_override") => {
-            let input = payload.get("input").unwrap_or(payload);
-            let conn_id = input
-                .get("connection_id")
-                .or_else(|| input.get("connectionId"))
-                .or_else(|| args.get("connection_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
-            let model_id = input
-                .get("model_id")
-                .or_else(|| input.get("modelId"))
-                .or_else(|| args.get("model_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'model_id'".into()))?;
-            let protocol = normalize_wire_protocol(
-                input.str_or(&["protocol"], "chat_completions"),
-            );
-            let caps = input
-                .get("capabilities")
-                .or_else(|| input.get("override"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            let ts = input.i64_any(&["updated_at_ms"])
-                .unwrap_or_else(now_ms);
-            let kv_key = format!("model_cap_override:{conn_id}:{model_id}");
-            let stored = if caps.is_null() {
-                store
-                    .set_kv(&kv_key, &Value::Null)
-                    .storage_err()?;
-                Value::Null
-            } else {
-                let rec = json!({
-                    "connection_id": conn_id,
-                    "model_id": model_id,
-                    "protocol": protocol,
-                    "user_override": caps,
-                    "updated_at_ms": ts
-                });
-                store
-                    .set_kv(&kv_key, &rec)
-                    .storage_err()?;
-                rec
-            };
-            if let Ok(Some(mut conn_rec)) = suite.get_record::<Value>("model_connection", conn_id) {
-                let prev_rev = conn_rec.i64_any(&["revision"])
-                    .unwrap_or(1);
-                let mut assessments: Vec<Value> = conn_rec.arr_any(&["capability_assessments"])
-                    .cloned()
-                    .unwrap_or_default();
-                let mut matched = false;
-                for item in &mut assessments {
-                    if item.str_any(&["model_id"]) == Some(model_id)
-                        && item.str_any(&["protocol"])
-                            .map(normalize_wire_protocol)
-                            .as_deref()
-                            == Some(protocol.as_str())
-                    {
-                        if let Some(obj) = item.as_object_mut() {
-                            obj.insert("user_override".into(), caps.clone());
-                        }
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched && !caps.is_null() {
-                    assessments.push(json!({
-                        "model_id": model_id,
-                        "protocol": protocol,
-                        "evidence": Value::Null,
-                        "user_override": caps
-                    }));
-                }
-                if let Some(obj) = conn_rec.as_object_mut() {
-                    obj.insert("capability_assessments".into(), json!(assessments));
-                    obj.insert("revision".into(), json!(prev_rev + 1));
-                    obj.insert("updated_at_ms".into(), json!(ts));
-                }
-                let _ = suite.upsert_record("model_connection", conn_id, &conn_rec);
-                // Re-sync active model profiles for this connection so overrides take effect immediately.
-                let enabled_keys: Vec<String> = suite
-                    .list_records::<Value>("model")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| {
-                        p.bool_any(&["enabled"]) == Some(true)
-                            && p.get("deleted_at_ms").is_none_or(|v| v.is_null())
-                    })
-                    .filter_map(|p| {
-                        let src_str = p.str_any(&["source_json"])?;
-                        let src_val = serde_json::from_str::<Value>(src_str).ok()?;
-                        if src_val.str_any(&["connectionID"]) == Some(conn_id) {
-                            src_val.str_any(&["catalogKey"])
-                                .map(ToString::to_string)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if !enabled_keys.is_empty() {
-                    let _ = sync_connection_model_profiles(
-                        store,
-                        suite,
-                        &conn_rec,
-                        &enabled_keys,
-                        None,
-                        ts,
-                    );
-                }
-                let mut snap = build_connection_snapshot(&conn_rec);
-                if let Some(obj) = snap.as_object_mut() {
-                    obj.insert("connection_id".into(), json!(conn_id));
-                    obj.insert("model_id".into(), json!(model_id));
-                    obj.insert("protocol".into(), json!(protocol));
-                    obj.insert("override".into(), stored);
-                }
-                return Ok(snap);
-            }
-            Ok(json!({
-                "ok": true,
-                "connection_id": conn_id,
-                "model_id": model_id,
-                "protocol": protocol,
-                "override": stored
-            }))
+            set_connection_capability_override(store, suite, payload, args)
         }
         ("model", "refresh_connection_catalog") => {
             let input = payload.get("input").unwrap_or(payload);
@@ -1965,43 +2028,15 @@ pub(super) fn dispatch_domain_command(
                 .get("models")
                 .or_else(|| input.pointer("/catalog/models"))
                 .and_then(|v| v.as_array());
-            let mut normalized_catalog_models: Vec<Value> = Vec::new();
-            let mut seen_catalog_keys: HashSet<String> = HashSet::new();
-            if let Some(incoming) = incoming_raw {
-                for m in incoming {
-                    if let Some(norm) = normalize_catalog_model_entry(m, &default_proto) {
-                        let ckey = format!(
-                            "{}:{}",
-                            norm.str_any(&["protocol"])
-                                .unwrap_or(&default_proto),
-                            norm.str_or(&["model_id"], "")
-                        );
-                        if seen_catalog_keys.insert(ckey) {
-                            normalized_catalog_models.push(norm);
-                        }
-                    }
-                }
-            } else if let Some(ref rec) = existing_rec {
-                if let Some(arr) = rec
-                    .pointer("/catalog/models")
-                    .or_else(|| rec.get("models"))
-                    .and_then(|v| v.as_array())
-                {
-                    for m in arr {
-                        if let Some(norm) = normalize_catalog_model_entry(m, &default_proto) {
-                            let ckey = format!(
-                                "{}:{}",
-                                norm.str_any(&["protocol"])
-                                    .unwrap_or(&default_proto),
-                                norm.str_or(&["model_id"], "")
-                            );
-                            if seen_catalog_keys.insert(ckey) {
-                                normalized_catalog_models.push(norm);
-                            }
-                        }
-                    }
-                }
-            }
+            let candidates = incoming_raw.or_else(|| {
+                let rec = existing_rec.as_ref()?;
+                rec.pointer("/catalog/models").or_else(|| rec.get("models"))?.as_array()
+            });
+            let mut seen = HashSet::new();
+            let normalized_catalog_models: Vec<Value> = candidates.into_iter().flatten()
+                .filter_map(|m| normalize_catalog_model_entry(m, &default_proto))
+                .filter(|m| seen.insert(format!("{}:{}", m["protocol"], m["model_id"])))
+                .collect();
 
             let catalog_obj = json!({
                 "observed_at_ms": ts,
@@ -2066,29 +2101,7 @@ pub(super) fn dispatch_domain_command(
                     .storage_err()?;
                 // Re-sync currently enabled model profiles so newly discovered capabilities,
                 // reasoning levels, and token limits take effect immediately in chat composers.
-                let enabled_keys: Vec<String> = suite
-                    .list_records::<Value>("model")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| {
-                        p.bool_any(&["enabled"]) == Some(true)
-                            && p.get("deleted_at_ms").is_none_or(|v| v.is_null())
-                    })
-                    .filter_map(|p| {
-                        let src_str = p.str_any(&["source_json"])?;
-                        let src_val = serde_json::from_str::<Value>(src_str).ok()?;
-                        if src_val.str_any(&["connectionID"]) == Some(conn_id) {
-                            src_val.str_any(&["catalogKey"])
-                                .map(ToString::to_string)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if !enabled_keys.is_empty() {
-                    let _ =
-                        sync_connection_model_profiles(store, suite, &rec, &enabled_keys, None, ts);
-                }
+                refresh_enabled_profiles(store, suite, &rec, ts)?;
                 let mut snap = build_connection_snapshot(&rec);
                 if let Some(obj) = snap.as_object_mut() {
                     obj.insert("connection_id".into(), json!(conn_id));
@@ -2106,93 +2119,7 @@ pub(super) fn dispatch_domain_command(
             }))
         }
         ("model", "configure_connection_models") => {
-            let input = payload.get("input").unwrap_or(payload);
-            let conn_id = input
-                .get("connection_id")
-                .or_else(|| input.get("connectionId"))
-                .or_else(|| args.get("connection_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
-            let enabled_ids: Vec<String> = input.arr_any(&["enabled_model_ids", "models"])
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let selected_id = input.str_any(&["selected_model_id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string);
-            let ts = pick_i64(&[input, payload], &["updated_at_ms"])
-                .unwrap_or_else(now_ms);
-            let mut cfg = crate::config::load_active_config(store);
-            let stored_connection = suite
-                .get_record::<Value>("model_connection", conn_id)
-                .storage_err()?;
-            let is_managed = stored_connection.is_some();
-            let mut connection = stored_connection
-                .or_else(|| configured_connection_record(&cfg, conn_id))
-                .ok_or_else(|| {
-                    (
-                        "not_found",
-                        format!("model connection '{conn_id}' not found"),
-                    )
-                })?;
-            let auto_selected_id = if selected_id.is_none() && enabled_ids.len() == 1 {
-                Some(enabled_ids[0].clone())
-            } else {
-                selected_id.clone()
-            };
-            let prune_disabled =
-                input.get("enabled_model_ids").is_some() || input.get("models").is_some();
-            if crate::model_control::remote::apply_connection_model_selection(
-                &mut cfg,
-                conn_id,
-                &enabled_ids,
-                prune_disabled,
-                selected_id.as_deref(),
-                true,
-            ) {
-                crate::config::save_applied_config(store, &cfg)
-                    .map_err(|e| ("storage_error", e))?;
-            }
-            // File-declared connections share the model picker, while their endpoint and
-            // catalog continue to come from the active config after a reload.
-            sync_connection_model_profiles(
-                store,
-                suite,
-                &connection,
-                &enabled_ids,
-                auto_selected_id.as_deref(),
-                ts,
-            )?;
-            if is_managed {
-                let prev_rev = connection.i64_any(&["revision"])
-                    .unwrap_or(1);
-                if let Some(obj) = connection.as_object_mut() {
-                    obj.insert("revision".into(), json!(prev_rev + 1));
-                    obj.insert("updated_at_ms".into(), json!(ts));
-                }
-                suite
-                    .upsert_record("model_connection", conn_id, &connection)
-                    .storage_err()?;
-            }
-            let selection = json!({
-                "connection_id": conn_id,
-                "enabled": enabled_ids,
-                "selected_model_id": selected_id,
-                "updated_at_ms": ts
-            });
-            store
-                .set_kv(&format!("model_conn_selections:{conn_id}"), &selection)
-                .storage_err()?;
-            Ok(json!({
-                "ok": true,
-                "connection_id": conn_id,
-                "enabled_model_ids": enabled_ids,
-                "selected_model_id": selected_id,
-                "selection": selection
-            }))
+            configure_connection_models(store, suite, payload, args, true)
         }
         ("model", "import_connection") => {
             let input = payload.val_any(&["input", "connection"])
@@ -3598,21 +3525,15 @@ pub(super) fn dispatch_domain_command(
         ("memory", "get") => {
             let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let items = store
-                .search_memory("", None, 500)
-                .storage_err()?;
-            let found = items
-                .into_iter()
-                .find(|m| m.id == id)
+            let found = store
+                .memory_by_id(id)
+                .storage_err()?
                 .map(|m| canonical_memory_envelope_with_meta(store, &m));
             Ok(found.unwrap_or(Value::Null))
         }
         ("memory", "commit" | "save" | "upsert" | "update_if_revision") => {
             let item = parse_memory_item(payload);
-            store
-                .upsert_memory(&item)
-                .storage_err()?;
-            save_memory_extra_meta(store, &item.id, payload);
+            store.with_write_tx(|tx| save_memory(tx, &item, payload)).storage_err()?;
             Ok(canonical_memory_envelope_with_meta(store, &item))
         }
         ("memory", "replace") => {
@@ -3630,71 +3551,55 @@ pub(super) fn dispatch_domain_command(
                     arr.iter().map(|v| (parse_memory_item(v), v)).collect();
                 let incoming_ids: HashSet<&str> =
                     parsed_items.iter().map(|(m, _)| m.id.as_str()).collect();
-                let existing = store
-                    .search_memory("", None, 10_000)
-                    .storage_err()?;
-                if let Some(expected_arr) = input
-                    .get("expected")
+                let expected = input.get("expected")
                     .or_else(|| payload.get("expected"))
-                    .and_then(|v| v.as_array())
-                {
-                    let mut actual_map: BTreeMap<String, (String, i64)> = BTreeMap::new();
-                    for item in &existing {
-                        let env = canonical_memory_envelope_with_meta(store, item);
-                        let id = env
-                            .pointer("/record/id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&item.id)
-                            .to_string();
-                        let content = env
-                            .pointer("/record/content")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&item.content)
-                            .to_string();
+                    .and_then(Value::as_array);
+                // Unversioned callers only own the original 10k window. Never
+                // broaden their delete scope to rows the editor did not load.
+                let existing = if expected.is_some() {
+                    store.memory_snapshot()
+                } else {
+                    store.search_memory("", None, 10_000)
+                }.storage_err()?;
+                // Compare the same id/content/revision tuple sent by native editors.
+                // Recheck inside the write transaction before changing any row.
+                let conflict = ("memory_snapshot_conflict", "memory snapshot changed".to_owned());
+                if let Some(expected) = expected {
+                    let revisions: HashMap<_, _> = expected.iter().map(|env| {
+                        let rec = env.get("record").unwrap_or(env);
                         let updated = env.i64_any(&["updated_at_ms"])
-                            .unwrap_or(item.updated_at_ms);
-                        actual_map.insert(id, (content, updated));
-                    }
-                    let mut exp_map: BTreeMap<String, (String, i64)> = BTreeMap::new();
-                    for ev in expected_arr {
-                        let rec = ev.get("record").unwrap_or(ev);
-                        let id = rec.str_or(&["id"], "")
-                            .to_string();
-                        let content = rec.str_or(&["content"], "")
-                            .to_string();
-                        let updated = ev
-                            .get("updated_at_ms")
-                            .or_else(|| rec.get("updated_at_ms"))
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(0);
-                        exp_map.insert(id, (content, updated));
-                    }
-                    if actual_map != exp_map {
-                        return Err((
-                            "memory_snapshot_conflict",
-                            "memory_snapshot_conflict: memory snapshot changed since editor loaded"
-                                .into(),
-                        ));
+                            .or_else(|| rec.i64_any(&["updated_at_ms"])).unwrap_or(0);
+                        (rec.str_or(&["id"], ""), (rec.str_or(&["content"], ""), updated))
+                    }).collect();
+                    if revisions.len() != expected.len() || revisions.len() != existing.len()
+                        || existing.iter().any(|item| {
+                            revisions.get(item.id.as_str()) != Some(&(item.content.as_str(), item.updated_at_ms))
+                        })
+                    {
+                        return Err(conflict);
                     }
                 }
-                for old in existing {
-                    if !incoming_ids.contains(old.id.as_str()) {
-                        store
-                            .delete_memory(&old.id)
-                            .storage_err()?;
-                        let _ = store.delete_kv(&format!("mem_meta:{}", old.id));
+                let applied = store.with_write_tx(|tx| {
+                    if expected.is_some() && tx.memory_snapshot()? != existing {
+                        return Ok(false);
                     }
-                }
-                for (item, raw) in &parsed_items {
-                    store
-                        .upsert_memory(item)
-                        .storage_err()?;
-                    save_memory_extra_meta(store, &item.id, raw);
+                    for old in &existing {
+                        if !incoming_ids.contains(old.id.as_str()) {
+                            tx.delete_memory(&old.id)?;
+                        }
+                    }
+                    for (item, raw) in &parsed_items {
+                        save_memory(tx, item, raw)?;
+                    }
+                    Ok(true)
+                }).storage_err()?;
+                if !applied {
+                    return Err(conflict);
                 }
                 // Read back the persisted SQLite rows so returned created_at_ms/updated_at_ms
                 // match subsequent memory.list snapshots bit-for-bit.
                 let persisted = store
-                    .search_memory("", None, 10_000)
+                    .memory_snapshot()
                     .storage_err()?;
                 let records: Vec<Value> = persisted
                     .iter()
@@ -3703,10 +3608,7 @@ pub(super) fn dispatch_domain_command(
                 return Ok(Value::Array(records));
             }
             let item = parse_memory_item(input);
-            store
-                .upsert_memory(&item)
-                .storage_err()?;
-            save_memory_extra_meta(store, &item.id, input);
+            store.with_write_tx(|tx| save_memory(tx, &item, input)).storage_err()?;
             Ok(Value::Array(vec![canonical_memory_envelope_with_meta(
                 store, &item,
             )]))
@@ -3714,8 +3616,6 @@ pub(super) fn dispatch_domain_command(
         ("memory", "delete") => {
             let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let _ = store.delete_kv(&crate::web_api::memory_meta_key(id));
-            let _ = store.delete_module_record(nola_modules::memory::KIND_MEMORY_META, id);
             store
                 .delete_memory(id)
                 .storage_err()?;

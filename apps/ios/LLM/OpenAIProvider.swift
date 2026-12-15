@@ -361,9 +361,7 @@ public final class OpenAIProvider: LLMClient, AgentPromptCacheIdentityClient, LL
             payload["prompt_cache_key"] = key
         }
         if !prompt.attachments.isEmpty {
-            payload["attachments"] = prompt.attachments.map { att in
-                ["name": att.name, "mime_type": att.mimeType, "base64_data": att.base64Data]
-            }
+            payload["attachments"] = prompt.attachments.map(\.corePayload)
         }
         if let preparedTools, !preparedTools.isEmpty {
             payload["tools"] = preparedTools

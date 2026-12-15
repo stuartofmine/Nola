@@ -88,6 +88,8 @@ internal fun ScheduleTimeFields(
         )
         when {
             zoneId == null -> Text(stringResource(R.string.scheduled_timezone_invalid), color = MaterialTheme.colorScheme.error)
+            validation is ScheduleTimeValidation.Past -> Text(
+                stringResource(R.string.schedule_future_required), color = MaterialTheme.colorScheme.error)
             validation is ScheduleTimeValidation.Gap -> Text(stringResource(R.string.scheduled_dst_gap),
                 color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("schedule-gap"))
             validation is ScheduleTimeValidation.Overlap -> {

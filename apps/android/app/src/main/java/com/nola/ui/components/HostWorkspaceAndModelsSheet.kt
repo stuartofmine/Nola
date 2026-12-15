@@ -90,6 +90,7 @@ internal fun hostWorkspaceCompactPath(workspaceRoot: String?, fallback: String):
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun HostWorkspaceAndModelsSheet(
+    directoryHostKey: Long? = null,
     hostDisplayName: String,
     hostOnline: Boolean,
     initialTab: Int = 0,
@@ -111,6 +112,9 @@ internal fun HostWorkspaceAndModelsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+    androidx.compose.runtime.LaunchedEffect(directoryHostKey, selectedTab) {
+        if (directoryHostKey != null && selectedTab == 0 && !loading) onBrowse(null)
+    }
     var showCustomPathInput by rememberSaveable { mutableStateOf(false) }
     var customPathDraft by rememberSaveable { mutableStateOf(currentWorkspaceRoot.orEmpty()) }
     val isDark = NolaColors.isDark
@@ -378,6 +382,11 @@ internal fun HostWorkspaceAndModelsSheet(
                         }
                     }
 
+                    if (!loading && listing == null && error != null) {
+                        OutlinedButton(onClick = { onBrowse(null) }, enabled = !switching) {
+                            Text(stringResource(R.string.common_retry))
+                        }
+                    }
                     if (loading && listing == null) {
                         Box(
                             modifier = Modifier

@@ -15,8 +15,6 @@ internal class ChatPermissionSession {
     private val instructionSubmissions = mutableSetOf<String>()
     private var rememberLocalGrant = false
 
-    fun hostRequest(): HostAgentPermissionRequest? = hostRequests.firstOrNull()
-
     fun hostRequests(): List<HostAgentPermissionRequest> = hostRequests.toList()
 
     fun findHostRequest(requestId: String): HostAgentPermissionRequest? =
@@ -45,11 +43,6 @@ internal class ChatPermissionSession {
         if (hostRequests.none { it.id == request.id }) {
             hostRequests.addFirst(request)
         }
-    }
-
-    fun takeHostRequest(requestId: String? = null): HostAgentPermissionRequest? {
-        if (requestId == null) return hostRequests.removeFirstOrNull()
-        return removeHostRequest(requestId)
     }
 
     fun removeHostRequest(requestId: String): HostAgentPermissionRequest? {

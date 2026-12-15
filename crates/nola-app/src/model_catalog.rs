@@ -12,6 +12,78 @@ use nola_types::ModelCapabilities;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub(crate) fn wire_protocol(raw: &str) -> &'static str {
+    model_protocol(raw).as_str()
+}
+
+pub(crate) fn model_protocol(raw: &str) -> nola_types::ModelProtocol {
+    if raw.trim().eq_ignore_ascii_case("gemini_generate_content") {
+        return nola_types::ModelProtocol::Gemini;
+    }
+    nola_types::ModelProtocol::parse(raw).unwrap_or(nola_types::ModelProtocol::OpenAiChat)
+}
+
+/// Infer default model capabilities when not explicitly declared.
+/// Multimodal `image_input` is NOT gated on a preset model-name allowlist: undeclared
+/// models default to `image_input: true` (matching `tool_calls: true`), explicit
+/// `image_input: false` declarations are honored, and `AgentEngine` automatically
+/// downgrades and retries without images if the provider rejects image input at runtime.
+pub fn infer_model_capabilities(
+    model_id: &str,
+    declared: Option<&ModelCapabilities>,
+) -> ModelCapabilities {
+    if let Some(c) = declared {
+        return c.clone();
+    }
+    let lower = model_id.trim().to_ascii_lowercase();
+    let base_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+
+    let reasoning = base_name == "o1"
+        || base_name.starts_with("o1-")
+        || base_name == "o3"
+        || base_name.starts_with("o3-")
+        || base_name == "o4"
+        || base_name.starts_with("o4-")
+        || base_name.starts_with("gpt-5")
+        || base_name.starts_with("gpt-6")
+        || base_name.contains("deepseek-r1")
+        || base_name.contains("deepseek-reasoner")
+        || base_name.contains("deepseek-flash")
+        || base_name.contains("deepseek-v4")
+        || base_name.starts_with("qwq")
+        || base_name.contains("thinking")
+        || base_name.starts_with("claude-3-7")
+        || base_name.starts_with("claude-3.7")
+        || base_name.starts_with("claude-4")
+        || base_name.starts_with("claude-opus-4")
+        || base_name.starts_with("claude-sonnet-4")
+        || base_name.starts_with("claude-5")
+        || base_name.starts_with("claude-opus-5")
+        || base_name.starts_with("claude-sonnet-5")
+        || base_name.starts_with("claude-haiku-5")
+        || base_name.starts_with("claude-fable")
+        || base_name.starts_with("claude-mythos")
+        || base_name.starts_with("gemini-2.5")
+        || base_name.starts_with("gemini-3")
+        || base_name.starts_with("gemini-4");
+
+    ModelCapabilities {
+        tool_calls: true,
+        image_input: true,
+        native_pdf_input: false,
+        reasoning,
+        // Optional sampling controls require an explicit capability declaration.
+        sampling_parameters: false,
+        stream_reasoning: reasoning,
+        supported_reasoning_levels: if reasoning {
+            vec!["low".into(), "medium".into(), "high".into()]
+        } else {
+            Vec::new()
+        },
+        supports_reasoning_summary: reasoning,
+    }
+}
+
 /// Single authoritative default execution capabilities document exposed to all clients.
 /// Multimodal `imageInput` defaults to `true` (matching `toolCalls: true`) and falls
 /// back reactively if a provider rejects image inputs at runtime.

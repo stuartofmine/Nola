@@ -36,10 +36,6 @@ export type ReasoningConfiguration = {
     defaultPreference?: string | null;
 };
 
-export function canSelectProfile(profile: RemoteProfile): boolean {
-    return profile.enabled && profile.endpoint.enabled !== false && profile.capabilities.includes('chat');
-}
-
 const efforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 export function reasoningOptions(value: ReasoningConfiguration, protocol: string, outputLimit = value.outputLimit ?? 16384) {

@@ -1,6 +1,7 @@
 package com.nola.work
 
 import android.content.Context
+import androidx.work.await
 import androidx.work.BackoffPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -31,18 +32,20 @@ class ScheduledActionScheduler @Inject constructor(
 ) {
     private val workManager: WorkManager get() = WorkManager.getInstance(context)
 
-    fun schedule(action: ScheduledActionEntity) {
-        cancel(action.id)
-        if (!action.enabled || action.scheduleFrequency == "manual") return
-        enqueue(action, ExistingWorkPolicy.REPLACE)
+    // Prepare on IO before changing either the definition or existing work.
+    fun prepare(action: ScheduledActionEntity): suspend () -> Unit {
+        if (!action.enabled || action.scheduleFrequency == "manual") return { cancel(action.id) }
+        return prepareEnqueue(action, ExistingWorkPolicy.REPLACE)
     }
 
-    fun scheduleNext(action: ScheduledActionEntity) {
+    suspend fun schedule(action: ScheduledActionEntity) = prepare(action).invoke()
+
+    suspend fun scheduleNext(action: ScheduledActionEntity) {
         if (!action.enabled || action.scheduleFrequency !in RECURRING_AUTOMATION_FREQUENCIES) return
-        enqueue(action, ExistingWorkPolicy.KEEP)
+        prepareEnqueue(action, ExistingWorkPolicy.KEEP).invoke()
     }
 
-    private fun enqueue(action: ScheduledActionEntity, policy: ExistingWorkPolicy) {
+    private fun prepareEnqueue(action: ScheduledActionEntity, policy: ExistingWorkPolicy): suspend () -> Unit {
         val occurrence = nextOccurrence(action)
         val occurrenceMillis = occurrence.toInstant().toEpochMilli()
         val occurrenceID = "${action.id}:$occurrenceMillis"
@@ -51,17 +54,20 @@ class ScheduledActionScheduler @Inject constructor(
             ScheduledActionWorker.KEY_OCCURRENCE_ID to occurrenceID,
             ScheduledActionWorker.KEY_SCHEDULED_AT to occurrenceMillis,
         )
-        val delay = Duration.between(Instant.now(), occurrence.toInstant())
-            .coerceAtLeast(Duration.ZERO)
-        val request = OneTimeWorkRequestBuilder<ScheduledActionWorker>()
-            .setInputData(inputData)
-            .setInitialDelay(delay)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .addTag(TAG)
-            .addTag(actionTag(action.id))
-            .build()
         val name = if (policy == ExistingWorkPolicy.KEEP) "scheduled_occurrence_$occurrenceID" else uniqueWorkName(action.id)
-        workManager.enqueueUniqueWork(name, policy, request)
+        return {
+            if (policy == ExistingWorkPolicy.REPLACE) cancel(action.id)
+            val delay = Duration.between(Instant.now(), occurrence.toInstant())
+                .coerceAtLeast(Duration.ZERO)
+            val request = OneTimeWorkRequestBuilder<ScheduledActionWorker>()
+                .setInputData(inputData)
+                .setInitialDelay(delay)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .addTag(TAG)
+                .addTag(actionTag(action.id))
+                .build()
+            workManager.enqueueUniqueWork(name, policy, request).await()
+        }
     }
 
     fun reconcileCompleted(actionId: String, occurrence: String) {
@@ -73,9 +79,8 @@ class ScheduledActionScheduler @Inject constructor(
         workManager.enqueueUniqueWork("scheduled_receipt_$occurrence", ExistingWorkPolicy.KEEP, request)
     }
 
-    fun cancel(actionId: String) {
-        workManager.cancelUniqueWork(uniqueWorkName(actionId))
-        workManager.cancelAllWorkByTag(actionTag(actionId))
+    suspend fun cancel(actionId: String) {
+        workManager.cancelAllWorkByTag(actionTag(actionId)).await()
     }
 
     fun cancelAll() {
@@ -87,6 +92,11 @@ class ScheduledActionScheduler @Inject constructor(
         val nowInstant = Instant.now()
         val now = nowInstant.toEpochMilli()
         val onceTarget = parseOnceTarget(action.scheduledTimeIso, zone)
+        if (action.scheduleFrequency == "once") {
+            require(onceTarget != null && onceTarget.toInstant().isAfter(nowInstant)) {
+                context.getString(com.nola.R.string.schedule_future_required)
+            }
+        }
         val result = application.executeQuery(kotlinx.serialization.json.buildJsonObject {
             put("type", "query_automation_occurrences")
             put("input", kotlinx.serialization.json.buildJsonObject {
@@ -97,9 +107,10 @@ class ScheduledActionScheduler @Inject constructor(
                 put("weekday", action.scheduledWeekday?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
                 action.cron?.trim()?.takeIf { it.isNotEmpty() }?.let { put("cron", it) }
                 put("once_at_ms", onceTarget?.toInstant()?.toEpochMilli()?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
-                put("after_ms", if (action.scheduleFrequency == "once") (onceTarget?.toInstant()?.toEpochMilli() ?: error("Invalid one-time date")) - 1 else now)
+                val onceMillis = onceTarget?.takeIf { action.scheduleFrequency == "once" }?.toInstant()?.toEpochMilli()
+                put("after_ms", onceMillis?.minus(1) ?: now)
                 val horizonDays = if (action.scheduleFrequency in setOf("monthly", "custom_cron")) 35L else 8L
-                put("through_ms", if (action.scheduleFrequency == "once") maxOf(now, onceTarget?.toInstant()?.toEpochMilli() ?: now) else now + horizonDays * 86_400_000L)
+                put("through_ms", onceMillis ?: now + horizonDays * 86_400_000L)
                 put("limit", 1)
             })
         }).jsonObject
@@ -109,7 +120,7 @@ class ScheduledActionScheduler @Inject constructor(
             return Instant.ofEpochMilli(queried).atZone(zone)
         }
         return computeNextOccurrenceLocally(action, zone, nowInstant)
-            ?: error("The schedule has no future occurrence")
+            ?: error(context.getString(com.nola.R.string.schedule_future_required))
     }
 
     companion object {

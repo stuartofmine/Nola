@@ -43,11 +43,7 @@ class SecureTokenStore @Inject constructor(
         return "$WEB_HOST_TOKEN_PREFIX$normalized"
     }
 
-    fun saveBackendAccessToken(token: String): Boolean = saveSecret(BACKEND_ACCESS_TOKEN, token)
-
     fun readBackendAccessToken(): String? = readSecret(BACKEND_ACCESS_TOKEN)
-
-    fun deleteBackendAccessToken() = deleteSecret(BACKEND_ACCESS_TOKEN)
 
     fun saveModelAccountSecret(reference: String, value: String): Boolean {
         require(reference.startsWith("android-model:"))
@@ -73,8 +69,6 @@ class SecureTokenStore @Inject constructor(
     }
 
     fun saveLocalModelApiKey(apiKey: String): Boolean = saveSecret(LOCAL_MODEL_API_KEY, apiKey)
-
-    fun readLocalModelApiKey(): String? = readSecret(LOCAL_MODEL_API_KEY)
 
     fun deleteLocalModelApiKey() = deleteSecret(LOCAL_MODEL_API_KEY)
 

@@ -58,7 +58,19 @@ data class ModelAttachment(
     val name: String,
     val mimeType: String,
     val base64Data: String,
+    val text: String? = null,
 )
+
+fun List<ModelAttachment>.documentAttachments(): JsonArray = buildJsonArray {
+    for (attachment in this@documentAttachments) {
+        val text = attachment.text ?: continue
+        add(buildJsonObject {
+            put("name", attachment.name)
+            put("mimeType", attachment.mimeType)
+            put("text", text)
+        })
+    }
+}
 
 fun ModelInput.providerMessages(): List<JsonObject> {
     val baseMessages = if (canonicalMessages.isNotEmpty()) canonicalMessages else buildList {
@@ -74,7 +86,8 @@ fun ModelInput.providerMessages(): List<JsonObject> {
             })
         }
     }
-    if (attachments.isEmpty()) return baseMessages
+    val images = attachments.filter { it.text == null }
+    if (images.isEmpty()) return baseMessages
     val lastUserIndex = baseMessages.indexOfLast {
         it["role"]?.let { role -> (role as? JsonPrimitive)?.content } == "user"
     }
@@ -97,7 +110,7 @@ fun ModelInput.providerMessages(): List<JsonObject> {
                     }
                     else -> Unit
                 }
-                attachments.forEach { attachment ->
+                images.forEach { attachment ->
                     add(buildJsonObject {
                         put("type", "image_url")
                         putJsonObject("image_url") {

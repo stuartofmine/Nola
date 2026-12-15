@@ -425,6 +425,8 @@ export function summarizeStageCounts(
     const counts = new Map<ExecutionStageKind, number>();
     for (const tc of toolCalls) {
         const stage = classifyToolCallStage(tc);
+        // Waiting for or polling a delegated task does not create another task.
+        if (stage === 'delegating' && tc.name === 'task_control') continue;
         counts.set(stage, (counts.get(stage) ?? 0) + 1);
     }
     const all = [...counts.entries()].map(([stage, count]) => ({ stage, count }));

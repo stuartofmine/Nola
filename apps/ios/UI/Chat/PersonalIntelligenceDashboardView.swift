@@ -31,9 +31,7 @@ struct PersonalIntelligenceDashboardView: View {
         (snapshot["events"]?.jsonArray ?? []).compactMap(\.jsonObject)
     }
     private var memories: [[String: AgentCoreJSONValue]] {
-        if let active = snapshot["active_memories"]?.jsonArray {
-            return active.compactMap(\.jsonObject)
-        }
+        if let active = snapshot.projectedActiveMemories { return active }
         let canonicalObjects: [[String: AgentCoreJSONValue]] = canonicalMemories.map { item in
             let normalizedKind: String
             switch item.record.kind.lowercased() {
@@ -632,7 +630,7 @@ struct PersonalIntelligenceDashboardView: View {
         var loadedCanonical = false
         do {
             canonicalMemories = try container.applicationRuntime
-                .listMemories(limit: 1_000)
+                .listMemories()
                 .filter { $0.deletedAtMs == nil }
             loadedCanonical = true
         } catch {
@@ -1088,7 +1086,7 @@ struct PersonalCapabilitiesLibraryView: View {
         case .plugins, .tools: EmptyView()
         case .skills:
             let entries = profile.uploadedSkills.enumerated().filter { _, item in
-                query.isEmpty || [item.name, item.description, item.content].contains { $0.localizedCaseInsensitiveContains(query) }
+                query.isEmpty || [item.name, profile.skillSummary(item), item.content].contains { $0.localizedCaseInsensitiveContains(query) }
             }
             if entries.isEmpty {
                 emptyState(isFiltered: !query.isEmpty, icon: "nola-file")
@@ -1097,7 +1095,7 @@ struct PersonalCapabilitiesLibraryView: View {
                     ForEach(entries, id: \.offset) { index, item in
                         PersonalCapabilityCard(
                             title: item.name.isEmpty ? piText("personal.capabilities.untitled_skill", "Untitled Skill") : item.name,
-                            detail: item.description.isEmpty ? skillPreview(item.content) : item.description,
+                            detail: profile.skillSummary(item).isEmpty ? skillPreview(item.content) : profile.skillSummary(item),
                             icon: "nola-file",
                             enabled: item.enabled,
                             onToggle: { toggleSkill(item, enabled: $0) },
@@ -1655,7 +1653,14 @@ private enum MemoryFilter: String, CaseIterable, Identifiable {
     }
 }
 
-private extension AgentCoreJSONValue {
+nonisolated extension Dictionary where Key == String, Value == AgentCoreJSONValue {
+    var projectedActiveMemories: [[String: AgentCoreJSONValue]]? {
+        self["active_memories"]?.jsonArray?.compactMap(\.jsonObject)
+            .filter { $0["status"]?.jsonString == "active" }
+    }
+}
+
+nonisolated extension AgentCoreJSONValue {
     var jsonString: String? {
         guard case .string(let value) = self else { return nil }
         return value

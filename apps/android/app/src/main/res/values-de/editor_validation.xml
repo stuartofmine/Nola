@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="memory_entry_duplicate">Dieser Eintrag ist bereits vorhanden.</string>
+    <string name="schedule_future_required">Wähle einen zukünftigen Ausführungszeitpunkt.</string>
+    <string name="model_unlisted_file">Nicht aufgeführte Modelldatei · %1$s (%2$s)</string>
+</resources>

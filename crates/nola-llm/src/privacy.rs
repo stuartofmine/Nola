@@ -371,21 +371,7 @@ fn secret_field(name: &str) -> bool {
     {
         return true;
     }
-    matches!(
-        field.replace('_', "").as_str(),
-        "apikey"
-            | "xapikey"
-            | "authorization"
-            | "password"
-            | "passwd"
-            | "token"
-            | "accesstoken"
-            | "refreshtoken"
-            | "clientsecret"
-            | "cookie"
-            | "setcookie"
-            | "privatekey"
-    )
+    nola_types::presentation::CREDENTIAL_KEYS.contains(&field.replace('_', "").as_str())
 }
 
 fn replace_fixed_patterns(text: &mut String, pairs: &[(&Regex, &str)]) -> usize {

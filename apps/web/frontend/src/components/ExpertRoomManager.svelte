@@ -636,11 +636,11 @@
         -webkit-backdrop-filter: blur(6px);
     }
     .mgr-standalone {
-        width: min(100%, 1024px);
+        width: 100%;
         min-width: 0;
         container-type: inline-size;
         margin: 0 auto;
-        padding: 20px;
+        padding: 0;
         display: flex;
         flex-direction: column;
         gap: 14px;
@@ -847,8 +847,9 @@
         text-align: left;
         padding: 12px 14px;
         border-radius: 16px;
-        border: 1px solid var(--glass-rim);
+        border: 1px solid var(--group-edge);
         background: var(--surface);
+        box-shadow: var(--surface-shadow);
         color: var(--content);
         cursor: pointer;
     }
@@ -969,7 +970,7 @@
         .field { font-size: 14px; }
     }
     @media (max-width: 760px) {
-        .mgr-standalone { padding: 12px 18px 24px; }
+        .mgr-standalone { padding-bottom: 24px; }
         .mgr-header { border-bottom: none; padding-bottom: 2px; }
         .mgr-form-col { padding: 14px; }
         .field :is(input, textarea, select) { font-size: 16px; min-width: 0; }
@@ -985,8 +986,17 @@
     .mgr-header, .mgr-header-actions { flex-wrap: wrap; }
     .mgr-form-col { gap: 16px; }
     .mgr-form-col .form-actions { position: sticky; bottom: 0; background: var(--surface); padding-block: 10px; }
+    .mgr-standalone .starter-rail {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 218px), 1fr));
+        gap: 10px;
+        overflow: visible;
+    }
+    .mgr-standalone .starter-card { min-width: 0; border-radius: 14px; gap: 10px; }
+    .mgr-standalone .starter-copy strong { font-size: 14px; white-space: normal; overflow-wrap: anywhere; }
+    .mgr-standalone .starter-copy small { font-size: 13px; line-height: 1.5; }
     @media (min-width: 761px) {
-        .starter-rail { display: grid; grid-template-columns: repeat(auto-fit,minmax(195px,1fr)); overflow: visible; }
+        .starter-rail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr)); overflow: visible; }
         .starter-card { min-width: 0; }
     }
     @media (max-width: 760px) {

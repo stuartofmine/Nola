@@ -9,6 +9,18 @@
 import SwiftUI
 import Combine
 
+private extension View {
+    @ViewBuilder
+    func initialChatOffset() -> some View {
+        if #available(iOS 18.0, *) {
+            defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            // iOS 17 uses the existing explicit scroll and bookmark restoration.
+            self
+        }
+    }
+}
+
 private struct ChatUserScrollObserver: ViewModifier {
     let began: () -> Void
     let ended: () -> Void
@@ -262,6 +274,9 @@ struct ChatMessageTimeline: View {
                         }
                     }
             }
+            // Start the lazy stack at the newest rows before the first frame.
+            // Later resizes and saved reading positions use the explicit follow policy.
+            .initialChatOffset()
             // Observe the reading position without pinning the old top row when
             // a new turn or a keyboard resize moves the end of the transcript.
             .scrollPosition(id: Binding<ChatTimelineMessageIdentity?>(

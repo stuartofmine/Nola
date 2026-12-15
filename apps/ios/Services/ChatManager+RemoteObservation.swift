@@ -40,7 +40,7 @@ extension ChatManager {
                     "consumer_id": .string(consumer), "now_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1000)),
                 ])) != .null {}
             } catch {
-                logger.log(.warn, "ChatManager", "Task notice delivery remains pending; inspection is still read-only")
+                logger.recovery("task_notice", error: error, owner: conversationIDString)
             }
             // Delivery can require an executable parent Host. Reading already
             // committed task facts must remain available when that Host is unavailable.
@@ -65,8 +65,7 @@ extension ChatManager {
                     self.agentTaskProjection = tasks
                 }
             } catch {
-                logger.log(.warn, "ChatManager", "Local task result observation remains pending",
-                    metadata: ["error": error.localizedDescription])
+                logger.recovery("task_projection", error: error, owner: conversationIDString)
             }
         }
     }
@@ -415,7 +414,7 @@ extension ChatManager {
             }
             for candidate in candidates {
                 do { try await recoverEmbeddedChild(candidate, runtime: runtime) }
-                catch { logger.log(.warn, "ChatManager", "Embedded task recovery remains unconfirmed", metadata: ["error": error.localizedDescription]) }
+                catch { logger.recovery("embedded_task", error: error, owner: nil) }
             }
             let after = candidates.isEmpty ? plan : try await Task.detached {
                 try runtime.executeAgentCommand(.object(["type": .string("load_mobile_task_wake_plan"),
@@ -644,10 +643,7 @@ extension ChatManager {
                     await discoverUnknownEffectRecovery()
                 }
             }
-            logger.log(.warn, "ChatManager", "Could not restore active local Run", metadata: [
-                "conversationId": session,
-                "error": error.localizedDescription,
-            ])
+            logger.recovery("restore_run", error: error, owner: session)
         }
     }
 

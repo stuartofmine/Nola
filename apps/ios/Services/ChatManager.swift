@@ -213,20 +213,6 @@ public final class ChatManager: ObservableObject {
     public nonisolated static let autoCompactTriggerPercentDefault = 85
     public nonisolated static let autoCompactTriggerPercentRange = 50...95
 
-    static func localAgentModePrompt(for prompt: String) -> String {
-        """
-        [Nola Agent Mode]
-        \(PromptTemplates.complexAgentMode)
-
-        [iOS Local Boundary]
-        This iOS-only Agent mode may use explicitly listed device tools after user approval. Device file tools are limited to user-selected files, and clipboard tools require foreground approval. Shell commands, process execution, and computer control are unavailable on the device. Host-side tools are available only through a connected Nola Web host.
-        It must not claim it executed code or used unavailable tools.
-
-        [User Request]
-        \(prompt)
-        """
-    }
-
     @Published public var processingState: ChatProcessingState = .idle
     /// Process-local submission feedback, owned by this Context's execution.
     /// Canonical journal refreshes must not erase a pre-admission failure.

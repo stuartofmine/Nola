@@ -61,24 +61,6 @@ nonisolated struct AgentNativeToolCallAccumulator {
         )
     }
 
-    // Kept for focused accumulator tests and non-streaming adapters. Native
-    // provider streams must use their protocol index so an initially-empty
-    // call id cannot split one logical call into two buffers.
-    mutating func append(
-        callId: String,
-        capabilityId: String,
-        argumentsDelta: String
-    ) {
-        let existingIndex = order.first { buffers[$0]?.callId == callId }
-        let index = existingIndex ?? ((order.max() ?? -1) + 1)
-        _ = append(
-            index: index,
-            callId: callId,
-            capabilityId: capabilityId,
-            argumentsDelta: argumentsDelta
-        )
-    }
-
     func completedCalls() throws -> [AgentCoreToolCall] {
         try order.map { index in
             guard let buffer = buffers[index], !buffer.capabilityId.isEmpty else {

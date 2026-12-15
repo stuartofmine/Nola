@@ -9,6 +9,7 @@ mkdir -p "$EVIDENCE_DIR/web" "$EVIDENCE_DIR/macos" "$EVIDENCE_DIR/mobile"
 export NOLA_E2E_EVIDENCE_DIR="$EVIDENCE_DIR"
 
 python3 scripts/generate_command_contract.py --check
+python3 scripts/generate_document_limits.py --check
 
 echo "==> [Phase 1/6] Rust Real-Environment Runtime E2E (isolated macOS GUI env + real g++ Seatbelt + SQLite v2 + live nola web)"
 cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null

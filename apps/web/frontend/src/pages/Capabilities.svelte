@@ -1,4 +1,5 @@
 <script lang="ts">
+    import PrototypeIcon from '../components/PrototypeIcon.svelte';
     import { randomId } from '../lib/randomId';
     import { workspaceBeforeUnload, workspaceDialog, workspaceElements, workspacePageApi, workspacePageLocation } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
@@ -356,11 +357,11 @@
 </script>
 
 <svelte:window onbeforeunload={beforeUnload} />
-<svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : 'capability.title')} — Nola</title>{/if}</svelte:head>
+<svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : 'shell.quickNav.expertsSkills')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
 {#if !hostedInWorkspace}
 <header class="page-header">
-    <div><h1>{t($locale, 'capability.title')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
+    <div><h1>{t($locale, 'shell.quickNav.expertsSkills')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
     <div class="actions">
         {#if isCapabilityListTab}
             {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
@@ -416,19 +417,24 @@
                 <div class="capability-row">
                     <button type="button" class="capability-open" onclick={() => edit(item, index)} disabled={busy}>
                         <span class="capability-title-row">
+                            <span class="capability-icon" class:connection={mode === 'mcp'}>
+                                <PrototypeIcon name={mode === 'mcp' ? 'progress' : 'artifacts'} size={16} />
+                            </span>
                             <strong>{displayName(item)}</strong>
-                            <span class="capability-badge" data-builtin={isBuiltIn(item) || undefined}>{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
                         </span>
                         <span class="summary muted">{displayDescription(item)}</span>
                         {#if item.category_name}<span class="capability-category muted">{item.category_name}</span>{/if}
                     </button>
-                    <label class="capability-switch">
-                        <input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => {
-                            const next = event.currentTarget.checked;
-                            event.currentTarget.checked = item.enabled !== false;
-                            void toggleInline(item, index, next);
-                        }} />
-                    </label>
+                    <div class="capability-footer">
+                        <span class="capability-badge">{t($locale, isBuiltIn(item) ? 'capability.builtin' : 'capability.custom')}</span>
+                        <label class="capability-switch">
+                            <input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => {
+                                const next = event.currentTarget.checked;
+                                event.currentTarget.checked = item.enabled !== false;
+                                void toggleInline(item, index, next);
+                            }} />
+                        </label>
+                    </div>
                 </div>
             </div>
         {/each}</div></section>
@@ -553,13 +559,13 @@
     .capability-filters { display: flex; gap: 10px; flex-wrap: wrap; }
     .capability-filters label { flex: 0 1 170px; min-width: 0; }
     .capability-filters label:first-child { flex: 1 1 200px; }
-    .capability-filters input { border-radius: 999px; padding-inline: 14px; }
+    .capability-filters input { border-radius: 12px; padding-inline: 14px; }
     .filter-caption { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
     .category h2 .muted { font-size: 12px; margin-left: 5px; font-weight: 400; }
     .category { display: grid; gap: 12px; margin-bottom: 24px; }
     .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(306px, 100%), 1fr)); gap: 12px; }
     .hosted-in-workspace { padding-top: 16px; gap: 14px; }
-    .gallery .capability { padding: 16px; border: 1px solid var(--hairline); }
+    .gallery .capability { padding: 14px 16px 8px; border: 1px solid var(--group-edge); align-content: stretch; }
     .gallery .capability:focus-within { border-color: var(--outline); }
     @media (hover: hover) {
         .gallery .capability:has(.capability-open:hover) { border-color: var(--glass-rim); background: var(--surface-elevated); }
@@ -573,15 +579,14 @@
     .capabilities-toolbar > .tabs button { flex: none; padding-inline: 12px; }
     #capability-panel { min-width: 0; }
     .capability { text-align: start; min-width: 0; overflow-wrap: anywhere; padding: 16px 20px; gap: 6px; }
-    .capability-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-    .capability-open { display: grid; gap: 6px; flex: 1; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
+
+    .capability-open { display: grid; align-content: start; gap: 10px; white-space: normal; min-width: 0; text-align: start; border: 0; background: transparent; box-shadow: none; padding: 2px 0; min-height: 0; }
     .capability-open:hover:not(:disabled) { background: transparent; border-color: transparent; }
     .capability-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .capability-badge { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: .75rem; font-weight: 500; line-height: 1.5; }
-    .capability-badge[data-builtin] { background: var(--accent-subtle); color: var(--content); }
+
     .capability-category { font-size: .8125rem; }
     .capability-switch { display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 36px; }
-    .capability .summary { font-size: .9rem; line-height: 1.55; }
+    .capability .summary { font-size: 13px; font-weight: 400; line-height: 1.55; }
     .capability strong { font-size: 1rem; font-weight: 600; }
     .summary { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 12px; }
@@ -629,4 +634,41 @@
         gap: 4px;
     }
     .scope-disclosure-body p { margin: 0; font-size: 12.5px; }
+
+    .capability-icon {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 29px;
+        height: 29px;
+        color: var(--info);
+        background: color-mix(in srgb, currentColor 9%, transparent);
+        border-radius: 9px;
+    }
+    .capability-icon.connection { color: var(--success); }
+    .capability-title-row strong {
+        flex: 1;
+        min-width: 0;
+        font-size: 14px;
+        overflow-wrap: anywhere;
+    }
+    .capability-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+    .capability-footer .capability-badge {
+        background: transparent;
+        border: none;
+        color: var(--muted);
+        padding: 0;
+        font-size: 12px;
+    }
+
+    .capability-row { display: grid; grid-template-rows: 1fr auto; gap: 6px; min-width: 0; }
+
+    @media (pointer: fine) {
+        .gallery .capability:has(.capability-open:hover) { border-color: color-mix(in srgb, var(--content) 22%, transparent); }
+    }
 </style>

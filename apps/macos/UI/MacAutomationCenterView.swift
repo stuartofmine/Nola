@@ -729,7 +729,7 @@ enum MacAutomationEditorValidation {
         name: String,
         prompt: String,
         workspacePath: String,
-        validatesPersonalDataAge: Bool,
+        validatesDataAge: Bool,
         maximumDataAge: String,
         timeoutMinutes: String,
         retryCount: String,
@@ -750,7 +750,7 @@ enum MacAutomationEditorValidation {
             return String(localized: "Choose a workspace to continue.", table: "AutomationCenter")
         }
         _ = authorizationApproved
-        if validatesPersonalDataAge {
+        if validatesDataAge {
             guard let maximumAge = Int(maximumDataAge), (5...10_080).contains(maximumAge) else {
                 return String(localized: "Maximum data age must be between 5 and 10,080 minutes.", table: "AutomationCenter")
             }
@@ -978,7 +978,7 @@ private struct MacAutomationEditor: View {
                         .toggleStyle(.checkbox)
                     }
 
-                    if contextSources.contains(.personalData) {
+                    if !contextSources.isEmpty {
                         LabeledContent(String(localized: "Maximum data age", table: "AutomationCenter")) {
                             HStack(spacing: 6) {
                                 TextField("60", text: $maximumDataAge)
@@ -1121,7 +1121,7 @@ private struct MacAutomationEditor: View {
                         isEnabled: canPreserveAuthorization ? (existing?.isEnabled ?? true) : false,
                         createdAt: existing?.createdAt ?? .now,
                         contextSources: contextSources,
-                        webSourceIDs: selectedWebSourceIDs,
+                        webSourceIDs: selectedWebSourceIDs.intersection(webSourceStore.sources.filter(\.isEnabled).map(\.id)),
                         maximumDataAgeMinutes: Int(maximumDataAge) ?? 60,
                         timeoutMinutes: Int(timeoutMinutes) ?? 30,
                         retryCount: Int(retryCount) ?? 0,
@@ -1213,7 +1213,7 @@ private struct MacAutomationEditor: View {
             name: name,
             prompt: prompt,
             workspacePath: workspacePath,
-            validatesPersonalDataAge: contextSources.contains(.personalData),
+            validatesDataAge: !contextSources.isEmpty,
             maximumDataAge: maximumDataAge,
             timeoutMinutes: timeoutMinutes,
             retryCount: retryCount,

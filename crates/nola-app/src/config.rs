@@ -835,26 +835,60 @@ pub fn load_active_config(store: &Store) -> AppliedConfig {
     load_applied_config(store)
 }
 
-/// Returns true if a connection currently has a configured credential (Vault/literal key or non-empty env var).
+pub(crate) fn resolve_connection_api_key(conn: &ConnectionConfig) -> Option<String> {
+    conn.api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|k| std::env::var(k).ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            conn.api_key.as_deref().and_then(|raw| {
+                if let Some(env_name) = raw.trim().strip_prefix("env:") {
+                    std::env::var(env_name.trim())
+                        .ok()
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                } else {
+                    let trimmed = raw.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+            })
+        })
+}
+
 pub fn connection_has_api_key(conn: &ConnectionConfig) -> bool {
-    if let Some(env_name) = &conn.api_key_env {
-        if std::env::var(env_name)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-        {
-            return true;
-        }
+    resolve_connection_api_key(conn).is_some()
+}
+
+impl ConnectionConfig {
+    pub(crate) fn model_protocol(&self) -> ModelProtocol {
+        crate::model_catalog::model_protocol(
+            self.protocol.as_deref().or(self.provider.as_deref()).unwrap_or_default(),
+        )
     }
-    if let Some(raw) = &conn.api_key {
-        let trimmed = raw.trim();
-        if let Some(env_name) = trimmed.strip_prefix("env:") {
-            return std::env::var(env_name.trim())
-                .ok()
-                .is_some_and(|v| !v.trim().is_empty());
-        }
-        return !trimmed.is_empty();
+
+    /// Discovery and profile projection must not trigger network requests.
+    pub(crate) fn model_capabilities(
+        &self, id: &str, model: Option<&ModelEntry>, allow_net: bool,
+    ) -> ModelCapabilities {
+        let declared = model.and_then(|m| m.capabilities.as_ref());
+        let mut caps = crate::model_catalog::infer_model_capabilities(id, declared);
+        let (reasoning, levels) = crate::model_catalog::resolve_reasoning_capability(
+            declared, &self.endpoint, id, caps.reasoning, &caps.supported_reasoning_levels, allow_net,
+        );
+        caps.reasoning = reasoning;
+        caps.stream_reasoning = reasoning;
+        caps.supports_reasoning_summary = reasoning;
+        caps.supported_reasoning_levels = levels;
+        caps.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
+            declared, &self.endpoint, id,
+            model.is_some_and(|m| m.temperature.is_some() || m.top_p.is_some() || m.top_k.is_some()),
+            allow_net,
+        );
+        caps
     }
-    false
 }
 
 /// Serialize `LlmSection` for public HTTP APIs with all plaintext `api_key` values stripped to `""`
@@ -1269,42 +1303,13 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
     if let Some((sel_connection, sel_model)) = resolved_selection {
         if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == sel_connection) {
             let entry = conn.models.iter().find(|m| m.id == sel_model);
-            let proto_raw = conn
-                .protocol
-                .as_deref()
-                .or(conn.provider.as_deref())
-                .unwrap_or("chat_completions");
-            let protocol = ModelProtocol::parse(proto_raw).unwrap_or(ModelProtocol::OpenAiChat);
+            let protocol = conn.model_protocol();
             let api_key = resolve_api_key(conn);
-            let mut caps = crate::web_api::infer_model_capabilities(
-                &sel_model,
-                entry.and_then(|e| e.capabilities.as_ref()),
-            );
             let allow_net = cfg.network_policy.as_deref() != Some("deny");
-            let (resolved_reasoning, resolved_reasoning_levels) =
-                crate::model_catalog::resolve_reasoning_capability(
-                    entry.and_then(|e| e.capabilities.as_ref()),
-                    &conn.endpoint,
-                    &sel_model,
-                    caps.reasoning,
-                    &caps.supported_reasoning_levels,
-                    allow_net,
-                );
-            caps.reasoning = resolved_reasoning;
-            caps.stream_reasoning = resolved_reasoning;
-            caps.supports_reasoning_summary = resolved_reasoning;
-            caps.supported_reasoning_levels = resolved_reasoning_levels;
+            let caps = conn.model_capabilities(&sel_model, entry, allow_net);
             let temp = entry.and_then(|e| e.temperature);
             let top_p = entry.and_then(|e| e.top_p);
             let top_k = entry.and_then(|e| e.top_k);
-            caps.sampling_parameters =
-                crate::model_catalog::resolve_sampling_parameters_capability(
-                    entry.and_then(|e| e.capabilities.as_ref()),
-                    &conn.endpoint,
-                    &sel_model,
-                    temp.is_some() || top_p.is_some() || top_k.is_some(),
-                    allow_net,
-                );
             let resolved_ctx = crate::model_catalog::resolve_model_context_window(
                 entry.and_then(|e| e.context_window),
                 &conn.endpoint,
@@ -1380,21 +1385,12 @@ pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, Stri
 }
 
 fn resolve_api_key(conn: &ConnectionConfig) -> String {
-    if let Some(env_name) = &conn.api_key_env {
-        if let Ok(val) = std::env::var(env_name) {
-            if !val.trim().is_empty() {
-                return val;
-            }
-        }
+    if let Some(key) = resolve_connection_api_key(conn) {
+        return key;
     }
-    if let Some(raw) = &conn.api_key {
-        if let Some(env_name) = raw.strip_prefix("env:") {
-            // NEVER return literal `"env:VAR_NAME"` as a bearer token when unset!
-            return std::env::var(env_name.trim()).unwrap_or_default();
-        }
-        if !raw.trim().is_empty() {
-            return raw.clone();
-        }
+    // An explicit credential reference must never fall through to an unrelated key.
+    if conn.api_key.as_deref().is_some_and(|v| v.trim().starts_with("env:")) {
+        return String::new();
     }
     std::env::var("NOLA_BENCHMARK_TOKEN")
         .or_else(|_| std::env::var("OPENAI_API_KEY"))

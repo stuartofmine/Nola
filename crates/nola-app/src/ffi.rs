@@ -1023,15 +1023,15 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
     // intelligence arrays intact for existing callers and activity history.
     let store = &app_ref.inner.store;
     let now = nola_types::now_ms();
-    let active: Vec<Value> = store.search_memory("", None, 2000).unwrap_or_default()
+    let Ok(snapshot) = store.memory_snapshot() else {
+        return std::ptr::null_mut();
+    };
+    let active: Vec<Value> = snapshot
         .into_iter()
         .filter(|item| item.eligible_for_context_recall())
         .filter_map(|item| {
             let meta = nola_modules::load_memory_metadata(store, &item.id);
-            if meta.superseded_by.is_some()
-                || meta.valid_until_ms.is_some_and(|end| end <= now)
-                || meta.valid_from_ms.is_some_and(|start| start > now)
-            {
+            if !meta.is_active_at(now) {
                 return None;
             }
             let mut kind = meta.kind;
@@ -1053,7 +1053,7 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
             }
             Some(json!({"id":item.id, "statement":item.content, "kind":kind.as_str(),
                 "confidence":confidence, "status":"active", "source_event_ids":evidence}))
-        }).take(1000).collect();
+        }).collect();
     let outcomes = parse_items("intelligence:outcome");
     let strategies: Vec<Value> = app_ref
         .inner
@@ -1087,22 +1087,15 @@ pub unsafe extern "C" fn nola_core_application_intelligence_clear(
         return false;
     }
     let app_ref = unsafe { &*app };
-    for ns in [
-        "intelligence",
-        "intelligence:event",
-        "intelligence:memory",
-        "intelligence:outcome",
-    ] {
-        let items = app_ref
-            .inner
-            .store
-            .search_memory("", Some(ns), 1000)
-            .unwrap_or_default();
-        for item in items {
-            let _ = app_ref.inner.store.delete_memory(&item.id);
+    app_ref.inner.store.with_write_tx(|tx| {
+        for item in tx.memory_snapshot()? {
+            if matches!(item.namespace.as_str(), "intelligence" | "intelligence:event"
+                | "intelligence:memory" | "intelligence:outcome") {
+                tx.delete_memory(&item.id)?;
+            }
         }
-    }
-    true
+        Ok(())
+    }).is_ok()
     })
 }
 
@@ -1226,7 +1219,8 @@ pub unsafe extern "C" fn nola_core_intelligence_recall(
     if recalled_v2.is_empty() && !query.is_empty() {
         // Fallback: broader token search over all stored memories
         if let Ok(all_mem) = store.search_memory("", None, 200) {
-            for m in all_mem {
+            let now = nola_types::now_ms();
+            for m in all_mem.into_iter().filter(|m| m.eligible_for_context_recall()) {
                 let hay =
                     format!("{} {} {}", m.title, m.content, m.tags.join(" ")).to_ascii_lowercase();
                 let hits = query_tokens
@@ -1235,7 +1229,9 @@ pub unsafe extern "C" fn nola_core_intelligence_recall(
                     .count();
                 if hits > 0 {
                     let meta = nola_modules::load_memory_metadata(&store, &m.id);
-                    recalled_v2.push(nola_modules::MemoryRecordV2::from_parts(m, meta));
+                    if meta.is_active_at(now) {
+                        recalled_v2.push(nola_modules::MemoryRecordV2::from_parts(m, meta));
+                    }
                 }
             }
             recalled_v2.truncate(limit);
@@ -5017,7 +5013,7 @@ pub unsafe extern "C" fn nola_core_extract_document_json(
         let mime = meta["mime"].as_str().unwrap_or_default();
         let data = unsafe { std::slice::from_raw_parts(bytes, bytes_len) };
         to_owned_c_string(
-            nola_tools::parse_document(name, mime, data)
+            nola_tools::binary_docs::parse_document_input(name, mime, data, meta["operation"].as_str())
                 .into_json()
                 .to_string(),
         )

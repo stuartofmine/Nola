@@ -335,23 +335,6 @@ enum MacToolPresentationPolicy {
     }
 }
 
-enum MacThinkingPresentationPolicy {
-    static func summary(
-        at index: Int,
-        in traces: [MacAssistantTrace]
-    ) -> String {
-        let hasPreviousTool = traces[..<index].contains { $0.kind == .tool }
-        let hasNextTool = traces[(index + 1)...].contains { $0.kind == .tool }
-        if hasPreviousTool, hasNextTool {
-            return String(localized: "Reviewing the tool result")
-        }
-        if hasPreviousTool {
-            return String(localized: "Preparing the answer")
-        }
-        return String(localized: "Planning the next step")
-    }
-}
-
 enum MacAssistantStatusVisibilityPolicy {
     static func shouldShow(
         hasTraces: Bool,

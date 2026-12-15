@@ -14,9 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.CardGiftcard
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Refresh
@@ -87,12 +84,10 @@ internal fun ActivityScreen(
         onPauseOrDispose { }
     }
     val fallbackTitle = stringResource(R.string.conversation_untitled)
-    // Strict allowlist: passive birthday/calendar/holiday feeds remain in Data Sources,
-    // never cluttering the unified Actionable Result Activity view.
-    val visiblePersonalItems = emptyList<PersonalAttentionItem>()
-    val attentionEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "attention" } }
-    val runningEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "running" } }
-    val outcomeEntries = remember(state.entries) { state.entries.filter { it.resolvedSection() == "outcome" } }
+    val sections = remember(state.entries) { state.entries.groupBy { it.section } }
+    val attentionEntries = sections["attention"].orEmpty()
+    val runningEntries = sections["running"].orEmpty()
+    val outcomeEntries = sections["outcome"].orEmpty()
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         val actions: @Composable () -> Unit = {
@@ -147,7 +142,7 @@ internal fun ActivityScreen(
                         { selectedTab = "background" }, tabWeight = 2.4f)
                 }
             }
-            if (state.hasLoaded && !state.loading && !state.failed && state.entries.isEmpty() && visiblePersonalItems.isEmpty()) item {
+            if (state.hasLoaded && !state.loading && !state.failed && state.entries.isEmpty()) item {
                 val filtered = selectedTab != "all" || search.isNotBlank()
                 NolaEmptyState(
                     icon = if (filtered) Icons.Filled.Search else Icons.Filled.History,
@@ -175,17 +170,6 @@ internal fun ActivityScreen(
                         onOpenConversation = onOpenConversation,
                         onExecuteAction = { action -> viewModel.executeCardAction(action, entry) },
                     )
-                }
-            }
-            if (visiblePersonalItems.isNotEmpty()) {
-                item(key = "sec_personal") {
-                    ActivitySectionHeader(
-                        title = stringResource(R.string.activity_section_personal),
-                        dotColor = Color(0xFFEC4899),
-                    )
-                }
-                items(visiblePersonalItems, key = { "per_${it.id}" }) { item ->
-                    ActivityPersonalGlassCard(item = item, isDark = isDark)
                 }
             }
             if (runningEntries.isNotEmpty()) {
@@ -395,78 +379,6 @@ private fun activityStatus(status: String): Int = when (status) {
 }
 
 @Composable
-private fun ActivityPersonalGlassCard(
-    item: PersonalAttentionItem,
-    isDark: Boolean,
-) {
-    val (icon, tint) = when (item.category) {
-        PersonalAttentionCategory.BIRTHDAY -> Icons.Filled.CardGiftcard to Color(0xFFEC4899)
-        PersonalAttentionCategory.CALENDAR -> Icons.Filled.CalendarMonth to MaterialTheme.colorScheme.primary
-        PersonalAttentionCategory.REMINDER -> Icons.Filled.Checklist to NolaColors.warning
-    }
-    val accentBorder = if (item.isUrgent) tint.copy(alpha = if (isDark) 0.42f else 0.34f) else Color.Unspecified
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .nolaSurface(radius = 18.dp, border = accentBorder)
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .background(tint.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = item.title,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 15.5.sp,
-                        lineHeight = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                val itemDateFormat = remember(java.util.Locale.getDefault()) {
-                    DateFormat.getDateInstance(DateFormat.SHORT)
-                }
-                Text(
-                    text = itemDateFormat.format(Date(item.timestampMs)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (item.subtitle.isNotEmpty()) {
-                Text(
-                    text = item.subtitle,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun ActivitySectionHeader(
     title: String,
     dotColor: Color,
@@ -500,7 +412,7 @@ private fun ActivityGlassCard(
     onOpenConversation: (String) -> Unit,
     onExecuteAction: (ActivityAction) -> Unit = {},
 ) {
-    val sec = entry.resolvedSection()
+    val sec = entry.section
     val isFailed = entry.status == "failed" || entry.status == "error"
     val dotColor = when {
         isFailed -> MaterialTheme.colorScheme.error

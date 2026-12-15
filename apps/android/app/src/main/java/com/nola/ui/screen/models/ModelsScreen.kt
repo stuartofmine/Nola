@@ -53,6 +53,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -316,6 +318,7 @@ fun ModelsScreen(
             }
         }
         com.nola.ui.components.HostWorkspaceAndModelsSheet(
+            directoryHostKey = state.workspaceGeneration.takeIf { state.switchingWebHostId == null },
             hostDisplayName = hostName,
             hostOnline = state.activeHostOnline,
             initialTab = initialTab,
@@ -682,6 +685,29 @@ fun ModelsScreen(
             }, manageHost = manageHostModels)
         }
         if (activeTab == 1) {
+            var cleanup by remember { mutableStateOf<com.nola.llm.local.DeviceModelStore.UnlistedFile?>(null) }
+            state.unlistedFiles.forEach { file ->
+                val size = android.text.format.Formatter.formatFileSize(context, file.size)
+                TextButton(onClick = { cleanup = file }) {
+                    Text(stringResource(R.string.model_unlisted_file, file.name, size))
+                }
+            }
+            cleanup?.let { file ->
+                com.nola.ui.components.NolaAlertDialog(
+                    onDismissRequest = { cleanup = null },
+                    title = { Text(stringResource(R.string.common_delete)) },
+                    text = { Text(stringResource(R.string.model_unlisted_file, file.name,
+                        android.text.format.Formatter.formatFileSize(context, file.size))) },
+                    confirmButton = {
+                        TextButton(onClick = { cleanup = null; viewModel.deleteUnlisted(file) }) {
+                            Text(stringResource(R.string.common_delete))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { cleanup = null }) { Text(stringResource(R.string.common_cancel)) }
+                    },
+                )
+            }
             if (state.installedLocalModels.isNotEmpty()) {
                 ModelListCard(
                     title = stringResource(R.string.models_local_models),
@@ -914,7 +940,6 @@ fun ModelsScreen(
                     onActivate = { viewModel.selectModel(webHostModel) },
                     onOpenWorkspacePicker = {
                         hostDetailSheetTab = 0
-                        viewModel.browseActiveHostWorkspaceDirectories(null)
                     },
                     onOpenModelsSheet = {
                         hostDetailSheetTab = 1
@@ -2429,13 +2454,14 @@ private fun discoverRemoteModels(
 ): List<String> {
     val base = endpoint.trim().trimEnd('/')
     require(RemoteModelEndpointURL.isValid(base)) { invalidEndpointMessage }
-    val isAnthropic = protocol == ModelWireProtocol.Anthropic || base.contains("anthropic.com", ignoreCase = true)
+    val isAnthropic = protocol == ModelWireProtocol.Anthropic
     val modelsUrl = when {
         base.endsWith("/models") -> base
         isAnthropic && !base.endsWith("/v1") -> "$base/v1/models"
         else -> "$base/models"
     }
     val conn = (java.net.URL(modelsUrl).openConnection() as java.net.HttpURLConnection).apply {
+        instanceFollowRedirects = false
         requestMethod = "GET"
         connectTimeout = 10_000
         readTimeout = 10_000
@@ -2507,12 +2533,21 @@ private fun EndpointConfigFields(
     var discoveryError by remember { mutableStateOf<String?>(null) }
     var discoveryJob by remember { mutableStateOf<Job?>(null) }
     val endpointInvalid = endpoint.isNotBlank() && !RemoteModelEndpointURL.isValid(endpoint)
-    LaunchedEffect(endpoint, key) {
+    fun invalidateDiscovery() {
         discoveryJob?.cancel()
         discoveryJob = null
         discovering = false
         discoveredModels = emptyList()
         discoveryError = null
+    }
+    fun changeEndpoint(value: String) {
+        if (value == endpoint) return
+        invalidateDiscovery()
+        if (endpoint.trim().trimEnd('/') != value.trim().trimEnd('/')) {
+            key = ""
+            showApiKey = false
+        }
+        endpoint = value
     }
     val selectedPresetId = remember(endpoint) {
         val trimmed = endpoint.trim().trimEnd('/')
@@ -2548,13 +2583,14 @@ private fun EndpointConfigFields(
                     ),
                     onClick = {
                         if (preset.id != "custom") {
-                            endpoint = preset.baseUrl
+                            changeEndpoint(preset.baseUrl)
                             if (model.isBlank() || API_PROVIDER_PRESETS.any { it.defaultModel == model }) {
                                 model = preset.defaultModel
                             }
+                            if (protocol != preset.protocol) invalidateDiscovery()
                             protocol = preset.protocol
                         } else {
-                            endpoint = ""
+                            changeEndpoint("")
                         }
                     },
                     label = { Text(label) },
@@ -2569,7 +2605,7 @@ private fun EndpointConfigFields(
         )
         OutlinedTextField(
             endpoint,
-            { endpoint = it },
+            ::changeEndpoint,
             label = { Text(stringResource(R.string.models_base_url)) },
             placeholder = { Text("https://api.example.com/v1") },
             shape = RoundedCornerShape(14.dp),
@@ -2586,7 +2622,10 @@ private fun EndpointConfigFields(
         )
         OutlinedTextField(
             key,
-            { key = it },
+            {
+                if (key != it) invalidateDiscovery()
+                key = it
+            },
             label = { Text(stringResource(R.string.models_api_key)) },
             shape = RoundedCornerShape(14.dp),
             colors = fieldColors,
@@ -2637,17 +2676,21 @@ private fun EndpointConfigFields(
                     val targetProtocol = protocol
                     discoveryJob = scope.launch {
                         val currentJob = coroutineContext[Job]
+                        fun current() = discoveryJob === currentJob && endpoint.trim() == targetEndpoint &&
+                            key.trim() == targetKey && protocol == targetProtocol
                         try {
                             val found = withContext(Dispatchers.IO) {
                                 discoverRemoteModels(targetEndpoint, targetKey, targetProtocol, invalidEndpointMsg)
                             }
-                            discoveredModels = found
+                            if (!current()) return@launch
+                            discoveredModels = found.distinct()
                             if (found.isEmpty()) {
                                 discoveryError = discoverEmptyMsg
                             }
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
+                            if (!current()) return@launch
                             discoveryError = e.message?.takeIf { it.isNotBlank() }?.let { "$it · $discoverFailedMsg" } ?: discoverFailedMsg
                         } finally {
                             if (discoveryJob === currentJob) {
@@ -2666,10 +2709,10 @@ private fun EndpointConfigFields(
                     Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.models_discover))
+                Text(stringResource(if (discoveredModels.isEmpty()) R.string.models_discover else R.string.models_chatgpt_refresh))
             }
             if (discovering) {
-                TextButton(onClick = { discoveryJob?.cancel(); discovering = false }) {
+                TextButton(onClick = { invalidateDiscovery() }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -2684,11 +2727,11 @@ private fun EndpointConfigFields(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    discoveredModels.take(40).forEach { id ->
+                    items(discoveredModels, key = { it }) { id ->
                         val modelSelected = model.trim() == id
                         FilterChip(
                             selected = modelSelected,
@@ -2729,7 +2772,10 @@ private fun EndpointConfigFields(
                         },
                         selected = protocol == value,
                         enabled = !saving
-                    ) { protocol = value }
+                    ) {
+                        if (protocol != value) invalidateDiscovery()
+                        protocol = value
+                    }
                 }
             }
         }

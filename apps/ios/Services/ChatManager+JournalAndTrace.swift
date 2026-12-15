@@ -242,8 +242,7 @@ extension ChatManager {
                         let content = try await self.committedJournalReader.read(at: cursor)
                         self.presentJournalContent(content, generation: generation)
                     } catch {
-                        self.logger.log(.warn, "ChatManager", "Committed journal presentation is unavailable",
-                            metadata: ["conversationId": cursor.identity.conversation_id, "error": error.localizedDescription])
+                        self.logger.recovery("journal_presentation", error: error, owner: cursor.identity.conversation_id)
                     }
                 }
             }

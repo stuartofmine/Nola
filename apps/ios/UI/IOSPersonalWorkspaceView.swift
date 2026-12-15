@@ -574,7 +574,8 @@ struct IOSInformationView: View {
             let result: ([IOSConversationDirectoryEntry], IOSInformationSummary) = try await Task.detached {
                 let dir = try IOSWorkspaceReadFacts.conversationDirectory(runtime: runtime)
                 let knowledgeEntries = dir.filter { !$0.knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                let memories = (try? runtime.listMemories(limit: 1_000))?.filter { $0.deletedAtMs == nil } ?? []
+                let active = runtime.intelligenceSnapshot()?.projectedActiveMemories
+                let memories = (try? runtime.listMemories())?.filter { $0.deletedAtMs == nil } ?? []
                 let sources = (try? runtime.listDataSources()) ?? []
                 let attentionCount = sources.filter { $0.defaultEnabled && $0.lastSuccessfulReadAtMs == nil }.count
 
@@ -590,7 +591,7 @@ struct IOSInformationView: View {
 
                 let snap = IOSInformationSummary(
                     knowledgeCount: knowledgeEntries.count,
-                    memoryCount: memories.count,
+                    memoryCount: active?.count ?? memories.count,
                     dataSourceCount: sources.count,
                     attentionSourceCount: attentionCount,
                     lastUpdatedAt: latestDate

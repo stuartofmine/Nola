@@ -933,6 +933,18 @@ public final class IOSPairedHostRoster {
         }
     }
 
+    nonisolated static func clearAll(userDefaults: UserDefaults = .standard) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        userDefaults.removeObject(forKey: profilesKey)
+        userDefaults.removeObject(forKey: activeHostIDKey)
+        // Never repopulate a cleared roster from a stale model during teardown.
+        userDefaults.set(true, forKey: migratedKey)
+        return userDefaults.object(forKey: profilesKey) == nil
+            && userDefaults.object(forKey: activeHostIDKey) == nil
+            && userDefaults.bool(forKey: migratedKey)
+    }
+
     nonisolated public static func loadProfiles(userDefaults: UserDefaults = .standard) -> [IOSPairedHostProfile] {
         lock.lock()
         defer { lock.unlock() }

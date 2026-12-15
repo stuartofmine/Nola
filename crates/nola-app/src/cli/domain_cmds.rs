@@ -143,7 +143,7 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
     match args.first().map(String::as_str) {
         Some("list") | None => {
             let items = store
-                .search_memory("", None, 200)
+                .memory_snapshot()
                 .map_err(|e| e.to_string())?;
             let records: Vec<Value> = items
                 .iter()
@@ -231,14 +231,6 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                 created_at_ms,
                 updated_at_ms: existing.as_ref().map_or(ts, |m| ts.max(m.updated_at_ms.saturating_add(1))),
             };
-            if let Some(original) = existing {
-                if !store.revise_memory(&item, original.updated_at_ms).map_err(|e| e.to_string())? {
-                    return Err(crate::tui::memory_revision_changed(lang));
-                }
-            } else {
-                store.upsert_memory(&item).map_err(|e| e.to_string())?;
-            }
-
             // Merge & persist extended memory metadata (`memory_meta:{id}`)
             let meta_key = format!("memory_meta:{id}");
             let mut meta = store
@@ -289,8 +281,12 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                 meta.insert("supersedes".into(), json!(supersedes));
             }
             let meta_val = Value::Object(meta);
-            store.set_kv(&meta_key, &meta_val).map_err(|e| e.to_string())?;
-            crate::web_api::persist_memory_v2_metadata(store, &id, &scope, &kind, &meta_val);
+            let revision = existing.as_ref().map(|m| m.updated_at_ms);
+            if !crate::web_api::commit_memory(store, &item, revision, &scope, &kind, Some(&meta_val))
+                .map_err(|e| e.to_string())?
+            {
+                return Err(crate::tui::memory_revision_changed(lang));
+            }
 
             let record = crate::web_api::memory_item_to_record_with_store(store, &item);
             println!(
@@ -546,6 +542,52 @@ pub(super) fn handle_modules_cmd(suite: &ModulesSuite, args: &[String]) -> Resul
     Ok(0)
 }
 
+/// Short-lived worker for the Mac scheduler. While a job is running we must
+/// continue admitting other minutes, with the same in-flight guards and store.
+#[cfg(target_os = "macos")]
+fn run_mac_scheduler_worker(
+    store: &Store,
+    suite: &Arc<ModulesSuite>,
+    opts: &CliOptions,
+) -> Result<u8, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _signal = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancel))
+        .map_err(|error| error.to_string())?;
+    let mut workers = Vec::<std::thread::JoinHandle<()>>::new();
+    let mut last_minute = None;
+    loop {
+        let at = Utc::now();
+        let minute = at.timestamp().div_euclid(60);
+        if last_minute != Some(minute) && !cancel.load(Ordering::Relaxed) {
+            last_minute = Some(minute);
+            if AutomationScheduler::has_scheduled_work(suite, at) {
+                let cfg = load_active_config(store);
+                let model = resolve_route_with_overrides(&cfg, opts, None).ok().and_then(|route| {
+                    let caller: Arc<dyn ModelCaller> =
+                        Arc::new(crate::config::http_model_caller(300).ok()?);
+                    Some((caller, route))
+                });
+                let policy = EffectivePolicy::load(
+                    &suite.workspace_root,
+                    suite.user_home.as_deref(),
+                    false,
+                    Some(PermissionProfile::Cautious),
+                    resolve_network_allowed(opts, &cfg),
+                );
+                workers.extend(AutomationScheduler::spawn_due_with_optional_llm(
+                    suite, model, policy, at, Arc::clone(&cancel),
+                ));
+            }
+        }
+        workers.retain(|job| !job.is_finished());
+        if workers.is_empty() {
+            return Ok(0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 pub(super) fn handle_scheduler_cmd(
     store: &Store,
     suite: &Arc<ModulesSuite>,
@@ -554,6 +596,10 @@ pub(super) fn handle_scheduler_cmd(
 ) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("tick") => {
+            #[cfg(target_os = "macos")]
+            if std::env::var("NOLA_MAC_SCHEDULER_OWNER").as_deref() == Ok("worker") {
+                return run_mac_scheduler_worker(store, suite, opts);
+            }
             let cfg = load_active_config(store);
             let route = resolve_route_with_overrides(&cfg, opts, None)?;
             let caller: Arc<dyn ModelCaller> =

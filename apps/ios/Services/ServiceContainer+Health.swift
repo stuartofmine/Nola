@@ -65,9 +65,7 @@ extension ServiceContainer {
         if healthDataSource == nil { healthDataSource = HealthDataSource() }
         guard let h = healthDataSource else { return }
         let report = await h.runDiagnostics()
-        for (k, v) in report {
-            logger.log(.info, "HealthDiagnostics", "\(k): \(v)")
-        }
+        logger.log(.info, "HealthDiagnostics", "Health checks completed", metadata: ["count": String(report.count)])
     }
 
     /// Attempt a best-effort direct read of HealthKit samples without performing

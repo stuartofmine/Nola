@@ -212,11 +212,12 @@ struct ExpertMentionText: View {
     let text: String
     let mentions: AppleExpertMentions?
     var mentionTint: Color = .accentColor
+    var renderText: ((AttributedString) -> AnyView)? = nil
     @Environment(\.expertMentionProfile) private var profile
     @State private var detail: Int?
     var body: some View {
         if let mentions, mentions.runs(in: text) != nil {
-            Text(attributed(mentions)).tint(mentionTint)
+            rendered(attributed(mentions)).tint(mentionTint)
                 .environment(\.openURL, OpenURLAction { url in
                     guard url.scheme == "nola-mention", let key = url.host, let index = Int(key),
                           mentions.segments.indices.contains(index),
@@ -245,7 +246,12 @@ struct ExpertMentionText: View {
                         .presentationCompactAdaptation(.popover)
                     }
                 }
-        } else { Text(verbatim: text) }
+        } else { rendered(AttributedString(text)) }
+    }
+
+    @ViewBuilder
+    private func rendered(_ value: AttributedString) -> some View {
+        if let renderText { renderText(value) } else { Text(value) }
     }
 
     private func attributed(_ mentions: AppleExpertMentions) -> AttributedString {

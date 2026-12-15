@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.nola.ui.screen.chat
 
-import com.nola.data.repository.RoomSubmissionInput
 import com.nola.data.repository.RoomSubmission
-
-internal data class RoomComposerState(
-    val text: String = "",
-    val participantId: String? = null,
-    val pending: RoomSubmissionInput? = null,
-    val failed: Boolean = false,
-)
 
 /** Late polling/submit receipts cannot erase messages or regress terminal state. */
 internal fun mergeRoomSubmissions(roomId: String, current: List<RoomSubmission>, received: List<RoomSubmission>): List<RoomSubmission> {

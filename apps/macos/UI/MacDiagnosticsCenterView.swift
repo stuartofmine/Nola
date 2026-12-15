@@ -106,7 +106,7 @@ enum MacDiagnosticLogParser {
 
         return MacDiagnosticLogEntry(
             id: id,
-            timestamp: String(line[timestampRange]),
+            timestamp: DiagnosticText.local(String(line[timestampRange])),
             level: level,
             module: String(line[moduleRange]),
             message: String(line[messageRange]),
@@ -117,19 +117,7 @@ enum MacDiagnosticLogParser {
 
 enum MacDiagnosticLogSanitizer {
     nonisolated static func sanitize(_ input: String) -> String {
-        var value = input
-        let replacements: [(String, String)] = [
-            (#"(?i)bearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer <redacted>"),
-            (#"(?i)(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|authorization|cookie|prompt|response|thinking|content|preview|delta|payload|body)\s*(?:\([^)]*\))?\s*[:=]\s*[^,}\]\n]+"#, "$1=<redacted>"),
-            (#"(?i)https?://([^/\s?#]+)[^\s,}\]]*"#, "https://$1/<redacted>"),
-            (#"(?<![A-Za-z0-9])/(?:Users|private|var|tmp|Volumes)/[^\s,}\]]+"#, "<path-redacted>")
-        ]
-        for (pattern, template) in replacements {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
-            let range = NSRange(value.startIndex..., in: value)
-            value = regex.stringByReplacingMatches(in: value, range: range, withTemplate: template)
-        }
-        return value
+        DiagnosticText.clean(input)
     }
 }
 
@@ -148,77 +136,43 @@ struct MacDiagnosticLogSnapshot: Sendable {
 }
 
 struct MacDiagnosticLogSource: Sendable {
-    private let directoryURL: URL
     let logFileURL: URL
     private let maxBytes: Int
     private let maxLines: Int
 
     nonisolated init(baseDirectory: URL? = nil, maxBytes: Int = 2_000_000, maxLines: Int = 2_000) {
         let root = baseDirectory ?? MacAppEnvironment.shared.supportRoot
-        directoryURL = root.appendingPathComponent("Logs", isDirectory: true)
+        let directoryURL = root.appendingPathComponent("Logs", isDirectory: true)
         logFileURL = directoryURL.appendingPathComponent("nola.log", isDirectory: false)
         self.maxBytes = maxBytes
         self.maxLines = maxLines
     }
 
     nonisolated func load() -> MacDiagnosticLogSnapshot {
-        let fileManager = FileManager.default
+        let store = LogFileStore.shared
         do {
-            try fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-            let exists = fileManager.fileExists(atPath: logFileURL.path)
-            let attributes = exists ? try fileManager.attributesOfItem(atPath: logFileURL.path) : [:]
-            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-            let modified = attributes[.modificationDate] as? Date
-            let writable = exists
-                ? fileManager.isWritableFile(atPath: logFileURL.path)
-                : fileManager.isWritableFile(atPath: directoryURL.path)
-            let text = exists ? try readTail() : ""
+            let snapshot = try store.snapshot(at: logFileURL, maxLines: maxLines, maxBytes: maxBytes)
+            let writable = snapshot.size == nil || FileManager.default.isWritableFile(atPath: logFileURL.path)
             return MacDiagnosticLogSnapshot(
-                entries: MacDiagnosticLogParser.parse(MacDiagnosticLogSanitizer.sanitize(text)),
+                entries: MacDiagnosticLogParser.parse(snapshot.text),
                 status: MacDiagnosticLogFileStatus(
-                    fileName: logFileURL.lastPathComponent,
-                    fileExists: exists,
-                    sizeBytes: size,
-                    lastModifiedAt: modified,
-                    isWritable: writable,
-                    errorDescription: writable ? nil : String(localized: "Write failed")
+                    fileName: logFileURL.lastPathComponent, fileExists: snapshot.size != nil,
+                    sizeBytes: snapshot.size ?? 0, lastModifiedAt: snapshot.modified, isWritable: writable,
+                    errorDescription: snapshot.writeError ?? (writable ? nil : String(localized: "logs.denied"))
                 )
             )
         } catch {
-            return MacDiagnosticLogSnapshot(
-                entries: [],
-                status: MacDiagnosticLogFileStatus(
-                    fileName: logFileURL.lastPathComponent,
-                    fileExists: false,
-                    sizeBytes: 0,
-                    lastModifiedAt: nil,
-                    isWritable: false,
-                    errorDescription: MacDiagnosticLogSanitizer.sanitize(error.localizedDescription)
-                )
-            )
+            let detail = [LogFileStore.reason(error), store.writeError].compactMap { $0 }.joined(separator: " · ")
+            return MacDiagnosticLogSnapshot(entries: [], status: MacDiagnosticLogFileStatus(
+                fileName: logFileURL.lastPathComponent, fileExists: false, sizeBytes: 0,
+                lastModifiedAt: nil, isWritable: false, errorDescription: detail))
         }
     }
 
     nonisolated func clear() throws {
-        let fileManager = FileManager.default
-        if fileManager.fileExists(atPath: logFileURL.path) {
-            try fileManager.removeItem(at: logFileURL)
-        }
+        try LogFileStore.shared.clearFiles(at: logFileURL)
     }
 
-    private nonisolated func readTail() throws -> String {
-        let handle = try FileHandle(forReadingFrom: logFileURL)
-        defer { try? handle.close() }
-        let size = try handle.seekToEnd()
-        let offset = size > UInt64(maxBytes) ? size - UInt64(maxBytes) : 0
-        try handle.seek(toOffset: offset)
-        let data = try handle.readToEnd() ?? Data()
-        var text = String(decoding: data, as: UTF8.self)
-        if offset > 0, let firstNewline = text.firstIndex(of: "\n") {
-            text.removeSubrange(...firstNewline)
-        }
-        return text.split(whereSeparator: \Character.isNewline).suffix(maxLines).joined(separator: "\n")
-    }
 }
 
 @MainActor
@@ -236,11 +190,16 @@ final class MacDiagnosticsLogViewerModel: ObservableObject {
         self.source = source
     }
 
+    private var refreshID = 0
+
     func refresh() async {
+        refreshID &+= 1
+        let id = refreshID
         let source = source
         let snapshot = await Task.detached(priority: .utility) {
             source.load()
         }.value
+        guard id == refreshID else { return }
         let contentChanged = entries != snapshot.entries || status != snapshot.status
         entries = snapshot.entries
         status = snapshot.status
@@ -257,10 +216,9 @@ final class MacDiagnosticsLogViewerModel: ObservableObject {
             try await Task.detached(priority: .utility) {
                 try source.clear()
             }.value
-            Logger.shared.clear()
             operationError = nil
         } catch {
-            operationError = MacDiagnosticLogSanitizer.sanitize(error.localizedDescription)
+            operationError = String(localized: "logs.clearFailed") + " " + LogFileStore.reason(error)
         }
         await refresh()
     }
@@ -346,7 +304,7 @@ struct MacDiagnosticsCenterView: View {
                 }
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
-        }
+        } message: { Text("logs.confirm") }
     }
 
     private var statusHeader: some View {
@@ -457,7 +415,9 @@ struct MacDiagnosticsCenterView: View {
             String(format: String(localized: "%lld entries"), Int64(model.entries.count)),
             systemImage: "text.line.first.and.arrowtriangle.forward"
         )
-        Label(byteCount(model.status?.sizeBytes ?? 0), systemImage: "internaldrive")
+        if let status = model.status, status.fileExists {
+            Label(byteCount(status.sizeBytes), systemImage: "internaldrive")
+        }
     }
 
     @ViewBuilder
@@ -475,7 +435,7 @@ struct MacDiagnosticsCenterView: View {
     }
 
     private var visibleError: String? {
-        model.operationError ?? model.sourceError
+        [model.operationError, model.sourceError].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var filterBar: some View {
@@ -539,7 +499,7 @@ struct MacDiagnosticsCenterView: View {
     }
 
     private var resultCount: some View {
-        Text("\(filteredEntries.count) / \(model.entries.count)")
+        Text(String(format: String(localized: "logs.range"), String(filteredEntries.count), String(model.entries.count), "2 000", "2 000 000"))
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
     }
@@ -680,12 +640,12 @@ struct MacDiagnosticsCenterView: View {
             }
             .disabled(filteredEntries.isEmpty)
 
-            Button {
-                exportFilteredLogs()
+            Menu {
+                Button("logs.results") { exportLogs() }.disabled(filteredEntries.isEmpty)
+                Button("logs.all") { exportLogs(all: true) }
             } label: {
                 Label(String(localized: "Export Logs"), systemImage: "square.and.arrow.up")
             }
-            .disabled(filteredEntries.isEmpty)
 
             Button {
                 revealLog()
@@ -711,12 +671,12 @@ struct MacDiagnosticsCenterView: View {
                 Label(String(localized: "Copy"), systemImage: "doc.on.doc")
             }
             .disabled(filteredEntries.isEmpty)
-            Button {
-                exportFilteredLogs()
+            Menu {
+                Button("logs.results") { exportLogs() }.disabled(filteredEntries.isEmpty)
+                Button("logs.all") { exportLogs(all: true) }
             } label: {
                 Label(String(localized: "Export Logs"), systemImage: "square.and.arrow.up")
             }
-            .disabled(filteredEntries.isEmpty)
             Button {
                 revealLog()
             } label: {
@@ -788,19 +748,28 @@ struct MacDiagnosticsCenterView: View {
         showTransientNotice(String(localized: "Copied"))
     }
 
-    private func exportFilteredLogs() {
+    private func exportLogs(all: Bool = false) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.plainText]
         panel.nameFieldStringValue = "nola-log.txt"
-        let text = MacDiagnosticLogSanitizer.sanitize(filteredEntries.map(\.rawLine).joined(separator: "\n"))
+        let text = all ? "" : filteredEntries.map(\.rawLine).joined(separator: "\n")
+        let sourceURL = model.source.logFileURL
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
-            do {
-                try text.write(to: url, atomically: true, encoding: .utf8)
-                model.operationError = nil
-                showTransientNotice(String(localized: "Exported"))
-            } catch {
-                model.operationError = MacDiagnosticLogSanitizer.sanitize(error.localizedDescription)
+            Task {
+                do {
+                    let saved = try await Task.detached(priority: .utility) {
+                        let output = all ? try LogFileStore.shared.export(at: sourceURL) : DiagnosticText.clean(text)
+                        guard !output.isEmpty else { return false }
+                        try output.write(to: url, atomically: true, encoding: .utf8)
+                        return true
+                    }.value
+                    guard saved else { model.operationError = String(localized: "logs.empty"); return }
+                    model.operationError = nil
+                    showTransientNotice(String(localized: "Exported"))
+                } catch {
+                    model.operationError = LogFileStore.reason(error)
+                }
             }
         }
         if let window = NSApp.keyWindow {

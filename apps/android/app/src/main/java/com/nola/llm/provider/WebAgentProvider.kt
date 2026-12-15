@@ -1,5 +1,6 @@
 package com.nola.llm.provider
 
+import com.nola.domain.model.documentAttachments
 import com.nola.core.NolaJson
 import android.content.Context
 import com.nola.R
@@ -501,7 +502,9 @@ class WebAgentProvider @Inject constructor(
             submissionId = submissionId,
             queuedUserCommandId = queuedUserCommandId,
         )
-        val request = JsonObject(com.nola.data.remote.mobile_crypto.MobileCrypto.payloadJsonObject(body) + mapOf(
+        val documents = input.attachments.documentAttachments()
+        val documentFields = if (documents.isEmpty()) emptyMap() else mapOf("attachments" to documents)
+        val request = JsonObject(com.nola.data.remote.mobile_crypto.MobileCrypto.payloadJsonObject(body) + documentFields + mapOf(
             "expected_configuration_revision" to (expectedConfigurationRevision?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
             "expected_parent_message_id" to (expectedParentMessageId?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull),
         ))

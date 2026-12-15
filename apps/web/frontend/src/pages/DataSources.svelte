@@ -317,7 +317,14 @@
         {#if sourcesLoaded}
             {#each sources as source (source.id)}
                 <article class="source">
-                    <div class="row between"><div><h2>{source.name}</h2><p class="muted location">{source.location}</p></div><span>{t($locale, `data_sources.state.${sourceState(source)}`)}</span></div>
+                    <div class="source-heading">
+                        <span class="source-icon"><PrototypeIcon name={source.kind === 'localFile' ? 'file' : 'folder'} size={18} /></span>
+                        <div class="source-copy">
+                            <h2>{source.name}</h2>
+                            <p class="muted location">{source.location}</p>
+                        </div>
+                        <span class="source-state">{t($locale, `data_sources.state.${sourceState(source)}`)}</span>
+                    </div>
                     <p>{Object.hasOwn(policyKeys, source.accessPolicy) ? t($locale, policyKey(source.accessPolicy)) : source.accessPolicy} · {sourceKindLabel(source.kind, $locale)}</p>
                     {#if source.validationContract}<p class="muted">{source.validationContract.recordCount} {t($locale, 'data_sources.contract.records')} · {resultTime(source.validationContract.validatedAt, $locale)}</p>{/if}
                     <div class="actions"><button type="button" disabled={busy} onclick={() => edit(source)}>{t($locale, 'data_sources.action.edit')}</button><button type="button" disabled={busy} onclick={() => mutate('test', source)}>{t($locale, 'data_sources.action.test')}</button><button type="button" disabled={busy} onclick={() => mutate('index', source)}>{t($locale, 'data_sources.action.index')}</button></div>
@@ -343,41 +350,43 @@
 <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void close(); }} bind:this={dialog} oncancel={close} aria-labelledby="source-editor-title">
     {#if editorId}<form onsubmit={event => { event.preventDefault(); void mutate('save'); }} aria-busy={!!operation}>
         <h2 id="source-editor-title">{t($locale, existing ? 'data_sources.modal.edit_title' : 'data_sources.modal.add_title')}</h2>
-        {#if formError}<div class="error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>{/if}
-        {#if operation}<p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>{/if}
-        <fieldset disabled={busy}>
-            <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
-            <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
-            {#if draft.kind === 'imap'}
-                <div class="imap-presets">
-                    <span class="imap-presets-label">{t($locale, 'data_sources.form.imap_presets')}</span>
-                    <div class="imap-preset-pills">
-                        {#each imapProviderPresets as preset}
-                            <button type="button" class="imap-preset-pill" class:active={draft.location.trim().toLowerCase() === preset.host} onclick={() => applyImapPreset(preset)}>{preset.label}</button>
-                        {/each}
+        <div class="source-fields">
+            {#if formError}<div class="error" role="alert">{#if notice}{t($locale, notice)} {/if}{message(formError)}</div>{/if}
+            {#if operation}<p role="status">{t($locale, operation === 'refresh' ? 'activity.refreshing' : operation === 'delete' ? 'data_sources.busy.delete' : 'data_sources.status.testing')}</p>{/if}
+            <fieldset disabled={busy}>
+                <label>{t($locale, 'data_sources.form.name')}<input bind:value={draft.name} required autocomplete="off" /></label>
+                <div class="fields"><label>{t($locale, 'data_sources.form.kind')}<select bind:value={draft.kind}>{#if !sourceKinds.includes(draft.kind as typeof sourceKinds[number])}<option value={draft.kind} disabled>{draft.kind}</option>{/if}<option value="localFile">{t($locale, 'data_sources.kind.local')}</option><option value="localFolder">{t($locale, 'data_sources.kind.folder')}</option>{#if draft.kind === 'directory'}<option value="directory">{t($locale, 'data_sources.kind.folder')}</option>{/if}<option value="http">HTTP / HTTPS</option><option value="rss">{t($locale, 'data_sources.kind.rss')}</option><option value="sqlite">{t($locale, 'data_sources.kind.sqlite')}</option><option value="git">{t($locale, 'data_sources.kind.git')}</option><option value="imap">{t($locale, 'data_sources.kind.imap')}</option></select></label><label>{t($locale, 'data_sources.form.freshness')}<input type="text" inputmode="numeric" bind:value={draft.maximumAgeMinutes} required /></label></div>
+                {#if draft.kind === 'imap'}
+                    <div class="imap-presets">
+                        <span class="imap-presets-label">{t($locale, 'data_sources.form.imap_presets')}</span>
+                        <div class="imap-preset-pills">
+                            {#each imapProviderPresets as preset}
+                                <button type="button" class="imap-preset-pill" class:active={draft.location.trim().toLowerCase() === preset.host} onclick={() => applyImapPreset(preset)}>{preset.label}</button>
+                            {/each}
+                        </div>
                     </div>
-                </div>
+                {/if}
+                <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={locationPlaceholder(draft.kind)} /></label>
+                {#if draft.kind === 'imap'}
+                    <div class="fields">
+                        <label>{t($locale, 'data_sources.form.imap_username')}<input type="email" bind:value={draft.imapUsername} required autocomplete="off" placeholder="you@gmail.com" /></label>
+                        <label>{t($locale, 'data_sources.form.imap_mailbox')}<input bind:value={draft.imapMailbox} autocomplete="off" placeholder="INBOX" /></label>
+                    </div>
+                    <label>{t($locale, 'data_sources.form.imap_password')}<input type="password" bind:value={draft.imapPassword} autocomplete="new-password" placeholder={existing?.metadata?.hasSecret ? t($locale, 'data_sources.form.imap_password_saved') : 'xxxx xxxx xxxx xxxx'} required={!existing?.metadata?.hasSecret} /></label>
+                    <div class="imap-security-note" role="note">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></svg>
+                        <p>{t($locale, 'data_sources.form.imap_hint')}</p>
+                    </div>
+                {:else}
+                    <p class="muted">{t($locale, locationHintKey(draft.kind))}</p>
+                {/if}
+                <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
+                {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="muted">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
+            </fieldset>
+            {#if existing?.validationContract}
+                <section class="card"><h3>{t($locale, 'data_sources.contract.saved')}</h3><p>{t($locale, `data_sources.state.${sourceState(existing)}`)}</p><p>{existing.validationContract.redactedSample}</p><dl><dt>{t($locale, 'data_sources.contract.reader')}</dt><dd>{existing.validationContract.readerDescription}</dd><dt>{t($locale, 'data_sources.contract.fields')}</dt><dd>{existing.validationContract.schemaFields.join(', ') || '—'}</dd><dt>{t($locale, 'data_sources.contract.validated_at')}</dt><dd>{resultTime(existing.validationContract.validatedAt, $locale)}</dd></dl>{#if existing.lastError || existing.validationContract.errorMessage}<p class="error">{existing.lastError || existing.validationContract.errorMessage}</p>{/if}</section>
             {/if}
-            <label>{t($locale, 'data_sources.form.location')}<input bind:value={draft.location} required autocomplete="off" spellcheck="false" placeholder={locationPlaceholder(draft.kind)} /></label>
-            {#if draft.kind === 'imap'}
-                <div class="fields">
-                    <label>{t($locale, 'data_sources.form.imap_username')}<input type="email" bind:value={draft.imapUsername} required autocomplete="off" placeholder="you@gmail.com" /></label>
-                    <label>{t($locale, 'data_sources.form.imap_mailbox')}<input bind:value={draft.imapMailbox} autocomplete="off" placeholder="INBOX" /></label>
-                </div>
-                <label>{t($locale, 'data_sources.form.imap_password')}<input type="password" bind:value={draft.imapPassword} autocomplete="new-password" placeholder={existing?.metadata?.hasSecret ? t($locale, 'data_sources.form.imap_password_saved') : 'xxxx xxxx xxxx xxxx'} required={!existing?.metadata?.hasSecret} /></label>
-                <div class="imap-security-note" role="note">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-4" /></svg>
-                    <p>{t($locale, 'data_sources.form.imap_hint')}</p>
-                </div>
-            {:else}
-                <p class="muted">{t($locale, locationHintKey(draft.kind))}</p>
-            {/if}
-            <label>{t($locale, 'data_sources.form.policy')}<select bind:value={draft.accessPolicy}>{#if !Object.hasOwn(policyKeys, draft.accessPolicy)}<option value={draft.accessPolicy} disabled>{draft.accessPolicy}</option>{/if}{#each sourcePolicies as policy}<option value={policy}>{t($locale, policyKey(policy))}</option>{/each}</select></label>
-            {#if Object.hasOwn(policyKeys, draft.accessPolicy)}<p class="muted">{t($locale, policyKey(draft.accessPolicy, true))}</p>{/if}
-        </fieldset>
-        {#if existing?.validationContract}
-            <section class="card"><h3>{t($locale, 'data_sources.contract.saved')}</h3><p>{t($locale, `data_sources.state.${sourceState(existing)}`)}</p><p>{existing.validationContract.redactedSample}</p><dl><dt>{t($locale, 'data_sources.contract.reader')}</dt><dd>{existing.validationContract.readerDescription}</dd><dt>{t($locale, 'data_sources.contract.fields')}</dt><dd>{existing.validationContract.schemaFields.join(', ') || '—'}</dd><dt>{t($locale, 'data_sources.contract.validated_at')}</dt><dd>{resultTime(existing.validationContract.validatedAt, $locale)}</dd></dl>{#if existing.lastError || existing.validationContract.errorMessage}<p class="error">{existing.lastError || existing.validationContract.errorMessage}</p>{/if}</section>
-        {/if}
+        </div>
         <div class="actions">{#if existing}<button type="button" class="danger" disabled={busy} onclick={() => mutate('delete')}>{t($locale, 'data_sources.action.delete')}</button>{/if}<button type="button" disabled={busy} onclick={() => close()}>{t($locale, 'shell.cancel')}</button><button class="primary" disabled={busy}>{t($locale, 'data_sources.action.test_save')}</button></div>
     </form>{/if}
 </dialog>
@@ -390,7 +399,27 @@
     .source { border-top: 1px solid var(--border); padding-top: 16px; display: grid; gap: 8px; overflow-wrap: anywhere; }
     .location, dd { overflow-wrap: anywhere; } form, fieldset { display: grid; gap: 16px; } fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
     dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; } dt { color: var(--muted); } dd { margin: 0; }
-    dialog { max-width: 760px; } p { margin: 0; } .source h2 { font-size: 16px; }
+    dialog { max-width: 720px; padding: 0; overflow: hidden; }
+    dialog form {
+        --inset: clamp(16px, 4vw, 24px);
+        max-height: calc(100dvh - 36px);
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0;
+    }
+    dialog form > h2 { padding: 16px var(--inset); border-bottom: 1px solid var(--hairline); margin: 0; }
+    .source-fields {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding: 18px var(--inset);
+        overflow-wrap: anywhere;
+    }
+    dialog form > .actions { padding: 12px var(--inset); border-top: 1px solid var(--hairline); }
+    dialog form > .actions .danger { margin-inline-end: auto; }
+    p { margin: 0; } .source h2 { font-size: 16px; }
     .hosted-in-workspace { padding-top: 16px; gap: 16px; }
     .source-empty { display: grid; justify-items: center; gap: 8px; padding: clamp(26px, 6vh, 72px) 12px; text-align: center; }
     .source-empty .muted { max-width: 52ch; margin: 0; font-size: 13px; line-height: 1.6; }
@@ -426,4 +455,31 @@
         .data-tabs { flex-wrap: nowrap; overflow-x: auto; min-width: 0; width: 100%; scrollbar-width: thin; }
         .data-tabs button { flex: 0 0 auto; white-space: nowrap; min-height: 44px; }
     }
+    .source-heading {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+    .source-copy { flex: 1 1 180px; min-width: 0; }
+    .source-copy h2 { font-size: 14px; }
+    .source-copy .location { font-size: 12px; overflow-wrap: anywhere; }
+    .source-icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: var(--surface-subtle);
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+    }
+    .source-state { font-size: 12px; font-weight: 550; color: var(--muted); }
+    .sources-panel .source { padding-block: 16px 6px; gap: 6px; }
+    .sources-panel .source > p { font-size: 13px; }
+    @media(min-width: 761px) {
+        .sources-panel .source > p { margin-inline-start: 44px; }
+        .source-heading { align-items: flex-start; }
+    }
+    .sources-panel .source .actions { gap: 6px; }
+    .sources-panel .source .actions button { font-size: 13px; border-radius: 9px; }
 </style>

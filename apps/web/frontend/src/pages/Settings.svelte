@@ -188,7 +188,7 @@
             {#each categories as category}<a href={`/settings?section=${category}`} onclick={event => openCategory(event, category)}><PrototypeIcon name={categoryIcons[category]} /><span><strong>{t($locale, `settings.category.${category}`)}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>{/each}
         </nav>
         <nav class="settings-overview" aria-label={t($locale, 'settings.workspace')}>
-            <a href="/capabilities"><PrototypeIcon name="artifacts" /><span><strong>{t($locale, 'shell.nav.capabilities')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
+            <a href="/capabilities"><PrototypeIcon name="artifacts" /><span><strong>{t($locale, 'shell.quickNav.expertsSkills')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
             <a href="/scheduled-actions"><PrototypeIcon name="clock" /><span><strong>{t($locale, 'shell.nav.automation')}</strong></span><span class="settings-chevron" aria-hidden="true">›</span></a>
         </nav>
     </div>
@@ -225,7 +225,7 @@
 
     </div>
     <div role={narrow ? "region" : "tabpanel"} id="settings-panel-agent" aria-labelledby={narrow ? "settings-mobile-title" : "settings-tab-agent"} hidden={selected !== 'agent'}>
-        {#if narrow}<nav class="settings-child-links" aria-label={t($locale, 'settings.workspace')}><a class="button" href="/capabilities">{t($locale, 'shell.nav.capabilities')}</a><a class="button" href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a></nav>{/if}
+        {#if narrow}<nav class="settings-child-links" aria-label={t($locale, 'settings.workspace')}><a class="button" href="/capabilities">{t($locale, 'shell.quickNav.expertsSkills')}</a><a class="button" href="/scheduled-actions">{t($locale, 'shell.nav.automation')}</a></nav>{/if}
         {#if visited.has('agent')}
             <section class="card preferences-card">
                 <h2>{t($locale, 'settings.agentDefaults.title')}</h2>
@@ -354,4 +354,11 @@
     .host-session > dl, .host-session > p { margin-block: 0; }
     #agent-access, #messaging-settings, #host-session { scroll-margin-top: 20px; }
     .settings-panels :global([data-workspace-id="agent-access"]), .settings-panels :global([data-workspace-id="messaging-settings"]), .settings-panels :global([data-workspace-id="host-session"]) { scroll-margin-top: 20px; }
+    .settings-panels .section-title { margin-block: 2px 0; }
+    .settings-panels .preferences-card { border-radius: 14px; }
+    @media(min-width: 1024px) {
+        .settings-layout { gap: 24px; }
+        .settings-sidebar button { min-height: 36px; padding: 6px 10px; }
+        .settings-panels { width: 100%; max-width: 820px; }
+    }
 </style>

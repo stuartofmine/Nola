@@ -50,23 +50,33 @@
 
     // New Custom Tool Form
     let showToolForm = $state(false);
-    let toolName = $state('');
-    let toolDisplayName = $state('');
-    let toolDescription = $state('');
-    let driverKind = $state<DriverKind>('http');
-    let toolReadOnly = $state(true);
-    let toolSecret = $state('');
-    let paramsSchemaText = $state('{\n  "type": "object",\n  "properties": {\n    "query": { "type": "string" }\n  },\n  "required": ["query"]\n}');
-    // Driver-specific fields
-    let httpMethod = $state('GET');
-    let httpUrl = $state('https://api.example.com/v1/items?q={{query}}');
-    let httpAuthHeader = $state('Authorization');
-    let httpBody = $state('');
-    let shellCmd = $state('printf "%s" {{query}}');
-    let jsScript = $state('return { echoed: ARGS.query ?? null };');
-    let sqlitePath = $state('data.sqlite');
-    let sqliteSql = $state('SELECT * FROM items WHERE name = ?1 LIMIT 20');
-    let sqliteParams = $state('query');
+    function newToolDraft() {
+        return {
+            toolName: '',
+            toolDisplayName: '',
+            toolDescription: '',
+            driverKind: 'http' as DriverKind,
+            toolReadOnly: true,
+            toolSecret: '',
+            paramsSchemaText: '{\n  "type": "object",\n  "properties": {\n    "query": { "type": "string" }\n  },\n  "required": ["query"]\n}',
+            httpMethod: 'GET',
+            httpUrl: 'https://api.example.com/v1/items?q={{query}}',
+            httpAuthHeader: 'Authorization',
+            httpBody: '',
+            shellCmd: 'printf "%s" {{query}}',
+            jsScript: 'return { echoed: ARGS.query ?? null };',
+            sqlitePath: 'data.sqlite',
+            sqliteSql: 'SELECT * FROM items WHERE name = ?1 LIMIT 20',
+            sqliteParams: 'query',
+        };
+    }
+    let toolDraft = $state(newToolDraft());
+
+    function setToolForm(open: boolean) {
+        toolDraft = newToolDraft();
+        showToolForm = open;
+        error = '';
+    }
 
     // New Toolset Form
     let showToolsetForm = $state(false);
@@ -147,38 +157,38 @@
     }
 
     function buildDriverPayload(): Record<string, unknown> {
-        if (driverKind === 'http') {
+        if (toolDraft.driverKind === 'http') {
             return {
                 kind: 'http',
-                method: httpMethod,
-                url_template: httpUrl.trim(),
+                method: toolDraft.httpMethod,
+                url_template: toolDraft.httpUrl.trim(),
                 headers: {},
-                body_template: httpBody.trim() || null,
-                auth_header: httpAuthHeader.trim() || null,
+                body_template: toolDraft.httpBody.trim() || null,
+                auth_header: toolDraft.httpAuthHeader.trim() || null,
                 auth_prefix: 'Bearer ',
                 timeout_secs: 30,
             };
         }
-        if (driverKind === 'shell') {
+        if (toolDraft.driverKind === 'shell') {
             return {
                 kind: 'shell',
-                command_template: shellCmd.trim(),
+                command_template: toolDraft.shellCmd.trim(),
                 timeout_secs: 30,
                 expected_duration_secs: 15,
             };
         }
-        if (driverKind === 'quick_js') {
+        if (toolDraft.driverKind === 'quick_js') {
             return {
                 kind: 'quick_js',
-                script: jsScript,
+                script: toolDraft.jsScript,
                 timeout_secs: 5,
             };
         }
         return {
             kind: 'sqlite',
-            db_path: sqlitePath.trim(),
-            query_template: sqliteSql.trim(),
-            param_order: sqliteParams
+            db_path: toolDraft.sqlitePath.trim(),
+            query_template: toolDraft.sqliteSql.trim(),
+            param_order: toolDraft.sqliteParams
                 .split(',')
                 .map(s => s.trim())
                 .filter(Boolean),
@@ -188,42 +198,39 @@
 
     async function createCustomTool(event: SubmitEvent) {
         event.preventDefault();
+        if (busy) return;
         busy = true;
         error = '';
         notice = '';
         try {
             let parsedSchema: Record<string, unknown> = { type: 'object', properties: {} };
-            if (paramsSchemaText.trim()) {
-                parsedSchema = JSON.parse(paramsSchemaText);
+            if (toolDraft.paramsSchemaText.trim()) {
+                parsedSchema = JSON.parse(toolDraft.paramsSchemaText);
             }
             const domain =
-                driverKind === 'http'
+                toolDraft.driverKind === 'http'
                     ? 'network'
-                    : driverKind === 'shell'
+                    : toolDraft.driverKind === 'shell'
                       ? 'process'
                       : 'data';
             const payload: Record<string, unknown> = {
-                name: toolName.trim(),
-                display_name: toolDisplayName.trim() || toolName.trim(),
-                description: toolDescription.trim(),
+                name: toolDraft.toolName.trim(),
+                display_name: toolDraft.toolDisplayName.trim() || toolDraft.toolName.trim(),
+                description: toolDraft.toolDescription.trim(),
                 parameters_schema: parsedSchema,
                 driver: buildDriverPayload(),
-                read_only: toolReadOnly,
+                read_only: toolDraft.toolReadOnly,
                 domain,
                 enabled: true,
             };
-            if (toolSecret.trim()) {
-                payload.secret = toolSecret.trim();
+            if (toolDraft.toolSecret.trim()) {
+                payload.secret = toolDraft.toolSecret.trim();
             }
             await api('/api/tools/custom', {
                 method: 'POST',
                 body: JSON.stringify(payload),
             });
-            showToolForm = false;
-            toolName = '';
-            toolDisplayName = '';
-            toolDescription = '';
-            toolSecret = '';
+            setToolForm(false);
             await loadAll();
         } catch (cause) {
             error = errorMessage(cause);
@@ -274,6 +281,7 @@
     }
 
     async function runToolTest(id: string) {
+        if (busy || testingToolId !== id) return;
         busy = true;
         error = '';
         testResult = null;
@@ -286,7 +294,7 @@
                     body: JSON.stringify({ arguments: parsedArgs }),
                 },
             );
-            testResult = res;
+            if (testingToolId === id) testResult = res;
         } catch (cause) {
             error = errorMessage(cause);
         } finally {
@@ -537,34 +545,34 @@
                 <h2>{t($locale, 'customTools.customToolsHeading')}</h2>
                 <p class="ct-sub">{t($locale, 'customTools.customToolsSubtitle')}</p>
             </div>
-            <button type="button" class="ct-btn primary" onclick={() => (showToolForm = !showToolForm)}>
+            <button type="button" class="ct-btn primary" disabled={busy} onclick={() => setToolForm(!showToolForm)}>
                 {t($locale, 'customTools.newCustomTool')}
             </button>
         </div>
 
         {#if showToolForm}
-            <form class="ct-form" onsubmit={createCustomTool}>
+            <form class="ct-form" inert={busy} onsubmit={createCustomTool}>
                 <div class="ct-grid">
-                    <label>{t($locale, 'customTools.nameLabel')}<input type="text" required pattern="[a-z][a-z0-9_]+" bind:value={toolName} placeholder="my_api_lookup" /></label>
-                    <label>{t($locale, 'customTools.displayNameLabel')}<input type="text" bind:value={toolDisplayName} placeholder={t($locale, 'customTools.displayNamePlaceholder')} /></label>
+                    <label>{t($locale, 'customTools.nameLabel')}<input type="text" required pattern="[a-z][a-z0-9_]+" bind:value={toolDraft.toolName} placeholder="my_api_lookup" /></label>
+                    <label>{t($locale, 'customTools.displayNameLabel')}<input type="text" bind:value={toolDraft.toolDisplayName} placeholder={t($locale, 'customTools.displayNamePlaceholder')} /></label>
                 </div>
-                <label>{t($locale, 'customTools.descriptionLabel')}<input type="text" required bind:value={toolDescription} /></label>
+                <label>{t($locale, 'customTools.descriptionLabel')}<input type="text" required bind:value={toolDraft.toolDescription} /></label>
                 <div class="ct-grid">
                     <label>{t($locale, 'customTools.driverLabel')}
-                        <select bind:value={driverKind}>
+                        <select bind:value={toolDraft.driverKind}>
                             <option value="http">HTTP / REST</option>
                             <option value="shell">{t($locale, 'customTools.driverShellOption')}</option>
                             <option value="quick_js">{t($locale, 'customTools.driverQuickJsOption')}</option>
                             <option value="sqlite">{t($locale, 'customTools.driverSqliteOption')}</option>
                         </select>
                     </label>
-                    <label>{t($locale, 'customTools.secretLabel')}<input type="password" autocomplete="new-password" bind:value={toolSecret} placeholder="••••••••" /></label>
+                    <label>{t($locale, 'customTools.secretLabel')}<input type="password" autocomplete="new-password" bind:value={toolDraft.toolSecret} placeholder="••••••••" /></label>
                 </div>
 
-                {#if driverKind === 'http'}
+                {#if toolDraft.driverKind === 'http'}
                     <div class="ct-grid">
                         <label>{t($locale, 'customTools.httpMethodLabel')}
-                            <select bind:value={httpMethod}>
+                            <select bind:value={toolDraft.httpMethod}>
                                 <option value="GET">GET</option>
                                 <option value="POST">POST</option>
                                 <option value="PUT">PUT</option>
@@ -572,33 +580,33 @@
                                 <option value="DELETE">DELETE</option>
                             </select>
                         </label>
-                        <label>{t($locale, 'customTools.httpAuthHeaderLabel')}<input type="text" bind:value={httpAuthHeader} placeholder="Authorization" /></label>
+                        <label>{t($locale, 'customTools.httpAuthHeaderLabel')}<input type="text" bind:value={toolDraft.httpAuthHeader} placeholder="Authorization" /></label>
                     </div>
-                    <label>{t($locale, 'customTools.httpUrlTemplateLabel')}<input type="text" required bind:value={httpUrl} /></label>
-                    {#if httpMethod !== 'GET'}
-                        <label>{t($locale, 'customTools.httpBodyTemplateLabel')}<textarea rows="3" bind:value={httpBody}></textarea></label>
+                    <label>{t($locale, 'customTools.httpUrlTemplateLabel')}<input type="text" required bind:value={toolDraft.httpUrl} /></label>
+                    {#if toolDraft.httpMethod !== 'GET'}
+                        <label>{t($locale, 'customTools.httpBodyTemplateLabel')}<textarea rows="3" bind:value={toolDraft.httpBody}></textarea></label>
                     {/if}
-                {:else if driverKind === 'shell'}
-                    <label>{t($locale, 'customTools.shellCmdTemplateLabel')}<input type="text" required bind:value={shellCmd} /></label>
-                {:else if driverKind === 'quick_js'}
-                    <label>{t($locale, 'customTools.quickJsBodyLabel')}<textarea rows="4" bind:value={jsScript}></textarea></label>
+                {:else if toolDraft.driverKind === 'shell'}
+                    <label>{t($locale, 'customTools.shellCmdTemplateLabel')}<input type="text" required bind:value={toolDraft.shellCmd} /></label>
+                {:else if toolDraft.driverKind === 'quick_js'}
+                    <label>{t($locale, 'customTools.quickJsBodyLabel')}<textarea rows="4" bind:value={toolDraft.jsScript}></textarea></label>
                 {:else}
                     <div class="ct-grid">
-                        <label>{t($locale, 'customTools.sqliteDbPathLabel')}<input type="text" required bind:value={sqlitePath} /></label>
-                        <label>{t($locale, 'customTools.sqliteParamOrderLabel')}<input type="text" bind:value={sqliteParams} /></label>
+                        <label>{t($locale, 'customTools.sqliteDbPathLabel')}<input type="text" required bind:value={toolDraft.sqlitePath} /></label>
+                        <label>{t($locale, 'customTools.sqliteParamOrderLabel')}<input type="text" bind:value={toolDraft.sqliteParams} /></label>
                     </div>
-                    <label>{t($locale, 'customTools.sqliteSqlLabel')}<textarea rows="3" required bind:value={sqliteSql}></textarea></label>
+                    <label>{t($locale, 'customTools.sqliteSqlLabel')}<textarea rows="3" required bind:value={toolDraft.sqliteSql}></textarea></label>
                 {/if}
 
-                <label>{t($locale, 'customTools.paramsSchemaLabel')}<textarea rows="4" bind:value={paramsSchemaText}></textarea></label>
+                <label>{t($locale, 'customTools.paramsSchemaLabel')}<textarea rows="4" bind:value={toolDraft.paramsSchemaText}></textarea></label>
                 <label class="ct-check">
-                    <input type="checkbox" bind:checked={toolReadOnly} />
+                    <input type="checkbox" bind:checked={toolDraft.toolReadOnly} />
                     <span>{t($locale, 'customTools.readOnly')}</span>
                 </label>
 
                 <div class="ct-form-actions">
-                    <button type="button" class="ct-btn" onclick={() => (showToolForm = false)}>{t($locale, 'customTools.cancel')}</button>
-                    <button type="submit" class="ct-btn primary" disabled={busy || !toolName.trim()}>{t($locale, 'customTools.save')}</button>
+                    <button type="button" class="ct-btn" disabled={busy} onclick={() => setToolForm(false)}>{t($locale, 'customTools.cancel')}</button>
+                    <button type="submit" class="ct-btn primary" disabled={busy || !toolDraft.toolName.trim()}>{t($locale, 'customTools.save')}</button>
                 </div>
             </form>
         {/if}
@@ -625,7 +633,10 @@
                             <button
                                 type="button"
                                 class="ct-btn small"
+                                disabled={busy}
                                 onclick={() => {
+                                    error = '';
+                                    testArgsText = '{"query": "demo"}';
                                     testingToolId = testingToolId === tool.id ? null : tool.id;
                                     testResult = null;
                                 }}
@@ -642,7 +653,7 @@
 
                         {#if testingToolId === tool.id}
                             <div class="ct-test-box">
-                                <label>{t($locale, 'customTools.testArgsLabel')}<textarea rows="2" bind:value={testArgsText}></textarea></label>
+                                <label>{t($locale, 'customTools.testArgsLabel')}<textarea rows="2" disabled={busy} bind:value={testArgsText}></textarea></label>
                                 <button type="button" class="ct-btn primary small" disabled={busy} onclick={() => runToolTest(tool.id)}>
                                     {t($locale, 'customTools.testRun')}
                                 </button>
@@ -665,18 +676,18 @@
     .ct-head h2 { margin: 0; font-size: 16px; font-weight: 600; color: var(--content); }
     .ct-sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
     .ct-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    .ct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
-    .ct-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); }
+    .ct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
+    .ct-card { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 16px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
     .ct-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 11px; background: var(--panel); color: var(--muted); }
     .ct-badges { display: flex; gap: 6px; flex-wrap: wrap; }
     .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--glass-rim); color: var(--muted); }
     .ct-badge.safe { color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
     .ct-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
-    .ct-meta { display: flex; gap: 12px; font-size: 11.5px; color: var(--muted); }
+    .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
     .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .ct-form { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); }
-    .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
     .ct-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
     .ct-form input[type="text"], .ct-form input[type="password"], .ct-form select, .ct-form textarea {
         width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px;
@@ -687,7 +698,7 @@
     .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 12px; cursor: pointer; }
     .ct-chip.selected { border-color: var(--primary-border); background: var(--primary-bg); color: var(--on-primary); }
     .ct-chip.selected:hover:not(:disabled), .ct-chip.selected:active:not(:disabled) { border-color: var(--primary-hover-border); background: var(--primary-hover-bg); color: var(--on-primary); }
-    .ct-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .ct-form-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .ct-btn { padding: 6px 14px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content); font-size: 12.5px; cursor: pointer; }
     .ct-btn.primary { background: var(--primary-bg); border-color: var(--primary-border); color: var(--on-primary); font-weight: 600; box-shadow: var(--primary-inset-shadow); }
     .ct-btn.primary:hover:not(:disabled) { background: var(--primary-hover-bg); border-color: var(--primary-hover-border); color: var(--on-primary); }
@@ -702,10 +713,25 @@
     .ct-alert.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
     .ct-alert.ok { color: var(--success); }
     .ct-empty { margin: 0; font-size: 13px; color: var(--muted); }
-    .ct-section:first-of-type .ct-cards { display: flex; flex-direction: column; gap: 0; }
-    .ct-section:first-of-type .ct-card { border: 0; border-radius: 0; background: transparent; border-top: 1px solid var(--glass-rim); padding: 16px 2px; gap: 7px; }
-    .ct-section:first-of-type .ct-card-top { justify-content: flex-start; flex-wrap: wrap; }
-    .ct-card-actions .ct-btn.small { background: transparent; padding: 4px 8px; min-height: 32px; }
+    .ct-section:first-of-type .ct-card-top {
+        flex-direction: column;
+        gap: 8px;
+    }
+    .ct-card-top { flex-wrap: wrap; }
+    .ct-card-top strong { font-size: 15px; }
+    .ct-card-actions {
+        margin-top: auto;
+        padding-top: 10px;
+        border-top: 1px solid var(--hairline);
+    }
+    .ct-card-actions .ct-btn.small {
+        background: var(--surface-subtle);
+        border-radius: 9px;
+        padding: 4px 9px;
+        min-height: 32px;
+        font-size: 12px;
+    }
+    .ct-card-actions .ct-btn.small:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
     .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
     .ct-form input[type="search"] { width: 100%; padding: 9px 12px; background: var(--panel); color: var(--content); border-radius: 10px; border: 1px solid var(--control-border); }

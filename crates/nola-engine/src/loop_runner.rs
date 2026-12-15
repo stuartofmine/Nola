@@ -6,6 +6,7 @@
 //! - Automatic `nola-store` session + event + `--resume` policy persistence
 //! - Clean `OutputLimit` continuation + cancellation + `--json-schema` validation.
 
+use crate::attachment_history::SavedDocument;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -502,6 +503,8 @@ fn default_token_calibration() -> f64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSessionState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachment_documents: Vec<SavedDocument>,
     history: Vec<HistoryMessage>,
     policy: EffectivePolicy,
     activated_tools: Vec<String>,
@@ -521,6 +524,8 @@ struct PersistedSessionState {
 /// never deep-clones the entire conversation `history`, `policy`, or `activated_tools`.
 #[derive(Serialize)]
 struct PersistedSessionStateRef<'a> {
+    #[serde(skip_serializing_if = "<[SavedDocument]>::is_empty")]
+    attachment_documents: &'a [SavedDocument],
     #[serde(skip_serializing_if = "Option::is_none")]
     run_id: Option<&'a str>,
     #[serde(serialize_with = "serialize_session_history")]
@@ -674,6 +679,7 @@ fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
 }
 
 struct SessionStatePersister {
+    documents: Vec<SavedDocument>,
     run_id: Option<String>,
     session_id: String,
     key: String,
@@ -738,7 +744,9 @@ impl SessionStatePersister {
         model: &str,
     ) -> Result<(), AgentError> {
         let next_revision = self.revision.saturating_add(1);
+        SavedDocument::reconcile(&mut self.documents, history);
         let val = serde_json::to_value(PersistedSessionStateRef {
+            attachment_documents: &self.documents,
             run_id: self.run_id.as_deref(),
             history,
             policy,
@@ -876,6 +884,7 @@ pub fn compact_session_now(
 
     let expected_rev = state.revision;
     state.revision = expected_rev.saturating_add(1);
+    SavedDocument::reconcile(&mut state.attachment_documents, &state.history);
     let persisted = serde_json::to_value(&state)
         .map_err(|e| format!("failed to serialize compacted session state: {e}"))?;
     if !store
@@ -1036,7 +1045,7 @@ impl AgentEngine {
         let session_id = session_id.to_owned();
         let disclosure_caller = Arc::clone(&self.caller);
         let disclosure_route = cfg.route.clone();
-        let run_ctx = ctx
+        let mut run_ctx = ctx
             .clone()
             .with_route_disclosure(move || disclosure_caller.discloses_externally(&disclosure_route))
             .with_session_id(session_id.clone())
@@ -1059,6 +1068,7 @@ impl AgentEngine {
             (cfg.route.context_window >= 512).then_some(cfg.route.context_window),
         );
         let mut learned_context_window: Option<usize> = None;
+        let mut documents = Vec::new();
         let mut history: Vec<HistoryMessage> = if cfg.resume {
             if let Some(val) = self.store.get_kv(&state_key)? {
                 match serde_json::from_value::<PersistedSessionState>(val) {
@@ -1082,6 +1092,7 @@ impl AgentEngine {
                         ) {
                             learned_context_window = Some(saved_window);
                         }
+                        documents = saved.attachment_documents;
                         saved.history
                     }
                     Err(err) => {
@@ -1183,6 +1194,12 @@ impl AgentEngine {
                 atif.record_user_step(user_prompt);
             }
         }
+
+        let uploaded = SavedDocument::capture(&run_ctx, user_prompt, history.len());
+        for doc in &documents {
+            doc.restore(&mut run_ctx, &history);
+        }
+        documents.extend(uploaded);
 
         // Append new user message (preserving any multimodal image/media attachments)
         history.push(HistoryMessage::User {
@@ -1369,6 +1386,7 @@ impl AgentEngine {
             }
         }
         let mut persister = SessionStatePersister {
+            documents,
             run_id: run_id.map(str::to_owned),
             session_id: session_id.clone(),
             key: state_key,

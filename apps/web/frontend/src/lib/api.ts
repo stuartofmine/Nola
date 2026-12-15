@@ -487,30 +487,6 @@ export async function fetchLocalEngineStatus(
     return { engineStatus };
 }
 
-export async function setupLocalEngine(
-    engine: LocalEngine,
-    options: { optInInstall?: boolean; variant?: string; client?: LocalEngineApiClient } = {},
-): Promise<{ engineStatus?: EngineStatus }> {
-    const request = options.client ?? api;
-    const body: Record<string, unknown> = {
-        engine,
-        opt_in_install: options.optInInstall ?? true,
-    };
-    const trimmedVariant = options.variant?.trim();
-    if (trimmedVariant) {
-        body.variant = trimmedVariant;
-    }
-    const payload = await request<{ engineStatus?: unknown; engine_status?: unknown }>(
-        '/api/local-models/setup-engine',
-        {
-            method: 'POST',
-            body: JSON.stringify(body),
-        },
-    );
-    const engineStatus = normalizeEngineStatus(payload?.engineStatus ?? payload?.engine_status);
-    return { engineStatus };
-}
-
 export async function removeLocalEngineRuntime(
     engine: LocalEngine,
     options: { client?: LocalEngineApiClient } = {},

@@ -63,9 +63,6 @@ data class RoomSubmissionInput(
     init { require((parentMessageId == null) == (conversationId == null)) { "Canonical parent and conversation owner must be supplied together" } }
 }
 
-internal fun canonicalExpertSubmissionId(conversationId: String, parentMessageId: String, participantId: String): String =
-    UUID.nameUUIDFromBytes("$conversationId/$parentMessageId/$participantId".toByteArray()).toString()
-
 @Serializable
 data class RoomSubmission(val input: RoomSubmissionInput, val state: String,
     @SerialName("context_conversation_id") val contextConversationId: String?,
@@ -92,10 +89,6 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         execute(buildJsonObject { put("type", "agent_room"); put("command", body) })
     )
 
-    fun childConversations(conversationId: String, offset: Int = 0, limit: Int = 40): ExpertChildConversationPage = command<ExpertChildConversationPage>(buildJsonObject {
-        put("type", "child_conversations"); put("conversation_id", conversationId); put("offset", offset); put("limit", limit)
-    }).validated(conversationId, offset)
-
     fun peerExchanges(parentConversationId: String, limit: Int = 100, offset: Int = 0): JsonObject = command(buildJsonObject {
         put("type", "peer_exchanges"); put("conversation_id", parentConversationId); put("limit", limit); put("offset", offset)
     })
@@ -113,21 +106,12 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         put("type", "for_conversation"); put("conversation_id", conversationId)
     })
 
-    fun submit(input: RoomSubmissionInput): RoomSubmission = command(buildJsonObject {
-        put("type", "submit"); put("input", Json.encodeToJsonElement(RoomSubmissionInput.serializer(), input))
-    })
-
     fun submission(roomId: String, submissionId: String): RoomSubmission? = command(buildJsonObject {
         put("type", "submission"); put("room_id", roomId); put("submission_id", submissionId)
     })
 
     fun submissions(roomId: String): List<RoomSubmission> = command(buildJsonObject {
         put("type", "submissions"); put("room_id", roomId); put("limit", 100); put("offset", 0)
-    })
-
-    fun selectRecipient(value: RoomSubmission, participantId: String): RoomSubmission = command(buildJsonObject {
-        put("type", "select_recipient"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-        put("expected_revision", value.revision); put("participant_id", participantId); put("at_ms", System.currentTimeMillis())
     })
 
     fun claimExecution(value: RoomSubmission): RoomExecutionClaim = command(buildJsonObject {
@@ -142,10 +126,6 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         put("expected_revision", value.revision); put("intent", intent); put("at_ms", System.currentTimeMillis())
     })
     fun hasExecution(runId: String): Boolean = execute(buildJsonObject { put("type", "load_run_identity"); put("run_id", runId) }) != JsonNull
-    fun cancelPending(value: RoomSubmission): RoomSubmission = command(buildJsonObject {
-        put("type", "cancel_pending"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
-        put("expected_revision", value.revision); put("at_ms", System.currentTimeMillis())
-    })
 
     fun observeExecution(value: RoomSubmission): RoomSubmission = command(buildJsonObject {
         put("type", "reconcile_execution"); put("room_id", value.input.roomId); put("submission_id", value.input.submissionId)
@@ -157,16 +137,8 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
         put("expected_revision", value.revision); put("code", code); put("at_ms", System.currentTimeMillis())
     })
 
-    fun list(limit: Int = 50, offset: Int = 0): List<AgentRoomSnapshot> = command(buildJsonObject {
-        put("type", "list"); put("limit", limit); put("offset", offset)
-    })
-
     fun load(roomId: String): AgentRoomSnapshot? = command(buildJsonObject {
         put("type", "read"); put("room_id", roomId)
-    })
-
-    fun create(title: String): AgentRoomSnapshot = command(buildJsonObject {
-        put("type", "create"); put("title", title); put("at_ms", System.currentTimeMillis())
     })
 
     fun join(agent: PersistentAgent, room: AgentRoomSnapshot): AgentRoomSnapshot = command(buildJsonObject {
@@ -185,12 +157,6 @@ class AgentRoomRepository(private val execute: (JsonObject) -> JsonElement) {
             put("agent_id", agent.id); put("expected_agent_revision", agent.revision)
             put("at_ms", System.currentTimeMillis())
         })
-    })
-
-    fun deactivate(participantId: String, room: AgentRoomSnapshot): AgentRoomSnapshot = command(buildJsonObject {
-        put("type", "deactivate"); put("room_id", room.room.id)
-        put("participant_id", participantId); put("expected_revision", room.revision)
-        put("at_ms", System.currentTimeMillis())
     })
 
     fun createAgent(name: String, defaults: JsonObject, directory: AgentDirectory, description: String, id: String = UUID.randomUUID().toString()): AgentDirectory = command(buildJsonObject {

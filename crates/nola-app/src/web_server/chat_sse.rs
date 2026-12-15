@@ -24,7 +24,7 @@ use nola_tools::{
     ToolRegistry,
 };
 use nola_types::{
-    new_id, now_ms, FrozenSystemBlock, HostCapabilities, MediaAttachment, PermissionProfile,
+    new_id, now_ms, FrozenSystemBlock, HostCapabilities, PermissionProfile,
 };
 use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, StatusCode};
@@ -32,7 +32,7 @@ use tiny_http::{Header, Request, Response, StatusCode};
 use crate::config::{build_frozen_system_blocks, load_active_config, resolve_model_route};
 use crate::web_api::{build_agent_settings_snapshot, session_meta_key};
 
-use super::attachments::decode_attachment_media;
+use crate::turn_attachments::TurnAttachments;
 use super::auth::{encode_sse_frame, respond_api_json};
 use super::helpers::{
     apply_conversation_model_selection, collect_conversation_context_blocks,
@@ -284,19 +284,7 @@ pub(super) fn handle_sse_chat_turn(
             }
         }
     }
-    // Compose effective prompt including text attachments, real media attachments, selected_experts, and ui_action!
     let mut prompt = raw_prompt.clone();
-    let mut user_media: Vec<MediaAttachment> = Vec::new();
-    for att in &attachments {
-        let name = att.str_or(&["name"], "attachment");
-        if let Some(media) = decode_attachment_media(att) {
-            user_media.push(media);
-        } else if let Some(text) = att.str_any(&["text"]) {
-            prompt.push_str(&format!("\n\n[Attached file: {name}]\n{text}"));
-        } else if let Some(mime) = att.str_any(&["mimeType"]) {
-            prompt.push_str(&format!("\n\n[Attached media: {name} ({mime})]"));
-        }
-    }
 
     // Honor `selected_experts` / `selectedExperts` (accepting strings AND `{agent_id}`/`{id}`/`{expert_id}` objects!)
     let selected_expert_ids: Vec<String> = body.arr_any(&["selected_experts", "selectedExperts"])
@@ -478,41 +466,8 @@ pub(super) fn handle_sse_chat_turn(
     }
     let turn_reasoning_effort = route.reasoning_effort.clone();
 
-    // If a client attached raw PDF bytes (e.g. via dataUrl/data_base64) and the active model route
-    // does not declare `native_pdf_input`, extract the PDF text and inject it into the prompt
-    // instead of failing the turn with `model route does not declare native_pdf_input capability`.
-    if !route.capabilities.native_pdf_input
-        && user_media
-            .iter()
-            .any(|m| m.mime_type.eq_ignore_ascii_case("application/pdf"))
-    {
-        let mut retained_media = Vec::with_capacity(user_media.len());
-        for media in user_media {
-            if media.mime_type.eq_ignore_ascii_case("application/pdf") {
-                if let Ok(raw_bytes) = super::base64_decode(&media.bytes_base64) {
-                    if let Some(extracted) = nola_tools::extract_document_text_from_bytes(
-                        &media.filename,
-                        &media.mime_type,
-                        &raw_bytes,
-                    ) {
-                        let clipped: String = extracted.chars().take(64_000).collect();
-                        prompt.push_str(&format!(
-                            "\n\n[Attached PDF: {}]\n{}",
-                            media.filename, clipped
-                        ));
-                    } else {
-                        prompt.push_str(&format!(
-                            "\n\n[Attached PDF: {} (no selectable text extracted)]",
-                            media.filename
-                        ));
-                    }
-                }
-            } else {
-                retained_media.push(media);
-            }
-        }
-        user_media = retained_media;
-    }
+    // Remote clients never grant file access by supplying a path.
+    let turn_attachments = TurnAttachments::prepare(Vec::new(), &attachments, route.capabilities.native_pdf_input, false);
 
     let fallback_routes = if using_plan { Vec::new() } else { crate::config::resolve_fallback_routes(&cfg) };
     let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
@@ -613,8 +568,8 @@ pub(super) fn handle_sse_chat_turn(
 
     // Resolve manual `@ExpertName` mentions in prompt when `selectedExperts` was not explicitly passed.
     let mut selected_expert_ids = selected_expert_ids;
-    if !main_agent_dispatch && selected_expert_ids.is_empty() && prompt.contains('@') {
-        let mentions = nola_modules::parse_expert_mentions(&prompt);
+    if !main_agent_dispatch && selected_expert_ids.is_empty() && raw_prompt.contains('@') {
+        let mentions = nola_modules::parse_expert_mentions(&raw_prompt);
         if !mentions.is_empty() {
             let saved_experts = suite.list_records::<Value>("expert_peer").unwrap_or_default();
             for mention in mentions {
@@ -679,7 +634,7 @@ pub(super) fn handle_sse_chat_turn(
                 &conv_id_room,
                 requested_room_id.as_deref(),
                 &selected_expert_ids,
-                &prompt,
+                &turn_attachments.render(&prompt, None),
                 Arc::clone(&cancel),
             );
             let _commit_guard = crate::runtime_state::conversation_commit_guard();
@@ -1239,9 +1194,12 @@ pub(super) fn handle_sse_chat_turn(
         drop(planning);
 
         let discloses_externally = caller.discloses_externally(&route);
+        let mut ctx = ToolContext::new(&effective_workspace_root);
+        let allow_read = !is_external_turn && registry.get("read_file").is_some();
+        let prompt = turn_attachments.render(&prompt, allow_read.then_some(&mut ctx));
+        let user_media = turn_attachments.media;
         let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller)
             .with_source_delivery_check(crate::check_source_delivery);
-        let mut ctx = ToolContext::new(&effective_workspace_root);
         ctx.locale = tool_locale;
         // Reuse server-lived `ShellExecutionPipeline` and `PtyManager` so background shell jobs
         // and interactive PTYs (e.g. `claude`/`codex`/`opencode`) survive after the parent turn ends.

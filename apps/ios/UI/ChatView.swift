@@ -3741,9 +3741,8 @@ struct ChatView: View {
             return
         }
 
-        let attachmentPrompt = ChatAttachmentDraft.promptBlock(for: attachmentsToSend)
         let userMessage = mentionSegments == nil ? composedDisplayMessage(text: typedMessage, attachmentCount: attachmentsToSend.count) : typedMessage
-        let promptMessage = composedPromptMessage(text: typedMessage, attachmentPrompt: attachmentPrompt)
+        let promptMessage = composedPromptMessage(text: typedMessage)
         let userAttachmentMeta = attachmentMeta(for: attachmentsToSend)
 
         let prepared: SendConversationTurnUseCase.Prepared
@@ -4076,7 +4075,7 @@ struct ChatView: View {
         return analysisDefault
     }
 
-    private func composedPromptMessage(text: String, attachmentPrompt: String) -> String {
+    private func composedPromptMessage(text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = trimmed.isEmpty
             ? tr(
@@ -4085,8 +4084,7 @@ struct ChatView: View {
                 comment: "Default instruction when user sends attachments without additional text"
             )
             : trimmed
-        guard !attachmentPrompt.isEmpty else { return base }
-        return "\(base)\n\(attachmentPrompt)"
+        return base
     }
 
     private func attachmentMeta(for attachments: [ChatAttachmentDraft]) -> [String: String]? {

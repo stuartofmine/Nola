@@ -50,7 +50,7 @@ enum IOSContextFileImportPolicy {
         return (items, problems)
     }
 
-    private static func firstNonEmptyLine(in text: String) -> String {
+    static func firstNonEmptyLine(in text: String) -> String {
         text
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -400,6 +400,7 @@ struct ChatContextSheet: View {
     @State private var showContextFileImporter = false
     @State private var contextFileImporterTarget: ContextFileImporterTarget = .skill
     @State private var contextImportOwner: ContextFileImportOwner?
+    @State private var documentImportTask: Task<Void, Never>?
     @State private var memorySearchQuery = ""
     @State private var memorySearchResults: [ContextMemorySearchHit] = []
     @State private var selectedContextPane: ContextPane
@@ -1038,7 +1039,7 @@ struct ChatContextSheet: View {
                 importUploadedFiles(result, into: $uploadedSkills)
                 if uploadedSkills.count > count { selectedSkillID = uploadedSkills.last?.id }
             case .document:
-                importUploadedFiles(result, into: $uploadedDocuments)
+                importContextDocuments(result)
             }
         }
         .navigationBarBackButtonHidden(embeddedInNavigationStack && (hasUnsavedChanges || isSavingMemoryProfile))
@@ -1073,9 +1074,16 @@ struct ChatContextSheet: View {
             Button("model.setup.keep_editing", role: .cancel) {}
                 .accessibilityIdentifier("chat.context.keep_editing")
         }
-        .disabled(isSavingMemoryProfile || isCompacting || isReloading)
-        .interactiveDismissDisabled(isSavingMemoryProfile || isCompacting || hasUnsavedChanges)
+        .disabled(isSavingMemoryProfile || isCompacting || isReloading || documentImportTask != nil)
+        .overlay { if documentImportTask != nil { ProgressView() } }
+        .interactiveDismissDisabled(isSavingMemoryProfile || isCompacting || hasUnsavedChanges || documentImportTask != nil)
+        .onDisappear {
+            documentImportTask?.cancel()
+            documentImportTask = nil
+        }
         .onChange(of: conversationID) { _, _ in
+            documentImportTask?.cancel()
+            documentImportTask = nil
             contextImportOwner = nil
             showContextFileImporter = false
             selectedContextPane = .overview
@@ -2156,6 +2164,43 @@ struct ChatContextSheet: View {
     private func skillInvocation(for item: UserUploadedContextItem) -> String {
         let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.context.skills.invocation.default_name") : item.name
         return String(format: String(localized: "chat.context.skills.invocation.format"), name)
+    }
+
+    private func importContextDocuments(_ result: Result<[URL], Error>) {
+        let owner = conversationID
+        documentImportTask?.cancel()
+        documentImportTask = Task { @MainActor in
+            defer { if !Task.isCancelled { documentImportTask = nil } }
+            var problems: [String] = []
+            do {
+                let urls = try result.get()
+                for (index, url) in urls.enumerated() {
+                    guard !Task.isCancelled, owner == conversationID else { return }
+                    guard uploadedDocuments.count < 30 else {
+                        let names = urls[index...].map(\.lastPathComponent).joined(separator: ", ")
+                        problems.append(String(format: String(localized: "chat.context.import.limit"), names))
+                        break
+                    }
+                    do {
+                        let draft = try await ChatAttachmentPipeline.contextDocument(from: url)
+                        guard !Task.isCancelled, owner == conversationID else { return }
+                        let text = draft.extractedContent
+                        uploadedDocuments.append(UserUploadedContextItem(
+                            name: draft.name, content: text,
+                            description: IOSContextFileImportPolicy.firstNonEmptyLine(in: text)
+                        ))
+                        if let warning = draft.importWarning { problems.append("\(draft.name): \(warning)") }
+                    } catch {
+                        problems.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+            } catch {
+                if !IOSContextFileImportPolicy.isCancellation(error) { problems.append(error.localizedDescription) }
+            }
+            if !Task.isCancelled, owner == conversationID, !problems.isEmpty {
+                errorMessage = problems.joined(separator: "\n")
+            }
+        }
     }
 
     private func importUploadedFiles(_ result: Result<[URL], Error>, into items: Binding<[UserUploadedContextItem]>) {

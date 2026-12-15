@@ -184,7 +184,7 @@
         align-items: center;
         justify-content: center;
         padding: 24px;
-        background: rgba(15, 23, 42, 0.56);
+        background: var(--dialog-scrim);
         backdrop-filter: blur(6px);
         -webkit-backdrop-filter: blur(6px);
     }
@@ -196,10 +196,10 @@
         flex-direction: column;
         overflow: hidden;
         border-radius: 16px;
-        border: 1px solid var(--border, #e5e7eb);
-        background: var(--surface, #ffffff);
-        color: var(--content, #111827);
-        box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
+        border: 1px solid var(--dialog-border);
+        background: var(--dialog-bg);
+        color: var(--content);
+        box-shadow: var(--dialog-shadow);
     }
 
     .file-preview-dialog.is-pdf {
@@ -212,8 +212,8 @@
         justify-content: space-between;
         gap: 12px;
         padding: 14px 18px;
-        border-bottom: 1px solid var(--hairline, #eceef2);
-        background: var(--surface-subtle, #f8f9fb);
+        border-bottom: 1px solid var(--hairline);
+        background: var(--surface-subtle);
         flex-shrink: 0;
     }
 
@@ -228,7 +228,7 @@
         margin: 0;
         font-size: 0.9375rem;
         font-weight: 600;
-        color: var(--content, #111827);
+        color: var(--content);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -236,7 +236,7 @@
 
     .file-preview-subtitle {
         font-size: 0.75rem;
-        color: var(--muted, #6b7280);
+        color: var(--muted);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -256,9 +256,9 @@
         height: 30px;
         padding: 0 12px;
         border-radius: 999px;
-        border: 1px solid var(--border, #e5e7eb);
-        background: var(--surface, #ffffff);
-        color: var(--content, #111827);
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--content);
         font-size: 0.78rem;
         font-weight: 500;
         text-decoration: none;
@@ -267,7 +267,7 @@
     }
 
     .file-preview-pill:hover {
-        background: var(--control-hover-bg, #f3f4f6);
+        background: var(--control-hover-bg);
     }
 
     .file-preview-close-btn {
@@ -279,14 +279,14 @@
         border-radius: 999px;
         border: 1px solid transparent;
         background: transparent;
-        color: var(--muted, #6b7280);
+        color: var(--muted);
         cursor: pointer;
         transition: background-color 140ms ease, color 140ms ease;
     }
 
     .file-preview-close-btn:hover {
-        background: var(--control-hover-bg, #f3f4f6);
-        color: var(--content, #111827);
+        background: var(--control-hover-bg);
+        color: var(--content);
     }
 
     .file-preview-body {
@@ -295,7 +295,7 @@
         overflow: auto;
         display: flex;
         flex-direction: column;
-        background: var(--surface, #ffffff);
+        background: var(--surface);
     }
 
     .file-preview-image-stage {
@@ -306,7 +306,7 @@
         justify-content: center;
         gap: 12px;
         padding: 24px;
-        background: var(--surface-subtle, #f5f6f8);
+        background: var(--surface-subtle);
         min-height: 240px;
     }
 
@@ -315,7 +315,7 @@
         max-height: calc(86vh - 150px);
         object-fit: contain;
         border-radius: 8px;
-        box-shadow: 0 4px 20px rgba(15, 23, 42, 0.12);
+        box-shadow: var(--shadow-float);
     }
 
     .file-preview-image.pixel-crisp {
@@ -327,11 +327,11 @@
     .file-preview-dims {
         font-size: 0.75rem;
         font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        color: var(--muted, #6b7280);
+        color: var(--muted);
         padding: 3px 10px;
         border-radius: 999px;
-        background: var(--surface, #ffffff);
-        border: 1px solid var(--hairline, #eceef2);
+        background: var(--surface);
+        border: 1px solid var(--hairline);
     }
 
     .file-preview-pdf-frame {
@@ -349,78 +349,10 @@
         font-size: 0.84rem;
         line-height: 1.6;
         font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        color: var(--content, #111827);
+        color: var(--content);
         white-space: pre-wrap;
         word-break: break-word;
         user-select: text;
-    }
-
-    :global(:root[data-appearance='dark']) .file-preview-dialog {
-        background: var(--surface, #16181d);
-        color: var(--content, #f3f4f6);
-        border-color: var(--border, rgba(255, 255, 255, 0.12));
-        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
-    }
-
-    :global(:root[data-appearance='dark']) .file-preview-title,
-    :global(:root[data-appearance='dark']) .file-preview-text,
-    :global(:root[data-appearance='dark']) .file-preview-pill {
-        color: var(--content, #f3f4f6);
-    }
-
-    :global(:root[data-appearance='dark']) .file-preview-header {
-        background: var(--surface-subtle, #1d2027);
-        border-bottom-color: var(--hairline, rgba(255, 255, 255, 0.08));
-    }
-
-    :global(:root[data-appearance='dark']) .file-preview-image-stage {
-        background: var(--surface-subtle, #101216);
-    }
-
-    :global(:root[data-appearance='dark']) .file-preview-pill,
-    :global(:root[data-appearance='dark']) .file-preview-dims {
-        background: rgba(255, 255, 255, 0.06);
-        border-color: rgba(255, 255, 255, 0.12);
-    }
-
-    :global(:root[data-appearance='dark']) .file-preview-pill:hover,
-    :global(:root[data-appearance='dark']) .file-preview-close-btn:hover {
-        background: rgba(255, 255, 255, 0.12);
-    }
-
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .file-preview-dialog {
-            background: var(--surface, #16181d);
-            color: var(--content, #f3f4f6);
-            border-color: var(--border, rgba(255, 255, 255, 0.12));
-            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
-        }
-
-        :global(:root:not([data-appearance='light'])) .file-preview-title,
-        :global(:root:not([data-appearance='light'])) .file-preview-text,
-        :global(:root:not([data-appearance='light'])) .file-preview-pill {
-            color: var(--content, #f3f4f6);
-        }
-
-        :global(:root:not([data-appearance='light'])) .file-preview-header {
-            background: var(--surface-subtle, #1d2027);
-            border-bottom-color: var(--hairline, rgba(255, 255, 255, 0.08));
-        }
-
-        :global(:root:not([data-appearance='light'])) .file-preview-image-stage {
-            background: var(--surface-subtle, #101216);
-        }
-
-        :global(:root:not([data-appearance='light'])) .file-preview-pill,
-        :global(:root:not([data-appearance='light'])) .file-preview-dims {
-            background: rgba(255, 255, 255, 0.06);
-            border-color: rgba(255, 255, 255, 0.12);
-        }
-
-        :global(:root:not([data-appearance='light'])) .file-preview-pill:hover,
-        :global(:root:not([data-appearance='light'])) .file-preview-close-btn:hover {
-            background: rgba(255, 255, 255, 0.12);
-        }
     }
 
     @media (max-width: 640px) {

@@ -433,6 +433,9 @@ final class MacManagedNolaServer {
                 projectURL: self.environment.scratchWorkspaceURL
             )
             environment["NOLA_CLIENT_SURFACE"] = "mac_server"
+            if MacProcessRuntimePolicy.allowsStartupIntegrations {
+                environment["NOLA_MAC_SCHEDULER_OWNER"] = "application"
+            }
             let storedProfile = defaults.object(forKey: Self.permissionProfileKey)
             guard storedProfile == nil || storedProfile is String else {
                 throw MacManagedNolaServerError.launchFailed("Invalid stored permission profile.")

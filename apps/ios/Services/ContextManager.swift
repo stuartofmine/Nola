@@ -415,6 +415,13 @@ nonisolated protocol ChatSkillEditingStore: AnyObject, Sendable {
 nonisolated struct ChatCapabilityLibrarySnapshot: Sendable {
     let uploadedSkills: [UserUploadedContextItem]
     let mcpServers: [UserMCPServer]
+    var builtInSkillKeys: [UUID: String] = [:]
+
+    func skillSummary(_ item: UserUploadedContextItem) -> String {
+        guard let key = builtInSkillKeys[item.id] else { return item.description }
+        return NSLocalizedString("skills.builtin." + key, value: item.description, comment: "Built-in skill summary")
+    }
+
     static let empty = ChatCapabilityLibrarySnapshot(uploadedSkills: [], mcpServers: [])
 }
 
@@ -467,8 +474,12 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
 
     func loadCapabilityLibrary() throws -> ChatCapabilityLibrarySnapshot {
         try queue.sync {
+            var builtInKeys: [UUID: String] = [:]
             let skills = try applicationRuntime.listSkills().compactMap { record -> UserUploadedContextItem? in
                 if let item = record.uploadedContextItem {
+                    if ["built_in", "builtin"].contains(record.source), record.instructionsRef.hasPrefix("builtin://") {
+                        builtInKeys[item.id] = String(record.instructionsRef.dropFirst("builtin://".count))
+                    }
                     return item
                 }
                 if record.source == "built_in" || record.source == "builtin" {
@@ -482,7 +493,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
                 }
                 return item
             }
-            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers)
+            return ChatCapabilityLibrarySnapshot(uploadedSkills: skills, mcpServers: servers, builtInSkillKeys: builtInKeys)
         }
     }
 

@@ -10,7 +10,7 @@ const pageTitles: Record<string, string> = {
     '/today': 'chatInspector.today', '/conversations': 'chatConversations.listTitle',
     '/workspace-review': 'chatInspector.review',
     '/experts': 'rooms.manageExperts',
-    '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.nav.capabilities',
+    '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.quickNav.expertsSkills',
     '/activity': 'chatInspector.list.activity', '/results': 'activity.results', '/dashboard': 'activity.overview', '/data-sources': 'shell.information',
     '/settings': 'shell.settings', '/scheduled-actions': 'activity.automations', '/automations': 'activity.automations',
 };

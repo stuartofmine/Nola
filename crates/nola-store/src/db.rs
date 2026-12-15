@@ -809,6 +809,75 @@ impl StoreTx<'_> {
         exec_affected(self.tx, "DELETE FROM mcp_servers WHERE id=?1", [id])
     }
 
+    pub fn write_memory(&self, item: &MemoryItem, expected_updated_at_ms: Option<i64>) -> Result<bool, StoreError> {
+        let tags_json = serde_json::to_string(&item.tags)?;
+        let tags_text = item.tags.join(" ");
+        let tx = self.tx;
+        if let Some(revision) = expected_updated_at_ms {
+            let matches: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memory_items WHERE id = ?1 AND updated_at_ms = ?2)",
+                params![item.id, revision], |row| row.get(0),
+            )?;
+            if !matches {
+                return Ok(false);
+            }
+        }
+        tx.execute(
+            "INSERT INTO memory_items (id, namespace, title, content, tags_json, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               namespace = excluded.namespace,
+               title = excluded.title,
+               content = excluded.content,
+               tags_json = excluded.tags_json,
+               updated_at_ms = excluded.updated_at_ms",
+            params![
+                item.id,
+                item.namespace,
+                item.title,
+                item.content,
+                tags_json,
+                item.created_at_ms,
+                item.updated_at_ms,
+            ],
+        )?;
+        tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![item.id])?;
+        tx.execute(
+            "INSERT INTO memory_fts (id, namespace, title, content, tags)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![item.id, item.namespace, item.title, item.content, tags_text],
+        )?;
+        let embed_input = format!("{} {} {}", item.title, item.content, tags_text);
+        let vec = compute_local_semantic_embedding(&embed_input);
+        let blob = encode_f32_vec_le(&vec);
+        tx.execute(
+            "INSERT INTO memory_embeddings (memory_id, model, dims, vector_blob, updated_at_ms)
+             VALUES (?1, 'local-trigram-128', ?2, ?3, ?4)
+             ON CONFLICT(memory_id) DO UPDATE SET
+               model = excluded.model,
+               dims = excluded.dims,
+               vector_blob = excluded.vector_blob,
+               updated_at_ms = excluded.updated_at_ms",
+            params![item.id, vec.len() as i64, blob, item.updated_at_ms],
+        )?;
+        Ok(true)
+    }
+
+    pub fn memory_snapshot(&self) -> Result<Vec<MemoryItem>, StoreError> {
+        Store::list_memory_for_namespaces(self.tx, None, i64::MAX as usize)
+    }
+
+    pub fn delete_memory(&self, id: &str) -> Result<bool, StoreError> {
+        let tx = self.tx;
+        let n = tx.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", params![id])?;
+        tx.execute("DELETE FROM kv WHERE key = ?1", [format!("memory_meta:{id}")])?;
+        tx.execute("DELETE FROM kv WHERE key = ?1", [format!("mem_meta:{id}")])?;
+        tx.execute("DELETE FROM module_records WHERE kind = 'memory_meta' AND id = ?1", [id])?;
+        Ok(n > 0)
+    }
+
     pub fn set_kv(&self, key: &str, value: &Value) -> Result<(), StoreError> {
         upsert_kv_conn(self.tx, key, value)
     }
@@ -1602,58 +1671,7 @@ impl Store {
     }
 
     fn write_memory(&self, item: &MemoryItem, expected_updated_at_ms: Option<i64>) -> Result<bool, StoreError> {
-        let tags_json = serde_json::to_string(&item.tags)?;
-        let tags_text = item.tags.join(" ");
-        self.run_write_tx(|tx| {
-            if let Some(revision) = expected_updated_at_ms {
-                let matches: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM memory_items WHERE id = ?1 AND updated_at_ms = ?2)",
-                    params![item.id, revision], |row| row.get(0),
-                )?;
-                if !matches {
-                    return Ok(false);
-                }
-            }
-            tx.execute(
-                "INSERT INTO memory_items (id, namespace, title, content, tags_json, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(id) DO UPDATE SET
-                   namespace = excluded.namespace,
-                   title = excluded.title,
-                   content = excluded.content,
-                   tags_json = excluded.tags_json,
-                   updated_at_ms = excluded.updated_at_ms",
-                params![
-                    item.id,
-                    item.namespace,
-                    item.title,
-                    item.content,
-                    tags_json,
-                    item.created_at_ms,
-                    item.updated_at_ms,
-                ],
-            )?;
-            tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![item.id])?;
-            tx.execute(
-                "INSERT INTO memory_fts (id, namespace, title, content, tags)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![item.id, item.namespace, item.title, item.content, tags_text],
-            )?;
-            let embed_input = format!("{} {} {}", item.title, item.content, tags_text);
-            let vec = compute_local_semantic_embedding(&embed_input);
-            let blob = encode_f32_vec_le(&vec);
-            tx.execute(
-                "INSERT INTO memory_embeddings (memory_id, model, dims, vector_blob, updated_at_ms)
-                 VALUES (?1, 'local-trigram-128', ?2, ?3, ?4)
-                 ON CONFLICT(memory_id) DO UPDATE SET
-                   model = excluded.model,
-                   dims = excluded.dims,
-                   vector_blob = excluded.vector_blob,
-                   updated_at_ms = excluded.updated_at_ms",
-                params![item.id, vec.len() as i64, blob, item.updated_at_ms],
-            )?;
-            Ok(true)
-        })
+        self.with_write_tx(|tx| tx.write_memory(item, expected_updated_at_ms))
     }
 
     pub fn search_memory(
@@ -1817,23 +1835,20 @@ impl Store {
             "SELECT id, namespace, title, content, tags_json, created_at_ms, updated_at_ms
              FROM memory_items
              WHERE 1=1{ns_clause}
-             ORDER BY updated_at_ms DESC
+             ORDER BY updated_at_ms DESC, id
              LIMIT {}",
             limit.max(1)
         );
         query_vec(conn, &sql, params_from_iter(ns_params.iter()), row_to_memory_item)
     }
 
+    /// A complete management snapshot, separate from bounded model recall.
+    pub fn memory_snapshot(&self) -> Result<Vec<MemoryItem>, StoreError> {
+        self.with_conn(|conn| Self::list_memory_for_namespaces(conn, None, i64::MAX as usize))
+    }
+
     pub fn delete_memory(&self, id: &str) -> Result<bool, StoreError> {
-        self.run_write_tx(|tx| {
-            let n = tx.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
-            tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![id])?;
-            tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", params![id])?;
-            tx.execute("DELETE FROM kv WHERE key = ?1", [format!("memory_meta:{id}")])?;
-            tx.execute("DELETE FROM kv WHERE key = ?1", [format!("mem_meta:{id}")])?;
-            tx.execute("DELETE FROM module_records WHERE kind = 'memory_meta' AND id = ?1", [id])?;
-            Ok(n > 0)
-        })
+        self.with_write_tx(|tx| tx.delete_memory(id))
     }
 
     /// Store or replace a vector embedding for a memory item (supports both local 128-dim

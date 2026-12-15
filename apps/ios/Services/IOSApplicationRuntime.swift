@@ -1876,7 +1876,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         )))
     }
 
-    func listMemories(limit: Int = 1_000) throws -> [IOSCanonicalMemoryRecord] {
+    func listMemories(limit: Int = Int.max) throws -> [IOSCanonicalMemoryRecord] {
         try executeList(
             MemoryCommandEnvelope(command: LimitCommand(type: "list", limit: limit)),
             wrapperKeys: ["memories", "items", "records"]
@@ -3064,7 +3064,7 @@ extension URLDataSource {
             }
             let trimmedMailbox = (imapMailbox ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             parameters["mailbox"] = .string(trimmedMailbox.isEmpty ? "INBOX" : trimmedMailbox)
-            secretReferences = ["datasource:\(id.uuidString)"]
+            secretReferences = ["datasource:\(imapAccount)"]
         }
         let timestamp = Int64(updatedAt.timeIntervalSince1970 * 1_000)
         return IOSCanonicalDataSourceSubmission(

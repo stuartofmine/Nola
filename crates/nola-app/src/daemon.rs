@@ -188,6 +188,25 @@ const MAX_CONCURRENT_DAEMON_CLIENTS: usize = 32;
 
 static WRITE_MUTEX: Mutex<()> = Mutex::new(());
 
+/// A Mac-managed host shares its database with the application scheduler.
+/// Independent CLI, daemon and Web hosts retain their own scheduler.
+pub(crate) fn start_host_scheduler(
+    suite: &Arc<ModulesSuite>,
+    store: &Store,
+    timeout_seconds: u64,
+) -> Option<Arc<AtomicBool>> {
+    if cfg!(target_os = "macos")
+        && std::env::var("NOLA_MAC_SCHEDULER_OWNER").as_deref() == Ok("application")
+    {
+        return None;
+    }
+    Some(spawn_host_scheduler(
+        Arc::clone(suite),
+        LlmClient::new(timeout_seconds).ok().map(Arc::new),
+        scheduler_route_resolver(store.clone()),
+    ))
+}
+
 /// Route resolver for the background scheduler: reloads the active config and resolves the
 /// model route on every job run so model/config changes apply without restarting the daemon.
 pub(crate) fn scheduler_route_resolver(store: Store) -> SchedulerRouteResolver {
@@ -720,12 +739,7 @@ pub fn run_daemon(
         let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&shutdown));
         let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&shutdown));
 
-        let llm = LlmClient::new(120).ok().map(Arc::new);
-        let scheduler_stop = spawn_host_scheduler(
-            Arc::clone(&suite),
-            llm,
-            scheduler_route_resolver(store.clone()),
-        );
+        let scheduler_stop = start_host_scheduler(&suite, &store, 120);
 
         let parent_watcher = parent_pid.map(|ppid| {
             let sock_cleanup = socket_path.clone();
@@ -812,7 +826,9 @@ pub fn run_daemon(
         }
 
         // Graceful shutdown: stop scheduler, unlink socket, and drain active clients briefly.
-        scheduler_stop.store(true, Ordering::Relaxed);
+        if let Some(stop) = scheduler_stop {
+            stop.store(true, Ordering::Relaxed);
+        }
         let _ = std::fs::remove_file(&socket_path);
 
         let drain_deadline = Instant::now() + Duration::from_secs(2);
@@ -4461,16 +4477,11 @@ pub fn dispatch_command(
         }
         "memory_save" => {
             let item = parse_memory_item(args);
-            store
-                .upsert_memory(&item)
-                .storage_err()?;
-            domain::save_memory_extra_meta(store, &item.id, args);
+            store.with_write_tx(|tx| domain::save_memory(tx, &item, args)).storage_err()?;
             Ok(serde_json::to_value(&item).unwrap_or(json!({})))
         }
         "memory_delete" => {
             let id = args.req_str(&["id"], "invalid_argument", "missing 'id'")?;
-            let _ = store.delete_kv(&crate::web_api::memory_meta_key(id));
-            let _ = store.delete_module_record(nola_modules::memory::KIND_MEMORY_META, id);
             store
                 .delete_memory(id)
                 .storage_err()?;

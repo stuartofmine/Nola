@@ -65,17 +65,26 @@ struct IOSModelSetupForm: View {
         return preset.endpoint.caseInsensitiveCompare(trimmed) == .orderedSame
     }
 
+    private func changeEndpoint(_ value: String) {
+        guard value != draft.endpoint else { return }
+        cancelDiscovery()
+        discoveredModels = []
+        draft.secret = ""
+        showSecret = false
+        draft.endpoint = value
+    }
+
     private func applyPreset(_ preset: ProviderPreset) {
         error = nil
         if preset.id == "custom" {
             if presets.dropLast().contains(where: { $0.endpoint.caseInsensitiveCompare(draft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
-                draft.endpoint = ""
+                changeEndpoint("")
                 draft.name = ""
             }
             draft.wire = preset.wire
             focusedField = .endpoint
         } else {
-            draft.endpoint = preset.endpoint
+            changeEndpoint(preset.endpoint)
             draft.wire = preset.wire
             if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || presets.dropLast().contains(where: { $0.defaultName == draft.name }) {
@@ -129,7 +138,7 @@ struct IOSModelSetupForm: View {
             }
 
             field(NSLocalizedString("model.connections.endpoint", comment: "API address"), focused: focusedField == .endpoint) {
-                TextField(text: $draft.endpoint, prompt: Text(verbatim: "https://api.example.com/v1")) {
+                TextField(text: Binding(get: { draft.endpoint }, set: changeEndpoint), prompt: Text(verbatim: "https://api.example.com/v1")) {
                     Text(NSLocalizedString("model.connections.endpoint", comment: "API endpoint"))
                 }
                     .keyboardType(.URL).focused($focusedField, equals: .endpoint)
@@ -189,7 +198,9 @@ struct IOSModelSetupForm: View {
                     Text(NSLocalizedString("model.setup.choose", value: "Choose a model", comment: "Choose a model")).tag("")
                     if !draft.modelID.isEmpty && !discoveredModels.contains(where: { $0.id == draft.modelID }) { Text(draft.modelID).tag(draft.modelID) }
                     ForEach(discoveredModels, id: \.id) { Text($0.displayName).tag($0.id) }
-                }.accessibilityIdentifier("model.setup.discovered")
+                }
+                .disabled(busy || draft.savedModel != nil)
+                .accessibilityIdentifier("model.setup.discovered")
             }
             DisclosureGroup(isExpanded: $showsAdvanced) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -352,16 +363,38 @@ struct IOSModelSetupForm: View {
 
 struct IOSModelProtocolEditor: View {
     let model: ModelInfo
+    let refreshOnOpen: Bool
     let service: IOSModelConnectionService
     let onSaved: (ModelInfo) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var wire: ModelWireProtocol
     @State private var error: String?
     @State private var saving = false
+    @State private var refreshing = false
+    @State private var options: [AppleModelCatalogDiscovery.Model] = []
+    @State private var selectedID = ""
 
-    init(model: ModelInfo, service: IOSModelConnectionService, onSaved: @escaping (ModelInfo) -> Void) {
+    init(model: ModelInfo, service: IOSModelConnectionService, refreshOnOpen: Bool = false, onSaved: @escaping (ModelInfo) -> Void) {
+        self.refreshOnOpen = refreshOnOpen
         self.model = model; self.service = service; self.onSaved = onSaved
         _wire = State(initialValue: model.wireProtocol ?? .chatCompletions)
+    }
+
+    @MainActor
+    private func refreshCatalog() async {
+        guard !refreshing, !saving else { return }
+        refreshing = true
+        error = nil
+        defer { refreshing = false }
+        do {
+            let fresh = try await service.availableModels(for: model)
+            guard !Task.isCancelled else { return }
+            options = fresh
+            if !fresh.contains(where: { $0.id == selectedID }) { selectedID = "" }
+            if fresh.isEmpty { error = NSLocalizedString("model.setup.discovery_empty", comment: "") }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 
     var body: some View {
@@ -380,6 +413,26 @@ struct IOSModelProtocolEditor: View {
             } footer: {
                 Text(NSLocalizedString("model.protocol.guidance", value: "For tools with reasoning, choose Responses if your service supports it. Some Chat Completions models require reasoning to be disabled explicitly.", comment: "API protocol compatibility guidance"))
             }
+            if wire == model.wireProtocol {
+                Section {
+                    Button {
+                        Task { await refreshCatalog() }
+                    } label: {
+                        HStack {
+                            Label(NSLocalizedString("model.chatgpt.refresh", comment: ""), systemImage: "arrow.clockwise")
+                            if refreshing { ProgressView() }
+                        }
+                    }.disabled(saving || refreshing)
+                    if !options.isEmpty {
+                        Picker(NSLocalizedString("model.setup.discovered", comment: ""), selection: $selectedID) {
+                            Text(model.effectiveUpstreamModelId).tag("")
+                            ForEach(options.filter { $0.id != model.effectiveUpstreamModelId }, id: \.id) {
+                                Text($0.displayName).tag($0.id)
+                            }
+                        }.disabled(saving || refreshing)
+                    }
+                }
+            }
             if let error { Text(error).foregroundStyle(DesignTokens.dangerColor).textSelection(.enabled) }
             Button(NSLocalizedString("model.setup.save", value: "Save and use", comment: "Save and use model")) {
                 guard !saving else { return }
@@ -387,24 +440,26 @@ struct IOSModelProtocolEditor: View {
                 let service = self.service
                 let targetModel = self.model
                 let targetWire = self.wire
+                let choice = wire == model.wireProtocol ? options.first { $0.id == selectedID } : nil
                 Task { @MainActor in
                     defer { saving = false }
                     await Task.yield()
                     do {
                         let configured = try await Task.detached(priority: .userInitiated) {
-                            try service.configureProtocol(for: targetModel, wireProtocol: targetWire)
+                            try service.configureProtocol(for: targetModel, wireProtocol: targetWire, choice: choice)
                         }.value
                         try ModelSelectionManager.commitSelectedModel(configured, using: service.application)
                         onSaved(configured)
                         dismiss()
                     } catch { self.error = error.localizedDescription }
                 }
-            }.disabled(saving || wire == model.wireProtocol)
+            }.disabled(saving || refreshing || (wire == model.wireProtocol && selectedID.isEmpty))
                 .frame(minHeight: 44).accessibilityIdentifier("model.protocol.save")
             }
             .listRowBackground(DesignTokens.surfaceColor)
             .listRowSeparatorTint(DesignTokens.borderColor)
         }
+        .task { if refreshOnOpen && options.isEmpty { await refreshCatalog() } }
         .nolaGroupedSurface()
         .navigationTitle(NSLocalizedString("model.connections.protocol", comment: "Protocol"))
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }

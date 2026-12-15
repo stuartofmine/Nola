@@ -364,10 +364,9 @@ nonisolated struct IOSSecurityPolicyState: Equatable, Sendable {
                 )
             }
         }
-        if let prefixes = savedRulesObj?["bash_prefixes"] as? [String]
-            ?? root["bash_prefixes"] as? [String] {
-            state.bashPrefixes = prefixes
-        }
+        guard let prefixes = savedRulesObj?["bash_prefixes"] as? [String]
+            ?? root["bash_prefixes"] as? [String] else { return nil }
+        state.bashPrefixes = prefixes
 
         state.usingLocalFallback = false
         return state
@@ -410,11 +409,14 @@ struct IOSPermissionsAndDataView: View {
     @State private var selectedTab: IOSPermissionsTab = .dataBoundary
     @State private var policy = IOSSecurityPolicyState.localFallback()
     @State private var isLoading = false
+    private var isUpdatingPolicy: Bool { pendingMutationTask != nil }
+    private var policyLocked: Bool { policy.usingLocalFallback || isLoading || isUpdatingPolicy }
     @State private var errorMessage: String?
     @State private var newBashPrefix = ""
     @State private var showingClearDataAlert = false
     @State private var showingExportSheet = false
     @State private var exportedFileURL: URL?
+    @State private var exportPartial = false
     @State private var exportCompleted = false
     @State private var exportCompletionError: String?
     @State private var isExporting = false
@@ -504,7 +506,7 @@ struct IOSPermissionsAndDataView: View {
                     Text(
                         iosPermText(
                             "settings.permissions.fallback_notice",
-                            "Showing local defaults. Changes will sync once Nola Core is available."
+                            "Showing local defaults. Reload permissions before editing."
                         )
                     )
                     .font(.caption)
@@ -518,11 +520,12 @@ struct IOSPermissionsAndDataView: View {
             Form {
                 switch selectedTab {
                 case .dataBoundary:
-                    dataBoundarySections
+                    dataBoundarySections.disabled(policyLocked)
+                    localDataSection
                 case .toolPermissions:
-                    toolPermissionsSections
+                    toolPermissionsSections.disabled(policyLocked)
                 case .savedRules:
-                    savedRulesSections
+                    savedRulesSections.disabled(policyLocked)
                 }
             }
             .scrollContentBackground(.hidden)
@@ -660,6 +663,9 @@ struct IOSPermissionsAndDataView: View {
             }
         }
 
+    }
+
+    private var localDataSection: some View {
         Section(L10n.settingsSectionDataManagement) {
             HStack {
                 Label(L10n.settingsLocalDataSize, systemImage: "internaldrive")
@@ -915,6 +921,7 @@ struct IOSPermissionsAndDataView: View {
     // MARK: - Rust Core Commands
 
     private func loadPolicy(preservingError: Bool = false) async {
+        guard !isLoading, !isUpdatingPolicy || preservingError else { return }
         isLoading = true
         defer { isLoading = false }
         let runtime = container.applicationRuntime
@@ -929,6 +936,7 @@ struct IOSPermissionsAndDataView: View {
                     errorMessage = nil
                 }
             } else {
+                policy = IOSSecurityPolicyState.localFallback()
                 errorMessage = IOSApplicationRuntimeError.invalidResponse.localizedDescription
             }
         case .failure(let error):
@@ -938,18 +946,21 @@ struct IOSPermissionsAndDataView: View {
     }
 
     private func enqueueSerializedMutation(_ commandData: Data) {
+        guard !policyLocked else { return }
         let runtime = container.applicationRuntime
-        let previousTask = pendingMutationTask
         pendingMutationTask = Task { @MainActor in
-            await previousTask?.value
+            defer { pendingMutationTask = nil }
             let result = await Task.detached(priority: .userInitiated) {
                 Self.executeRaw(commandData, runtime: runtime)
             }.value
             switch result {
             case .success(let data):
-                if let decoded = IOSSecurityPolicyState.decode(from: data) {
-                    policy = decoded
+                guard let decoded = IOSSecurityPolicyState.decode(from: data) else {
+                    policy = IOSSecurityPolicyState.localFallback()
+                    errorMessage = IOSApplicationRuntimeError.invalidResponse.localizedDescription
+                    return
                 }
+                policy = decoded
                 errorMessage = nil
             case .failure(let error):
                 errorMessage = error.localizedDescription
@@ -1011,6 +1022,7 @@ struct IOSPermissionsAndDataView: View {
     }
 
     private func addBashPrefix() {
+        guard !policyLocked else { return }
         let trimmed = newBashPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !policy.bashPrefixes.contains(trimmed) else {
             newBashPrefix = ""
@@ -1022,6 +1034,7 @@ struct IOSPermissionsAndDataView: View {
     }
 
     private func removeBashPrefix(_ prefix: String) {
+        guard !policyLocked else { return }
         policy.bashPrefixes.removeAll { $0 == prefix }
         patchPolicy(["bash_prefixes": policy.bashPrefixes])
     }
@@ -1047,9 +1060,11 @@ struct IOSPermissionsAndDataView: View {
             defer { isExporting = false }
             await Task.yield()
             do {
-                guard let data = await container.dataManager.exportDataAsync() else {
+                guard let result = await container.dataManager.prepareExport() else {
                     throw CocoaError(.fileWriteUnknown)
                 }
+                exportPartial = result.partial
+                let data = result.data
                 let url: URL = try await Task.detached(priority: .userInitiated) {
                     let directory = FileManager.default.temporaryDirectory
                     let formatter = DateFormatter()
@@ -1102,6 +1117,9 @@ struct IOSPermissionsAndDataView: View {
                 format: NSLocalizedString("settings.data.export_failed", value: "Could not create the export: %@", comment: "Export failed"),
                 exportCompletionError
             )
+        } else if exportPartial {
+            operationIsError = true
+            operationMessage = NSLocalizedString("settings.data.export_partial", comment: "Incomplete export")
         } else if exportCompleted {
             operationIsError = false
             operationMessage = NSLocalizedString(

@@ -41,7 +41,7 @@ export function normalizeApprovedCapabilities(value: unknown): AutomationCapabil
     return result;
 }
 export type AutomationFormat = typeof automationFormats[number];
-export type AutomationFrequency = typeof automationFrequencies[number];
+
 export function automationFrequencyNeedsTime(frequency: string): boolean {
     return ['daily', 'weekdays', 'weekly', 'monthly', 'hourly'].includes(frequency);
 }
@@ -72,7 +72,6 @@ export function automationCapabilities(value: unknown): AutomationCapabilities {
     const capabilities = (value as { executionCapabilities?: Record<string, unknown> })?.executionCapabilities;
     return { manualRun: capabilities?.manualRun === true, scheduledDispatch: capabilities?.scheduledDispatch === true, promptAutomations: capabilities?.promptAutomations === true };
 }
-export function automationCanApprove(action: Automation): boolean { return !!automationScript(action) && Number.isSafeInteger(action.revision) && action.revision! > 0; }
 export function newAutomationDraft(): AutomationDraft {
     return {
         skillIds: [],
@@ -207,10 +206,6 @@ export function automationEditRequest(action: Automation, draft: AutomationDraft
     const definition = automationCreateRequest(draft);
     delete definition.authorizationApproved;
     return { expectedRevision: action.revision, definition };
-}
-export function automationApprovalRequest(action: Automation): Record<string, unknown> {
-    if (!automationCanApprove(action)) throw new Error('automation.scriptUnavailable');
-    return { confirmSafety: true, expectedRevision: action.revision };
 }
 export function sameAutomationRevision(a: Automation, b: Automation | undefined): boolean {
     return !!b && a.id === b.id && a.revision === b.revision && a.enabled === b.enabled && a.userPrompt === b.userPrompt && a.updatedAt === b.updatedAt && a.format === b.format && JSON.stringify(a.executionSpec) === JSON.stringify(b.executionSpec);

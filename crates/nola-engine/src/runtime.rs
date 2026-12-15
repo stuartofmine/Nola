@@ -247,12 +247,14 @@ impl InteractionHub {
             None => st
                 .queues
                 .iter()
-                .find(|(_, q)| q.iter().any(is_match))
+                .find(|(_, q)| q.front().is_some_and(is_match))
                 .map(|(cid, _)| cid.clone())?,
         };
         let queue = st.queues.get_mut(&cid)?;
-        let pos = queue.iter().position(is_match)?;
-        let rec = queue.remove(pos)?;
+        if !is_match(queue.front()?) {
+            return None;
+        }
+        let rec = queue.pop_front()?;
         if queue.is_empty() {
             st.queues.remove(&cid);
         }
@@ -580,7 +582,7 @@ impl InteractionHub {
             let Some(queue) = st.queues.get_mut(conversation_id) else {
                 return false;
             };
-            let Some(pos) = queue.iter().position(|r| {
+            let Some(head) = queue.front().filter(|r| {
                 r.view.request_id() == request_id
                     && matches!(r.responder, InteractionResponder::Approval { .. })
             }) else {
@@ -590,7 +592,7 @@ impl InteractionHub {
                 resolution,
                 ApprovalResolution::AllowSession | ApprovalResolution::AllowAlways
             ) && matches!(
-                queue[pos].view,
+                head.view,
                 PendingInteractionView::Approval {
                     allow_session_grant: false,
                     ..
@@ -598,7 +600,7 @@ impl InteractionHub {
             ) {
                 return false;
             }
-            let rec = queue.remove(pos).unwrap();
+            let rec = queue.pop_front().expect("validated queue head");
             if queue.is_empty() {
                 st.queues.remove(conversation_id);
             }

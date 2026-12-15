@@ -1,6 +1,7 @@
 package com.nola.ui.screen.intelligence
 
 import android.content.Context
+import com.nola.data.local.datastore.isProfileEntry
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nola.R
@@ -145,18 +146,42 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    fun saveEntry(kind: IntelligenceEntryKind, index: Int?, value: String, onCommitted: () -> Unit = {}) {
+    fun saveEntry(
+        kind: IntelligenceEntryKind,
+        index: Int?,
+        value: String,
+        expectedId: String? = null,
+        expectedValue: String? = null,
+        expectedUpdatedAt: Long? = null,
+        onCommitted: () -> Unit = {},
+    ) {
         val normalized = value.trim()
         if (normalized.isEmpty()) return
         mutateMemory(onCommitted = onCommitted) { profile ->
-            when (kind) {
-                IntelligenceEntryKind.Preference -> profile.copy(
-                    userPreferences = upsert(profile.userPreferences, index, normalized)
-                )
-                IntelligenceEntryKind.Memory -> profile.copy(
-                    longTermMemory = upsert(profile.longTermMemory, index, normalized)
-                )
+            val preference = kind == IntelligenceEntryKind.Preference
+            val entries = if (preference) profile.userPreferences else profile.longTermMemory
+            val original = index?.let { profile.entryRecord(kind, it) }
+            if (index != null) {
+                check(original != null && original.id == expectedId && original.updatedAt == expectedUpdatedAt &&
+                    original.content == expectedValue && entries.getOrNull(index) == expectedValue) {
+                    context.getString(R.string.ui_edit_review_version)
+                }
             }
+            check(entries.indices.none { it != index && entries[it].trim() == normalized }) {
+                context.getString(R.string.memory_entry_duplicate)
+            }
+            val updated = entries.toMutableList()
+            if (index == null) updated.add(normalized) else updated[index] = normalized
+            profile.copy(
+                userPreferences = if (preference) updated else profile.userPreferences,
+                longTermMemory = if (preference) profile.longTermMemory else updated,
+                memoryRecords = profile.memoryRecords.map { record ->
+                    if (record !== original || normalized == record.content) record else record.copy(
+                        content = normalized, updatedAt = System.currentTimeMillis(), contentHash = null,
+                        provenanceKind = "explicit_user", sourceReference = "profile://android",
+                    )
+                },
+            )
         }
     }
 
@@ -448,10 +473,6 @@ class IntelligenceViewModel @Inject constructor(
         }
     }
 
-    private fun upsert(items: List<String>, index: Int?, value: String): List<String> {
-        if (index == null || index !in items.indices) return items + value
-        return items.mapIndexed { itemIndex, item -> if (itemIndex == index) value else item }
-    }
 
     private suspend fun requireAccess(
         skill: UploadedContent,
@@ -613,3 +634,8 @@ internal suspend fun applyMemoryMutation(
         if (committed) onCommitted()
     }
 }
+
+internal fun ChatMemoryProfile.entryRecord(kind: IntelligenceEntryKind, index: Int) =
+    memoryRecords.asSequence().filter {
+        it.isProfileEntry(if (kind == IntelligenceEntryKind.Preference) "user_preferences" else "long_term")
+    }.elementAtOrNull(index)

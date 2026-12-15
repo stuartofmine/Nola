@@ -872,13 +872,13 @@ class AndroidApplicationRuntime(
 
     data class MemorySnapshot(val canonical: JsonArray, val records: List<StructuredMemoryRecord>)
 
-    fun memorySnapshot(limit: Int = 1000): MemorySnapshot {
+    fun memorySnapshot(limit: Int = Int.MAX_VALUE): MemorySnapshot {
         val canonical = execDomain("memory", "list") { put("limit", limit) }
             .extractJsonArray("memories", "items", "records")
         return MemorySnapshot(canonical, canonical.map(::decodeMemory))
     }
 
-    fun listMemories(limit: Int = 1000): List<StructuredMemoryRecord> = memorySnapshot(limit).records
+    fun listMemories(limit: Int = Int.MAX_VALUE): List<StructuredMemoryRecord> = memorySnapshot(limit).records
 
     fun replaceMemories(expected: JsonArray, records: List<StructuredMemoryRecord>): MemorySnapshot {
         val existing = expected.associateBy { it.jsonObject.getValue("record").jsonObject.reqStr("id") }

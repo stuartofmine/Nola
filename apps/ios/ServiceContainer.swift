@@ -306,24 +306,6 @@ public final class ServiceContainer: ObservableObject {
     @Published var baseURLString: String
     @Published var apiKey: String
     @Published var model: String
-    @Published var configSource: ConfigSource = .`default`
-    @Published var testStatus: TestStatus = .idle
-
-    enum ConfigSource: String { case keychain, `default` }
-    enum TestStatus: Equatable {
-        case idle
-        case testing
-        case ok(modelCount: Int)
-        case okChat // chat/completions fallback succeeded
-        case unauthorized // 401
-        case rateLimited // 429
-        case network(String)
-        case server(Int)
-        case invalidResponse
-        case echoTesting
-        case echoOk
-        case echoMismatch
-    }
 
     // Track last applied provider config to avoid redundant reconfiguration
     private var lastConfigSignature: String? = nil
@@ -776,15 +758,6 @@ public final class ServiceContainer: ObservableObject {
         }
     }
 
-    func saveCredentials() {
-        _ = KeychainService.save(service: "nola.llm", account: "baseURL", value: Data(baseURLString.utf8))
-        _ = KeychainService.save(service: "nola.llm", account: "apiKey", value: Data(apiKey.utf8))
-        configSource = .keychain
-        reconfigureIfPossible()
-        logger.log(.info, "config", "Saved credentials; reconfiguring & testing")
-        Task { await testConnection() }
-    }
-
     func reconfigureIfPossible(selectedModel: ModelInfo? = nil) {
         // Prevent concurrent reconfiguration
         if isReconfiguring {
@@ -952,14 +925,6 @@ public final class ServiceContainer: ObservableObject {
         }
     }
 
-    func resetCredentials() {
-        _ = KeychainService.delete(service: "nola.llm", account: "baseURL")
-        _ = KeychainService.delete(service: "nola.llm", account: "apiKey")
-        loadInitialConfig()
-        reconfigureIfPossible()
-        testStatus = .idle
-    }
-
     private func loadInitialConfig() {
         // 1) Prefer Keychain values first.
         if let dataURL = KeychainService.read(service: "nola.llm", account: "baseURL"),
@@ -968,145 +933,10 @@ public final class ServiceContainer: ObservableObject {
            let savedKey = String(data: dataKey, encoding: .utf8) {
             self.baseURLString = savedURL
             self.apiKey = savedKey
-            self.configSource = .keychain
             return
         }
         // An unconfigured installation starts with the product default.
         self.baseURLString = "https://api-inference.modelscope.cn/v1"
         self.apiKey = ""
-        self.configSource = .default
-    }
-
-    // MARK: - Connection test (/v1/models)
-    @MainActor
-    func testConnection() async {
-        guard let url = endpointUnderV1("models") else { testStatus = .invalidResponse; logger.log(.error, "test", "Invalid base URL", metadata: ["baseURL": baseURLString]); return }
-        guard !apiKey.isEmpty else {
-            testStatus = .unauthorized
-            logger.log(.warn, "test", "API key missing when testing")
-            return
-        }
-        testStatus = .testing
-        logger.log(.info, "test", "GET /v1/models")
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        req.timeoutInterval = 10
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { testStatus = .invalidResponse; return }
-            switch http.statusCode {
-            case 200:
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    // OpenAI-compatible providers commonly return { data: [...] }.
-                    if let arr = json["data"] as? [Any] { testStatus = .ok(modelCount: arr.count); logger.log(.info, "test", "Models OK", metadata: ["count": String(arr.count)]) }
-                    else { testStatus = .ok(modelCount: 0) }
-                } else { testStatus = .invalidResponse; logger.log(.warn, "test", "Invalid JSON in /models response") }
-                await testEcho()
-            case 401: testStatus = .unauthorized; logger.log(.error, "test", "Unauthorized (401)")
-            case 404, 405:
-                // Some providers do not implement /models; probe with chat/completions.
-                logger.log(.debug, "test", "Models not available (\(http.statusCode)); trying chat/completions")
-                await testChatFallback()
-            case 429: testStatus = .rateLimited; logger.log(.warn, "test", "Rate limited (429)")
-            default: testStatus = .server(http.statusCode); logger.log(.error, "test", "Server status", metadata: ["code": String(http.statusCode)])
-            }
-        } catch {
-            testStatus = .network(error.localizedDescription)
-            logger.log(.error, "test", "Network error", metadata: ["error": error.localizedDescription])
-        }
-    }
-
-    // Try a minimal chat/completions call as fallback
-    @MainActor
-    private func testChatFallback() async {
-    guard let url = endpointUnderV1("chat/completions") else { testStatus = .invalidResponse; logger.log(.error, "test", "Invalid chat endpoint"); return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        req.timeoutInterval = 10
-    logger.log(.info, "test", "POST /v1/chat/completions (ping)")
-        let body: [String: Any] = [
-            "model": model,
-            "messages": [["role": "user", "content": "ping"]],
-            "max_tokens": 1,
-            "temperature": 0.7
-        ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        do {
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { testStatus = .invalidResponse; return }
-            switch http.statusCode {
-            case 200: testStatus = .okChat; logger.log(.info, "test", "Chat OK"); await testEcho()
-            case 401: testStatus = .unauthorized; logger.log(.error, "test", "Unauthorized (401)")
-            case 429: testStatus = .rateLimited; logger.log(.warn, "test", "Rate limited (429)")
-            default: testStatus = .server(http.statusCode); logger.log(.error, "test", "Server status", metadata: ["code": String(http.statusCode)])
-            }
-        } catch {
-            testStatus = .network(error.localizedDescription)
-            logger.log(.error, "test", "Network error", metadata: ["error": error.localizedDescription])
-        }
-    }
-
-    // Echo verification: send a unique token and verify it appears in the reply.
-    @MainActor
-    private func testEcho() async {
-        guard testStatus.isSuccessfulBase else { return }
-        testStatus = .echoTesting
-        let token = "echo:" + UUID().uuidString.prefix(8)
-    guard let url = endpointUnderV1("chat/completions") else { testStatus = .invalidResponse; logger.log(.error, "echo", "Invalid chat endpoint"); return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        req.timeoutInterval = 12
-    logger.log(.info, "echo", "POST /v1/chat/completions (echo)", metadata: ["token": String(token)])
-        let body: [String: Any] = [
-            "model": model,
-            "messages": [["role": "system", "content": "Echo diagnostic"],
-                         ["role": "user", "content": PromptTemplates.echoUser(token: String(token))]],
-            "max_tokens": 8,
-            "temperature": 0.7
-        ]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse else { testStatus = .invalidResponse; return }
-            guard http.statusCode == 200 else { testStatus = .echoMismatch; logger.log(.warn, "echo", "Non-200 on echo", metadata: ["code": String(http.statusCode)]); return }
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let choices = json["choices"] as? [[String: Any]],
-               let first = choices.first,
-               let message = first["message"] as? [String: Any],
-               let content = message["content"] as? String {
-                if content.contains(token) { testStatus = .echoOk; logger.log(.info, "echo", "Echo match") } else { testStatus = .echoMismatch; logger.log(.warn, "echo", "Echo mismatch") }
-            } else {
-                testStatus = .echoMismatch
-                logger.log(.warn, "echo", "Malformed echo response JSON")
-            }
-        } catch {
-            logger.log(.error, "echo", "Network error", metadata: ["error": error.localizedDescription])
-            testStatus = .echoMismatch
-        }
-    }
-
-    // Build an endpoint ensuring there is exactly one /v1 and proper subpath joining
-    private func endpointUnderV1(_ subpath: String) -> URL? {
-        guard var base = URL(string: baseURLString) else { return nil }
-        // If base already ends with /v1, keep; otherwise append v1
-        if base.lastPathComponent != "v1" {
-            base.appendPathComponent("v1")
-        }
-        let clean = subpath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return base.appendingPathComponent(clean)
-    }
-}
-
-private extension ServiceContainer.TestStatus {
-    var isSuccessfulBase: Bool {
-        switch self {
-        case .ok, .okChat: return true
-        default: return false
-        }
     }
 }

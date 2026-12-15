@@ -67,8 +67,8 @@ use crate::web_api::{
     compute_automation_authorization_fingerprint, conversation_configuration_json,
     ensure_host_id, ensure_source_store_epoch,
     memory_item_to_record_with_store,
-    memory_meta_key, ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
-    persist_memory_v2_metadata, host_skills, reconstruct_v2_messages,
+    ms_to_rfc3339, normalize_automation_record, normalize_data_source_record,
+    commit_memory, host_skills, reconstruct_v2_messages,
     session_meta_key,
     session_to_conversation_json, session_usage_json, sync_agent_settings_mcp_servers,
     sync_web_model_profiles_cache,
@@ -639,12 +639,7 @@ pub fn run_web_server(
         Arc::new(Mutex::new(initial_subagents));
 
     // Spawn background automation scheduler so Web-created automations execute on schedule.
-    let scheduler_llm = LlmClient::new(300).ok().map(Arc::new);
-    let scheduler_stop = nola_modules::scheduler::spawn_host_scheduler(
-        Arc::clone(&suite),
-        scheduler_llm,
-        crate::daemon::scheduler_route_resolver(store.clone()),
-    );
+    let scheduler_stop = crate::daemon::start_host_scheduler(&suite, &store, 300);
 
     // Spawn durable background goal worker alongside the automation scheduler.
     let goal_worker_stop = Arc::new(AtomicBool::new(false));
@@ -765,7 +760,9 @@ pub fn run_web_server(
     }
 
     drop(lan_advertiser);
-    scheduler_stop.store(true, Ordering::Relaxed);
+    if let Some(stop) = scheduler_stop {
+        stop.store(true, Ordering::Relaxed);
+    }
     goal_worker_stop.store(true, Ordering::Relaxed);
     if let Ok(mut guard) = messaging_worker.lock() {
         if let Some(stop) = guard.take() {
@@ -961,24 +958,28 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         active: should_invalidate_agent_settings_cache(&method, path),
     };
 
+    let reply = |request, status, payload: &Value| {
+        let _ = respond_api_json(request, status, payload, crypto_tok);
+    };
+    let save_source = |request, operation| {
+        let (status, payload) = save_data_source(&suite, &store, &body, operation)
+            .unwrap_or_else(|error| (500, json!({"error": error})));
+        reply(request, status, &payload);
+    };
+
     match (method.clone(), path) {
         // --- Health, Session, Auth & Software Update ---
         (Method::Get, "/api/health") => {
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "version": "2.0.0",
-                    "service": "nola-v2",
-                    "mode": "web",
-                    "host": {
-                        "id": host_id,
-                        "permissionProtocolVersion": 1
-                    }
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "version": "2.0.0",
+                "service": "nola-v2",
+                "mode": "web",
+                "host": {
+                    "id": host_id,
+                    "permissionProtocolVersion": 1
+                }
+            }));
         }
         (Method::Get, "/api/lan/hosts") => {
             let discovered = crate::lan_discovery::discover_lan_hosts(350);
@@ -986,29 +987,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 discovered,
                 state.self_lan_host.clone(),
             );
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "hosts": hosts
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "hosts": hosts
+            }));
         }
         (Method::Get, "/api/me") => {
             let authed = local_trust || req_authenticated;
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "authenticated": authed,
-                    "hostId": host_id,
-                    "version": "2.0.0",
-                    "workspaceRoot": suite.workspace_root.display().to_string()
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "authenticated": authed,
+                "hostId": host_id,
+                "version": "2.0.0",
+                "workspaceRoot": suite.workspace_root.display().to_string()
+            }));
         }
         (Method::Get, "/api/web/session") => {
             let session_auth = is_valid_session_cookie(&req, sessions);
@@ -1018,22 +1009,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "authenticated": authed,
-                    "sessionAuthenticated": session_auth,
-                    "bearerAuthenticated": bearer_auth,
-                    "localTrust": local_trust,
-                    "tailcatAvailable": tailcat.is_available(),
-                    "transportIngress": if tailcat.ingress { "tailcat" } else { "direct" },
-                    "desktopPlatform": desktop_platform,
-                    "hostId": host_id,
-                    "version": "2.0.0"
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "authenticated": authed,
+                "sessionAuthenticated": session_auth,
+                "bearerAuthenticated": bearer_auth,
+                "localTrust": local_trust,
+                "tailcatAvailable": tailcat.is_available(),
+                "transportIngress": if tailcat.ingress { "tailcat" } else { "direct" },
+                "desktopPlatform": desktop_platform,
+                "hostId": host_id,
+                "version": "2.0.0"
+            }));
         }
         (Method::Post, "/api/transport/tailcat") => {
             let owner_tok = extract_bearer_token(&req)
@@ -1084,7 +1070,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }
                         None => json!({"error": err.code, "code": err.code}),
                     };
-                    let _ = respond_api_json(req, err.status, &payload, crypto_tok);
+                    reply(req, err.status, &payload);
                 }
             }
         }
@@ -1097,16 +1083,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
 
             if !authorized {
-                let _ = respond_api_json(
-                    req,
-                    401,
-                    &json!({
-                        "authenticated": false,
-                        "sessionAuthenticated": false,
-                        "error": "invalid_token"
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 401, &json!({
+                    "authenticated": false,
+                    "sessionAuthenticated": false,
+                    "error": "invalid_token"
+                }));
             } else {
                 let session_tok = issue_browser_session(sessions);
                 let cookie_val =
@@ -1167,12 +1148,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                     && item["checked_at"].as_i64().is_some_and(|ts| (0..3600).contains(&(Utc::now().timestamp() - ts)))
                             });
                             let report = snapshot.as_ref().map(|item| &item["snapshot"]).unwrap_or(&value);
-                            let _ = respond_api_json(req, 200, report, crypto_tok);
+                            reply(req, 200, report);
                         }
-                        Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); }
+                        Err(error) => { reply(req, 500, &json!({"error":error.to_string()})); }
                     }
                 }
-                Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error}), crypto_tok); }
+                Err(error) => { reply(req, 500, &json!({"error":error})); }
             }
         }
         (Method::Post, "/api/software-update/check") => {
@@ -1188,12 +1169,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "update_available":res.update_available, "release":release});
                     match store.set_kv("latest_update_snapshot", &json!({"snapshot":snapshot,"checked_at":Utc::now().timestamp()})) {
                         Ok(()) => { reply_ok(req, &snapshot, crypto_tok); }
-                        Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); }
+                        Err(error) => { reply(req, 500, &json!({"error":error.to_string()})); }
                     }
                 }
                 Err(error) => {
                     let _ = store.delete_kv("latest_update_snapshot");
-                    let _ = respond_api_json(req, 502, &json!({"error":error}), crypto_tok);
+                    reply(req, 502, &json!({"error":error}));
                 }
             }
         }
@@ -1204,7 +1185,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
             let checked = match check_for_update("", env!("CARGO_PKG_VERSION")) {
                 Ok(value) => value,
-                Err(error) => { let _ = respond_api_json(req, 502, &json!({"error":error}), crypto_tok); return; }
+                Err(error) => { reply(req, 502, &json!({"error":error})); return; }
             };
             let Some(offer) = checked.latest.filter(|m| checked.update_available &&
                 m.release_id.as_deref() == Some(release_id.as_str()) && m.kind != "store" && !m.sha256.is_empty()) else {
@@ -1220,12 +1201,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let saved_path = receipt.str_any(&["path"])
                         .map(PathBuf::from);
                     let Some(file_path) = saved_path else {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({"ok": false, "error": "downloaded package path missing"}),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({"ok": false, "error": "downloaded package path missing"}));
                         return;
                     };
                     if filename.is_empty() {
@@ -1262,18 +1238,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             let _ = req.respond(resp);
                         }
                         Err(e) => {
-                            let _ = respond_api_json(
-                                req,
-                                500,
-                                &json!({"ok": false, "error": format!("failed opening downloaded package: {e}")}),
-                                crypto_tok,
-                            );
+                            reply(req, 500, &json!({"ok": false, "error": format!("failed opening downloaded package: {e}")}));
                         }
                     }
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -1424,19 +1394,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let raw_target = body.str_or(&["target"], "/settings");
             let (code, safe_path) = mint_web_handoff(handoffs, raw_target, Instant::now());
             let handoff_path = format!("/auth/mobile-handoff/{code}");
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "path": handoff_path,
-                    "code": code,
-                    "target": safe_path,
-                    "expiresIn": HANDOFF_TTL_SECS,
-                    "hostId": host_id
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "path": handoff_path,
+                "code": code,
+                "target": safe_path,
+                "expiresIn": HANDOFF_TTL_SECS,
+                "hostId": host_id
+            }));
         }
         (Method::Get, p) if p.starts_with("/auth/mobile-handoff/") => {
             let code = p.trim_start_matches("/auth/mobile-handoff/");
@@ -1472,7 +1437,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let b64 = body.str_or(&["data_base64", "dataBase64", "base64"], "");
             match base64_decode(b64) {
                 Ok(bytes) => {
-                    let parsed = parse_attachment_payload(filename, mime_type, &bytes);
+                    let parsed = parse_attachment_payload(filename, mime_type, &bytes, body["operation"].as_str());
                     reply_ok(req, &parsed, crypto_tok);
                 }
                 Err(e) => {
@@ -1483,7 +1448,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Dashboard, Home, Today, Activity, Results ---
         (Method::Get, "/api/home") => {
-            let _ = respond_api_json(req, 200, &build_dashboard_snapshot(&suite), crypto_tok);
+            reply(req, 200, &build_dashboard_snapshot(&suite));
         }
         (Method::Get, "/api/workspace/today") => {
             let offset = parse_query_i64(query, "offset").unwrap_or(0).max(0) as usize;
@@ -1526,24 +1491,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Value::Null
             };
             let needs_attention = pending_interactions.any_needs_response();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "source_host_id": host_id,
-                    "snapshot": {
-                        "conversations": page_sessions,
-                        "recent_conversations": recent_sessions,
-                        "queued_instances": [],
-                        "needs_attention": needs_attention,
-                        "unrepresented_expert_contexts": [],
-                        "has_more_conversations": has_more,
-                        "next_conversation_offset": next_offset,
-                        "has_more_queued_instances": false
-                    }
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "source_host_id": host_id,
+                "snapshot": {
+                    "conversations": page_sessions,
+                    "recent_conversations": recent_sessions,
+                    "queued_instances": [],
+                    "needs_attention": needs_attention,
+                    "unrepresented_expert_contexts": [],
+                    "has_more_conversations": has_more,
+                    "next_conversation_offset": next_offset,
+                    "has_more_queued_instances": false
+                }
+            }));
         }
         (Method::Post, "/api/activity") => {
             let page = build_activity_page(&store, &suite, pending_interactions, &body);
@@ -1561,7 +1521,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Get, "/api/results") => {
             let results: Vec<Value> = suite.list_records("automation_result").unwrap_or_default();
-            let _ = respond_api_json(req, 200, &json!({"results": results}), crypto_tok);
+            reply(req, 200, &json!({"results": results}));
         }
         (Method::Get, p)
             if p.starts_with("/api/results/")
@@ -1571,8 +1531,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Ok(Some(rec)) = suite.get_record::<Value>("automation_result", &id) {
                 reply_ok(req, &rec, crypto_tok);
             } else {
-                let _ =
-                    respond_api_json(req, 404, &json!({"error": "result_not_found"}), crypto_tok);
+                reply(req, 404, &json!({"error": "result_not_found"}));
             }
         }
         (Method::Get, "/api/documents/search") => {
@@ -1632,11 +1591,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/workspace/worktrees") => {
             let (status, payload) =
                 handle_workspace_worktrees(&suite.workspace_root, false, &json!({}));
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/workspace/worktrees") => {
             let (status, payload) = handle_workspace_worktrees(&suite.workspace_root, true, &body);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Get, "/api/workspace/diff") => {
             let review = build_workspace_review(host_id, "workspace", &suite.workspace_root);
@@ -1646,7 +1605,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let checkpoints: Vec<Value> = suite
                 .list_records("workspace_checkpoint")
                 .unwrap_or_default();
-            let _ = respond_api_json(req, 200, &json!({"checkpoints": checkpoints}), crypto_tok);
+            reply(req, 200, &json!({"checkpoints": checkpoints}));
         }
         (Method::Post, "/api/workspace/undo") => {
             let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
@@ -1657,28 +1616,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .output();
             match out {
                 Ok(o) if o.status.success() => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}));
                 }
                 Ok(o) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        500,
-                        &json!({"ok": false, "error": e.to_string()}),
-                        crypto_tok,
-                    );
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -1691,28 +1635,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .output();
             match out {
                 Ok(o) if o.status.success() => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}));
                 }
                 Ok(o) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        500,
-                        &json!({"ok": false, "error": e.to_string()}),
-                        crypto_tok,
-                    );
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -1725,12 +1654,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .map(str::trim)
                         .unwrap_or("");
                     if source.is_empty() {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({"ok": false, "error": "missing_plugin_source"}),
-                            crypto_tok,
-                        );
+                        reply(req, 400, &json!({"ok": false, "error": "missing_plugin_source"}));
                     } else {
                         let runtime = body.str_or(&["runtime"], "dsh");
                         let profile = body.str_or(&["profile"], "web");
@@ -1760,12 +1684,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 reply_ok(req, &catalog, crypto_tok);
                             }
                             Err(e) => {
-                                let _ = respond_api_json(
-                                    req,
-                                    400,
-                                    &json!({"ok": false, "error": e}),
-                                    crypto_tok,
-                                );
+                                reply(req, 400, &json!({"ok": false, "error": e}));
                             }
                         }
                     }
@@ -1780,7 +1699,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .filter(|pkg| pkg["id"] == target || pkg["source"] == target).collect();
                     let [package] = matches.as_slice() else {
                         let status = if matches.is_empty() { 404 } else { 409 };
-                        let _ = respond_api_json(req, status, &json!({"error":"plugin_scope_mismatch"}), crypto_tok);
+                        reply(req, status, &json!({"error":"plugin_scope_mismatch"}));
                         return;
                     };
                     let id = package["id"].as_str().unwrap_or("");
@@ -1797,7 +1716,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     match outcome {
                         Ok(true) => (),
                         Ok(false) => { reply_err(req, 404, "plugin_not_registered", crypto_tok); return; }
-                        Err(error) => { let _ = respond_api_json(req, 500, &json!({"error":error.to_string()}), crypto_tok); return; }
+                        Err(error) => { reply(req, 500, &json!({"error":error.to_string()})); return; }
                     }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
                     let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
@@ -1826,17 +1745,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(doc) => reply_ok(req, &doc, crypto_tok),
                     Err(err) => {
                         let status = if err.starts_with("plugin_page_not_found") { 404 } else { 400 };
-                        let _ = respond_api_json(
-                            req,
-                            status,
-                            &json!({"error": "plugin_page_not_found", "message": err, "id": req_id}),
-                            crypto_tok,
-                        );
+                        reply(req, status, &json!({"error": "plugin_page_not_found", "message": err, "id": req_id}));
                     }
                 }
             } else {
                 let pages = list_plugin_pages(&store, &suite.workspace_root);
-                let _ = respond_api_json(req, 200, &Value::Array(pages), crypto_tok);
+                reply(req, 200, &Value::Array(pages));
             }
         }
         (Method::Get, "/api/plugins/pages") => {
@@ -1853,12 +1767,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .map(|(raw_slug, raw_entry)| (raw_pid, raw_slug, raw_entry))
             });
             let Some((raw_pid, raw_slug, raw_entry)) = parsed else {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"ok": false, "error": "invalid_plugin_asset_route"}),
-                    crypto_tok,
-                );
+                reply(req, 400, &json!({"ok": false, "error": "invalid_plugin_asset_route"}));
                 return;
             };
             let plugin_id = percent_decode_path(raw_pid);
@@ -1883,12 +1792,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 decoded_segments.push(dec);
             }
             if invalid_segment || decoded_segments.is_empty() {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"ok": false, "error": "invalid_plugin_asset_path"}),
-                    crypto_tok,
-                );
+                reply(req, 400, &json!({"ok": false, "error": "invalid_plugin_asset_path"}));
                 return;
             }
             let entry_rel = decoded_segments.join("/");
@@ -1912,12 +1816,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let _ = req.respond(resp);
                 }
                 Err((status, err)) => {
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({"ok": false, "error": err}),
-                        crypto_tok,
-                    );
+                    reply(req, status, &json!({"ok": false, "error": err}));
                 }
             }
         }
@@ -1932,12 +1831,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match patch_plugin_page_sidebar(&store, &page_id, pinned, order) {
                 Ok(res) => reply_ok(req, &res, crypto_tok),
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": e}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -1974,7 +1868,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             crypto_tok,
                         ),
                         Err(e) => {
-                            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                            reply(req, 400, &json!({"ok": false, "error": e}));
                         }
                     }
                 }
@@ -1995,7 +1889,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             crypto_tok,
                         ),
                         Err(e) => {
-                            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                            reply(req, 400, &json!({"ok": false, "error": e}));
                         }
                     }
                 }
@@ -2011,7 +1905,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             crypto_tok,
                         ),
                         Err(e) => {
-                            let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                            reply(req, 400, &json!({"ok": false, "error": e}));
                         }
                     }
                 }
@@ -2048,12 +1942,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     );
                 }
                 _ => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": "unsupported_plugin_rpc_method", "method": method}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": "unsupported_plugin_rpc_method", "method": method}));
                 }
             }
         }
@@ -2072,16 +1961,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .iter()
                         .map(|s| project(&store, s))
                         .collect();
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"conversations": conversations, "sessions": list}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"conversations": conversations, "sessions": list}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -2093,12 +1976,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         reply_ok(req, &payload, crypto_tok);
                     }
                     Err((code, msg)) => {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({"error": code, "message": msg}),
-                            crypto_tok,
-                        );
+                        reply(req, 400, &json!({"error": code, "message": msg}));
                     }
                 }
                 return;
@@ -2118,12 +1996,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         reply_ok(req, &payload, crypto_tok);
                     }
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({"error": e.to_string()}),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({"error": e.to_string()}));
                     }
                 }
                 return;
@@ -2147,12 +2020,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         } else {
                             400
                         };
-                        let _ = respond_api_json(
-                            req,
-                            status,
-                            &json!({"error": code, "message": message}),
-                            crypto_tok,
-                        );
+                        reply(req, status, &json!({"error": code, "message": message}));
                         return;
                     }
                 }
@@ -2201,8 +2069,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_ok(req, &payload, crypto_tok);
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -2231,20 +2098,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .and_then(|e| e.i64_any(&["seq"]))
                 .unwrap_or(0);
             let usage = session_usage_json(&store, &id);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "conversationId": id,
-                    "messages": messages,
-                    "events": events,
-                    "usage": usage,
-                    "hasMore": false,
-                    "projectionRevision": 1,
-                    "eventSequence": latest_seq
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "conversationId": id,
+                "messages": messages,
+                "events": events,
+                "usage": usage,
+                "hasMore": false,
+                "projectionRevision": 1,
+                "eventSequence": latest_seq
+            }));
         }
         (Method::Get, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/")
@@ -2285,8 +2147,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(view)
                 });
                 match state {
-                    Ok(state) => { let _ = respond_api_json(req, 200, &wrap_paired_envelope(&store, host_id, state), crypto_tok); }
-                    Err(e) => { let _ = respond_api_json(req, 500, &json!({"error":e.to_string()}), crypto_tok); }
+                    Ok(state) => { reply(req, 200, &wrap_paired_envelope(&store, host_id, state)); }
+                    Err(e) => { reply(req, 500, &json!({"error":e.to_string()})); }
                 }
                 return;
             }
@@ -2336,8 +2198,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_ok(req, &payload, crypto_tok);
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -2349,17 +2210,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let sess = match store.get_session(&id) {
                 Ok(Some(s)) => s,
                 Ok(None) => {
-                    let _ = respond_api_json(
-                        req,
-                        404,
-                        &json!({"error": "not_found", "message": format!("conversation '{id}' not found")}),
-                        crypto_tok,
-                    );
+                    reply(req, 404, &json!({"error": "not_found", "message": format!("conversation '{id}' not found")}));
                     return;
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                     return;
                 }
             };
@@ -2388,16 +2243,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     "title": title,
                     "messages": messages
                 });
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({
-                        "filename": format!("nola-{safe_id}.json"),
-                        "mimeType": "application/json; charset=utf-8",
-                        "content": serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({
+                    "filename": format!("nola-{safe_id}.json"),
+                    "mimeType": "application/json; charset=utf-8",
+                    "content": serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
+                }));
             } else {
                 let mut md = format!("# {title}\n\n");
                 for m in &messages {
@@ -2405,16 +2255,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let content = m.str_or(&["content"], "");
                     md.push_str(&format!("## {role}\n\n{content}\n\n"));
                 }
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({
-                        "filename": format!("nola-{safe_id}.md"),
-                        "mimeType": "text/markdown; charset=utf-8",
-                        "content": md
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({
+                    "filename": format!("nola-{safe_id}.md"),
+                    "mimeType": "text/markdown; charset=utf-8",
+                    "content": md
+                }));
             }
         }
         (Method::Get, p)
@@ -2444,8 +2289,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_err(req, 404, "conversation_not_found", crypto_tok);
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -2604,17 +2448,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     _ => json!({"status": "not_found"}),
                 };
                 let epoch = ensure_source_store_epoch(&store);
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({
-                        "source_host_id": host_id,
-                        "source_store_epoch": epoch,
-                        "conversation_id": id,
-                        "result": res_inner
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({
+                    "source_host_id": host_id,
+                    "source_store_epoch": epoch,
+                    "conversation_id": id,
+                    "result": res_inner
+                }));
                 return;
             }
             let is_post_read = method == Method::Post && is_read_only_post(&body);
@@ -2748,12 +2587,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }
                     }
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({"error": e.to_string()}),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({"error": e.to_string()}));
                     }
                 }
                 return;
@@ -2812,10 +2646,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 Err(("revision_conflict", message)) => {
                     let conflict = serde_json::from_str::<Value>(&message).unwrap_or_else(|_| json!({"status":"conflict"}));
-                    let _ = respond_api_json(req, if paired { 409 } else { 200 }, &conflict, crypto_tok);
+                    reply(req, if paired { 409 } else { 200 }, &conflict);
                 }
                 Err(("conversation_not_found", _)) if !paired => {
-                    let _ = respond_api_json(req, 200, &json!({"status":"not_found","conversation_id":id}), crypto_tok);
+                    reply(req, 200, &json!({"status":"not_found","conversation_id":id}));
                 }
                 Err((code, message)) => {
                     let status = match code {
@@ -2855,17 +2689,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let through = match parse_message_boundary(&body) {
                 Ok(seq) => seq,
                 Err(error) => {
-                    let _ = respond_api_json(req, 400, &json!({"error": error}), crypto_tok);
+                    reply(req, 400, &json!({"error": error}));
                     return;
                 }
             };
             if let Err(e) = store.branch_session(&id, &sess, through) {
                 let status = if e.is_missing_row() { 404 } else { 500 };
-                let _ = respond_api_json(req, status, &json!({"error": e.to_string()}), crypto_tok);
+                reply(req, status, &json!({"error": e.to_string()}));
                 return;
             }
             let conv = session_to_conversation_json(&store, &sess);
-            let _ = respond_api_json(req, 200, &json!({"conversation": conv}), crypto_tok);
+            reply(req, 200, &json!({"conversation": conv}));
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/")
@@ -2902,7 +2736,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
             let checkpoints = list_workspace_checkpoints(&suite, &ws_root);
-            let _ = respond_api_json(req, 200, &json!({"checkpoints": checkpoints}), crypto_tok);
+            reply(req, 200, &json!({"checkpoints": checkpoints}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace/undo") =>
@@ -2926,28 +2760,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .output();
             match out {
                 Ok(o) if o.status.success() => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}));
                 }
                 Ok(o) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        500,
-                        &json!({"ok": false, "error": e.to_string()}),
-                        crypto_tok,
-                    );
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -2967,20 +2786,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_else(|| suite.workspace_root.clone());
             match safe_git_stash_pop_nola_undo(&ws_root) {
                 Ok(stdout) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "stdout": stdout}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "stdout": stdout}));
                 }
                 Err((status, err)) => {
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({"ok": false, "error": err}),
-                        crypto_tok,
-                    );
+                    reply(req, status, &json!({"ok": false, "error": err}));
                 }
             }
         }
@@ -3016,7 +2825,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }))
                 });
                 if let Err(error) = cancelled {
-                    let _ = respond_api_json(req, 409, &json!({"error":error.to_string()}), crypto_tok);
+                    reply(req, 409, &json!({"error":error.to_string()}));
                     return;
                 }
                 let inner = json!({
@@ -3043,7 +2852,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     None,
                     &body,
                 );
-                let _ = respond_api_json(req, status, &receipt, crypto_tok);
+                reply(req, status, &receipt);
                 return;
             }
             if let Some(identity) = body.get("identity") {
@@ -3065,16 +2874,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 } else {
                     false
                 };
-                let _ = respond_api_json(req, 200, &json!({"cancelled": cancelled}), crypto_tok);
+                reply(req, 200, &json!({"cancelled": cancelled}));
                 return;
             }
             let cancelled = conversation_runtime.request_cancel(&id);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "cancelled": cancelled}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"ok": true, "cancelled": cancelled}));
         }
         (Method::Get, "/api/execution-backends") => {
             let with_usage = parse_query_str(query, "with_usage")
@@ -3168,7 +2972,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_ok(req, &json!({"ok": true, "preferences": preferences}), crypto_tok);
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -3197,12 +3001,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let merge_policy =
                 crate::orchestrator::MergePolicy::parse(body.str_any(&["merge_policy", "mergePolicy"]));
             let Some(raw_items) = body.arr_any(&["items", "work_items", "workItems"]) else {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"ok": false, "error": "missing_work_items"}),
-                    crypto_tok,
-                );
+                reply(req, 400, &json!({"ok": false, "error": "missing_work_items"}));
                 return;
             };
             let specs: Result<Vec<crate::orchestrator::WorkItemSpec>, _> = raw_items
@@ -3220,29 +3019,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         specs,
                     ) {
                     Ok((run, items)) => {
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({"ok": true, "run": run, "work_items": items}),
-                            crypto_tok,
-                        );
+                        reply(req, 200, &json!({"ok": true, "run": run, "work_items": items}));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({"ok": false, "error": e}),
-                            crypto_tok,
-                        );
+                        reply(req, 400, &json!({"ok": false, "error": e}));
                     }
                 },
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": format!("invalid work items: {e}")}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": format!("invalid work items: {e}")}));
                 }
             }
         }
@@ -3265,7 +3049,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 Ok(res) => reply_ok(req, &res, crypto_tok),
                 Err(e) => {
-                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 404, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -3276,12 +3060,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let prompt = body.str_or(&["prompt", "message"], "");
             if prompt.trim().is_empty() {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"ok": false, "error": "missing_prompt"}),
-                    crypto_tok,
-                );
+                reply(req, 400, &json!({"ok": false, "error": "missing_prompt"}));
                 return;
             }
             match crate::orchestrator::ExternalAgentOrchestrator::global()
@@ -3289,7 +3068,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -3307,7 +3086,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     crypto_tok,
                 ),
                 Err(e) => {
-                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 404, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -3321,7 +3100,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
                 Err(e) => {
-                    let _ = respond_api_json(req, 409, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 409, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -3335,7 +3114,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             {
                 Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -3426,12 +3205,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 Err((code, message)) => {
                     let status = match code { "storage_error" => 500, "conversation_not_found" => 404, _ => 400 };
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({"error": code, "message": message}),
-                        crypto_tok,
-                    );
+                    reply(req, status, &json!({"error": code, "message": message}));
                 }
             }
         }
@@ -3499,12 +3273,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     );
                 }
             }
-            let _ = respond_api_json(
-                req,
-                if resolved { 200 } else { 409 },
-                &json!({"ok": resolved, "resolved": resolved, "allow": allow, "scope": scope}),
-                crypto_tok,
-            );
+            reply(req, if resolved { 200 } else { 409 },
+            &json!({"ok": resolved, "resolved": resolved, "allow": allow, "scope": scope}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/user-input") =>
@@ -3518,12 +3288,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .map(ToString::to_string);
             let resolved =
                 pending_interactions.resolve_question(&conversation_id, req_id, answer);
-            let _ = respond_api_json(
-                req,
-                if resolved { 200 } else { 409 },
-                &json!({"ok": resolved, "resolved": resolved}),
-                crypto_tok,
-            );
+            reply(req, if resolved { 200 } else { 409 },
+            &json!({"ok": resolved, "resolved": resolved}));
         }
         (Method::Get, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-surfaces") =>
@@ -3577,7 +3343,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
-                            let _ = respond_api_json(req, 409, &json!({"error": e}), crypto_tok);
+                            reply(req, 409, &json!({"error": e}));
                         }
                     }
                 }
@@ -3613,7 +3379,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
-                            let _ = respond_api_json(req, 409, &json!({"error": e}), crypto_tok);
+                            reply(req, 409, &json!({"error": e}));
                         }
                     }
                 }
@@ -3648,7 +3414,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
-                            let _ = respond_api_json(req, 409, &json!({"error": e}), crypto_tok);
+                            reply(req, 409, &json!({"error": e}));
                         }
                     }
                 }
@@ -3732,7 +3498,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                                 reply_ok(req, &resp_val, crypto_tok);
                             } else {
                                 let http_status = if is_conflict { 409 } else { 422 };
-                                let _ = respond_api_json(req, http_status, &err_payload, crypto_tok);
+                                reply(req, http_status, &err_payload);
                             }
                         }
                     }
@@ -3747,7 +3513,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
                         reply_ok(req, &resp_val, crypto_tok);
                     } else {
-                        let _ = respond_api_json(req, 400, &err_payload, crypto_tok);
+                        reply(req, 400, &err_payload);
                     }
                 }
             }
@@ -3767,7 +3533,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(Some(seq)) => seq,
                 outcome => {
                     let error = outcome.err().unwrap_or("missing_message_boundary");
-                    let _ = respond_api_json(req, 400, &json!({"error": error}), crypto_tok);
+                    reply(req, 400, &json!({"error": error}));
                     return;
                 }
             };
@@ -3775,17 +3541,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or(false);
             match store.truncate_at(&conv_id, boundary, keep_message) {
                 Ok((from_seq, deleted)) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "deletedEvents": deleted, "fromSeq": from_seq}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "deletedEvents": deleted, "fromSeq": from_seq}));
                 }
                 Err(e) => {
                     let status = if e.is_missing_row() { 404 } else { 500 };
-                    let _ =
-                        respond_api_json(req, status, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, status, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -3851,7 +3611,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_ok(req, &payload, crypto_tok);
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 500, &json!({"error": e}), crypto_tok);
+                    reply(req, 500, &json!({"error": e}));
                 }
             }
         }
@@ -3863,22 +3623,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let goal = match current_conversation_goal(&store, &conv_id) {
                 Ok(goal) => goal,
                 Err(err) => {
-                    let _ = respond_api_json(req, 500, &json!({"error": err.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": err.to_string()}));
                     return;
                 }
             };
             let epoch = ensure_source_store_epoch(&store);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "source_host_id": host_id,
-                    "source_store_epoch": epoch,
-                    "goal": goal
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "source_host_id": host_id,
+                "source_store_epoch": epoch,
+                "goal": goal
+            }));
         }
         (Method::Post, p) | (Method::Put, p)
             if (p.starts_with("/api/chat/conversations/") && p.ends_with("/goal"))
@@ -3895,7 +3650,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
             let (status, payload) =
                 handle_conversation_goal_control(&store, &suite, host_id, &conv_id, &body);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Delete, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/goal") =>
@@ -3905,8 +3660,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/goal"),
             );
             match clear_conversation_goal(&store, &conv_id) {
-                Ok(()) => { let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": true}), crypto_tok); }
-                Err(err) => { let _ = respond_api_json(req, 500, &json!({"error":err.to_string()}), crypto_tok); }
+                Ok(()) => { reply(req, 200, &json!({"ok": true, "deleted": true})); }
+                Err(err) => { reply(req, 500, &json!({"error":err.to_string()})); }
             }
         }
         (Method::Post, p)
@@ -3942,18 +3697,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }),
                     50_000,
                 );
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "resolved": resolved,
-                    "request_id": req_id,
-                    "conversation_id": conv_id,
-                    "source_host_id": host_id
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "resolved": resolved,
+                "request_id": req_id,
+                "conversation_id": conv_id,
+                "source_host_id": host_id
+            }));
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks/events") =>
@@ -4021,14 +3771,9 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     json!({"ok": true, "stopped": receipt["terminal"], "cancelled": receipt["state"] == "cancelled",
                                "cancelRequested": receipt["cancelRequested"], "conversationId": conv_id, "taskId": task_id})
                 };
-                let _ = respond_api_json(req, status, &payload, crypto_tok);
+                reply(req, status, &payload);
             } else {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({"ok": false, "error": "invalid_task_stop_path"}),
-                    crypto_tok,
-                );
+                reply(req, 400, &json!({"ok": false, "error": "invalid_task_stop_path"}));
             }
         }
         (Method::Get, p) | (Method::Post, p)
@@ -4065,46 +3810,36 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             })
                         })
                         .collect();
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({
-                        "source_host_id": host_id,
+                reply(req, 200, &json!({
+                    "source_host_id": host_id,
+                    "conversation_id": conv_id,
+                    "goal_projection": goal_projection,
+                    "plan": {
                         "conversation_id": conv_id,
-                        "goal_projection": goal_projection,
-                        "plan": {
-                            "conversation_id": conv_id,
-                            "todos": paired_todos
-                        }
-                    }),
-                    crypto_tok,
-                );
+                        "todos": paired_todos
+                    }
+                }));
             } else {
                 let usage = session_usage_json(&store, &conv_id);
                 let (_, raw_events) = reconstruct_v2_messages(&store, &conv_id);
                 let pending_perm = pending_interactions.pending_permission_for(&conv_id);
                 let pending_q = pending_interactions.pending_question_for(&conv_id);
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({
-                        "ok": true,
-                        "conversationId": conv_id,
-                        "source_host_id": host_id,
-                        "active": active,
-                        "needsResponse": needs_resp,
-                        "pendingPermission": pending_perm,
-                        "pendingQuestion": pending_q,
-                        "todos": todos,
-                        "plan": plan,
-                        "planMode": plan_mode,
-                        "goal": goal,
-                        "goal_projection": goal_projection,
-                        "usage": usage,
-                        "eventCount": raw_events.len()
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({
+                    "ok": true,
+                    "conversationId": conv_id,
+                    "source_host_id": host_id,
+                    "active": active,
+                    "needsResponse": needs_resp,
+                    "pendingPermission": pending_perm,
+                    "pendingQuestion": pending_q,
+                    "todos": todos,
+                    "plan": plan,
+                    "planMode": plan_mode,
+                    "goal": goal,
+                    "goal_projection": goal_projection,
+                    "usage": usage,
+                    "eventCount": raw_events.len()
+                }));
             }
         }
         (Method::Get, p) | (Method::Post, p)
@@ -4147,7 +3882,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 } else {
                     match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),pending_interactions) {
                         Ok(observation) => { reply_ok(req, &observation, crypto_tok); }
-                        Err(error) => { let _ = respond_api_json(req,409,&json!({"error":error}),crypto_tok); }
+                        Err(error) => { reply(req, 409,&json!({"error":error})); }
                     }
                 }
             } else {
@@ -4227,35 +3962,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let artifacts = collect_conversation_artifacts(&store, &conv_id);
             let count = artifacts.len();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "conversationId": conv_id,
-                    "artifacts": artifacts,
-                    "count": count
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "conversationId": conv_id,
+                "artifacts": artifacts,
+                "count": count
+            }));
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/plan") => {
             let conv_id = percent_decode_path(
                 p.trim_start_matches("/api/chat/conversations/")
                     .trim_end_matches("/plan"),
             );
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "conversationId": conv_id,
-                    "planMode": is_plan_mode(&store, &conv_id),
-                    "plan": load_session_plan(&store, &conv_id),
-                    "todos": load_session_todos(&store, &conv_id)
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "conversationId": conv_id,
+                "planMode": is_plan_mode(&store, &conv_id),
+                "plan": load_session_plan(&store, &conv_id),
+                "todos": load_session_todos(&store, &conv_id)
+            }));
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/plan") => {
             let conv_id = percent_decode_path(
@@ -4263,7 +3988,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/plan"),
             );
             let (status, payload) = handle_conversation_plan(&store, &conv_id, &body);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/auxiliary/prepare")
         | (Method::Post, "/api/auxiliary/admit")
@@ -4273,7 +3998,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let op = path.trim_start_matches("/api/auxiliary/");
             let (status, payload) =
                 handle_auxiliary_dispatch(&store, &suite, auxiliary_ops, host_id, op, &body);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") =>
@@ -4292,7 +4017,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         500
                     };
-                    let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
+                    reply(req, status, &json!({"error":code,"message":message}));
                 }
             }
         }
@@ -4312,12 +4037,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         400
                     };
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({"error": code, "message": message}),
-                        crypto_tok,
-                    );
+                    reply(req, status, &json!({"error": code, "message": message}));
                 }
             }
         }
@@ -4348,12 +4068,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         } else {
                             400
                         };
-                        let _ = respond_api_json(
-                            req,
-                            status,
-                            &json!({"error": code, "message": message}),
-                            crypto_tok,
-                        );
+                        reply(req, status, &json!({"error": code, "message": message}));
                         return;
                     }
                 }
@@ -4364,17 +4079,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
                 return;
             }
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "conversation_id": conv_id,
-                    "workspace_root": sess.workspace_root,
-                    "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "conversation_id": conv_id,
+                "workspace_root": sess.workspace_root,
+                "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
+            }));
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
             let owner = percent_decode_path(p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/data-sources"));
@@ -4383,14 +4093,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 _ => Err(("invalid_argument", "Expected sourceId and enabled".to_string())),
             };
             match result {
-                Ok(_) => { let _ = respond_api_json(req, 200, &json!({"ok":true}), crypto_tok); }
+                Ok(_) => { reply(req, 200, &json!({"ok":true})); }
                 Err((code, message)) => {
                     let status = match code {
                         "storage_error" => 500,
                         "not_found" => 404,
                         _ => 400,
                     };
-                    let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
+                    reply(req, status, &json!({"error":code,"message":message}));
                 }
             }
         }
@@ -4402,10 +4112,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/data-sources"),
             );
             match nola_modules::source_access::replace_conversation_bindings(&store, &conv_id, &body) {
-                Ok(()) => { let _ = respond_api_json(req, 200, &json!({"ok":true,"sources":body}), crypto_tok); }
+                Ok(()) => { reply(req, 200, &json!({"ok":true,"sources":body})); }
                 Err((code, message)) => {
                     let status = match code { "storage_error" => 500, "not_found" => 404, _ => 400 };
-                    let _ = respond_api_json(req, status, &json!({"error":code,"message":message}), crypto_tok);
+                    reply(req, status, &json!({"error":code,"message":message}));
                 }
             }
         }
@@ -4417,12 +4127,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/resources"),
             );
             let resources = collect_conversation_resources(&store, &conv_id);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"conversationId": conv_id, "resources": resources}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"conversationId": conv_id, "resources": resources}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/resources") =>
@@ -4494,12 +4199,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         reply_ok(req, &found, crypto_tok);
                     }
                 } else {
-                    let _ = respond_api_json(
-                        req,
-                        404,
-                        &json!({"error": "resource_not_found", "resource_id": resource_id}),
-                        crypto_tok,
-                    );
+                    reply(req, 404, &json!({"error": "resource_not_found", "resource_id": resource_id}));
                 }
             } else {
                 reply_err(req, 404, "resource_not_found", crypto_tok);
@@ -4531,12 +4231,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         reply_ok(req, &payload, crypto_tok);
                     }
                     Err((code, msg)) => {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({"error": code, "message": msg}),
-                            crypto_tok,
-                        );
+                        reply(req, 400, &json!({"error": code, "message": msg}));
                     }
                 }
                 return;
@@ -4573,12 +4268,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         reply_ok(req, &payload, crypto_tok);
                     }
                     Err((code, msg)) => {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({"error": code, "message": msg}),
-                            crypto_tok,
-                        );
+                        reply(req, 400, &json!({"error": code, "message": msg}));
                     }
                 }
                 return;
@@ -4669,8 +4359,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_err(req, 404, "conversation_not_found", crypto_tok);
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -4696,7 +4385,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 );
                 if receipt.get("error").is_some() {
                     let status = if receipt["error"] == "storage_error" { 500 } else { 409 };
-                    let _ = respond_api_json(req,status,&receipt,crypto_tok);
+                    reply(req, status,&receipt);
                     return;
                 }
                 let payload = if is_mobile
@@ -4721,12 +4410,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         reply_err(req, 404, "conversation_not_found", crypto_tok);
                     }
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({"error": e.to_string()}),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({"error": e.to_string()}));
                     }
                 }
                 return;
@@ -4774,16 +4458,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     }
                     pty_manager.close_for_conversation(&id);
                     shell_pipeline.close_for_conversation(&id);
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "deleted": true, "conversationId": id}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "deleted": true, "conversationId": id}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -4792,7 +4470,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/models") | (Method::Get, "/api/model-profiles") => {
             let mut payload = build_model_profiles_response(&store);
             if plan_local_trust { chatgpt_plan::add_profiles(&store, &mut payload); }
-            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+            reply(req, 200, &payload);
         }
         (Method::Get, "/api/chatgpt-plan/status") | (Method::Post, "/api/chatgpt-plan/start")
         | (Method::Post, "/api/chatgpt-plan/cancel") | (Method::Post, "/api/chatgpt-plan/disconnect")
@@ -4803,7 +4481,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
             let action = path.trim_start_matches("/api/chatgpt-plan/");
             let (status, payload) = chatgpt_plan::handle(&store, action, &body);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/models/config") | (Method::Post, "/api/model-profiles") => {
             let mut cfg = load_active_config(&store);
@@ -4886,20 +4564,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 });
             }
             if let Err(e) = save_applied_config(&store, &cfg) {
-                let _ = respond_api_json(req, 400, &json!({"error": e}), crypto_tok);
+                reply(req, 400, &json!({"error": e}));
             } else {
                 sync_web_model_profiles_cache(&store);
-                let _ =
-                    respond_api_json(req, 200, &build_model_profiles_response(&store), crypto_tok);
+                reply(req, 200, &build_model_profiles_response(&store));
             }
         }
         (Method::Post, "/api/model-profiles/catalog/replace") => {
             match crate::model_control::remote::replace_remote_catalog(&store, &suite, &body) {
                 Ok(resp) => {
-                    let _ = respond_api_json(req, 200, &resp, crypto_tok);
+                    reply(req, 200, &resp);
                 }
                 Err((status, payload)) => {
-                    let _ = respond_api_json(req, status, &payload, crypto_tok);
+                    reply(req, status, &payload);
                 }
             }
         }
@@ -4907,7 +4584,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         // --- Local Models (Real Hardware, Engine Probe, Process Lifecycle & Recommendations) ---
         (Method::Get, "/api/local-models") => {
             let snapshot = crate::model_control::local::list_local_models_snapshot(&store, &suite);
-            let _ = respond_api_json(req, 200, &snapshot, crypto_tok);
+            reply(req, 200, &snapshot);
         }
         (Method::Get, "/api/local-models/search") => {
             let q = parse_query_str(query, "q")
@@ -4917,16 +4594,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mirror = parse_query_str(query, "mirror");
             match search_hub_models(&q, &eng, mirror.as_deref()) {
                 Ok(results) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "query": q, "engine": eng, "results": results, "models": results}),
-                        crypto_tok,
-                    );
+                    reply(req, 200,
+                    &json!({"ok": true, "query": q, "engine": eng, "results": results, "models": results}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -4937,50 +4609,39 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let mirror = body.str_any(&["mirror", "mirror_base"]);
             match crate::model_control::local::search_local_models_response(q, eng, src, mirror) {
                 Ok(payload) => {
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply(req, 200, &payload);
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
         (Method::Get, "/api/local-models/hardware") => {
             let hw = probe_hardware();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "hardware": hw,
-                    "os": hw["os"],
-                    "arch": hw["arch"],
-                    "cpu": hw["cpu"],
-                    "cores": hw["cores"],
-                    "cpu_cores": hw["cpu_cores"],
-                    "memoryBytes": hw["memoryBytes"],
-                    "availableMemoryBytes": hw["availableMemoryBytes"],
-                    "freeDiskBytes": hw["freeDiskBytes"],
-                    "gpu": hw["gpu"],
-                    "gpuMemoryBytes": hw["gpuMemoryBytes"],
-                    "unifiedMemory": hw["unifiedMemory"]
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "hardware": hw,
+                "os": hw["os"],
+                "arch": hw["arch"],
+                "cpu": hw["cpu"],
+                "cores": hw["cores"],
+                "cpu_cores": hw["cpu_cores"],
+                "memoryBytes": hw["memoryBytes"],
+                "availableMemoryBytes": hw["availableMemoryBytes"],
+                "freeDiskBytes": hw["freeDiskBytes"],
+                "gpu": hw["gpu"],
+                "gpuMemoryBytes": hw["gpuMemoryBytes"],
+                "unifiedMemory": hw["unifiedMemory"]
+            }));
         }
         (Method::Get, "/api/local-models/engine-status") => {
             let eng = parse_query_str(query, "engine").unwrap_or_else(|| "llama.cpp".into());
             let st = probe_engine_status(&eng);
             let ready = st.bool_any(&["ready"]).unwrap_or(false);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "engineStatus": st,
-                    "ready": ready,
-                    "engines": ["llama.cpp", "ollama", "vllm", "mlx"]
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "engineStatus": st,
+                "ready": ready,
+                "engines": ["llama.cpp", "ollama", "vllm", "mlx"]
+            }));
         }
         (Method::Get, "/api/local-models/setup-engine/status") => {
             let setup_state = current_engine_setup_status();
@@ -4995,48 +4656,28 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 });
             let engine_status = probe_engine_status(&eng);
             let ready = engine_status.bool_any(&["ready"]).unwrap_or(false);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "ready": ready,
-                    "engineSetup": setup_state,
-                    "engineStatus": engine_status
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "ready": ready,
+                "engineSetup": setup_state,
+                "engineStatus": engine_status
+            }));
         }
         (Method::Post, "/api/local-models/setup-engine/cancel") => {
             if !local_trust {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}),
-                    crypto_tok,
-                );
+                reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}));
                 return;
             }
             let setup_state = cancel_managed_engine_setup();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "cancelled": true,
-                    "engineSetup": setup_state
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "cancelled": true,
+                "engineSetup": setup_state
+            }));
         }
         (Method::Post, "/api/local-models/setup-engine") => {
             if !local_trust {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}),
-                    crypto_tok,
-                );
+                reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}));
                 return;
             }
             let eng = body.str_non_empty(&["engine"])
@@ -5054,21 +4695,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let ready = engine_status.bool_any(&["ready"]).unwrap_or(false);
                 let failed = engine_setup.status == "failed";
                 let status_code = if failed { 500 } else { 200 };
-                let _ = respond_api_json(
-                    req,
-                    status_code,
-                    &json!({
-                        "ok": !failed,
-                        "async": true,
-                        "ready": ready,
-                        "installed": ready,
-                        "error": engine_setup.error,
-                        "message": engine_setup.message,
-                        "engineSetup": engine_setup,
-                        "engineStatus": engine_status
-                    }),
-                    crypto_tok,
-                );
+                reply(req, status_code, &json!({
+                    "ok": !failed,
+                    "async": true,
+                    "ready": ready,
+                    "installed": ready,
+                    "error": engine_setup.error,
+                    "message": engine_setup.message,
+                    "engineSetup": engine_setup,
+                    "engineStatus": engine_status
+                }));
                 return;
             }
             let setup = run_engine_setup_with_opt_in_and_variant(eng, opt_in, variant.as_deref());
@@ -5076,31 +4712,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let err_opt = setup.str_non_empty(&["error"]).map(ToString::to_string);
             let ok = err_opt.is_none() && (!opt_in || ready);
             let status_code = if ok { 200 } else { 500 };
-            let _ = respond_api_json(
-                req,
-                status_code,
-                &json!({
-                    "ok": ok,
-                    "ready": ready,
-                    "installed": setup.bool_any(&["installed"]).unwrap_or(ready),
-                    "error": err_opt,
-                    "engineStatus": setup.get("status").cloned().unwrap_or(Value::Null),
-                    "engineSetup": current_engine_setup_status(),
-                    "steps": setup.get("steps").cloned().unwrap_or_else(|| json!([])),
-                    "message": setup.get("message").cloned().unwrap_or(Value::Null),
-                    "setup": setup
-                }),
-                crypto_tok,
-            );
+            reply(req, status_code, &json!({
+                "ok": ok,
+                "ready": ready,
+                "installed": setup.bool_any(&["installed"]).unwrap_or(ready),
+                "error": err_opt,
+                "engineStatus": setup.get("status").cloned().unwrap_or(Value::Null),
+                "engineSetup": current_engine_setup_status(),
+                "steps": setup.get("steps").cloned().unwrap_or_else(|| json!([])),
+                "message": setup.get("message").cloned().unwrap_or(Value::Null),
+                "setup": setup
+            }));
         }
         (Method::Delete, "/api/local-models/engine-runtime") => {
             if !local_trust {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}),
-                    crypto_tok,
-                );
+                reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}));
                 return;
             }
             let eng = parse_query_str(query, "engine")
@@ -5109,40 +4735,30 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match remove_managed_engine_runtime(&eng) {
                 Ok(status) => {
                     let ready = status.bool_any(&["ready"]).unwrap_or(false);
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "removed": true,
-                            "engine": status.get("engine").cloned().unwrap_or_else(|| json!(eng)),
-                            "ready": ready,
-                            "engineStatus": status
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({
+                        "ok": true,
+                        "removed": true,
+                        "engine": status.get("engine").cloned().unwrap_or_else(|| json!(eng)),
+                        "ready": ready,
+                        "engineStatus": status
+                    }));
                 }
                 Err(err) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({
-                            "ok": false,
-                            "removed": false,
-                            "error": err
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({
+                        "ok": false,
+                        "removed": false,
+                        "error": err
+                    }));
                 }
             }
         }
         (Method::Post, "/api/local-models/install-plan") => {
             match crate::model_control::local::start_local_model_install_plan(&store, &suite, &body) {
                 Ok(payload) => {
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply(req, 200, &payload);
                 }
                 Err((status, payload)) => {
-                    let _ = respond_api_json(req, status, &payload, crypto_tok);
+                    reply(req, status, &payload);
                 }
             }
         }
@@ -5154,12 +4770,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(res) => {
                     let mut updated = ModelDownloadManager::global().current_status(&store);
                     enrich_download_status_json(&store, &mut updated);
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "cancelled": true, "result": res, "job": updated}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "cancelled": true, "result": res, "job": updated}));
                 }
                 Err(e) => {
                     let lower = e.to_ascii_lowercase();
@@ -5171,12 +4782,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         500
                     };
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({"ok": false, "cancelled": false, "error": e}),
-                        crypto_tok,
-                    );
+                    reply(req, status, &json!({"ok": false, "cancelled": false, "error": e}));
                 }
             }
         }
@@ -5191,10 +4797,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match crate::model_control::local::start_local_model(&suite, &id, &body) {
                 Ok(payload) => {
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply(req, 200, &payload);
                 }
                 Err((status, payload)) => {
-                    let _ = respond_api_json(req, status, &payload, crypto_tok);
+                    reply(req, status, &payload);
                 }
             }
         }
@@ -5205,12 +4811,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match LocalModelProcessManager::global().stop_local_model(&id) {
                 Ok(res) => {
-                    let _ =
-                        respond_api_json(req, 200, &json!({"ok": true, "result": res}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "result": res}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 500, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -5221,10 +4825,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match crate::model_control::local::select_local_model(&store, &suite, &id, &body) {
                 Ok(payload) => {
-                    let _ = respond_api_json(req, 200, &payload, crypto_tok);
+                    reply(req, 200, &payload);
                 }
                 Err((status, payload)) => {
-                    let _ = respond_api_json(req, status, &payload, crypto_tok);
+                    reply(req, status, &payload);
                 }
             }
         }
@@ -5239,15 +4843,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &store, &suite, &id, &body,
             ) {
                 Ok(updated) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "model": updated}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "model": updated}));
                 }
                 Err((status, payload)) => {
-                    let _ = respond_api_json(req, status, &payload, crypto_tok);
+                    reply(req, status, &payload);
                 }
             }
         }
@@ -5264,12 +4863,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &id,
                 &managed_local_models_dir(),
             );
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "deleted": deleted, "id": id}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
 
         // --- Model Connections, Real Probe, Import & Gateway ---
@@ -5324,17 +4918,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             sync_web_model_profiles_cache(&store);
                         }
                         let inventory = build_model_connections_inventory(&store, &suite);
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({
-                                "ok": true,
-                                "connection_id": conn_id,
-                                "models": models,
-                                "inventory": inventory
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 200, &json!({
+                            "ok": true,
+                            "connection_id": conn_id,
+                            "models": models,
+                            "inventory": inventory
+                        }));
                     }
                     Err(err) => {
                         let status = if err.contains("empty") || err.contains("invalid") {
@@ -5342,78 +4931,38 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         } else {
                             502
                         };
-                        let _ = respond_api_json(
-                            req,
-                            status,
-                            &json!({
-                                "ok": false,
-                                "error": "model_discovery_failed",
-                                "message": err,
-                                "connection_id": conn_id
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, status, &json!({
+                            "ok": false,
+                            "error": "model_discovery_failed",
+                            "message": err,
+                            "connection_id": conn_id
+                        }));
                     }
                 }
             } else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "connection_not_found", "connection_id": conn_id}),
-                    crypto_tok,
-                );
+                reply(req, 404, &json!({"error": "connection_not_found", "connection_id": conn_id}));
             }
         }
         (Method::Post, "/api/model-connections/discover/cancel") => {
-            let _ = respond_api_json(req, 200, &json!({"cancelled": true}), crypto_tok);
+            reply(req, 200, &json!({"cancelled": true}));
         }
         (Method::Post, "/api/model-connections") => {
             let cmd_type = body.str_or(&["type"], "");
-            if cmd_type == "set_connection_capability_override" {
-                let conn_id = body.str_or(&["connection_id", "connectionId"], "");
-                let model_id = body.str_or(&["model_id", "modelId"], "");
-                let protocol = body.str_or(&["protocol"], "chat_completions");
-                let caps = body.get("capabilities").cloned().unwrap_or(Value::Null);
-                let kv_key = format!("model_cap_override:{conn_id}:{model_id}");
-                if caps.is_null() {
-                    let _ = store.set_kv(&kv_key, &Value::Null);
+            if matches!(cmd_type, "configure_connection_models" | "set_connection_capability_override") {
+                let result = if cmd_type == "configure_connection_models" {
+                    crate::daemon::domain::configure_connection_models(&store, &suite, &body, &body, false)
                 } else {
-                    let _ = store.set_kv(
-                        &kv_key,
-                        &json!({
-                            "model_id": model_id,
-                            "protocol": protocol,
-                            "user_override": caps,
-                            "updated_at_ms": now_ms()
-                        }),
-                    );
+                    crate::daemon::domain::set_connection_capability_override(&store, &suite, &body, &body)
+                };
+                if let Err((code, message)) = result {
+                    let status = match code {
+                        "not_found" => 404,
+                        "storage_error" => 500,
+                        _ => 400,
+                    };
+                    reply_err_msg(req, status, code, message, crypto_tok);
+                    return;
                 }
-            } else if cmd_type == "configure_connection_models" {
-                let conn_id = body.str_or(&["connection_id"], "");
-                let enabled_ids: Vec<String> = body.arr_any(&["enabled_model_ids"])
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(ToString::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let selected_id = body.str_any(&["selected_model_id"])
-                    .map(ToString::to_string);
-                let mut cfg = load_active_config(&store);
-                if crate::model_control::remote::apply_connection_model_selection(
-                    &mut cfg,
-                    conn_id,
-                    &enabled_ids,
-                    body.get("enabled_model_ids").is_some(),
-                    selected_id.as_deref(),
-                    false,
-                ) {
-                    let _ = save_applied_config(&store, &cfg);
-                }
-                let _ = store.set_kv(
-                    &format!("model_conn_selections:{conn_id}"),
-                    &json!({"enabled": enabled_ids}),
-                );
                 sync_web_model_profiles_cache(&store);
             } else {
                 let conn_id = body.str_any(&["id", "connection_id"])
@@ -5485,7 +5034,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         | (Method::Post, "/api/model-connections/opencode-login/forget") => {
             let (status, payload) =
                 handle_source_oauth_route(&store, &suite, oauth_flows, path, query, &body);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/model-connections/probe") => {
             let probe_res = run_real_model_connection_probe(&store, &body);
@@ -5509,12 +5058,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     502
                 }
             };
-            let _ = respond_api_json(req, status, &probe_res, crypto_tok);
+            reply(req, status, &probe_res);
         }
         (Method::Post, "/api/model-import/plan") => {
             let (status, payload) =
                 handle_web_model_import_plan(&store, &suite, &body, is_sensitive_local_path);
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/model-import/commit") => {
             let (status, payload) = handle_web_model_import_commit(
@@ -5523,7 +5072,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 &body,
                 sync_web_model_profiles_cache,
             );
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, p) if p.starts_with("/api/model-endpoints/") && p.ends_with("/discover") => {
             let ep_id = percent_decode_path(
@@ -5534,7 +5083,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == ep_id) {
                 match discover_endpoint_models(conn) {
                     Ok(models) => {
-                        let _ = respond_api_json(req, 200, &json!({"models": models}), crypto_tok);
+                        reply(req, 200, &json!({"models": models}));
                     }
                     Err(err) => {
                         let status = if err.contains("empty") || err.contains("invalid") {
@@ -5542,16 +5091,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         } else {
                             502
                         };
-                        let _ = respond_api_json(
-                            req,
-                            status,
-                            &json!({
-                                "ok": false,
-                                "error": "model_discovery_failed",
-                                "message": err
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, status, &json!({
+                            "ok": false,
+                            "error": "model_discovery_failed",
+                            "message": err
+                        }));
                     }
                 }
             } else {
@@ -5587,7 +5131,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             ) {
                 Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((status, payload)) => {
-                    let _ = respond_api_json(req, status, &payload, crypto_tok);
+                    reply(req, status, &payload);
                 }
             }
         }
@@ -5610,7 +5154,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let payload =
                 crate::model_control::remote::update_endpoint_configuration(&store, &ep_id, &body);
-            let _ = respond_api_json(req, 200, &payload, crypto_tok);
+            reply(req, 200, &payload);
         }
         (Method::Get, "/api/model-gateway/clients") => {
             let clients = store
@@ -5677,12 +5221,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             clients.retain(|c| c.str_any(&["receipt_id"]) != Some(receipt_id));
             let removed = clients.len() < before;
             let _ = store.set_kv("model_gateway_clients", &Value::Array(clients));
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "disconnected": removed, "receipt_id": receipt_id}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"ok": true, "disconnected": removed, "receipt_id": receipt_id}));
         }
         (Method::Get, "/api/model-gateway/access") => {
             let access = store
@@ -5703,17 +5242,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or(1);
             if let Some(expected_rev) = body.i64_any(&["expected_revision", "expectedRevision"]) {
                 if expected_rev != prev_rev {
-                    let _ = respond_api_json(
-                        req,
-                        409,
-                        &json!({
-                            "ok": false,
-                            "error": "revision_conflict",
-                            "expected_revision": expected_rev,
-                            "current_revision": prev_rev
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 409, &json!({
+                        "ok": false,
+                        "error": "revision_conflict",
+                        "expected_revision": expected_rev,
+                        "current_revision": prev_rev
+                    }));
                     return;
                 }
             }
@@ -5727,12 +5261,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let token = format!("nola_gw_{}", generate_hex_token_32());
                 let token_hash = sha256_hex(token.as_bytes());
                 let _ = store.set_kv("gateway_token_hash", &json!(token_hash));
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({"revision": next_rev, "enabled": true, "token": token}),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({"revision": next_rev, "enabled": true, "token": token}));
             }
         }
         (Method::Get, "/api/model-gateway/attempts") => {
@@ -5743,24 +5272,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .take(MAX_GATEWAY_ATTEMPTS)
                 .map(|rec| json!({ "record": rec }))
                 .collect();
-            let _ = respond_api_json(req, 200, &Value::Array(records), crypto_tok);
+            reply(req, 200, &Value::Array(records));
         }
         (Method::Get, "/api/agent/skill-settings-review") => {
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "pending": false,
-                    "expected_revision": 1,
-                    "previous": Value::Null,
-                    "current": [],
-                    "items": []
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "pending": false,
+                "expected_revision": 1,
+                "previous": Value::Null,
+                "current": [],
+                "items": []
+            }));
         }
         (Method::Post, "/api/agent/skill-settings-review") => {
-            let _ = respond_api_json(req, 200, &json!({"ok": true, "pending": false}), crypto_tok);
+            reply(req, 200, &json!({"ok": true, "pending": false}));
         }
 
         // --- Agent Settings, Tools, Defaults & Permission Rules ---
@@ -5776,26 +5300,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 });
             if let Some(exp) = expected_host {
                 if exp != host_id.as_str() {
-                    let _ = respond_api_json(
-                        req,
-                        403,
-                        &json!({
-                            "error": "host_identity_mismatch",
-                            "source_host_id": host_id
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 403, &json!({
+                        "error": "host_identity_mismatch",
+                        "source_host_id": host_id
+                    }));
                     return;
                 }
             }
             let force_refresh = parse_query_str(query, "refresh")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            let _ = respond_api_json(
-                req,
-                200,
-                &cached_agent_settings_snapshot(&store, &suite, force_refresh),
-                crypto_tok,
-            );
+            reply(req, 200, &cached_agent_settings_snapshot(&store, &suite, force_refresh));
         }
         (Method::Post, "/api/agent/settings") => {
             let expected_host = header_value(&req, "x-nola-expected-host-id")
@@ -5813,30 +5327,20 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 });
             if let Some(exp) = expected_host {
                 if exp != host_id.as_str() {
-                    let _ = respond_api_json(
-                        req,
-                        403,
-                        &json!({
-                            "error": "host_identity_mismatch",
-                            "source_host_id": host_id
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 403, &json!({
+                        "error": "host_identity_mismatch",
+                        "source_host_id": host_id
+                    }));
                     return;
                 }
             }
             for key in ["permission_profile", "permissionProfile"] {
                 if let Some(raw_val) = body.get(key) {
                     let Some(perm) = raw_val.as_str() else {
-                        let _ = respond_api_json(
-                            req,
-                            400,
-                            &json!({
-                                "error": "invalid_permission_profile",
-                                "message": format!("{key} must be a string ('workspace_auto', 'cautious', or 'allow_all')")
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 400, &json!({
+                            "error": "invalid_permission_profile",
+                            "message": format!("{key} must be a string ('workspace_auto', 'cautious', or 'allow_all')")
+                        }));
                         return;
                     };
                     if let Err(err) = PermissionProfile::parse_strict(perm) {
@@ -5852,8 +5356,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             let skills = if let Some(rows) = body.get("skills") {
                 let Some(entries) = rows.as_array() else {
-                    let _ =
-                        respond_api_json(req, 400, &json!({"error":"invalid_skills"}), crypto_tok);
+                    reply(req, 400, &json!({"error":"invalid_skills"}));
                     return;
                 };
                 let saved = store
@@ -5875,7 +5378,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 ) {
                     Ok(edits) => Some(edits),
                     Err(reason) => {
-                        let _ = respond_api_json(req, 400, &json!({"error":reason}), crypto_tok);
+                        reply(req, 400, &json!({"error":reason}));
                         return;
                     }
                 }
@@ -5893,12 +5396,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 if let Some(s) = raw_default.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     if let Err((code, message)) = crate::web_api::validate_host_shared_root_candidate(s) {
                         let status = if code == "sensitive_workspace_path" { 403 } else { 400 };
-                        let _ = respond_api_json(
-                            req,
-                            status,
-                            &json!({"error": code, "message": message}),
-                            crypto_tok,
-                        );
+                        reply(req, status, &json!({"error": code, "message": message}));
                         return;
                     }
                 } else if !raw_default.is_null() && !raw_default.is_string() {
@@ -5927,12 +5425,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }
                         Err((code, message)) => {
                             let status = if code == "sensitive_workspace_path" { 403 } else { 400 };
-                            let _ = respond_api_json(
-                                req,
-                                status,
-                                &json!({"error": code, "message": message}),
-                                crypto_tok,
-                            );
+                            reply(req, status, &json!({"error": code, "message": message}));
                             return;
                         }
                     }
@@ -6050,12 +5543,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(None)
             });
             if let Ok(Some(code)) = saved {
-                let _ = respond_api_json(
-                    req,
-                    409,
-                    &json!({"error":code}),
-                    crypto_tok,
-                );
+                reply(req, 409, &json!({"error":code}));
                 return;
             }
             if let Err(e) = saved {
@@ -6069,12 +5557,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 mcp_manager.evict(&id);
             }
             invalidate_agent_settings_cache(&store, &suite.workspace_root);
-            let _ = respond_api_json(
-                req,
-                200,
-                &build_agent_settings_snapshot(&store, &suite),
-                crypto_tok,
-            );
+            reply(req, 200, &build_agent_settings_snapshot(&store, &suite));
         }
         (Method::Get, "/api/security/policy") => {
             let cfg = load_active_config(&store);
@@ -6125,7 +5608,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| json!([]));
-            let _ = respond_api_json(req, 200, &json!({"rules": rules}), crypto_tok);
+            reply(req, 200, &json!({"rules": rules}));
         }
         (Method::Post, "/api/agent/permission_rules") => {
             if let Err((code, message)) =
@@ -6135,7 +5618,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else if let Err(e) = store.set_kv("permission_rules", &body) {
                 reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
             } else {
-                let _ = respond_api_json(req, 200, &json!({"ok": true}), crypto_tok);
+                reply(req, 200, &json!({"ok": true}));
             }
         }
         (Method::Get, "/api/agent/tools") => {
@@ -6155,12 +5638,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     })
                 })
                 .collect();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"count": flat.len(), "tools": flat}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"count": flat.len(), "tools": flat}));
         }
         (Method::Get, "/api/assistant/memory-default") => {
             let enabled = store
@@ -6172,12 +5650,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .or_else(|| v.as_bool())
                 })
                 .unwrap_or(true);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"enabled": enabled, "hostAllowed": true}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"enabled": enabled, "hostAllowed": true}));
         }
         (Method::Put, "/api/assistant/memory-default") => {
             let enabled = body.bool_any(&["enabled"])
@@ -6222,7 +5695,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         // --- Business Modules (Skills, Memory, Goals, Rooms, Experts, Automations, DataSources, MCP) ---
         (Method::Get, "/api/skills") | (Method::Get, "/api/automation-skills") => {
             let skills = host_skills(&store, &suite);
-            let _ = respond_api_json(req, 200, &json!({"skills": skills}), crypto_tok);
+            reply(req, 200, &json!({"skills": skills}));
         }
         (Method::Get, "/api/skills/github/search") => {
             let q = parse_query_str(query, "q")
@@ -6242,7 +5715,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "network_denied" => 403,
                         _ => 502,
                     };
-                    let _ = respond_api_json(req, status, &json!({"ok": false, "error": code, "message": message}), crypto_tok);
+                    reply(req, status, &json!({"ok": false, "error": code, "message": message}));
                 }
             }
         }
@@ -6264,17 +5737,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         "write_error" => 500,
                         _ => 502,
                     };
-                    let _ = respond_api_json(req, status, &json!({"ok": false, "error": code, "message": message}), crypto_tok);
+                    reply(req, status, &json!({"ok": false, "error": code, "message": message}));
                 }
             }
         }
         (Method::Get, "/api/tools/custom") => {
             match nola_modules::custom_tools::list_custom_tools(&store) {
                 Ok(items) => {
-                    let _ = respond_api_json(req, 200, &json!({"ok": true, "tools": items}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "tools": items}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -6290,14 +5763,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match serde_json::from_value::<nola_modules::custom_tools::CustomToolDef>(def_val) {
                 Ok(def) => match nola_modules::custom_tools::upsert_custom_tool(&store, def, secret.as_deref()) {
                     Ok(saved) => {
-                        let _ = respond_api_json(req, 200, &json!({"ok": true, "tool": saved}), crypto_tok);
+                        reply(req, 200, &json!({"ok": true, "tool": saved}));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        reply(req, 400, &json!({"ok": false, "error": e}));
                     }
                 },
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid custom tool payload: {e}")}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": format!("invalid custom tool payload: {e}")}));
                 }
             }
         }
@@ -6319,14 +5792,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match serde_json::from_value::<nola_modules::custom_tools::CustomToolDef>(merged) {
                 Ok(def) => match nola_modules::custom_tools::upsert_custom_tool(&store, def, secret.as_deref()) {
                     Ok(saved) => {
-                        let _ = respond_api_json(req, 200, &json!({"ok": true, "tool": saved}), crypto_tok);
+                        reply(req, 200, &json!({"ok": true, "tool": saved}));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        reply(req, 400, &json!({"ok": false, "error": e}));
                     }
                 },
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid patch: {e}")}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": format!("invalid patch: {e}")}));
                 }
             }
         }
@@ -6334,10 +5807,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = percent_decode_path(p.trim_start_matches("/api/tools/custom/").trim_matches('/'));
             match nola_modules::custom_tools::delete_custom_tool(&store, &id) {
                 Ok(deleted) => {
-                    let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": deleted}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "deleted": deleted}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -6353,33 +5826,28 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let mut ctx = nola_tools::ToolContext::new(&suite.workspace_root);
                     ctx.session_id = format!("custom_tool_test:{id}");
                     let res = nola_modules::custom_tools::execute_custom_tool(&store, &def, &ctx, test_args);
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": !res.is_error,
-                            "isError": res.is_error,
-                            "display": res.payload.ui_summary(),
-                            "output": res.payload.to_model_value(),
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({
+                        "ok": !res.is_error,
+                        "isError": res.is_error,
+                        "display": res.payload.ui_summary(),
+                        "output": res.payload.to_model_value(),
+                    }));
                 }
                 Ok(None) => {
-                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": "custom tool not found"}), crypto_tok);
+                    reply(req, 404, &json!({"ok": false, "error": "custom tool not found"}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
         (Method::Get, "/api/toolsets") => {
             match nola_modules::custom_tools::toolset_directory(&suite) {
                 Ok(directory) => {
-                    let _ = respond_api_json(req, 200, &directory, crypto_tok);
+                    reply(req, 200, &directory);
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 500, &json!({"ok": false, "error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                 }
             }
         }
@@ -6392,14 +5860,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match serde_json::from_value::<nola_modules::custom_tools::ToolsetDef>(def_val) {
                 Ok(def) => match nola_modules::custom_tools::upsert_toolset(&store, def) {
                     Ok(saved) => {
-                        let _ = respond_api_json(req, 200, &json!({"ok": true, "toolset": saved}), crypto_tok);
+                        reply(req, 200, &json!({"ok": true, "toolset": saved}));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        reply(req, 400, &json!({"ok": false, "error": e}));
                     }
                 },
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid toolset payload: {e}")}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": format!("invalid toolset payload: {e}")}));
                 }
             }
         }
@@ -6407,14 +5875,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match serde_json::from_value::<nola_modules::custom_tools::ToolsetExportBundle>(body.clone()) {
                 Ok(bundle) => match nola_modules::custom_tools::import_toolset_bundle(&store, bundle) {
                     Ok((ts, tools)) => {
-                        let _ = respond_api_json(req, 200, &json!({"ok": true, "toolset": ts, "customTools": tools}), crypto_tok);
+                        reply(req, 200, &json!({"ok": true, "toolset": ts, "customTools": tools}));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        reply(req, 400, &json!({"ok": false, "error": e}));
                     }
                 },
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid toolset bundle: {e}")}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": format!("invalid toolset bundle: {e}")}));
                 }
             }
         }
@@ -6426,10 +5894,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match nola_modules::custom_tools::export_toolset_bundle(&store, &id) {
                 Ok(bundle) => {
-                    let _ = respond_api_json(req, 200, &json!({"ok": true, "bundle": bundle}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "bundle": bundle}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 404, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 404, &json!({"ok": false, "error": e}));
                 }
             }
         }
@@ -6450,14 +5918,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match serde_json::from_value::<nola_modules::custom_tools::ToolsetDef>(merged) {
                 Ok(def) => match nola_modules::custom_tools::upsert_toolset(&store, def) {
                     Ok(saved) => {
-                        let _ = respond_api_json(req, 200, &json!({"ok": true, "toolset": saved}), crypto_tok);
+                        reply(req, 200, &json!({"ok": true, "toolset": saved}));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                        reply(req, 400, &json!({"ok": false, "error": e}));
                     }
                 },
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": format!("invalid toolset patch: {e}")}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": format!("invalid toolset patch: {e}")}));
                 }
             }
         }
@@ -6465,28 +5933,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = percent_decode_path(p.trim_start_matches("/api/toolsets/").trim_matches('/'));
             match nola_modules::custom_tools::delete_toolset(&store, &id) {
                 Ok(deleted) => {
-                    let _ = respond_api_json(req, 200, &json!({"ok": true, "deleted": deleted}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "deleted": deleted}));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 400, &json!({"ok": false, "error": e}), crypto_tok);
+                    reply(req, 400, &json!({"ok": false, "error": e}));
                 }
             }
         }
         (Method::Get, "/api/settings/compaction") => {
             let pct = store.get_auto_compact_percent().unwrap_or(85);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "autoCompactTriggerPercent": pct,
-                    "auto_compact_percent": pct,
-                    "defaultPercent": 85,
-                    "minPercent": 50,
-                    "maxPercent": 92
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "autoCompactTriggerPercent": pct,
+                "auto_compact_percent": pct,
+                "defaultPercent": 85,
+                "minPercent": 50,
+                "maxPercent": 92
+            }));
         }
         (Method::Patch, "/api/settings/compaction") => {
             let requested = body
@@ -6495,33 +5958,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match requested {
                 Some(pct) => match store.set_auto_compact_percent(pct) {
                     Ok(saved) => {
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({
-                                "ok": true,
-                                "autoCompactTriggerPercent": saved,
-                                "auto_compact_percent": saved
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 200, &json!({
+                            "ok": true,
+                            "autoCompactTriggerPercent": saved,
+                            "auto_compact_percent": saved
+                        }));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({"ok": false, "error": e.to_string()}),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
                     }
                 },
                 None => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "error": "missing or invalid auto_compact_percent (50..=92)"}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "error": "missing or invalid auto_compact_percent (50..=92)"}));
                 }
             }
         }
@@ -6531,35 +5979,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Some((text, recs)) => (text, recs),
                 None => (String::new(), Vec::new()),
             };
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "profileText": profile_text,
-                    "count": items.len(),
-                    "items": items
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "profileText": profile_text,
+                "count": items.len(),
+                "items": items
+            }));
         }
         (Method::Post, "/api/memory/consolidate") => {
             match nola_modules::memory::MemoryWorker::run_sleep_consolidation(&store) {
                 Ok(report) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "backfilledEmbeddings": report.backfilled_embeddings,
-                            "mergedDuplicates": report.merged_duplicates,
-                            "promotedCoreProfile": report.promoted_core_profile
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({
+                        "ok": true,
+                        "backfilledEmbeddings": report.backfilled_embeddings,
+                        "mergedDuplicates": report.merged_duplicates,
+                        "promotedCoreProfile": report.promoted_core_profile
+                    }));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(req, 500, &json!({"error": e}), crypto_tok);
+                    reply(req, 500, &json!({"error": e}));
                 }
             }
         }
@@ -6569,33 +6007,35 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/history"),
             );
             let history = nola_modules::memory::get_memory_history_chain(&store, &id);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "ok": true,
-                    "id": id,
-                    "count": history.len(),
-                    "history": history
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "ok": true,
+                "id": id,
+                "count": history.len(),
+                "history": history
+            }));
         }
         (Method::Get, "/api/memory") => {
             let q = parse_query_str(query, "q").unwrap_or_default();
-            let raw_items = store.search_memory(&q, None, 2000).unwrap_or_default();
-            let (records, items) = filter_superseded_memories(&store, raw_items);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "type": "memory_records",
-                    "limit": 2000,
-                    "records": records,
-                    "items": items
-                }),
-                crypto_tok,
-            );
+            let result = if q.trim().is_empty() {
+                store.memory_snapshot()
+            } else {
+                store.search_memory(&q, None, 2000)
+            };
+            let raw_items = match result {
+                Ok(items) => items,
+                Err(error) => return reply(req, 500, &json!({"error":error.to_string()})),
+            };
+            let limit = raw_items.len().max(2000);
+            let (records, items) = match filter_superseded_memories(&store, raw_items) {
+                Ok(projected) => projected,
+                Err(error) => return reply(req, 500, &json!({"error":error.to_string()})),
+            };
+            reply(req, 200, &json!({
+                "type": "memory_records",
+                "limit": limit,
+                "records": records,
+                "items": items
+            }));
         }
         (Method::Post, "/api/memory") => {
             let ts = now_ms();
@@ -6611,18 +6051,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     reply_err_msg(req, 400, "missing_memory_id", "promote requires 'id'", crypto_tok);
                     return;
                 };
-                let existing = store
-                    .search_memory("", None, 2000)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|m| m.id == target_id);
+                let Ok(existing) = store.memory_by_id(&target_id) else {
+                    reply_err(req, 500, "storage_error", crypto_tok);
+                    return;
+                };
                 let Some(mut item) = existing else {
-                    let _ = respond_api_json(
-                        req,
-                        404,
-                        &json!({"error": "memory_not_found", "id": target_id}),
-                        crypto_tok,
-                    );
+                    reply(req, 404, &json!({"error": "memory_not_found", "id": target_id}));
                     return;
                 };
                 let existing_kind = item
@@ -6652,46 +6086,21 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&existing_kind);
                 item.namespace = format!("{target_scope}:{target_kind}");
-                item.updated_at_ms = ts;
-                match store.upsert_memory(&item) {
-                    Ok(()) => {
-                        let mut v2 = store
-                            .get_module_record::<nola_modules::MemoryMetadata>(
-                                nola_modules::memory::KIND_MEMORY_META,
-                                &item.id,
-                            )
-                            .ok()
-                            .flatten()
-                            .unwrap_or_default();
-                        v2.scope = nola_modules::MemoryScope::parse(target_scope);
-                        if let Some(parsed_kind) = nola_modules::MemoryKind::parse(target_kind) {
-                            v2.kind = parsed_kind;
-                        }
-                        let _ = store.put_module_record(
-                            nola_modules::memory::KIND_MEMORY_META,
-                            &item.id,
-                            &v2,
-                        );
+                let revision = item.updated_at_ms;
+                item.updated_at_ms = ts.max(revision.saturating_add(1));
+                match commit_memory(&store, &item, Some(revision), target_scope, target_kind, None) {
+                    Ok(false) => reply_err(req, 409, "memory_snapshot_conflict", crypto_tok),
+                    Ok(true) => {
                         let record = memory_item_to_record_with_store(&store, &item);
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({
-                                "type": "memory_promoted",
-                                "ok": true,
-                                "record": record,
-                                "item": item
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 200, &json!({
+                            "type": "memory_promoted",
+                            "ok": true,
+                            "record": record,
+                            "item": item
+                        }));
                     }
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({"error": e.to_string()}),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({"error": e.to_string()}));
                     }
                 }
                 return;
@@ -6762,68 +6171,47 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 created_at_ms: ts,
                 updated_at_ms: ts,
             };
-            match store.upsert_memory(&item) {
-                Ok(()) => {
-                    let meta = json!({
-                        "supersedes": supersedes,
-                        "confidence": confidence,
-                        "importance": importance,
-                        "sensitivity": sensitivity,
-                        "expires_at": expires_at,
-                        "source": source
-                    });
-                    let _ = store.set_kv(&memory_meta_key(&new_rec_id), &meta);
-                    persist_memory_v2_metadata(&store, &new_rec_id, scope, kind, &meta);
+            let meta = json!({
+                "supersedes": supersedes,
+                "confidence": confidence,
+                "importance": importance,
+                "sensitivity": sensitivity,
+                "expires_at": expires_at,
+                "source": source
+            });
+            match commit_memory(&store, &item, None, scope, kind, Some(&meta)) {
+                Ok(_) => {
                     let record = memory_item_to_record_with_store(&store, &item);
                     if let (Some("revise"), Some(ref pid)) = (op, &prev_id) {
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({
-                                "type": "memory_revised",
-                                "previous_id": pid,
-                                "record": record,
-                                "ok": true,
-                                "item": item
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 200, &json!({
+                            "type": "memory_revised",
+                            "previous_id": pid,
+                            "record": record,
+                            "ok": true,
+                            "item": item
+                        }));
                     } else {
-                        let _ = respond_api_json(
-                            req,
-                            200,
-                            &json!({
-                                "type": "memory_created",
-                                "record": record,
-                                "ok": true,
-                                "item": item
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 200, &json!({
+                            "type": "memory_created",
+                            "record": record,
+                            "ok": true,
+                            "item": item
+                        }));
                     }
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
         (Method::Delete, p) if p.starts_with("/api/memory/") => {
             let id = percent_decode_path(p.trim_start_matches("/api/memory/"));
-            let _ = store.delete_kv(&memory_meta_key(&id));
-            let _ = store.delete_module_record(nola_modules::memory::KIND_MEMORY_META, &id);
             match store.delete_memory(&id) {
                 Ok(deleted) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"type": "memory_deleted", "ok": true, "deleted": deleted, "id": id}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"type": "memory_deleted", "ok": true, "deleted": deleted, "id": id}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -6831,7 +6219,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         // --- MCP Server Full CRUD ---
         (Method::Get, "/api/mcp") => {
             let servers = effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default();
-            let _ = respond_api_json(req, 200, &json!({"servers": servers}), crypto_tok);
+            reply(req, 200, &json!({"servers": servers}));
         }
         (Method::Post, "/api/mcp") => {
             let cfg = parse_mcp_server_config(&body, None);
@@ -6839,12 +6227,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(()) => {
                     mcp_manager.evict(&cfg.id);
                     sync_agent_settings_mcp_servers(&store);
-                    let _ =
-                        respond_api_json(req, 200, &json!({"ok": true, "server": cfg}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "server": cfg}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -6857,12 +6243,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(()) => {
                     mcp_manager.evict(&cfg.id);
                     sync_agent_settings_mcp_servers(&store);
-                    let _ =
-                        respond_api_json(req, 200, &json!({"ok": true, "server": cfg}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "server": cfg}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -6874,28 +6258,17 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match store.delete_mcp_server(&id) {
                 Ok(deleted) => {
                     sync_agent_settings_mcp_servers(&store);
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "deleted": deleted, "id": id}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
 
         (Method::Get, "/api/goals") => {
             let items: Vec<Value> = suite.list_records("goal").unwrap_or_default();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"goals": items, "items": items}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"goals": items, "items": items}));
         }
         (Method::Post, "/api/goals") => {
             let mut val = body;
@@ -6905,27 +6278,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             val["id"] = json!(id);
             match suite.upsert_record("goal", &id, &val) {
                 Ok(()) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "id": id, "goal": val}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"ok": true, "id": id, "goal": val}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
         (Method::Get, "/api/sops") => {
             let items: Vec<Value> = suite.list_records("sop").unwrap_or_default();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"sops": items, "items": items}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"sops": items, "items": items}));
         }
         (Method::Get, "/api/automations") | (Method::Get, "/api/scheduled-actions") => {
             let raw_items: Vec<Value> = suite.list_records("automation").unwrap_or_default();
@@ -6949,25 +6311,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .is_some_and(|id| !id.is_empty() && seen_ids.insert(id.to_string()))
                 })
                 .collect();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "actions": actions,
-                    "automations": actions,
-                    "items": actions,
-                    "executionCapabilities": {
-                        "manualRun": true,
-                        "scheduledDispatch": true,
-                        "promptAutomations": true
-                    }
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "actions": actions,
+                "automations": actions,
+                "items": actions,
+                "executionCapabilities": {
+                    "manualRun": true,
+                    "scheduledDispatch": true,
+                    "promptAutomations": true
+                }
+            }));
         }
         (Method::Post, "/api/scheduled-actions") | (Method::Post, "/api/automations") => {
-            if body.str_any(&["frequency"]).is_some_and(|f| f.eq_ignore_ascii_case("custom_cron")) {
-                let cron_str = body.str_any(&["cron", "schedule"]).unwrap_or("").trim();
+            let cron_str = body.str_any(&["cron", "schedule"]).unwrap_or("").trim();
+            if !cron_str.is_empty()
+                || body.str_any(&["frequency"]).is_some_and(|f| f.trim().eq_ignore_ascii_case("custom_cron"))
+            {
                 if !nola_modules::scheduler::valid_cron_expression(cron_str) {
                     reply_err_msg(
                         req,
@@ -6979,23 +6338,18 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     return;
                 }
             }
-            let norm = normalize_automation_record(&body);
+            let mut norm = normalize_automation_record(&body);
+            norm["updatedAt"] = json!(Utc::now().to_rfc3339());
             let id = norm["id"].as_str().unwrap_or("").to_string();
             match suite.upsert_record("automation", &id, &norm) {
                 Ok(()) => {
                     if norm.bool_any(&["authorizationApproved"]) == Some(true) {
                         crate::security_policy::sync_automation_permission_grants(&store, &norm);
                     }
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"success": true, "ok": true, "action": norm}),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({"success": true, "ok": true, "action": norm}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -7012,12 +6366,8 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .into_iter()
                 .find(|v| v.str_any(&["id"]) == Some(id.as_str()));
             let Some(mut existing) = existing_opt else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"error": "not_found", "message": format!("scheduled action '{id}' not found")}),
-                    crypto_tok,
-                );
+                reply(req, 404,
+                &json!({"error": "not_found", "message": format!("scheduled action '{id}' not found")}));
                 return;
             };
             let current_rev = existing.i64_any(&["revision"])
@@ -7025,17 +6375,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
             {
                 if expected_rev != current_rev {
-                    let _ = respond_api_json(
-                        req,
-                        409,
-                        &json!({
-                            "error": "revision_conflict",
-                            "code": "automation_revision_conflict",
-                            "expectedRevision": expected_rev,
-                            "actualRevision": current_rev
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 409, &json!({
+                        "error": "revision_conflict",
+                        "code": "automation_revision_conflict",
+                        "expectedRevision": expected_rev,
+                        "actualRevision": current_rev
+                    }));
                     return;
                 }
             }
@@ -7049,7 +6394,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Some(raw_fmt) => canonical_automation_format(Some(raw_fmt)),
                 None => prev_format.clone(),
             };
-            let prev_freq = existing.str_or(&["frequency"], "daily")
+            // Keep the scheduler's native representation and execution scope on pause/resume.
+            let toggle_only = patch_src.as_object().is_some_and(|fields| {
+                fields.keys().all(|k| matches!(k.as_str(), "enabled" | "expectedRevision" | "expected_revision"))
+            });
+            if let Some(enabled) = patch_src.get("enabled").and_then(Value::as_bool).filter(|_| toggle_only)
+            {
+                existing["enabled"] = json!(enabled);
+                existing["revision"] = json!(current_rev + 1);
+                existing["updatedAt"] = json!(Utc::now().to_rfc3339());
+                existing["updated_at_ms"] = json!(now_ms());
+                let (status, mut payload) = save_automation_revision(&store, &id, current_rev, &existing);
+                if status == 200 {
+                    payload["action"] = normalize_automation_record(&existing);
+                }
+                reply(req, status, &payload);
+                return;
+            }
+            let previous = normalize_automation_record(&existing);
+            let prev_freq = previous.str_or(&["frequency"], "daily")
                 .to_string();
             let next_freq = patch_src.str_any(&["frequency"])
                 .unwrap_or(&prev_freq)
@@ -7209,7 +6572,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     _ => {}
                 }
             }
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Delete, p)
             if p.starts_with("/api/scheduled-actions/")
@@ -7234,7 +6597,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if status == 200 {
                 crate::security_policy::revoke_automation_permission_grants(&store, &id);
             }
-            let _ = respond_api_json(req, status, &result, crypto_tok);
+            reply(req, status, &result);
         }
         (Method::Post, p)
             if p.starts_with("/api/scheduled-actions/") && p.ends_with("/authorize") =>
@@ -7249,25 +6612,19 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .into_iter()
                 .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
             else {
-                let _ =
-                    respond_api_json(req, 404, &json!({"error": "action_not_found"}), crypto_tok);
+                reply(req, 404, &json!({"error": "action_not_found"}));
                 return;
             };
             let current_rev = existing.i64_any(&["revision"]).unwrap_or(1);
             if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
             {
                 if expected_rev != current_rev {
-                    let _ = respond_api_json(
-                        req,
-                        409,
-                        &json!({
-                            "error": "revision_conflict",
-                            "code": "automation_revision_conflict",
-                            "expectedRevision": expected_rev,
-                            "actualRevision": current_rev
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 409, &json!({
+                        "error": "revision_conflict",
+                        "code": "automation_revision_conflict",
+                        "expectedRevision": expected_rev,
+                        "actualRevision": current_rev
+                    }));
                     return;
                 }
             }
@@ -7296,7 +6653,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if status == 200 {
                 crate::security_policy::sync_automation_permission_grants(&store, &norm);
             }
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, p)
             if p.starts_with("/api/scheduled-actions/") && p.ends_with("/approve-script") =>
@@ -7317,8 +6674,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .into_iter()
                 .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
             else {
-                let _ =
-                    respond_api_json(req, 404, &json!({"error": "action_not_found"}), crypto_tok);
+                reply(req, 404, &json!({"error": "action_not_found"}));
                 return;
             };
             let current_rev = existing.i64_any(&["revision"])
@@ -7326,17 +6682,12 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
             {
                 if expected_rev != current_rev {
-                    let _ = respond_api_json(
-                        req,
-                        409,
-                        &json!({
-                            "error": "revision_conflict",
-                            "code": "automation_revision_conflict",
-                            "expectedRevision": expected_rev,
-                            "actualRevision": current_rev
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 409, &json!({
+                        "error": "revision_conflict",
+                        "code": "automation_revision_conflict",
+                        "expectedRevision": expected_rev,
+                        "actualRevision": current_rev
+                    }));
                     return;
                 }
             }
@@ -7360,7 +6711,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if status == 200 {
                 crate::security_policy::sync_automation_permission_grants(&store, &norm);
             }
-            let _ = respond_api_json(req, status, &payload, crypto_tok);
+            reply(req, status, &payload);
         }
         (Method::Post, p)
             if (p.starts_with("/api/scheduled-actions/") && p.ends_with("/run-now"))
@@ -7854,7 +7205,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     })
                 })
                 .collect();
-            let _ = respond_api_json(req, 200, &json!({"usageRecords": usage}), crypto_tok);
+            reply(req, 200, &json!({"usageRecords": usage}));
         }
         (Method::Get, "/api/data-sources") => {
             let raw_items: Vec<Value> = suite.list_records("data_source").unwrap_or_default();
@@ -7868,143 +7219,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 })
                 .collect();
             let wrapped: Vec<Value> = items.iter().map(|s| json!({"source": s})).collect();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"sources": wrapped, "data_sources": items, "items": items}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"sources": wrapped, "data_sources": items, "items": items}));
         }
-        (Method::Post, "/api/data-sources") => {
-            let mut ds_body = normalize_data_source_record(&body);
-            if is_sensitive_data_source_record(&suite, &ds_body) {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({
-                        "ok": false,
-                        "error": "sensitive_local_path_forbidden",
-                        "message": "access to sensitive local path is forbidden"
-                    }),
-                    crypto_tok,
-                );
-                return;
-            }
-            let id = ds_body["id"].as_str().unwrap_or("").to_string();
-            if let Some(raw_secret) = body
-                .str_non_empty(&["secret", "password", "appPassword", "app_password"])
-                .or_else(|| {
-                    body.get("metadata").and_then(|m| {
-                        m.str_non_empty(&["secret", "password", "appPassword", "app_password"])
-                    })
-                })
-            {
-                let vault_path = crate::config::resolve_vault_path_for_store(&store);
-                if let Ok(vault) = nola_store::Vault::open(vault_path) {
-                    let _ = vault.set_secret(
-                        &nola_modules::data_sources::data_source_vault_key(&id),
-                        raw_secret,
-                    );
-                }
-                if !ds_body["metadata"].is_object() {
-                    ds_body["metadata"] = json!({});
-                }
-                ds_body["metadata"]["hasSecret"] = json!(true);
-            }
-            let (ok, probe) = probe_and_attach_data_source_validation(&suite, &id, &mut ds_body);
-            let ds_body = normalize_data_source_record(&ds_body);
-            match suite.upsert_record("data_source", &id, &ds_body) {
-                Ok(()) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"source": ds_body, "tested": true, "ok": ok, "probe": probe}),
-                        crypto_tok,
-                    );
-                }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
-                }
-            }
-        }
+        (Method::Post, "/api/data-sources") => save_source(req, SourceWrite::Create),
         (Method::Patch, p)
             if p.starts_with("/api/data-sources/")
                 && !p.trim_start_matches("/api/data-sources/").contains('/') =>
         {
             let id = percent_decode_path(p.trim_start_matches("/api/data-sources/"));
-            let mut ds_body = suite
-                .list_records::<Value>("data_source")
-                .unwrap_or_default()
-                .into_iter()
-                .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
-                .unwrap_or_else(|| json!({"id": id}));
-            if let (Some(dst), Some(src)) = (ds_body.as_object_mut(), body.as_object()) {
-                for (k, v) in src {
-                    if k == "metadata" {
-                        if let (Some(Value::Object(dst_meta)), Some(src_meta)) =
-                            (dst.get_mut("metadata"), v.as_object())
-                        {
-                            for (mk, mv) in src_meta {
-                                dst_meta.insert(mk.clone(), mv.clone());
-                            }
-                            continue;
-                        }
-                    }
-                    dst.insert(k.clone(), v.clone());
-                }
-            }
-            ds_body["id"] = json!(id);
-            let mut ds_body = normalize_data_source_record(&ds_body);
-            if is_sensitive_data_source_record(&suite, &ds_body) {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({
-                        "ok": false,
-                        "error": "sensitive_local_path_forbidden",
-                        "message": "access to sensitive local path is forbidden"
-                    }),
-                    crypto_tok,
-                );
-                return;
-            }
-            if let Some(raw_secret) = body
-                .str_non_empty(&["secret", "password", "appPassword", "app_password"])
-                .or_else(|| {
-                    body.get("metadata").and_then(|m| {
-                        m.str_non_empty(&["secret", "password", "appPassword", "app_password"])
-                    })
-                })
-            {
-                let vault_path = crate::config::resolve_vault_path_for_store(&store);
-                if let Ok(vault) = nola_store::Vault::open(vault_path) {
-                    let _ = vault.set_secret(
-                        &nola_modules::data_sources::data_source_vault_key(&id),
-                        raw_secret,
-                    );
-                }
-                if !ds_body["metadata"].is_object() {
-                    ds_body["metadata"] = json!({});
-                }
-                ds_body["metadata"]["hasSecret"] = json!(true);
-            }
-            let (ok, probe) = probe_and_attach_data_source_validation(&suite, &id, &mut ds_body);
-            let ds_body = normalize_data_source_record(&ds_body);
-            match suite.upsert_record("data_source", &id, &ds_body) {
-                Ok(()) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"source": ds_body, "tested": true, "ok": ok, "probe": probe}),
-                        crypto_tok,
-                    );
-                }
-                Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
-                }
-            }
+            save_source(req, SourceWrite::Patch(id));
         }
         (Method::Delete, p)
             if p.starts_with("/api/data-sources/")
@@ -8017,7 +7240,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if let Ok(vault) = nola_store::Vault::open(vault_path) {
                 let _ = vault.delete_secret(&nola_modules::data_sources::data_source_vault_key(&id));
             }
-            let _ = respond_api_json(req, 200, &json!({"deleted": deleted, "id": id}), crypto_tok);
+            reply(req, 200, &json!({"deleted": deleted, "id": id}));
         }
         (Method::Post, p) if p.starts_with("/api/data-sources/") && p.ends_with("/index") => {
             let id = percent_decode_path(
@@ -8026,24 +7249,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
             match index_data_source(&store, &id) {
                 Ok(chunks) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "sourceId": id,
-                            "indexedChunks": chunks
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({
+                        "ok": true,
+                        "sourceId": id,
+                        "indexedChunks": chunks
+                    }));
                 }
                 Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"ok": false, "sourceId": id, "error": e}),
-                        crypto_tok,
-                    );
+                    reply(req, 400, &json!({"ok": false, "sourceId": id, "error": e}));
                 }
             }
         }
@@ -8052,37 +7265,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 p.trim_start_matches("/api/data-sources/")
                     .trim_end_matches("/test"),
             );
-            let Some(raw_existing) = suite
-                .get_record::<Value>("data_source", &id)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    suite
-                        .list_records::<Value>("data_source")
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|v| v.str_any(&["id"]) == Some(id.as_str()))
-                })
-            else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"ok": false, "error": "data_source_not_found", "id": id}),
-                    crypto_tok,
-                );
-                return;
-            };
-            let mut existing = normalize_data_source_record(&raw_existing);
-            existing["id"] = json!(id);
-            let (ok, probe) = probe_and_attach_data_source_validation(&suite, &id, &mut existing);
-            let existing = normalize_data_source_record(&existing);
-            let _ = suite.upsert_record("data_source", &id, &existing);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"source": existing, "tested": true, "ok": ok, "probe": probe}),
-                crypto_tok,
-            );
+            save_source(req, SourceWrite::Validate(id));
         }
 
         // --- Messaging Channels & Worker (Full Schema + Fail-Closed Inbound Webhook) ---
@@ -8093,12 +7276,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .into_iter()
                 .map(|c| normalize_messaging_channel(&store, &c))
                 .collect();
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"channels": items, "items": items}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"channels": items, "items": items}));
         }
         (Method::Put, "/api/messaging-channels") => {
             if let Some(arr) = body.arr_any(&["channels"]) {
@@ -8117,12 +7295,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .into_iter()
                     .map(|c| normalize_messaging_channel(&store, &c))
                     .collect();
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({"channels": items, "ok": true}),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({"channels": items, "ok": true}));
             } else {
                 // Single channel draft object (matching `MessagingSettings.svelte` `channelReceipt`)
                 let norm = persist_channel_secret_and_normalize(&store, &body);
@@ -8132,8 +7305,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .map(ToString::to_string)
                     .unwrap_or_else(new_id);
                 if let Err(e) = suite.upsert_record("messaging_channel", &id, &norm) {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 } else {
                     reply_ok(req, &norm, crypto_tok);
                 }
@@ -8154,12 +7326,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let deleted = suite
                 .delete_record("messaging_channel", &id)
                 .unwrap_or(false);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "deleted": deleted, "id": id}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
         (Method::Post, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/test") => {
             let id = percent_decode_path(
@@ -8171,12 +7338,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .ok()
                 .flatten()
             else {
-                let _ = respond_api_json(
-                    req,
-                    404,
-                    &json!({"ok": false, "error": "channel_not_found", "id": id}),
-                    crypto_tok,
-                );
+                reply(req, 404, &json!({"ok": false, "error": "channel_not_found", "id": id}));
                 return;
             };
             let norm = normalize_messaging_channel(&store, &ch);
@@ -8224,18 +7386,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     match network_guard::validate_probe_url_ssrf(url_str) {
                         Ok(pair) => pair,
                         Err(ssrf_err) => {
-                            let _ = respond_api_json(
-                                req,
-                                400,
-                                &json!({
-                                    "ok": false,
-                                    "status": "invalid",
-                                    "connectivity_checked": false,
-                                    "error": ssrf_err,
-                                    "channelId": id
-                                }),
-                                crypto_tok,
-                            );
+                            reply(req, 400, &json!({
+                                "ok": false,
+                                "status": "invalid",
+                                "connectivity_checked": false,
+                                "error": ssrf_err,
+                                "channelId": id
+                            }));
                             return;
                         }
                     };
@@ -8254,18 +7411,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let client = match builder.build() {
                     Ok(c) => c,
                     Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            500,
-                            &json!({
-                                "ok": false,
-                                "status": "unreachable",
-                                "connectivity_checked": false,
-                                "error": e.to_string(),
-                                "channelId": id
-                            }),
-                            crypto_tok,
-                        );
+                        reply(req, 500, &json!({
+                            "ok": false,
+                            "status": "unreachable",
+                            "connectivity_checked": false,
+                            "error": e.to_string(),
+                            "channelId": id
+                        }));
                         return;
                     }
                 };
@@ -8276,78 +7428,53 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                             || resp.status().is_redirection()
                             || code == 405;
                         if reachable {
-                            let _ = respond_api_json(
-                                req,
-                                200,
-                                &json!({
-                                    "ok": true,
-                                    "status": "verified",
-                                    "connectivity_checked": true,
-                                    "httpStatus": code,
-                                    "channelId": id,
-                                    "testedAt": Utc::now().to_rfc3339()
-                                }),
-                                crypto_tok,
-                            );
+                            reply(req, 200, &json!({
+                                "ok": true,
+                                "status": "verified",
+                                "connectivity_checked": true,
+                                "httpStatus": code,
+                                "channelId": id,
+                                "testedAt": Utc::now().to_rfc3339()
+                            }));
                         } else {
-                            let _ = respond_api_json(
-                                req,
-                                502,
-                                &json!({
-                                    "ok": false,
-                                    "status": "unreachable",
-                                    "connectivity_checked": true,
-                                    "httpStatus": code,
-                                    "error": format!("endpoint returned HTTP {code}"),
-                                    "channelId": id,
-                                    "testedAt": Utc::now().to_rfc3339()
-                                }),
-                                crypto_tok,
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        let _ = respond_api_json(
-                            req,
-                            502,
-                            &json!({
+                            reply(req, 502, &json!({
                                 "ok": false,
                                 "status": "unreachable",
                                 "connectivity_checked": true,
-                                "error": e.to_string(),
+                                "httpStatus": code,
+                                "error": format!("endpoint returned HTTP {code}"),
                                 "channelId": id,
                                 "testedAt": Utc::now().to_rfc3339()
-                            }),
-                            crypto_tok,
-                        );
+                            }));
+                        }
+                    }
+                    Err(e) => {
+                        reply(req, 502, &json!({
+                            "ok": false,
+                            "status": "unreachable",
+                            "connectivity_checked": true,
+                            "error": e.to_string(),
+                            "channelId": id,
+                            "testedAt": Utc::now().to_rfc3339()
+                        }));
                     }
                 }
             } else if has_secret || has_ref || has_provider_cfg {
-                let _ = respond_api_json(
-                    req,
-                    200,
-                    &json!({
-                        "ok": true,
-                        "status": "configured",
-                        "connectivity_checked": false,
-                        "channelId": id,
-                        "testedAt": Utc::now().to_rfc3339()
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 200, &json!({
+                    "ok": true,
+                    "status": "configured",
+                    "connectivity_checked": false,
+                    "channelId": id,
+                    "testedAt": Utc::now().to_rfc3339()
+                }));
             } else {
-                let _ = respond_api_json(
-                    req,
-                    400,
-                    &json!({
-                        "ok": false,
-                        "status": "invalid",
-                        "connectivity_checked": false,
-                        "error": "missing_channel_configuration",
-                        "message": "Configure a webhook secret, credential, token, or endpoint URL before testing this messaging channel."
-                    }),
-                    crypto_tok,
-                );
+                reply(req, 400, &json!({
+                    "ok": false,
+                    "status": "invalid",
+                    "connectivity_checked": false,
+                    "error": "missing_channel_configuration",
+                    "message": "Configure a webhook secret, credential, token, or endpoint URL before testing this messaging channel."
+                }));
             }
         }
         (Method::Post, p)
@@ -8536,19 +7663,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let experts: Vec<Value> = suite.list_records("expert_peer").unwrap_or_default();
             let role_templates = built_in_role_templates();
             let source_store_epoch = ensure_source_store_epoch(&store);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({
-                    "host_id": host_id,
-                    "source_store_epoch": source_store_epoch,
-                    "rooms": rooms,
-                    "experts": experts,
-                    "roleTemplates": role_templates,
-                    "executionBackends": crate::execution_backends::execution_backend_catalog()
-                }),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({
+                "host_id": host_id,
+                "source_store_epoch": source_store_epoch,
+                "rooms": rooms,
+                "experts": experts,
+                "roleTemplates": role_templates,
+                "executionBackends": crate::execution_backends::execution_backend_catalog()
+            }));
         }
         (Method::Post, "/api/agent-rooms") => {
             let cmd = body
@@ -8566,12 +7688,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             match dispatch_res {
                 Err((code, err)) => {
                     let status = if code == "not_found" { 404 } else { 400 };
-                    let _ = respond_api_json(
-                        req,
-                        status,
-                        &json!({"ok": false, "code": code, "error": err}),
-                        crypto_tok,
-                    );
+                    reply(req, status, &json!({"ok": false, "code": code, "error": err}));
                 }
                 Ok(result) => {
                     let rooms: Vec<Value> = suite.list_records("agent_room").unwrap_or_default();
@@ -8588,27 +7705,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         .or_else(|| cmd.get("client_id"))
                         .cloned()
                         .unwrap_or(Value::Null);
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({
-                            "ok": true,
-                            "host_id": host_id,
-                            "client_id": req_client_id,
-                            "source_store_epoch": source_store_epoch,
-                            "source_matches": true,
-                            "result": result,
-                            "rooms": rooms,
-                            "experts": experts,
-                            "roleTemplates": role_templates,
-                            "executionBackends": crate::execution_backends::execution_backend_catalog(),
-                            "item": mutated_item,
-                            "requestType": cmd.val_any(&["type", "action", "operation"])
-                                .cloned()
-                                .unwrap_or(Value::Null)
-                        }),
-                        crypto_tok,
-                    );
+                    reply(req, 200, &json!({
+                        "ok": true,
+                        "host_id": host_id,
+                        "client_id": req_client_id,
+                        "source_store_epoch": source_store_epoch,
+                        "source_matches": true,
+                        "result": result,
+                        "rooms": rooms,
+                        "experts": experts,
+                        "roleTemplates": role_templates,
+                        "executionBackends": crate::execution_backends::execution_backend_catalog(),
+                        "item": mutated_item,
+                        "requestType": cmd.val_any(&["type", "action", "operation"])
+                            .cloned()
+                            .unwrap_or(Value::Null)
+                    }));
                 }
             }
         }
@@ -8621,12 +7733,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let id = percent_decode_path(p.trim_start_matches("/api/agent-rooms/experts/"));
             let deleted = crate::daemon::rooms::delete_expert_and_prune_rooms(&store, &suite, &id)
                 .unwrap_or(false);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "deleted": deleted, "id": id}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
         (Method::Delete, p)
             if p.starts_with("/api/agent-rooms/")
@@ -8634,12 +7741,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         {
             let id = percent_decode_path(p.trim_start_matches("/api/agent-rooms/"));
             let deleted = suite.delete_record("agent_room", &id).unwrap_or(false);
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"ok": true, "deleted": deleted, "id": id}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
         (Method::Post, p) if p.starts_with("/api/agent-rooms/") && p.ends_with("/messages") => {
             let room_id = percent_decode_path(
@@ -8783,7 +7885,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
         (Method::Post, "/api/native-browser/command") => {
             let id = native_browser.enqueue(body);
-            let _ = respond_api_json(req, 200, &json!({"command_id": id}), crypto_tok);
+            reply(req, 200, &json!({"command_id": id}));
         }
         (Method::Post, "/api/native-browser/host/poll") => {
             if let Some(next) = native_browser.poll_next() {
@@ -8803,26 +7905,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) if p.starts_with("/api/modules/") => {
             let kind = p.trim_start_matches("/api/modules/");
             if !is_allowed_module_kind(kind) {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({"error": "module_kind_forbidden", "kind": kind}),
-                    crypto_tok,
-                );
+                reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
                 return;
             }
             let items: Vec<Value> = suite.list_records(kind).unwrap_or_default();
-            let _ = respond_api_json(req, 200, &json!({"kind": kind, "items": items}), crypto_tok);
+            reply(req, 200, &json!({"kind": kind, "items": items}));
         }
         (Method::Post, p) if p.starts_with("/api/modules/") => {
             let kind = p.trim_start_matches("/api/modules/").to_string();
             if !is_allowed_module_kind(&kind) {
-                let _ = respond_api_json(
-                    req,
-                    403,
-                    &json!({"error": "module_kind_forbidden", "kind": kind}),
-                    crypto_tok,
-                );
+                reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
                 return;
             }
             let id = body.str_any(&["id"])
@@ -8830,11 +7922,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .unwrap_or_else(new_id);
             match suite.upsert_record(&kind, &id, &body) {
                 Ok(()) => {
-                    let _ = respond_api_json(req, 200, &json!({"ok": true, "id": id}), crypto_tok);
+                    reply(req, 200, &json!({"ok": true, "id": id}));
                 }
                 Err(e) => {
-                    let _ =
-                        respond_api_json(req, 500, &json!({"error": e.to_string()}), crypto_tok);
+                    reply(req, 500, &json!({"error": e.to_string()}));
                 }
             }
         }
@@ -8842,20 +7933,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let rest = p.trim_start_matches("/api/modules/");
             if let Some((kind, id)) = rest.split_once('/') {
                 if !is_allowed_module_kind(kind) {
-                    let _ = respond_api_json(
-                        req,
-                        403,
-                        &json!({"error": "module_kind_forbidden", "kind": kind}),
-                        crypto_tok,
-                    );
+                    reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
                     return;
                 }
                 let id = percent_decode_path(id);
                 let deleted = suite.delete_record(kind, &id).unwrap_or(false);
-                let _ = respond_api_json(req, 200, &json!({"deleted": deleted}), crypto_tok);
+                reply(req, 200, &json!({"deleted": deleted}));
             } else {
-                let _ =
-                    respond_api_json(req, 400, &json!({"error": "missing module id"}), crypto_tok);
+                reply(req, 400, &json!({"error": "missing module id"}));
             }
         }
 

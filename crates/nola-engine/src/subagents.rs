@@ -690,6 +690,7 @@ impl SubagentManager {
             isolated
         } else {
             let mut inherited = ctx.clone().with_session_id(session_id.clone());
+            inherited.clear_documents();
             inherited.interactive_user_input = false;
             inherited.permission_profile = policy.profile;
             inherited
