@@ -925,6 +925,12 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 10))
         newChat.tap()
 
+        func assistantText(containing marker: String) -> XCUIElement {
+            app.otherElements.matching(identifier: "chat.assistant.bubble")
+                .descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", marker, marker)).firstMatch
+        }
+
         if config.verifySearchAccess {
             let web = app.switches["chat.access.web"]
             let close = app.buttons["Close"]
@@ -934,8 +940,7 @@ final class IOSRealModelE2ETests: XCTestCase {
                 input.tap()
                 input.typeText(prompt)
                 send.tap()
-                let answer = app.otherElements.matching(identifier: "chat.assistant.bubble")
-                    .descendants(matching: .staticText).matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
+                let answer = assistantText(containing: marker)
                 XCTAssertTrue(answer.waitForExistence(timeout: 100))
                 XCTAssertTrue(app.buttons.matching(identifier: "chat.composer.send").matching(NSPredicate(format: "label == %@", "Send")).firstMatch.waitForExistence(timeout: 20))
             }
@@ -1039,11 +1044,6 @@ final class IOSRealModelE2ETests: XCTestCase {
         XCTAssertTrue(sendButton.waitForExistence(timeout: 5))
         sendButton.tap()
 
-        func assistantText(containing marker: String) -> XCUIElement {
-            app.otherElements.matching(identifier: "chat.assistant.bubble")
-                .descendants(matching: .any)
-                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", marker, marker)).firstMatch
-        }
         func waitForIdle(file: StaticString = #filePath, line: UInt = #line) {
             let ready = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == true AND label != %@", "Stop generation"), object: sendButton

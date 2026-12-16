@@ -1594,6 +1594,14 @@ impl AgentEngine {
                     request.frozen_system_prefix.push(block);
                 }
                 let groups = nola_store::conversation_access::blocked(&store, &owner)?;
+                // Re-evaluate on physical retries as access may change between attempts.
+                request.ephemeral_tail_reminders.retain(|r| r.tag != "web_disabled");
+                if groups.contains("web") {
+                    request.ephemeral_tail_reminders.push(RuntimeReminder {
+                        tag: "web_disabled".into(),
+                        text: nola_types::conversation_access::WEB_DISABLED_GUIDANCE.into(),
+                    });
+                }
                 if !groups.is_empty() {
                     request.prefix_stable_tools.retain(|schema| registry.get(&schema.name).is_some_and(|h| !nola_types::conversation_access::spec_blocked(&groups,&h.spec())));
                     if groups.contains("memory") {

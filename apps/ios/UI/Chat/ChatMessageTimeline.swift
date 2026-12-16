@@ -566,9 +566,10 @@ struct ChatMessageTimeline: View {
         } else {
             let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
                 ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
-            ChatTranscriptStack(compact: messages.count <= 12 && !hasEarlierHistory) {
+            // Keep the paging control mounted even when the lazy stack recycles its top rows.
+            VStack(alignment: .leading, spacing: 20) {
                 if hasEarlierHistory {
-                    Button("chat.history.loadEarlier") {
+                    Button {
                         guard earlierTask == nil, let anchor = messages.first?.id else { return }
                         cancelFollow()
                         followsLatest = false
@@ -584,56 +585,62 @@ struct ChatMessageTimeline: View {
                                 if !Task.isCancelled { sourceLookupMessage = String(localized: "chat.history.load_failed") }
                             }
                         }
+                    } label: {
+                        Text("chat.history.loadEarlier")
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .font(.footnote)
-                    .frame(maxWidth: .infinity, minHeight: 44)
                     .disabled(earlierTask != nil || ownerIsRunning || sourceLookupInProgress)
                     .accessibilityIdentifier("chat.history.loadEarlier")
                 }
-                ForEach(messages) { message in
-                    let isLatestAssistant = (messages.last?.id == message.id) && message.role == .assistant
-                    let isActiveAssistant = message.role == .assistant
-                        && (activeAssistantMessageID == message.id || message.isCanonicalLive)
-                    let isRetrieving = isActiveAssistant && retrievalInProgress
-                    let canRetryAssistant = message.role == .assistant
-                        && onRetryAssistantMessage != nil
-                        && messages.prefix(while: { $0.id != message.id }).contains(where: {
-                            $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        })
-                    VStack(alignment: .leading, spacing: 2) {
-                        ChatBubble(
-                            conversationID: conversationID,
-                            message: message,
-                            isLatestAssistant: isLatestAssistant,
-                            isStreaming: isActiveAssistant,
-                            isRetrieving: isRetrieving,
-                            pendingHostPermissionRequest: isActiveAssistant ? pendingHostPermissionRequest : nil,
-                            onHostPermissionDecision: onHostPermissionDecision,
-                            ownerIsRunning: ownerIsRunning,
-                            hostPinnedSHA256: resolvedHostPinnedSHA256,
-                            presentMessageEditor: { messageEditorSource = $0 },
-                            onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
-                            onQuote: onQuoteMessage
-                        )
-                        if message.role == .assistant, let cursor = message.canonicalJournalCursor {
-                            IOSCanonicalRunFeedbackView(cursor: cursor, store: container.applicationRuntime,
-                                isRunning: isActiveAssistant && ownerIsRunning)
-                        }
+                ChatTranscriptStack(compact: messages.count <= 12 && !hasEarlierHistory) {
+                    ForEach(messages) { message in
+                        let isLatestAssistant = (messages.last?.id == message.id) && message.role == .assistant
+                        let isActiveAssistant = message.role == .assistant
+                            && (activeAssistantMessageID == message.id || message.isCanonicalLive)
+                        let isRetrieving = isActiveAssistant && retrievalInProgress
+                        let canRetryAssistant = message.role == .assistant
+                            && onRetryAssistantMessage != nil
+                            && messages.prefix(while: { $0.id != message.id }).contains(where: {
+                                $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            })
+                        VStack(alignment: .leading, spacing: 2) {
+                            ChatBubble(
+                                conversationID: conversationID,
+                                message: message,
+                                isLatestAssistant: isLatestAssistant,
+                                isStreaming: isActiveAssistant,
+                                isRetrieving: isRetrieving,
+                                pendingHostPermissionRequest: isActiveAssistant ? pendingHostPermissionRequest : nil,
+                                onHostPermissionDecision: onHostPermissionDecision,
+                                ownerIsRunning: ownerIsRunning,
+                                hostPinnedSHA256: resolvedHostPinnedSHA256,
+                                presentMessageEditor: { messageEditorSource = $0 },
+                                onRetry: canRetryAssistant ? { onRetryAssistantMessage?(message) } : nil,
+                                onQuote: onQuoteMessage
+                            )
+                            if message.role == .assistant, let cursor = message.canonicalJournalCursor {
+                                IOSCanonicalRunFeedbackView(cursor: cursor, store: container.applicationRuntime,
+                                    isRunning: isActiveAssistant && ownerIsRunning)
+                            }
 
-                    }
-                    .id(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: message.id))
-                    .transition(enteringIDs.contains(message.id)
-                        ? .opacity.combined(with: .offset(y: 8))
-                        : .identity)
-                    .transaction { transaction in
-                        if enteringIDs.contains(message.id) {
-                            transaction.animation = .easeOut(duration: 0.19)
+                        }
+                        .accessibilityElement(children: .contain)
+                        .id(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: message.id))
+                        .transition(enteringIDs.contains(message.id)
+                            ? .opacity.combined(with: .offset(y: 8))
+                            : .identity)
+                        .transaction { transaction in
+                            if enteringIDs.contains(message.id) {
+                                transaction.animation = .easeOut(duration: 0.19)
+                            }
                         }
                     }
+                    // Keep the end independent of the final bubble's changing measured height.
+                    Color.clear.frame(height: 8)
+                        .id(bottomAnchorID)
                 }
-                // Keep the end independent of the final bubble's changing measured height.
-                Color.clear.frame(height: 8)
-                    .id(bottomAnchorID)
             }
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
