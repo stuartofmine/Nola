@@ -1680,7 +1680,7 @@ impl VirtualTerminal {
             !dump.contains("▸ You") && !dump.contains("You\n"),
             "User message must NOT render redundant `You` header!\nScreen:\n{dump}"
         );
-        let row_idx = (0..self.rows)
+        let row_idx = (2..self.rows)
             .find(|&r| self.row_text(r).contains(snippet))
             .unwrap_or_else(|| {
                 panic!("Could not find user message `{snippet}` on 2D screen!\nScreen:\n{dump}")
@@ -1700,7 +1700,7 @@ impl VirtualTerminal {
 
     fn assert_row_has_red_fg(&self, snippet: &str) {
         let dump = self.screen_text();
-        let row_idx = (0..self.rows)
+        let row_idx = (2..self.rows)
             .find(|&r| self.row_text(r).contains(snippet))
             .unwrap_or_else(|| {
                 panic!("Could not find error row `{snippet}` on 2D screen!\nScreen:\n{dump}")

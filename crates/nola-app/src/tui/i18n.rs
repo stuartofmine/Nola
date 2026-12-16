@@ -59,6 +59,36 @@ impl TuiLocale {
                 return Self::from_lang_str(first);
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(output) = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleLanguages"])
+                .output()
+            {
+                if output.status.success() {
+                    let raw = String::from_utf8_lossy(&output.stdout);
+                    for line in raw.lines() {
+                        let cleaned = line.trim().trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')').trim();
+                        if !cleaned.is_empty() {
+                            if let Some(loc) = Self::parse_explicit(cleaned) {
+                                return loc;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(output) = std::process::Command::new("defaults")
+                .args(["read", "-g", "AppleLocale"])
+                .output()
+            {
+                if output.status.success() {
+                    let raw = String::from_utf8_lossy(&output.stdout);
+                    if let Some(loc) = Self::parse_explicit(raw.trim()) {
+                        return loc;
+                    }
+                }
+            }
+        }
         Self::En
     }
 
@@ -199,6 +229,176 @@ impl TuiLocale {
         });
         let canonical = CATALOG["aliases"][name].as_str().unwrap_or(name);
         CATALOG["labels"][canonical][self.code()].as_str().unwrap_or(name)
+    }
+
+    pub(super) fn localize_approval_reason(self, reason: &str) -> String {
+        if self == Self::En {
+            return reason.to_string();
+        }
+        let r = reason.trim();
+        if r == "workspace_auto profile requires approval for delete_file" {
+            return self.pick([
+                reason,
+                "工作区自主模式下删除文件需要确认",
+                "工作區自主模式下刪除檔案需要確認",
+                "ワークスペース自律モードではファイル削除に承認が必要です",
+                "워크스페이스 자율 모드에서는 파일 삭제에 승인이 필요합니다",
+                "Im Modus workspace_auto erfordert das Löschen von Dateien eine Genehmigung",
+                "El modo workspace_auto requiere aprobación para eliminar archivos",
+                "Le mode workspace_auto nécessite une approbation pour supprimer un fichier",
+                "В режиме workspace_auto удаление файлов требует подтверждения",
+            ]).to_string();
+        }
+        if r == "workspace_auto profile requires approval for desktop control via computer_use" {
+            return self.pick([
+                reason,
+                "工作区自主模式下桌面控制（computer_use）需要确认",
+                "工作區自主模式下桌面控制（computer_use）需要確認",
+                "ワークスペース自律モードではデスクトップ操作（computer_use）に承認が必要です",
+                "워크스페이스 자율 모드에서는 데스크톱 제어(computer_use)에 승인이 필요합니다",
+                "Im Modus workspace_auto erfordert die Desktop-Steuerung (computer_use) eine Genehmigung",
+                "El modo workspace_auto requiere aprobación para el control de escritorio (computer_use)",
+                "Le mode workspace_auto nécessite une approbation pour le contrôle du bureau (computer_use)",
+                "В режиме workspace_auto управление рабочим столом (computer_use) требует подтверждения",
+            ]).to_string();
+        }
+        if let Some(tool) = r.strip_prefix("cautious profile requires approval to overwrite existing file via ") {
+            let label = self.tool_label(tool);
+            return self.fmt([
+                reason,
+                "谨慎模式下通过「{0}」覆盖已有文件需要确认",
+                "謹慎模式下透過「{0}」覆寫既有檔案需要確認",
+                "慎重モードでは「{0}」による既存ファイルの上書きに承認が必要です",
+                "신중 모드에서는 '{0}'로 기존 파일을 덮어쓰려면 승인이 필요합니다",
+                "Im vorsichtigen Modus erfordert das Überschreiben vorhandener Dateien per „{0}“ eine Genehmigung",
+                "El modo prudente requiere aprobación para sobrescribir archivos existentes mediante «{0}»",
+                "Le mode prudent nécessite une approbation pour écraser un fichier existant via « {0} »",
+                "В осторожном режиме перезапись существующего файла через «{0}» требует подтверждения",
+            ], &[("{0}", label)]);
+        }
+        if let Some(tool) = r.strip_prefix("cautious profile requires approval for ") {
+            let label = self.tool_label(tool);
+            return self.fmt([
+                reason,
+                "谨慎模式下执行「{0}」需要确认",
+                "謹慎模式下執行「{0}」需要確認",
+                "慎重モードでは「{0}」の実行に承認が必要です",
+                "신중 모드에서는 '{0}' 실행에 승인이 필요합니다",
+                "Im vorsichtigen Modus erfordert „{0}“ eine Genehmigung",
+                "El modo prudente requiere aprobación para «{0}»",
+                "Le mode prudent nécessite une approbation pour « {0} »",
+                "В осторожном режиме для «{0}» требуется подтверждение",
+            ], &[("{0}", label)]);
+        }
+        if let Some(rest) = r.strip_prefix("workspace_auto profile requires approval for ") {
+            if let Some(tool) = rest.strip_suffix(" outside workspace") {
+                let label = self.tool_label(tool);
+                return self.fmt([
+                    reason,
+                    "工作区自主模式下在工作区外执行「{0}」需要确认",
+                    "工作區自主模式下在工作區外執行「{0}」需要確認",
+                    "ワークスペース自律モードではワークスペース外での「{0}」に承認が必要です",
+                    "워크스페이스 자율 모드에서는 워크스페이스 외부의 '{0}' 실행에 승인이 필요합니다",
+                    "Im Modus workspace_auto erfordert „{0}“ außerhalb des Arbeitsbereichs eine Genehmigung",
+                    "El modo workspace_auto requiere aprobación para «{0}» fuera del espacio de trabajo",
+                    "Le mode workspace_auto nécessite une approbation pour « {0} » hors de l'espace de travail",
+                    "В режиме workspace_auto выполнение «{0}» вне рабочей области требует подтверждения",
+                ], &[("{0}", label)]);
+            }
+            if let Some(tool) = rest.strip_prefix("mutating MCP tool ") {
+                return self.fmt([
+                    reason,
+                    "工作区自主模式下写入型 MCP 工具「{0}」需要确认",
+                    "工作區自主模式下寫入型 MCP 工具「{0}」需要確認",
+                    "ワークスペース自律モードでは変更系 MCP ツール「{0}」に承認が必要です",
+                    "워크스페이스 자율 모드에서는 변경형 MCP 도구 '{0}'에 승인이 필요합니다",
+                    "Im Modus workspace_auto erfordert das schreibende MCP-Tool „{0}“ eine Genehmigung",
+                    "El modo workspace_auto requiere aprobación para la herramienta MCP de escritura «{0}»",
+                    "Le mode workspace_auto nécessite une approbation pour l'outil MCP modifiant « {0} »",
+                    "В режиме workspace_auto изменяющий MCP-инструмент «{0}» требует подтверждения",
+                ], &[("{0}", tool)]);
+            }
+            if let Some(tool) = rest.strip_prefix("network tool ") {
+                let label = self.tool_label(tool);
+                return self.fmt([
+                    reason,
+                    "工作区自主模式下联网工具「{0}」需要确认",
+                    "工作區自主模式下聯網工具「{0}」需要確認",
+                    "ワークスペース自律モードではネットワークツール「{0}」に承認が必要です",
+                    "워크스페이스 자율 모드에서는 네트워크 도구 '{0}'에 승인이 필요합니다",
+                    "Im Modus workspace_auto erfordert das Netzwerk-Tool „{0}“ eine Genehmigung",
+                    "El modo workspace_auto requiere aprobación para la herramienta de red «{0}»",
+                    "Le mode workspace_auto nécessite une approbation pour l'outil réseau « {0} »",
+                    "В режиме workspace_auto сетевой инструмент «{0}» требует подтверждения",
+                ], &[("{0}", label)]);
+            }
+            if let Some(action) = rest.strip_prefix("destructive git action ") {
+                return self.fmt([
+                    reason,
+                    "工作区自主模式下高风险 Git 操作（{0}）需要确认",
+                    "工作區自主模式下高風險 Git 操作（{0}）需要確認",
+                    "ワークスペース自律モードでは破壊的な Git 操作（{0}）に承認が必要です",
+                    "워크스페이스 자율 모드에서는 위험한 Git 작업({0})에 승인이 필요합니다",
+                    "Im Modus workspace_auto erfordert die destruktive Git-Aktion ({0}) eine Genehmigung",
+                    "El modo workspace_auto requiere aprobación para la acción Git destructiva ({0})",
+                    "Le mode workspace_auto nécessite une approbation pour l'action Git destructive ({0})",
+                    "В режиме workspace_auto опасная операция Git ({0}) требует подтверждения",
+                ], &[("{0}", action)]);
+            }
+            let label = self.tool_label(rest);
+            return self.fmt([
+                reason,
+                "工作区自主模式下执行「{0}」需要确认",
+                "工作區自主模式下執行「{0}」需要確認",
+                "ワークスペース自律モードでは「{0}」の実行に承認が必要です",
+                "워크스페이스 자율 모드에서는 '{0}' 실행에 승인이 필요합니다",
+                "Im Modus workspace_auto erfordert „{0}“ eine Genehmigung",
+                "El modo workspace_auto requiere aprobación para «{0}»",
+                "Le mode workspace_auto nécessite une approbation pour « {0} »",
+                "В режиме workspace_auto для «{0}» требуется подтверждение",
+            ], &[("{0}", label)]);
+        }
+        if let Some(inner) = r.strip_prefix("dangerous shell command (").and_then(|s| s.strip_suffix(") requires approval")) {
+            return self.fmt([
+                reason,
+                "高风险终端命令（{0}）需要确认",
+                "高風險終端機命令（{0}）需要確認",
+                "危険なシェルコマンド（{0}）は承認が必要です",
+                "위험한 셸 명령({0})은 승인이 필요합니다",
+                "Gefährlicher Shell-Befehl ({0}) erfordert eine Genehmigung",
+                "El comando de shell peligroso ({0}) requiere aprobación",
+                "La commande shell dangereuse ({0}) nécessite une approbation",
+                "Опасная команда оболочки ({0}) требует подтверждения",
+            ], &[("{0}", inner)]);
+        }
+        if let Some(inner) = r.strip_prefix("modifying protected workspace metadata '").and_then(|s| s.strip_suffix("' requires approval")) {
+            return self.fmt([
+                reason,
+                "修改受保护的工作区元数据「{0}」需要确认",
+                "修改受保護的工作區中繼資料「{0}」需要確認",
+                "保護されたワークスペースメタデータ「{0}」の変更には承認が必要です",
+                "보호된 워크스페이스 메타데이터 '{0}' 수정에는 승인이 필요합니다",
+                "Das Ändern geschützter Arbeitsbereichs-Metadaten „{0}“ erfordert eine Genehmigung",
+                "Modificar metadatos protegidos del espacio de trabajo «{0}» requiere aprobación",
+                "La modification des métadonnées protégées « {0} » nécessite une approbation",
+                "Изменение защищённых метаданных рабочей области «{0}» требует подтверждения",
+            ], &[("{0}", inner)]);
+        }
+        if let Some(inner) = r.strip_prefix("domain policy requires approval for mutating call '").and_then(|s| s.strip_suffix('\'')) {
+            let label = self.tool_label(inner);
+            return self.fmt([
+                reason,
+                "域安全策略要求对写入调用「{0}」进行确认",
+                "域安全策略要求對寫入呼叫「{0}」進行確認",
+                "ドメインポリシーにより変更呼び出し「{0}」の承認が必要です",
+                "도메인 정책에 따라 변경 호출 '{0}'에 승인이 필요합니다",
+                "Die Domänenrichtlinie erfordert eine Genehmigung für den schreibenden Aufruf „{0}“",
+                "La política de dominio requiere aprobación para la llamada de escritura «{0}»",
+                "La politique de domaine nécessite une approbation pour l'appel modifiant « {0} »",
+                "Политика домена требует подтверждения изменяющего вызова «{0}»",
+            ], &[("{0}", label)]);
+        }
+        reason.to_string()
     }
 
     pub(super) fn completed_tool_calls(self, count: usize) -> String {

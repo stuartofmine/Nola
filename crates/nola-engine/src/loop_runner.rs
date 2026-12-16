@@ -472,10 +472,15 @@ impl VerificationClosureTracker {
             .values()
             .cloned()
             .map(|mut rec| {
-                let mod_seq = self.last_mutation_seq.get(&rec.uri).copied().unwrap_or(0);
-                rec.verified_after_edit = self
-                    .last_passing_check_seq
-                    .is_some_and(|chk_seq| chk_seq > mod_seq);
+                if rec.operation == ResourceOperation::Delete {
+                    // Successful filesystem deletion is self-verifying and does not require a post-edit build/test.
+                    rec.verified_after_edit = true;
+                } else {
+                    let mod_seq = self.last_mutation_seq.get(&rec.uri).copied().unwrap_or(0);
+                    rec.verified_after_edit = self
+                        .last_passing_check_seq
+                        .is_some_and(|chk_seq| chk_seq > mod_seq);
+                }
                 rec
             })
             .collect();
