@@ -5,10 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use nola_engine::EffectivePolicy;
 use nola_llm::{set_pii_redaction_mode_override, PiiRedactionModeOverride};
 use nola_store::Store;
-use nola_types::{now_ms, PermissionAction, PermissionProfile, PermissionRule, RuleScope};
+use nola_types::{now_ms, PermissionProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -16,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::config::{load_active_config, AppliedConfig};
 use crate::json_args::JsonValueExt;
 
-pub const KV_SECURITY_POLICY: &str = "security_policy_v1";
+pub use nola_modules::tool_policy::KV_SECURITY_POLICY;
 pub const SECURITY_POLICY_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,63 +69,7 @@ impl PiiRedactionMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolDomainDecision {
-    Allow,
-    Ask,
-    Deny,
-}
-
-impl ToolDomainDecision {
-    pub fn parse_strict(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "allow" => Ok(Self::Allow),
-            "ask" => Ok(Self::Ask),
-            "deny" => Ok(Self::Deny),
-            other => Err(format!(
-                "invalid tool domain decision '{other}': expected allow, ask, or deny"
-            )),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolDomainPolicies {
-    #[serde(default = "default_ask")]
-    pub files: ToolDomainDecision,
-    #[serde(default = "default_ask")]
-    pub shell: ToolDomainDecision,
-    #[serde(default = "default_allow")]
-    pub network: ToolDomainDecision,
-    #[serde(default = "default_ask")]
-    pub mcp: ToolDomainDecision,
-    #[serde(default = "default_ask")]
-    pub browser_desktop: ToolDomainDecision,
-    #[serde(default = "default_allow")]
-    pub external_agents: ToolDomainDecision,
-}
-
-fn default_ask() -> ToolDomainDecision {
-    ToolDomainDecision::Ask
-}
-
-fn default_allow() -> ToolDomainDecision {
-    ToolDomainDecision::Allow
-}
-
-impl Default for ToolDomainPolicies {
-    fn default() -> Self {
-        Self {
-            files: ToolDomainDecision::Ask,
-            shell: ToolDomainDecision::Ask,
-            network: ToolDomainDecision::Allow,
-            mcp: ToolDomainDecision::Ask,
-            browser_desktop: ToolDomainDecision::Ask,
-            external_agents: ToolDomainDecision::Allow,
-        }
-    }
-}
+pub use nola_modules::tool_policy::{ToolDomainDecision, ToolDomainPolicies};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionBoundaryItem {
@@ -475,7 +418,7 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
             .and_then(|ex| ex.name.as_deref())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&id);
-        let display_name = crate::daemon::domain::normalize_chatgpt_connection_name(raw_name);
+        let display_name = crate::model_control::connections::normalize_chatgpt_connection_name(raw_name);
         let is_local_or_lan = nola_llm::is_local_or_lan_endpoint(&conn.endpoint);
         let trust_tier = persisted
             .connection_trust_tiers
@@ -513,7 +456,7 @@ pub fn load_security_policy(store: &Store, config: &AppliedConfig) -> SecurityPo
                 continue;
             }
             let raw_name = rec.str_non_empty(&["display_name", "name"]).unwrap_or(&id);
-            let display_name = crate::daemon::domain::normalize_chatgpt_connection_name(raw_name);
+            let display_name = crate::model_control::connections::normalize_chatgpt_connection_name(raw_name);
             let endpoint = rec
                 .str_or(&["base_url", "baseURL", "endpoint"], "")
                 .to_string();
@@ -1122,243 +1065,4 @@ pub fn revoke_permission_rule(
 
     let cfg = load_active_config(store);
     Ok(load_security_policy(store, &cfg))
-}
-
-const CANONICAL_AUTOMATION_DOMAINS: &[&str] = &[
-    "files",
-    "shell",
-    "network",
-    "mcp",
-    "browser_desktop",
-];
-
-fn domain_tool_pattern(domain: &str) -> Option<&'static str> {
-    match domain {
-        "files" => Some("write_file"),
-        "shell" => Some("bash"),
-        "network" => Some("web_fetch"),
-        "mcp" => Some("mcp__*"),
-        "browser_desktop" => Some("browser"),
-        _ => None,
-    }
-}
-
-pub fn automation_domain_tool_patterns(domain: &str) -> &'static [&'static str] {
-    match domain {
-        "files" => crate::turn_context::FILES_DOMAIN_TOOL_PATTERNS,
-        "shell" => crate::turn_context::SHELL_DOMAIN_TOOL_PATTERNS,
-        "network" => crate::turn_context::NETWORK_DOMAIN_TOOL_PATTERNS,
-        "mcp" => crate::turn_context::MCP_DOMAIN_TOOL_PATTERNS,
-        "browser_desktop" => crate::turn_context::BROWSER_DESKTOP_DOMAIN_TOOL_PATTERNS,
-        _ => &[],
-    }
-}
-
-fn automation_is_authorized(automation: &Value) -> bool {
-    let format = automation
-        .str_or(&["format"], "agent")
-        .trim()
-        .to_ascii_lowercase();
-    if format == "script" {
-        match automation.bool_any(&["authorizationApproved", "authorization_approved"]) {
-            Some(v) => v,
-            None => automation.bool_any(&["scriptApproved", "script_approved"]) == Some(true),
-        }
-    } else {
-        automation
-            .bool_any(&["authorizationApproved", "authorization_approved"])
-            .unwrap_or(true)
-    }
-}
-
-fn automation_declared_capabilities(automation: &Value) -> Vec<String> {
-    if let Some(arr) = automation
-        .get("approvedCapabilities")
-        .or_else(|| automation.get("approved_capabilities"))
-        .and_then(Value::as_array)
-    {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for item in arr {
-            if let Some(raw_dom) = item.as_str() {
-                if let Some(canon) = crate::web_api::canonical_automation_capability_domain(raw_dom) {
-                    if seen.insert(canon) {
-                        out.push(canon.to_string());
-                    }
-                }
-            }
-        }
-        return out;
-    }
-    let format = automation
-        .str_or(&["format"], "agent")
-        .trim()
-        .to_ascii_lowercase();
-    crate::web_api::default_automation_capabilities(&format)
-        .into_iter()
-        .map(ToString::to_string)
-        .collect()
-}
-
-fn delete_automation_grant_records(store: &Store, automation_id: &str) {
-    let prefix = format!("automation_grant:{automation_id}:");
-    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
-        for rec in records {
-            let Some(rec_id) = rec
-                .str_non_empty(&["id", "grant_id"])
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            if rec_id.starts_with(&prefix) {
-                let _ = store.delete_module_record("permission_grant", &rec_id);
-            }
-        }
-    }
-}
-
-/// Synchronize durable `module_records("permission_grant")` entries for a scheduled automation
-/// so creation-time and edit-time capability approvals appear in `GET /api/security/policy`
-/// and can be individually revoked via `revoke_permission_rule`.
-pub fn sync_automation_permission_grants(store: &Store, automation: &Value) {
-    let Some(id) = automation.str_non_empty(&["id"]) else {
-        return;
-    };
-    delete_automation_grant_records(store, id);
-    let _ = store.set_kv(&format!("automation_grants_synced:{id}"), &json!(true));
-    if !automation_is_authorized(automation) {
-        clear_hub_session_grants(store, &[format!("automation:{id}")], false);
-        return;
-    }
-    let caps = automation_declared_capabilities(automation);
-    let name = automation.str_non_empty(&["name", "title"]).unwrap_or(id);
-    let resource_pattern = automation
-        .pointer("/executionSpec/spec/execution_scope/root")
-        .or_else(|| automation.pointer("/execution_spec/spec/execution_scope/root"))
-        .and_then(Value::as_str)
-        .or_else(|| automation.str_any(&["scriptCwd", "cwd"]))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("*");
-    let conv_id = format!("automation:{id}");
-    let ts = now_ms();
-    for domain in caps {
-        let Some(cap_pat) = domain_tool_pattern(&domain) else {
-            continue;
-        };
-        let grant_id = format!("automation_grant:{id}:{domain}");
-        let grant = json!({
-            "id": grant_id,
-            "grant_id": grant_id,
-            "target": {
-                "type": "conversation",
-                "conversation_id": conv_id,
-            },
-            "session_id": conv_id,
-            "conversation_id": conv_id,
-            "automation_id": id,
-            "automation_name": name,
-            "domain": domain,
-            "capability_pattern": cap_pat,
-            "tool_pattern": cap_pat,
-            "resource_pattern": resource_pattern,
-            "decision": "allow",
-            "action": "allow",
-            "source": "automation_creation",
-            "active": true,
-            "created_at_ms": ts,
-            "updated_at_ms": ts,
-        });
-        let _ = store.put_module_record("permission_grant", &grant_id, &grant);
-    }
-}
-
-/// Remove all durable `automation_grant:{automation_id}:*` records when an automation is deleted.
-pub fn revoke_automation_permission_grants(store: &Store, automation_id: &str) {
-    let trimmed = automation_id.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    delete_automation_grant_records(store, trimmed);
-    let _ = store.delete_kv(&format!("automation_grants_synced:{trimmed}"));
-    clear_hub_session_grants(store, &[format!("automation:{trimmed}")], false);
-}
-
-/// Read live `automation_grant:{automation_id}:*` records from `store` to compute the currently
-/// active authorized capability domains for an automation. Falls back to
-/// `automation["approvedCapabilities"]` only if no grants were ever persisted for a legacy
-/// record; returns empty if explicitly revoked or unauthorized.
-pub fn active_automation_approved_capabilities(
-    store: &Store,
-    automation_id: &str,
-    automation: &Value,
-) -> Vec<String> {
-    if !automation_is_authorized(automation) {
-        return Vec::new();
-    }
-    let prefix = format!("automation_grant:{automation_id}:");
-    let mut live: HashSet<&'static str> = HashSet::new();
-    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
-        for rec in records {
-            if rec.bool_any(&["active"]) == Some(false)
-                || rec.get("deleted_at_ms").is_some_and(|v| !v.is_null())
-            {
-                continue;
-            }
-            let Some(rec_id) = rec.str_non_empty(&["id", "grant_id"]) else {
-                continue;
-            };
-            if !rec_id.starts_with(&prefix) {
-                continue;
-            }
-            let raw_dom = rec
-                .str_non_empty(&["domain"])
-                .unwrap_or_else(|| rec_id.trim_start_matches(&prefix));
-            if let Some(canon) = crate::web_api::canonical_automation_capability_domain(raw_dom) {
-                live.insert(canon);
-            }
-        }
-    }
-    if !live.is_empty() {
-        return CANONICAL_AUTOMATION_DOMAINS
-            .iter()
-            .filter(|dom| live.contains(**dom))
-            .map(|dom| (*dom).to_string())
-            .collect();
-    }
-    let ever_synced = store
-        .get_kv(&format!("automation_grants_synced:{automation_id}"))
-        .ok()
-        .flatten()
-        .is_some();
-    if ever_synced {
-        return Vec::new();
-    }
-    automation_declared_capabilities(automation)
-}
-
-/// Inject `RuleScope::User` `Allow` rules for each still-active authorized domain of an
-/// automation into `policy` so scheduled/manual executions honor creation-time approvals
-/// while global `SecurityPolicy` `CliOverride` `Deny` rules still take precedence.
-pub fn apply_automation_capability_grants(
-    store: &Store,
-    automation_id: &str,
-    automation: &Value,
-    policy: &mut EffectivePolicy,
-) -> Vec<String> {
-    let active_caps = active_automation_approved_capabilities(store, automation_id, automation);
-    for domain in &active_caps {
-        for &tool_pat in automation_domain_tool_patterns(domain) {
-            let rule = PermissionRule {
-                scope: RuleScope::User,
-                action: PermissionAction::Allow,
-                tool_pattern: tool_pat.to_string(),
-                resource_pattern: None,
-            };
-            if !policy.rules.contains(&rule) {
-                policy.rules.push(rule);
-            }
-        }
-    }
-    active_caps
 }

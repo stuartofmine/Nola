@@ -128,6 +128,10 @@ internal fun CanonicalActivityCards(
     } else {
         R.string.chat_execution_process
     }
+    val steps = visible.filter {
+        it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
+    }
+    val singleTool = steps.singleOrNull() as? ConversationProjectionV1.Part.Tool
     val completedStageCounts = summarizeCompletedStageCounts(visible)
     val reasoningOnly = visible.all { it is ConversationProjectionV1.Part.Reasoning }
     val collapsedNarrative = if (reasoningOnly) {
@@ -138,6 +142,8 @@ internal fun CanonicalActivityCards(
         }
         stringResource(if (betweenTools) R.string.chat_thinking
             else resolveLiveExecutionNarrativeResId(visible, isLive, hasStreamingText))
+    } else if (singleTool != null) {
+        hostToolDisplayName(singleTool.capabilityId)
     } else if (completedStageCounts.isNotEmpty()) {
         val partsSummary = mutableListOf<String>()
         for ((stage, count) in completedStageCounts) {
@@ -146,9 +152,6 @@ internal fun CanonicalActivityCards(
         partsSummary.joinToString(" · ")
     } else {
         stringResource(heading)
-    }
-    val stepCount = visible.count {
-        it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
     }
     val stageGroups = remember(visible) { groupActivityPartsByStage(visible) }
     val cardShape = RoundedCornerShape(12.dp)
@@ -194,10 +197,10 @@ internal fun CanonicalActivityCards(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (!isLive && stepCount > 0) {
+            if (!isLive && steps.size > 1) {
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = stringResource(R.string.execution_steps_count, stepCount),
+                    text = stringResource(R.string.execution_steps_count, steps.size),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
@@ -261,7 +264,7 @@ internal fun CanonicalActivityCards(
                                         isRunning = false,
                                     )
                                     is ConversationProjectionV1.Part.Tool -> {
-                                        if (AndroidExecutionStage.classifyTool(part.capabilityId, part.title) == AndroidExecutionStage.COMPACTING) {
+                                        if (AndroidExecutionStage.classifyTool(part.capabilityId) == AndroidExecutionStage.COMPACTING) {
                                             val facts = part.cardFacts()
                                             val visualKind = resolveToolStatusVisualKind(facts.state)
                                             CanonicalCompactionPillRow(
@@ -362,15 +365,19 @@ internal fun formatCanonicalErrorMessage(code: String, displayKey: String?, fall
 
 /** Error parts expose typed code/display-key facts and surface a readable summary directly. */
 @Composable
-internal fun CanonicalErrorPart(part: ConversationProjectionV1.Part.Error, onReadText: (CanonicalPartTextSnapshot) -> Unit) {
+internal fun CanonicalErrorPart(
+    part: ConversationProjectionV1.Part.Error,
+    onReadText: (CanonicalPartTextSnapshot) -> Unit,
+    partialAnswer: Boolean = false,
+) {
     var details by remember(part.partId, part.code, part.displayKey) { mutableStateOf(false) }
-    val headline = formatCanonicalErrorMessage(part.code, part.displayKey, stringResource(R.string.canonical_part_error))
+    val headline = if (part.code == "run_failed") {
+        stringResource(if (partialAnswer) R.string.chat_response_failed else R.string.chat_response_failed_empty)
+    } else {
+        formatCanonicalErrorMessage(part.code, part.displayKey, stringResource(R.string.canonical_part_error))
+    }
     Column(Modifier.fillMaxWidth().testTag("chat.error.${part.partId}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(headline, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        val rawCode = part.code.trim()
-        if (rawCode.isNotEmpty() && !headline.equals(rawCode, ignoreCase = true)) {
-            Text(rawCode, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-        }
         NolaDisclosureBar(
             title = stringResource(if (details) R.string.canonical_hide_details else R.string.canonical_details),
             expanded = details,

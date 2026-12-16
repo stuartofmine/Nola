@@ -695,100 +695,11 @@ func localizedHostToolDisplayName(_ rawName: String) -> String {
         .replacingOccurrences(of: "-", with: "_")
     let key: String
     let fallback: String
-    switch normalized {
-    case "pty_exec":
-        (key, fallback) = ("chat.host_tool.name.pty_exec", "Run terminal command")
-    case "pty_write":
-        (key, fallback) = ("chat.host_tool.name.pty_write", "Write to terminal")
-    case "pty_screenshot":
-        (key, fallback) = ("chat.host_tool.name.pty_screenshot", "Capture terminal")
-    case "pty_close":
-        (key, fallback) = ("chat.host_tool.name.pty_close", "Close terminal")
-    case "bash", "shell", "run_command", "execute_command", "bash_command_review",
-         "bash_background_status", "bash_background_wait", "bash_background_stop", "terminal_input":
-        (key, fallback) = ("chat.host_tool.name.command", "Run command")
-    case "read_file", "read_text_file", "read_many_files", "notebook_read", "file_outline", "read_symbol", "device_read_file":
-        (key, fallback) = ("chat.host_tool.name.read_file", "Read file")
-    case "write_file", "create_file", "device_write_file":
-        (key, fallback) = ("chat.host_tool.name.write_file", "Write file")
-    case "edit_file", "edit_file_lines", "multi_edit_file", "notebook_edit", "apply_patch", "replace_text",
-         "replace_symbol_body", "replace_in_files", "rename_symbol", "format_files", "move_file":
-        (key, fallback) = ("chat.host_tool.name.edit_file", "Edit file")
-    case "delete_file", "remove_file":
-        (key, fallback) = ("chat.host_tool.name.delete_file", "Delete file")
-    case "list_dir", "list_directory", "file_tree", "find_files", "find_up":
-        (key, fallback) = ("chat.host_tool.name.list_folder", "List folder")
-    case "project_overview", "repo_map":
-        (key, fallback) = ("chat.host_tool.name.project_overview", "Inspect project overview")
-    case "codebase_search", "codebase_text_search", "codebase_trace", "codebase_read_symbol":
-        (key, fallback) = ("chat.host_tool.name.search_files", "Search files")
-    case "codebase_index", "codebase_index_status", "codebase_projects", "codebase_architecture",
-         "codebase_query", "codebase_schema", "codebase_check_coverage", "codebase_changed_impact",
-         "codebase_delete_index", "codebase_adr", "codebase_ingest_traces":
-        (key, fallback) = ("chat.host_tool.name.workspace", "Inspect workspace")
-    case "grep", "glob", "search_files", "ripgrep", "code_search", "workspace_symbols", "symbol_search",
-         "implementation_search", "code_navigation", "language_service_query", "language_service_list", "call_graph", "failure_context", "failure_triage",
-         "file_dependencies", "related_files", "document_search":
-        (key, fallback) = ("chat.host_tool.name.search_files", "Search files")
-    case "workspace_status", "code_diagnostics", "coding_conventions", "instruction_context",
-         "agent_context", "command_context", "agent_config_context", "ci_context", "context_pack", "focused_context",
-         "impact_analysis", "validation_plan", "test_context", "format_plan",
-         "verification_review", "handoff_context", "workspace_checkpoint":
-        (key, fallback) = ("chat.host_tool.name.workspace", "Inspect workspace")
-    case "github_skill_find", "device_github_skill_find":
-        (key, fallback) = ("chat.host_tool.name.find_skill", "Find a GitHub skill")
-    case "github_skill_install", "device_github_skill_install":
-        (key, fallback) = ("chat.host_tool.name.install_skill", "Install and enable skill")
-    case "device_skill_read_resource":
-        (key, fallback) = ("chat.host_tool.name.read_skill_resource", "Read skill resource")
-    case "skill", "skill_context":
-        (key, fallback) = ("chat.host_tool.name.skill", "Use skill")
-    case "git_diff", "change_review", "diff_review", "changed_symbols", "git_history", "git_blame", "git_show":
-        (key, fallback) = ("chat.host_tool.name.changes", "Inspect changes")
-    case "web_search":
-        (key, fallback) = ("chat.host_tool.name.web_search", "Search web")
-    case "web_fetch", "fetch_url":
-        (key, fallback) = ("chat.host_tool.name.web_read", "Read webpage")
-    case "tool_search":
-        (key, fallback) = ("chat.host_tool.name.search_tools", "Search tools")
-    case "tool_output", "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find":
+    switch coreToolPresentationMeta(rawName)?.displayCategory {
+    case "read_output":
         (key, fallback) = ("chat.host_tool.name.read_output", "Read tool output")
-    case _ where coreToolPresentationMeta(rawName)?.displayCategory == "read_output":
-        (key, fallback) = ("chat.host_tool.name.read_output", "Read tool output")
-    case _ where coreToolPresentationMeta(rawName)?.displayCategory == "search_tools":
+    case "search_tools":
         (key, fallback) = ("chat.host_tool.name.search_tools", "Search tools")
-    case "memory_save", "memory_search":
-        (key, fallback) = ("chat.host_tool.name.memory", "Manage memory")
-    case "spawn_agent", "nola_orchestrate", "task_create", "task_update", "task_list", "task_get", "task_watch":
-        (key, fallback) = ("chat.host_tool.name.subtask", "Run subtask")
-    case "goal_complete":
-        (key, fallback) = ("chat.host_tool.name.goal_complete", "Complete goal")
-    case "ask_user_question":
-        (key, fallback) = ("chat.host_tool.name.ask_user", "Request user input")
-    case "list_mcp_resources":
-        (key, fallback) = ("chat.host_tool.name.mcp_list", "List MCP resources")
-    case "read_mcp_resource":
-        (key, fallback) = ("chat.host_tool.name.mcp_read", "Read MCP resource")
-    case "list_tasks", "read_task", "wait_task", "stop_task":
-        (key, fallback) = ("chat.host_tool.name.background", "Background task")
-    case "propose_agent_plan", "update_agent_todos", "agent_plan_file":
-        (key, fallback) = ("chat.host_tool.name.plan", "Update plan")
-    case "system_time":
-        (key, fallback) = ("chat.host_tool.name.time", "Read system time")
-    case "device_clipboard_read", "device_clipboard_write":
-        (key, fallback) = ("chat.host_tool.name.clipboard", "Use clipboard")
-    case "device_search_calendar_events", "search_calendar_events":
-        (key, fallback) = ("chat.host_tool.name.search_calendar", "Search calendar")
-    case "device_create_calendar_event", "create_calendar_event":
-        (key, fallback) = ("chat.host_tool.name.create_calendar_event", "Create calendar event")
-    case "search_reminders":
-        (key, fallback) = ("chat.host_tool.name.search_reminders", "Search reminders")
-    case "create_reminder":
-        (key, fallback) = ("chat.host_tool.name.create_reminder", "Create reminder")
-    case "update_reminder":
-        (key, fallback) = ("chat.host_tool.name.update_reminder", "Update reminder")
-    case "device_get_location":
-        (key, fallback) = ("chat.host_tool.name.location", "Read location")
     default:
         if normalized.hasPrefix("chrome_") || normalized.hasPrefix("browser_") {
             (key, fallback) = ("chat.host_tool.name.browser", "Control browser")

@@ -281,7 +281,7 @@ impl ToolHandler for WebFetchTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "web_fetch".into(),
-                description: "Fetch a public HTTP/HTTPS URL with DNS-pinned SSRF protection and extract readable text.".into(),
+                description: "Extract public text from an HTTP/HTTPS URL without rendering. For browser requests, DOM, actions or signed-in pages use browser.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

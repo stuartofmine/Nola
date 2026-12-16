@@ -1,5 +1,6 @@
 {
   "aliases": {
+    "current_time": "system_time",
     "ask_user_question": "request_user_input",
     "chrome_native_click": "browser_click",
     "chrome_native_inspect": "browser_snapshot",

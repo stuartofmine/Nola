@@ -6,7 +6,7 @@ use super::*;
 
 pub(crate) use crate::model_import::{
     extract_import_candidates_from_path, extract_import_candidates_with_options,
-    upsert_connection_config, ExtractedImportCandidate,
+    ExtractedImportCandidate,
 };
 
 fn candidate_preview_json(c: &ExtractedImportCandidate) -> Value {
@@ -28,68 +28,28 @@ fn bridge_err(request_id: &Option<String>, error: impl Into<Value>) -> Value {
     })
 }
 
+fn import_input(c: &ExtractedImportCandidate, store_secret: bool) -> Value {
+    json!({"id":c.connection_id,"display_name":c.display_name,"base_url":c.endpoint,
+        "protocols":[c.protocol],"source":c.source,"source_id":c.connection_id,"enabled":true,
+        "api_key":if store_secret { c.secret.as_deref() } else { None }})
+}
+
 pub(super) fn commit_import_candidates(
-    store: &Store,
-    candidates: &[ExtractedImportCandidate],
-    store_secrets: bool,
+    store: &Store, candidates: &[ExtractedImportCandidate], store_secrets: bool,
 ) -> Result<Vec<String>, String> {
-    let mut cfg = load_active_config(store);
-    let mut imported_ids = Vec::new();
-    let mut imported_sources: BTreeMap<String, String> = BTreeMap::new();
-    for cand in candidates {
-        let cid = if cand.connection_id.trim().is_empty() {
-            new_id()
-        } else {
-            cand.connection_id.clone()
-        };
-        let exists = cfg.llm.connections.iter().any(|c| c.id == cid);
-        if !exists && cand.endpoint.trim().is_empty() {
-            continue;
+    let mut imported = Vec::new();
+    for c in candidates {
+        let mut input = import_input(c, store_secrets);
+        if c.endpoint.trim().is_empty() {
+            let cfg = load_active_config(store);
+            let Some(existing) = cfg.llm.connections.iter().find(|v| v.id == c.connection_id) else { continue };
+            input["base_url"] = json!(existing.endpoint);
         }
-        let models: Vec<ModelEntry> = cand
-            .models
-            .iter()
-            .map(|s| ModelEntry {
-                id: s.clone(),
-                context_window: None,
-                compact_threshold_tokens: None,
-                max_output_tokens: None,
-                temperature: None,
-                top_p: None,
-                top_k: None,
-                reasoning_effort: None,
-                capabilities: None,
-            })
-            .collect();
-        let api_key = store_secrets.then(|| cand.secret.clone()).flatten();
-        upsert_connection_config(
-            &mut cfg.llm.connections,
-            &cid,
-            &cand.endpoint,
-            &cand.protocol,
-            None,
-            api_key,
-            None,
-            &models,
-        );
-        if !cand.display_name.is_empty() && cand.display_name != cid {
-            cfg.connection_extras.entry(cid.clone()).or_default().name =
-                Some(cand.display_name.clone());
-        }
-        imported_sources.insert(cid.clone(), cand.source.clone());
-        imported_ids.push(cid);
+        let payload = json!({"input":input,"models":c.models,"enable_models":true});
+        let saved = crate::model_control::connections::save(store, &payload, &Value::Null, true).map_err(|(_, e)| e)?;
+        imported.push(saved["id"].as_str().unwrap_or(&c.connection_id).to_owned());
     }
-    if !imported_ids.is_empty() {
-        save_applied_config(store, &cfg)?;
-        for cid in &imported_ids {
-            let src = imported_sources
-                .get(cid)
-                .map(String::as_str)
-                .unwrap_or("import");
-            let _ = upsert_model_connection_module_record(store, &cfg, cid, src);
-        }
-    }
-    Ok(imported_ids)
+    Ok(imported)
 }
 
 pub(super) fn candidate_to_mac_import_json(
@@ -304,6 +264,7 @@ pub(super) fn handle_model_import_bridge_cmd(
 
     // Long-lived NDJSON line-by-line bridge loop (zero EOF deadlock for macOS `MacModelImportBridge`)
     let mut reader = BufReader::new(io::stdin());
+    let mut pending_probe = None;
     let mut plans: BTreeMap<String, (bool, Vec<ExtractedImportCandidate>)> = BTreeMap::new();
     let mut line = String::new();
     loop {
@@ -391,8 +352,6 @@ pub(super) fn handle_model_import_bridge_cmd(
                                 "expires_at_ms": now_ms().saturating_add(300_000)
                             });
                             plans.insert(plan_id.clone(), (include_credentials, candidates));
-                            let _ =
-                                store.set_kv(&format!("model_import_plan:{plan_id}"), &plan_obj);
                             if let Some(ref rid) = request_id {
                                 json!({ "type": "plan", "request_id": rid, "plan": plan_obj })
                             } else {
@@ -411,8 +370,9 @@ pub(super) fn handle_model_import_bridge_cmd(
                 }
             }
             "commit" => handle_bridge_commit(store, suite, req, &request_id, &mut plans, &mut reader),
-            "probe_prepare" => handle_bridge_probe_prepare(store, req, &request_id),
-            "probe" => handle_bridge_probe(store, suite, req, &request_id, &mut reader),
+            "probe_prepare" | "probe" => handle_bridge_probe(
+                store, req, &request_id, &mut reader, &mut pending_probe, msg_type == "probe_prepare",
+            ).unwrap_or_else(|code| bridge_err(&request_id, code)),
             _ => {
                 let src_name = req.str_any(&["source"])
                     .unwrap_or("open_code");
@@ -550,139 +510,19 @@ fn handle_bridge_commit(
         }
     }
 
-    // When framed (macOS Keychain holds secrets), never write raw secrets into SQLite KV config.
-    let write_plaintext_secret = request_id.is_none() && may_store_creds;
-    if let Err(err) = commit_import_candidates(store, &approved_to_commit, write_plaintext_secret) {
-        return bridge_err(request_id, err);
-    }
-
-    let ts = now_ms();
-    if !saved_accounts.is_empty() {
-        let mut cfg = load_active_config(store);
-        for (cid, (_, cref)) in &saved_accounts {
-            cfg.connection_extras
-                .entry(cid.clone())
-                .or_default()
-                .credential_ref = Some(cref.clone());
-        }
-        let _ = save_applied_config(store, &cfg);
-    }
-
-    for cand in &approved_to_commit {
-        let existing_conn = suite
-            .get_record::<Value>("model_connection", &cand.connection_id)
-            .ok()
-            .flatten();
-        let mut account_id_for_conn = existing_conn
-            .as_ref()
-            .and_then(|r| r.str_any(&["account_id"]))
-            .filter(|s| !s.trim().is_empty())
-            .map(ToString::to_string);
-        if let Some((acct_id, cref)) = saved_accounts.get(&cand.connection_id) {
-            let prev_acct_rev = suite
-                .get_record::<Value>("model_account", acct_id)
-                .ok()
-                .flatten()
-                .and_then(|v| v.i64_any(&["revision"]))
-                .unwrap_or(0);
-            let acct_rec = json!({
-                "id": acct_id,
-                "account_id": acct_id,
-                "display_name": cand.display_name,
-                "source": cand.source,
-                "credential_ref": cref,
-                "state": "ready",
-                "revision": prev_acct_rev + 1,
-                "updated_at_ms": ts
-            });
-            if let Err(e) = suite.upsert_record("model_account", acct_id, &acct_rec) {
-                results.push(json!({
-                    "candidate_id": cand.candidate_id,
-                    "connection_id": cand.connection_id,
-                    "status": "failed",
-                    "error": e.to_string()
-                }));
-                continue;
-            }
-            account_id_for_conn = Some(acct_id.clone());
-        }
-
-        let prev_rev = existing_conn
-            .as_ref()
-            .and_then(|v| v.i64_any(&["revision"]))
-            .unwrap_or(0);
-        let catalog_models: Vec<Value> = cand
-            .models
-            .iter()
-            .filter_map(|mid| {
-                crate::daemon::normalize_catalog_model_entry(
-                    &Value::String(mid.clone()),
-                    &cand.protocol,
-                )
-            })
-            .collect();
-        let catalog_val = if !catalog_models.is_empty() {
-            json!({
-                "observed_at_ms": ts,
-                "source": cand.source,
-                "models": catalog_models
-            })
-        } else {
-            existing_conn
-                .as_ref()
-                .and_then(|r| r.get("catalog").cloned())
-                .unwrap_or(Value::Null)
-        };
-        let conn_rec = json!({
-            "id": cand.connection_id,
-            "connection_id": cand.connection_id,
-            "display_name": cand.display_name,
-            "base_url": cand.endpoint,
-            "protocols": [cand.protocol],
-            "account_id": account_id_for_conn,
-            "source": cand.source,
-            "source_id": cand.connection_id,
-            "enabled": true,
-            "revision": prev_rev + 1,
-            "updated_at_ms": ts,
-            "catalog": catalog_val
-        });
-        if let Err(e) = suite.upsert_record("model_connection", &cand.connection_id, &conn_rec) {
-            results.push(json!({
-                "candidate_id": cand.candidate_id,
-                "connection_id": cand.connection_id,
-                "status": "failed",
-                "error": e.to_string()
-            }));
-            continue;
-        }
-
-        let enable_models = selection_opts
-            .get(&cand.candidate_id)
-            .map(|(_, _, en)| *en)
-            .unwrap_or(true);
-        if enable_models && !cand.models.is_empty() {
-            let enable_keys: Vec<String> = cand
-                .models
-                .iter()
-                .map(|mid| format!("{}:{mid}", cand.protocol))
-                .collect();
-            let _ = crate::daemon::sync_connection_model_profiles(
-                store,
-                suite,
-                &conn_rec,
-                &enable_keys,
-                None,
-                ts,
-            );
-        }
-
-        results.push(json!({
-            "candidate_id": cand.candidate_id,
-            "connection_id": cand.connection_id,
-            "status": "imported",
-            "error": Value::Null
+    for cand in approved_to_commit {
+        let input = import_input(&cand, request_id.is_none() && may_store_creds);
+        let account = saved_accounts.get(&cand.connection_id).map(|(id, reference)| json!({
+            "id":id, "credential_ref":reference, "display_name":cand.display_name,
+            "source":cand.source, "state":"ready"
         }));
+        let opts = selection_opts.get(&cand.candidate_id);
+        let payload = json!({"input":input,"account":account,"models":cand.models,
+            "enable_models":opts.is_none_or(|(_, _, enable)| *enable),
+            "update_existing":opts.is_none_or(|(_, update, _)| *update)});
+        let error = crate::model_control::connections::save(store, &payload, &Value::Null, true).err().map(|(_, msg)| msg);
+        results.push(json!({"candidate_id":cand.candidate_id,"connection_id":cand.connection_id,
+            "status":if error.is_some() {"failed"} else {"imported"}, "error":error}));
     }
 
     if let Some(ref rid) = request_id {
@@ -697,248 +537,79 @@ fn handle_bridge_commit(
     }
 }
 
-fn handle_bridge_probe_prepare(store: &Store, req: &Value, request_id: &Option<String>) -> Value {
-    let conn_id = req.str_any(&["connection_id"]).unwrap_or("");
-    let expected_rev = req.i64_any(&["expected_revision"])
-        .unwrap_or(1);
-    let model_id = req.str_any(&["model_id"]).unwrap_or("");
-    let proto = req.str_any(&["protocol"])
-        .unwrap_or("chat_completions");
-    let cfg = load_active_config(store);
-    let meta = resolve_probe_connection_metadata(store, &cfg, conn_id, req);
-    let binding_input = format!(
-        "{conn_id}:{expected_rev}:{model_id}:{proto}:{}:{}",
-        meta.account_id.as_deref().unwrap_or(""),
-        meta.credential_secret
-    );
-    json!({
-        "type": "probe_prepare",
-        "request_id": request_id,
-        "confirmation": {
-            "request_id": new_id(),
-            "connection_id": conn_id,
-            "expected_revision": expected_rev,
-            "account_id": meta.account_id,
-            "account_revision": meta.account_revision,
-            "credential_binding": sha256_hex(binding_input.as_bytes()),
-            "model_id": model_id,
-            "protocol": proto,
-            "max_requests": 1,
-            "acknowledge_possible_charges": false
-        }
-    })
-}
-
 fn handle_bridge_probe(
     store: &Store,
-    suite: &ModulesSuite,
     req: &Value,
     request_id: &Option<String>,
     reader: &mut BufReader<io::Stdin>,
-) -> Value {
-    if !req.bool_any(&["acknowledge_possible_charges"])
-        .unwrap_or(false)
-    {
-        return bridge_err(
-            request_id,
-            "probe requires acknowledge_possible_charges: true",
-        );
-    }
-    let conn_id = req.str_any(&["connection_id"]).unwrap_or("");
-    let expected_rev = req.i64_any(&["expected_revision"])
-        .unwrap_or(1);
-    let model_id = req.str_any(&["model_id"]).unwrap_or("");
-    let proto = req.str_any(&["protocol"])
-        .unwrap_or("chat_completions");
-    let cred_binding = req.str_any(&["credential_binding"])
-        .unwrap_or("");
+    pending: &mut Option<(String, String)>,
+    prepare: bool,
+) -> Result<Value, &'static str> {
+    use crate::model_control::connections::{build_connection_snapshot, connection_record, configured_connection_record};
+    use crate::model_control::probe::Target;
+
+    // Each bridge owns one outstanding confirmation. Consume it even on failure.
+    let prior = pending.take();
+    let nonce = if prepare {
+        new_id()
+    } else {
+        let (nonce, _) = prior.as_ref().ok_or("missing_probe_confirmation")?;
+        if req["request_id"] != nonce.as_str() || req["acknowledge_possible_charges"] != true || req["max_requests"] != 1 {
+            return Err("invalid_probe_confirmation");
+        }
+        nonce.clone()
+    };
+    let id = req.str_non_empty(&["connection_id"]).ok_or("missing_probe_target")?;
     let cfg = load_active_config(store);
-    let existing_rec = suite
-        .get_record::<Value>("model_connection", conn_id)
-        .ok()
-        .flatten();
-    let meta = resolve_probe_connection_metadata(store, &cfg, conn_id, req);
-
-    let mut api_key = cfg
-        .llm
-        .connections
-        .iter()
-        .find(|c| c.id == conn_id)
-        .and_then(|c| c.api_key.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    if api_key.is_empty() {
-        if let (Some(ref acct_id), Some(ref rid)) = (&meta.account_id, request_id) {
-            let nonce = new_id();
-            emit_compact_json_line(&json!({
-                "type": "credential_read_request",
-                "request_id": rid,
-                "nonce": nonce,
-                "connection_id": conn_id,
-                "endpoint": meta.base_url,
-                "protocol": proto,
-                "account_id": acct_id
-            }));
-            match read_handshake_frame(reader, "credential_read", &nonce) {
-                Ok(cred_frame) => {
-                    api_key = cred_frame.str_any(&["secret"])
-                        .unwrap_or("")
-                        .to_string();
-                }
-                Err(err) => return bridge_err(request_id, err),
-            }
+    let record = connection_record(store, &cfg, id).map_err(|_| "storage_error")?.ok_or("invalid_connection")?;
+    let snapshot = build_connection_snapshot(&record);
+    let target = Target::from_snapshot(req, &snapshot)?;
+    let account_revision = match target.account {
+        Some(account) => {
+            let account = store.get_module_record::<Value>("model_account", account)
+                .map_err(|_| "storage_error")?.ok_or("invalid_probe_account")?;
+            Some(account["revision"].as_i64().unwrap_or(1))
         }
+        None => None,
+    };
+    if !prepare && (req["account_revision"] != json!(account_revision) || req["account_id"] != json!(target.account)) {
+        return Err("invalid_probe_account");
     }
-
-    if meta.base_url.trim().is_empty() {
-        return bridge_err(request_id, "missing base_url for connection probe");
+    let mut secret = cfg.llm.connections.iter()
+        .find(|c| c.id == id && c.endpoint == target.endpoint)
+        .and_then(crate::config::resolve_connection_api_key).unwrap_or_default();
+    if secret.is_empty() && target.account.is_some() {
+        let challenge = new_id();
+        emit_compact_json_line(&json!({
+            "type":"credential_read_request", "request_id":request_id, "nonce":challenge,
+            "connection_id":id, "endpoint":target.endpoint, "protocol":target.protocol, "account_id":target.account
+        }));
+        let frame = read_handshake_frame(reader, "credential_read", &challenge).map_err(|_| "missing_credential")?;
+        if frame["request_id"] != json!(request_id) { return Err("invalid_probe_confirmation"); }
+        secret = frame.str_or(&["secret"], "").to_string();
     }
-
-    match perform_text_generation_probe(conn_id, &meta.base_url, proto, model_id, &api_key) {
-        Ok(()) => {
-            let ts = now_ms();
-            let existing_rev = existing_rec
-                .as_ref()
-                .and_then(|r| r.i64_any(&["revision"]))
-                .unwrap_or(0);
-            let next_rev = existing_rev.max(expected_rev) + 1;
-
-            let mut rec = existing_rec.unwrap_or_else(|| {
-                json!({
-                    "id": conn_id,
-                    "display_name": meta.display_name,
-                    "base_url": meta.base_url,
-                    "protocols": [proto],
-                    "account_id": meta.account_id,
-                    "source": "nola",
-                    "source_id": conn_id,
-                    "enabled": true
-                })
-            });
-            let mut models_list: Vec<Value> = rec
-                .pointer("/catalog/models")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let has_model = models_list.iter().any(|m| {
-                m.str_any(&["model_id"]) == Some(model_id)
-                    && m.str_any(&["protocol"])
-                        .unwrap_or(proto)
-                        == proto
-            });
-            if !has_model && !model_id.is_empty() {
-                models_list.push(json!({
-                    "model_id": model_id,
-                    "display_name": model_id,
-                    "protocol": proto,
-                    "context_window": Value::Null,
-                    "output_limit": 16384,
-                    "modalities": ["text"],
-                    "reasoning_levels": [],
-                    "summary_supported": Value::Null,
-                    "execution_capabilities": Value::Null
-                }));
-            }
-            let catalog_source = rec
-                .pointer("/catalog/source")
-                .and_then(Value::as_str)
-                .unwrap_or("probe")
-                .to_string();
-            let catalog_val = json!({
-                "observed_at_ms": ts,
-                "source": catalog_source,
-                "models": models_list
-            });
-
-            let mut assessments: Vec<Value> = rec.arr_any(&["capability_assessments"])
-                .cloned()
-                .unwrap_or_default();
-            let mut existing_override = Value::Null;
-            if let Some(pos) = assessments.iter().position(|a| {
-                a.str_any(&["model_id"]) == Some(model_id)
-                    && a.str_any(&["protocol"]) == Some(proto)
-            }) {
-                existing_override = assessments[pos]
-                    .get("user_override")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                assessments.remove(pos);
-            }
-            assessments.push(json!({
-                "model_id": model_id,
-                "protocol": proto,
-                "evidence": {
-                    "text_generation": true,
-                    "account_revision": meta.account_revision,
-                    "credential_binding": cred_binding,
-                    "observed_at_ms": ts
-                },
-                "user_override": existing_override
-            }));
-
-            let existing_protocols: Vec<Value> = rec.arr_any(&["protocols"])
-                .filter(|a| !a.is_empty())
-                .cloned()
-                .unwrap_or_else(|| vec![json!(proto)]);
-            let conn_source = rec.str_any(&["source"])
-                .unwrap_or("nola")
-                .to_string();
-            let conn_source_id = rec
-                .get("source_id")
-                .cloned()
-                .unwrap_or_else(|| json!(conn_id));
-            let conn_enabled = rec.bool_any(&["enabled"]).unwrap_or(true);
-            if let Some(obj) = rec.as_object_mut() {
-                obj.insert("id".into(), json!(conn_id));
-                obj.insert("display_name".into(), json!(meta.display_name));
-                obj.insert("base_url".into(), json!(meta.base_url));
-                obj.insert("protocols".into(), Value::Array(existing_protocols.clone()));
-                obj.insert("account_id".into(), json!(meta.account_id));
-                obj.insert("source".into(), json!(conn_source));
-                obj.insert("source_id".into(), conn_source_id.clone());
-                obj.insert("enabled".into(), json!(conn_enabled));
-                obj.insert("revision".into(), json!(next_rev));
-                obj.insert("updated_at_ms".into(), json!(ts));
-                obj.insert("catalog".into(), catalog_val.clone());
-                obj.insert("capability_assessments".into(), json!(assessments));
-            }
-            let _ = suite.upsert_record("model_connection", conn_id, &rec);
-
-            json!({
-                "type": "probe",
-                "request_id": request_id,
-                "snapshot": {
-                    "revision": next_rev,
-                    "document": {
-                        "format_version": 1,
-                        "connection": {
-                            "id": conn_id,
-                            "display_name": meta.display_name,
-                            "base_url": meta.base_url,
-                            "protocols": existing_protocols,
-                            "account_id": meta.account_id,
-                            "source": conn_source,
-                            "source_id": conn_source_id,
-                            "enabled": conn_enabled
-                        },
-                        "catalog": catalog_val,
-                        "capability_assessments": assessments
-                    }
-                }
-            })
+    if secret.is_empty() && !nola_llm::is_loopback_url(target.endpoint) {
+        return Err("missing_credential");
+    }
+    let proof = sha256_hex(json!([nonce, id, target.revision, target.endpoint, target.model,
+        target.protocol, target.account, account_revision, secret]).to_string().as_bytes());
+    if prepare {
+        let binding = crate::model_control::probe::binding(store, id, target.endpoint, target.protocol, !secret.is_empty());
+        *pending = Some((nonce.clone(), proof));
+        return Ok(json!({"type":"probe_prepare","request_id":request_id,"confirmation":{
+            "request_id":nonce,"connection_id":id,"expected_revision":target.revision,
+            "account_id":target.account,"account_revision":account_revision,"credential_binding":binding,
+            "model_id":target.model,"protocol":target.protocol,"max_requests":1,"acknowledge_possible_charges":false
+        }}));
+    }
+    if !prior.is_some_and(|(_, expected)| expected == proof) {
+        return Err("invalid_probe_confirmation");
+    }
+    match target.run(store, req, &secret) {
+        Ok(updated) => {
+            let record = updated.or_else(|| configured_connection_record(store, &cfg, id)).ok_or("invalid_connection")?;
+            Ok(json!({"type":"probe","request_id":request_id,"snapshot":build_connection_snapshot(&record)}))
         }
-        Err(err) => {
-            let status = match err {
-                nola_llm::LlmError::Status { status, .. } => Some(status),
-                _ => None,
-            };
-            json!({
-                "type": "error",
-                "request_id": request_id,
-                "error": "text_generation_probe_failed",
-                "http_status": status
-            })
-        }
+        Err((code, status)) => Ok(json!({"type":"error","request_id":request_id,"error":code,"http_status":status})),
     }
 }

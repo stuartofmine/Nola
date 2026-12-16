@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Unified Nola v2 Application layer: CLI, TUI, WebHost, UDS Daemon, and C-ABI FFI.
 
+mod auxiliary;
 pub mod cli;
 pub mod config;
+mod context_preparation;
 pub mod core_agent_turn;
 pub mod core_llm_bridge;
 pub mod daemon;
@@ -14,9 +16,14 @@ pub mod model_catalog;
 pub mod model_control;
 pub(crate) mod model_import;
 pub mod orchestrator;
+mod automation_definition;
+mod automation_schedule;
 pub mod remote_host_client;
 pub mod runtime_state;
 pub mod security_policy;
+mod tool_catalog;
+mod mcp_control;
+mod memory_control;
 pub mod tui;
 mod turn_attachments;
 pub mod turn_context;
@@ -63,13 +70,12 @@ pub(crate) fn build_subagent_tool_factory(
     let user_home = suite.user_home.clone();
     let shared_mcp_tools = std::sync::Arc::new(mcp_tools);
     std::sync::Arc::new(move |child_workspace: &std::path::Path| {
-        let mut reg = nola_tools::ToolRegistry::with_builtin_tools();
         let child_suite = std::sync::Arc::new(nola_modules::ModulesSuite::new(
             store.clone(),
             child_workspace.to_path_buf(),
             user_home.clone(),
         ));
-        child_suite.register_tools(&mut reg);
+        let mut reg = child_suite.tool_registry();
         // Background subagents do not own the user's interactive UI surface.
         reg.unregister("render_ui_surface");
         reg.unregister("delete_ui_surface");

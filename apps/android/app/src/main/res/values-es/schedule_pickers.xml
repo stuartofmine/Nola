@@ -8,7 +8,7 @@
     <string name="scheduled_pick_zone">Zona horaria: %1$s</string>
     <string name="scheduled_not_selected">Elegir…</string>
     <string name="scheduled_zone_wall_time">Al cambiar la zona horaria se mantienen la fecha y la hora mostradas. El instante real de ejecución cambia.</string>
-    <string name="scheduled_recurring_dst">Se repite a esta hora local. Con los cambios de hora, una hora inexistente se adelanta según el cambio; una hora repetida se ejecuta en su primera aparición.</string>
+    <string name="scheduled_recurring_dst">Se usa la hora local. Al cambiar el reloj, se omiten las horas que no existen y se programan dos veces las que se repiten.</string>
     <string name="scheduled_dst_gap">Esta hora local no existe porque el reloj se adelanta. Elige otra hora.</string>
     <string name="scheduled_dst_overlap">El reloj se atrasa, por lo que esta hora ocurre dos veces. Elige cuál usar.</string>
     <string name="scheduled_dst_first">Primera aparición — antes del cambio de hora (%1$s)</string>

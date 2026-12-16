@@ -133,8 +133,6 @@ final class MacRealModelE2ETests: XCTestCase {
         )
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
-            launchAgentDirectory: root.appendingPathComponent("LaunchAgents"),
-            synchronizeSystemJobs: false,
             appEnvironment: appEnv,
             authorizationResolver: { _ in true },
             activityStore: activityStore,
@@ -481,25 +479,24 @@ final class MacRealModelE2ETests: XCTestCase {
             requestID: probeConfirmation.request_id,
             acknowledgePossibleCharges: true
         )
-        XCTAssertGreaterThan(
-            probedSnapshot.revision,
-            connectionBeforeProbe.revision,
-            "confirmProbe should increment connection revision"
-        )
+        // Probe evidence is observational. Only a user override mutates the configuration revision.
+        XCTAssertEqual(probedSnapshot.revision, connectionBeforeProbe.revision)
+        let observed = try XCTUnwrap(probedSnapshot.document.capability_assessments?.first {
+            $0.model_id == selectedCatalogModel.model_id && $0.protocol == selectedCatalogModel.protocol
+        }?.evidence)
+        XCTAssertFalse(observed.credential_binding.isEmpty)
+        XCTAssertGreaterThan(observed.observed_at_ms, 0)
 
         let connectionsAfterProbe = try connectionService.connections()
         let reloadedProbedConnection = try XCTUnwrap(
             connectionsAfterProbe.first(where: { $0.id == createdConnection.id }),
             "Reloaded connections should contain probed model connection"
         )
-        XCTAssertGreaterThan(
-            reloadedProbedConnection.revision,
-            connectionBeforeProbe.revision,
-            "Reloaded connection revision should reflect persisted capability probe"
-        )
+        XCTAssertEqual(reloadedProbedConnection.revision, connectionBeforeProbe.revision)
         let matchingAssessment = reloadedProbedConnection.document.capability_assessments?.first(where: {
             $0.model_id == selectedCatalogModel.model_id && $0.protocol == selectedCatalogModel.protocol
         })
+        XCTAssertEqual(matchingAssessment?.evidence, observed)
         XCTAssertEqual(
             matchingAssessment?.evidence?.text_generation,
             true,

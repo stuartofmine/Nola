@@ -142,13 +142,7 @@ pub(super) fn parse_memory_cli_flags(
 pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&str>) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("list") | None => {
-            let items = store
-                .memory_snapshot()
-                .map_err(|e| e.to_string())?;
-            let records: Vec<Value> = items
-                .iter()
-                .map(|item| crate::web_api::memory_item_to_record_with_store(store, item))
-                .collect();
+            let (records, _) = crate::memory_control::active_memories(store, "").map_err(|e| e.to_string())?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({"records": records})).unwrap()
@@ -178,117 +172,14 @@ pub(super) fn handle_memory_cmd(store: &Store, args: &[String], lang: Option<&st
                 }
                 serde_json::from_str(raw.trim()).map_err(|e| format!("invalid memory JSON: {e}"))?
             };
-            let ts = nola_types::now_ms();
-            let id = explicit_id
-                .or_else(|| {
-                    draft.str_any(&["id"])
-                        .map(ToString::to_string)
-                })
-                .unwrap_or_else(new_id);
-            let existing = if is_revise {
-                Some(store.memory_by_id(&id).map_err(|e| e.to_string())?
-                    .ok_or_else(|| crate::tui::memory_not_found(&id, lang))?)
-            } else {
-                None
-            };
-            let existing_parts = existing.as_ref().map(|m| {
-                m.namespace
-                    .split_once(':')
-                    .map(|(s, k)| (s.to_string(), k.to_string()))
-                    .unwrap_or_else(|| ("global".to_string(), m.namespace.clone()))
-            });
-            let scope = draft.str_any(&["scope"])
-                .map(ToString::to_string)
-                .or_else(|| existing_parts.as_ref().map(|(s, _)| s.clone()))
-                .unwrap_or_else(|| "global".to_string());
-            let kind = draft.str_any(&["kind"])
-                .map(ToString::to_string)
-                .or_else(|| existing_parts.as_ref().map(|(_, k)| k.clone()))
-                .unwrap_or_else(|| "other".to_string());
-            let content = draft.str_any(&["content"])
-                .map(ToString::to_string)
-                .or_else(|| existing.as_ref().map(|m| m.content.clone()))
-                .unwrap_or_default();
-            let title = draft.str_any(&["summary", "title"])
-                .map(ToString::to_string)
-                .or_else(|| existing.as_ref().map(|m| m.title.clone()))
-                .unwrap_or_else(|| kind.clone());
-            let tags: Vec<String> = draft.arr_any(&["tags"])
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .or_else(|| existing.as_ref().map(|m| m.tags.clone()))
-                .unwrap_or_default();
-            let created_at_ms = existing.as_ref().map(|m| m.created_at_ms).unwrap_or(ts);
-            let item = nola_types::MemoryItem {
-                id: id.clone(),
-                namespace: format!("{scope}:{kind}"),
-                title,
-                content,
-                tags,
-                created_at_ms,
-                updated_at_ms: existing.as_ref().map_or(ts, |m| ts.max(m.updated_at_ms.saturating_add(1))),
-            };
-            // Merge & persist extended memory metadata (`memory_meta:{id}`)
-            let meta_key = format!("memory_meta:{id}");
-            let mut meta = store
-                .get_kv(&meta_key)
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            for field in [
-                "confidence",
-                "importance",
-                "sensitivity",
-                "expires_at",
-                "source",
-                "provenance_kind",
-            ] {
-                if let Some(val) = draft.get(field) {
-                    if !val.is_null() {
-                        meta.insert(field.to_string(), val.clone());
-                    }
-                }
-            }
-            if let Some(prov_kind) = draft
-                .pointer("/provenance/kind")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-            {
-                meta.entry("provenance_kind".to_string())
-                    .or_insert_with(|| json!(prov_kind));
-            }
-            let mut supersedes: Vec<String> = meta.arr_any(&["supersedes"])
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(draft_sup) = draft.arr_any(&["supersedes"]) {
-                for s in draft_sup.iter().filter_map(|v| v.as_str()) {
-                    if !s.trim().is_empty() && !supersedes.iter().any(|x| x == s) {
-                        supersedes.push(s.to_string());
-                    }
-                }
-            }
-            supersedes.retain(|other| other != &id);
-            meta.remove("supersedes");
-            if !supersedes.is_empty() {
-                meta.insert("supersedes".into(), json!(supersedes));
-            }
-            let meta_val = Value::Object(meta);
-            let revision = existing.as_ref().map(|m| m.updated_at_ms);
-            if !crate::web_api::commit_memory(store, &item, revision, &scope, &kind, Some(&meta_val))
-                .map_err(|e| e.to_string())?
-            {
-                return Err(crate::tui::memory_revision_changed(lang));
-            }
-
-            let record = crate::web_api::memory_item_to_record_with_store(store, &item);
+            let op = if is_revise { "update" } else { "create" };
+            let (item, meta) = crate::memory_control::edit(store, op, &draft, &Value::Null, explicit_id.as_deref())
+                .map_err(|(code, message)| match code {
+                    "memory_not_found" => crate::tui::memory_not_found(&message, lang),
+                    "memory_snapshot_conflict" => crate::tui::memory_revision_changed(lang),
+                    _ => message,
+                })?;
+            let record = crate::memory_control::memory_record(&item, meta.as_ref());
             println!(
                 "{}",
                 serde_json::to_string_pretty(&json!({"record": record})).unwrap()
@@ -530,7 +421,8 @@ pub(super) fn handle_sessions_cmd(store: &Store, suite: &ModulesSuite, args: &[S
 pub(super) fn handle_modules_cmd(suite: &ModulesSuite, args: &[String]) -> Result<u8, String> {
     let kind = args.first().map(String::as_str).unwrap_or("goal");
     if kind == "skills" {
-        let skills = nola_modules::skills::discover_skills(
+        let skills = nola_modules::skills::discover_skills_detailed(
+            &suite.store,
             &suite.workspace_root,
             suite.user_home.as_deref(),
         );

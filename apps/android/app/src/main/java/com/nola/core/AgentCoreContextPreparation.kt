@@ -46,13 +46,6 @@ data class AgentCoreContextComponent(
 )
 
 @Serializable
-data class AgentCoreContextSummaryResult(
-    @SerialName("archive_id") val archiveId: String,
-    @SerialName("archive_digest") val archiveDigest: String,
-    val content: String,
-)
-
-@Serializable
 data class AgentCoreContextPrepareInput(
     @SerialName("schema_version") val schemaVersion: Int = AGENT_CORE_CONTEXT_SCHEMA_VERSION,
     val mode: String = "normal",
@@ -62,7 +55,6 @@ data class AgentCoreContextPrepareInput(
     val tools: List<JsonElement> = emptyList(),
     val budget: AgentCoreContextPrepareBudget,
     @SerialName("existing_summary") val existingSummary: String? = null,
-    @SerialName("summary_result") val summaryResult: AgentCoreContextSummaryResult? = null,
 )
 
 @Serializable

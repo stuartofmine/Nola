@@ -35,12 +35,6 @@ import kotlinx.serialization.json.putJsonObject
  * to Rust Core (`nola-llm`).
  */
 internal object CoreRemoteLlmClient {
-    fun isAvailableFor(config: OpenAiProvider.Config): Boolean {
-        val url = config.baseUrl.trim().lowercase()
-        return AgentCoreNative.isLlmStreamAvailable &&
-            (url.startsWith("http://") || url.startsWith("https://"))
-    }
-
     private fun buildCoreRequestPayload(
         input: ModelInput,
         config: OpenAiProvider.Config,
@@ -51,7 +45,8 @@ internal object CoreRemoteLlmClient {
             ModelWireProtocol.Anthropic -> "anthropic"
         }
         val enableThinking = input.userPrefs["enable_thinking"] != "false"
-        val reasoningEffort = if (enableThinking) {
+        val budget = config.reasoningSelection?.takeIf { it.str("kind") == "budget" }?.int("tokens")
+        val reasoningEffort = if (enableThinking && budget == null) {
             config.reasoningSelection?.str("value")
                 ?: if (config.executionCapabilities.reasoning) "medium" else null
         } else {
@@ -67,16 +62,20 @@ internal object CoreRemoteLlmClient {
             if (config.executionCapabilities.samplingParameters) {
                 put("temperature", config.temperature.toDouble())
                 put("top_p", config.topP.toDouble())
-                config.topK?.let { put("top_k", it) }
             }
             reasoningEffort?.takeIf(String::isNotBlank)?.let { put("reasoning_effort", it) }
-            config.promptCacheKey?.takeIf(String::isNotBlank)?.let { put("prompt_cache_key", it) }
+            if (config.supportsPromptCacheKey) {
+                input.stablePromptDigest?.let { put("stable_prompt_digest", it) }
+                config.promptCacheKey?.let { put("prompt_cache_key", it) }
+                config.promptCacheKeyPrefix?.let { put("prompt_cache_key_prefix", it) }
+            }
             putJsonObject("capabilities") {
                 put("toolCalls", config.executionCapabilities.toolCalls)
                 put("imageInput", config.executionCapabilities.imageInput)
                 put("reasoning", config.executionCapabilities.reasoning)
                 put("samplingParameters", config.executionCapabilities.samplingParameters)
                 put("streamReasoning", true)
+                put("supportsReasoningSummary", config.reasoningSummarySupported == true)
             }
             put("messages", JsonArray(input.copy(attachments = emptyList()).providerMessages()))
             if (input.attachments.isNotEmpty()) {
@@ -91,16 +90,28 @@ internal object CoreRemoteLlmClient {
                     }
                 })
             }
-            if (input.tools.isNotEmpty()) put("tools", JsonArray(input.tools))
-            input.providerContinuation?.let { put("provider_continuation", it) }
-            val stops = config.stopSequences.lines().map(String::trim).filter(String::isNotEmpty)
-            if (config.seed != null || stops.isNotEmpty() || config.topK != null || config.repetitionPenalty != null) {
-                putJsonObject("generation") {
-                    config.seed?.let { put("seed", it) }
-                    if (stops.isNotEmpty()) put("stop", JsonArray(stops.map(::JsonPrimitive)))
-                    if (config.sendTopK) config.topK?.let { put("top_k", it) }
-                    config.repetitionPenalty?.let { put("repetition_penalty", it) }
+            if (input.tools.isNotEmpty()) {
+                put("tools", JsonArray(input.tools))
+                put("parallel_tool_calls", input.userPrefs["parallel_tool_calls"] == "true")
+                input.userPrefs["required_tool_name"]?.trim()?.takeIf(String::isNotEmpty)?.let { name ->
+                    putJsonObject("tool_choice") {
+                        put("type", "function")
+                        put("name", name)
+                    }
                 }
+            }
+            input.providerContinuation?.let { put("provider_continuation", it) }
+            putJsonObject("generation") {
+                put("enableThinking", enableThinking)
+                put("chatOutputTokenField", config.executionCapabilities.chatOutputTokenField.requestKey(config.baseUrl))
+                if (enableThinking && budget != null) put("thinkingBudget", budget)
+                config.seed?.let { put("seed", it) }
+                val stops = config.stopSequences.lines().map(String::trim).filter(String::isNotEmpty)
+                if (stops.isNotEmpty()) put("stop", JsonArray(stops.map(::JsonPrimitive)))
+                if (config.sendTopK) config.topK?.let { put("topK", it) }
+                config.repetitionPenalty?.let { put("repetitionPenalty", it) }
+                if (config.presencePenalty != 0.0) put("presencePenalty", config.presencePenalty)
+                if (config.frequencyPenalty != 0.0) put("frequencyPenalty", config.frequencyPenalty)
             }
         }
         return payload.toString().toByteArray(Charsets.UTF_8)
@@ -110,20 +121,28 @@ internal object CoreRemoteLlmClient {
         input: ModelInput,
         config: OpenAiProvider.Config,
     ): Flow<LlmStreamEvent> = flow {
+        check(AgentCoreNative.isLlmStreamAvailable)
         val handle = AgentCoreNative.nativeLlmStreamStart(buildCoreRequestPayload(input, config))
         if (handle == 0L) {
             throw IllegalStateException("Core remote LLM stream failed to start for model '${config.model}'")
         }
         try {
+            var receivedText = false
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val raw = AgentCoreNative.nativeLlmStreamPoll(handle, 100) ?: break
+                val raw = AgentCoreNative.nativeLlmStreamPoll(handle, 100) ?: throw java.io.EOFException()
                 val event = NolaJson.Lenient.decodeFromString<JsonObject>(raw.toString(Charsets.UTF_8))
                 when (event.str("kind")) {
                     "idle" -> continue
-                    "stream_reset" -> emit(LlmStreamEvent.StreamReset)
-                    "eof" -> break
-                    "text_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.TextDelta(it)) }
+                    "stream_reset" -> {
+                        receivedText = false
+                        emit(LlmStreamEvent.StreamReset)
+                    }
+                    "eof" -> throw java.io.EOFException()
+                    "text_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let {
+                        receivedText = true
+                        emit(LlmStreamEvent.TextDelta(it))
+                    }
                     "reasoning_delta" -> event.str("text")?.takeIf(String::isNotEmpty)?.let { emit(LlmStreamEvent.ReasoningDelta(it)) }
                     "tool_call_delta" -> emit(
                         LlmStreamEvent.ToolCallDelta(
@@ -151,6 +170,9 @@ internal object CoreRemoteLlmClient {
                     }
                     "continuation" -> event.obj("value")?.let { emit(LlmStreamEvent.Continuation(it)) }
                     "completed" -> {
+                        if (!receivedText) event.str("content")?.takeIf(String::isNotEmpty)?.let {
+                            emit(LlmStreamEvent.TextDelta(it))
+                        }
                         emit(LlmStreamEvent.Completed(event.str("stop_reason") ?: "stop"))
                         break
                     }

@@ -14,7 +14,7 @@ use nola_types::{FrozenSystemBlock, ModelCapabilities, ModelProtocol, ModelRoute
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const KV_APPLIED_CONFIG: &str = "nola_v2_applied_config";
+pub use nola_modules::tool_policy::KV_APPLIED_CONFIG;
 pub const KV_VAULT_PATH: &str = "nola_vault_path";
 pub const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024; // 1 MiB
 
@@ -78,6 +78,9 @@ pub struct AppliedConfig {
     pub instructions: Vec<String>,
     #[serde(default)]
     pub model_capabilities: Option<Value>,
+    // Runtime overlay only. Saving config must never turn a manual override into a provider default.
+    #[serde(skip)]
+    pub capability_overrides: BTreeMap<String, BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connection_extras: BTreeMap<String, ConnectionExtras>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -101,7 +104,7 @@ pub struct DefaultModelSelection {
     pub model: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConnectionConfig {
     pub id: String,
     pub endpoint: String,
@@ -197,7 +200,7 @@ pub(crate) fn resolve_vault_path_for_store(store: &Store) -> PathBuf {
     default_vault_path(&default_db_path())
 }
 
-fn open_vault_for_store(store: &Store) -> Result<Vault, String> {
+pub(crate) fn open_vault_for_store(store: &Store) -> Result<Vault, String> {
     let vault_path = resolve_vault_path_for_store(store);
     Vault::open(vault_path).map_err(|e| format!("failed to open secret vault: {e}"))
 }
@@ -553,8 +556,16 @@ pub fn parse_applied_config_json(clean_json: &str) -> Result<AppliedConfig, Stri
 /// Save `AppliedConfig` into `store`, extracting every non-empty literal `api_key` into the
 /// AES-256-GCM `Vault` under `model_conn_key:<conn.id>` and NEVER writing plaintext keys to SQLite `kv`.
 pub fn save_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<(), String> {
+    let val = prepare_applied_config(store, cfg)?;
+    store.set_kv(KV_APPLIED_CONFIG, &val).map_err(|e| e.to_string())
+}
+
+pub(crate) fn prepare_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<Value, String> {
+    prepare_config_with_vault(&open_vault_for_store(store)?, cfg)
+}
+
+pub(crate) fn prepare_config_with_vault(vault: &Vault, cfg: &AppliedConfig) -> Result<Value, String> {
     validate_config(cfg)?;
-    let vault = open_vault_for_store(store)?;
     let mut persisted = cfg.clone();
 
     for conn in &mut persisted.llm.connections {
@@ -588,38 +599,25 @@ pub fn save_applied_config(store: &Store, cfg: &AppliedConfig) -> Result<(), Str
         }
     }
 
-    // Also strip any literal plaintext api_key inside fallback entries before writing to kv.
-    for fb in &mut persisted.fallbacks {
-        if let Some(raw) = fb.api_key.as_deref().map(str::trim) {
-            if !raw.is_empty() && !raw.starts_with("env:") {
-                let fb_key = format!(
-                    "fallback_key:{}:{}",
-                    fb.connection.as_deref().unwrap_or("default"),
-                    fb.model.as_deref().unwrap_or("default")
-                );
-                let _ = vault.set_secret(&fb_key, raw);
-                fb.credential_ref = Some(fb_key);
-                fb.api_key = None;
-            }
-        }
+    for (idx, fb) in persisted.fallbacks.iter_mut().enumerate() {
+        store_fallback_key(vault, fb, &format!("fallback_key:global:{idx}"))?;
     }
     for (cid, ex) in &mut persisted.connection_extras {
         for (idx, fb) in ex.fallbacks.iter_mut().enumerate() {
-            if let Some(raw) = fb.api_key.as_deref().map(str::trim) {
-                if !raw.is_empty() && !raw.starts_with("env:") {
-                    let fb_key = format!("fallback_key:{cid}:{idx}");
-                    let _ = vault.set_secret(&fb_key, raw);
-                    fb.credential_ref = Some(fb_key);
-                    fb.api_key = None;
-                }
-            }
+            store_fallback_key(vault, fb, &format!("fallback_key:connection:{cid}:{idx}"))?;
         }
     }
 
-    let val = serde_json::to_value(&persisted).map_err(|e| e.to_string())?;
-    store
-        .set_kv(KV_APPLIED_CONFIG, &val)
-        .map_err(|e| e.to_string())
+    serde_json::to_value(&persisted).map_err(|e| e.to_string())
+}
+
+fn store_fallback_key(vault: &Vault, fb: &mut FallbackRouteConfig, key: &str) -> Result<(), String> {
+    if let Some(raw) = fb.api_key.as_deref().map(str::trim).filter(|v| !v.is_empty() && !v.starts_with("env:")) {
+        vault.set_secret(key, raw).map_err(|e| e.to_string())?;
+        fb.credential_ref = Some(key.to_owned());
+        fb.api_key = None;
+    }
+    Ok(())
 }
 
 /// Apply a config file into `store` (supports JSON and JSONC, rejects symlinks & >1 MiB files,
@@ -631,7 +629,7 @@ pub fn apply_config_file(store: &Store, path: &Path) -> Result<AppliedConfig, St
     let mut cfg = parse_applied_config_json(&clean)
         .map_err(|e| format!("failed to parse config JSON {}: {e}", path.display()))?;
     save_applied_config(store, &cfg)?;
-    hydrate_secrets_from_vault(store, &mut cfg);
+    hydrate_runtime_config(store, &mut cfg);
     Ok(cfg)
 }
 
@@ -656,65 +654,30 @@ fn lookup_vault_credential_ref(vault: &Vault, cred_ref: &str) -> Option<String> 
     None
 }
 
-/// Hydrate connection API keys from the AES-256-GCM `Vault` (honoring `credential_ref` /
-/// `credentialRef` first, then `model_conn_key:<id>`, and preserving any legacy plaintext key
-/// still in `kv` for graceful backward-compatible fallback until the next save migrates it).
-fn hydrate_secrets_from_vault(store: &Store, cfg: &mut AppliedConfig) {
-    let Ok(vault) = open_vault_for_store(store) else {
-        return;
-    };
+/// Explicit credential references never inherit a previously saved connection key.
+fn hydrate_runtime_config(store: &Store, cfg: &mut AppliedConfig) {
+    for (id, rows) in store.model_assessments().unwrap_or_default() {
+        for row in rows.as_array().into_iter().flatten() {
+            let (Some(model), Some(protocol), Some(caps)) = (
+                row["model_id"].as_str(), row["protocol"].as_str(), row.get("user_override").filter(|v| v.is_object())
+            ) else { continue };
+            let key = format!("{}:{model}", crate::model_catalog::wire_protocol(protocol));
+            cfg.capability_overrides.entry(id.clone()).or_default()
+                .insert(key, crate::model_catalog::normalize_execution_capabilities(Some(caps), model));
+        }
+    }
+
+    let Ok(vault) = open_vault_for_store(store) else { return };
     for conn in &mut cfg.llm.connections {
-        let needs_hydration = conn
-            .api_key
-            .as_deref()
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true);
-        if needs_hydration {
-            if let Some(cred_ref) = cfg
-                .connection_extras
-                .get(&conn.id)
-                .and_then(|e| e.credential_ref.as_deref())
-            {
-                if let Some(secret) = lookup_vault_credential_ref(&vault, cred_ref) {
-                    conn.api_key = Some(secret);
-                    continue;
-                }
-            }
-            if let Ok(Some(secret)) = vault.get_secret(&vault_secret_key(&conn.id)) {
-                if !secret.trim().is_empty() {
-                    conn.api_key = Some(secret);
-                }
-            }
-        }
+        if conn.api_key.as_deref().is_some_and(|v| !v.trim().is_empty()) { continue; }
+        conn.api_key = match cfg.connection_extras.get(&conn.id).and_then(|ex| ex.credential_ref.as_deref()) {
+            Some(reference) => lookup_vault_credential_ref(&vault, reference),
+            None => vault.get_secret(&vault_secret_key(&conn.id)).ok().flatten(),
+        };
     }
-    for fb in &mut cfg.fallbacks {
-        if fb
-            .api_key
-            .as_deref()
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true)
-        {
-            if let Some(cred_ref) = fb.credential_ref.as_deref() {
-                if let Some(secret) = lookup_vault_credential_ref(&vault, cred_ref) {
-                    fb.api_key = Some(secret);
-                }
-            }
-        }
-    }
-    for ex in cfg.connection_extras.values_mut() {
-        for fb in &mut ex.fallbacks {
-            if fb
-                .api_key
-                .as_deref()
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(true)
-            {
-                if let Some(cred_ref) = fb.credential_ref.as_deref() {
-                    if let Some(secret) = lookup_vault_credential_ref(&vault, cred_ref) {
-                        fb.api_key = Some(secret);
-                    }
-                }
-            }
+    for fb in cfg.fallbacks.iter_mut().chain(cfg.connection_extras.values_mut().flat_map(|ex| &mut ex.fallbacks)) {
+        if fb.api_key.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            fb.api_key = fb.credential_ref.as_deref().and_then(|reference| lookup_vault_credential_ref(&vault, reference));
         }
     }
 }
@@ -789,7 +752,7 @@ pub fn load_config_from_file(path: &Path, store: &Store) -> Result<AppliedConfig
     let clean = strip_jsonc(&raw);
     let mut cfg = parse_applied_config_json(&clean)
         .map_err(|e| format!("invalid config JSON/JSONC '{}': {e}", path.display()))?;
-    hydrate_secrets_from_vault(store, &mut cfg);
+    hydrate_runtime_config(store, &mut cfg);
     Ok(cfg)
 }
 
@@ -797,7 +760,7 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
     if let Ok(Some(val)) = store.get_kv(KV_APPLIED_CONFIG) {
         if let Ok(mut cfg) = serde_json::from_value::<AppliedConfig>(val.clone()) {
             harvest_config_extras(&val, &mut cfg);
-            hydrate_secrets_from_vault(store, &mut cfg);
+            hydrate_runtime_config(store, &mut cfg);
             return cfg;
         }
     }
@@ -806,7 +769,7 @@ pub fn load_applied_config(store: &Store) -> AppliedConfig {
         if let Ok(raw) = read_config_file_safe(&discovered) {
             let clean = strip_jsonc(&raw);
             if let Ok(mut cfg) = parse_applied_config_json(&clean) {
-                hydrate_secrets_from_vault(store, &mut cfg);
+                hydrate_runtime_config(store, &mut cfg);
                 return cfg;
             }
         }
@@ -821,31 +784,65 @@ pub fn load_active_config(store: &Store) -> AppliedConfig {
     load_applied_config(store)
 }
 
+fn bound_key(env: Option<&str>, raw: Option<&str>) -> Option<String> {
+    fn read(name: &str) -> Option<String> {
+        std::env::var(name.trim()).ok().map(|k| k.trim().to_owned()).filter(|k| !k.is_empty())
+    }
+    env.and_then(read).or_else(|| {
+        let key = raw?.trim();
+        match key.strip_prefix("env:") {
+            Some(name) => read(name),
+            None => (!key.is_empty()).then(|| key.to_owned()),
+        }
+    })
+}
+
 pub(crate) fn resolve_connection_api_key(conn: &ConnectionConfig) -> Option<String> {
-    conn.api_key_env
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|k| std::env::var(k).ok())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .or_else(|| {
-            conn.api_key.as_deref().and_then(|raw| {
-                if let Some(env_name) = raw.trim().strip_prefix("env:") {
-                    std::env::var(env_name.trim())
-                        .ok()
-                        .map(|v| v.trim().to_string())
-                        .filter(|v| !v.is_empty())
-                } else {
-                    let trimmed = raw.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_string())
-                }
-            })
-        })
+    bound_key(conn.api_key_env.as_deref(), conn.api_key.as_deref())
+}
+
+fn openai_key(endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(endpoint).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("api.openai.com") || url.port_or_known_default() != Some(443) {
+        return None;
+    }
+    bound_key(Some("OPENAI_API_KEY"), None)
 }
 
 pub fn connection_has_api_key(conn: &ConnectionConfig) -> bool {
     resolve_connection_api_key(conn).is_some()
+}
+
+impl LlmSection {
+    /// Apply a partial edit without dropping model parameters or replacing a redacted credential.
+    pub(crate) fn edit_connection(
+        &mut self, id: &str, endpoint: Option<String>, protocol: Option<String>,
+        model: Option<&str>, key: Option<String>, clear_key: bool,
+    ) -> Result<&mut ConnectionConfig, &'static str> {
+        let index = self.connections.iter().position(|c| c.id == id).unwrap_or(self.connections.len());
+        if index == self.connections.len() {
+            if endpoint.is_none() {
+                return Err("--endpoint is required when creating a new connection");
+            }
+            self.connections.push(ConnectionConfig { id: id.to_owned(), ..Default::default() });
+        }
+        let conn = &mut self.connections[index];
+        if let Some(url) = endpoint {
+            conn.endpoint = url;
+        }
+        if protocol.is_some() {
+            conn.protocol = protocol;
+        }
+        if clear_key {
+            conn.api_key = None;
+        } else if let Some(value) = key.filter(|s| !s.trim().is_empty()) {
+            conn.api_key = Some(value);
+        }
+        if let Some(id) = model.filter(|id| !conn.models.iter().any(|m| m.id == *id)) {
+            conn.models.push(ModelEntry { id: id.to_owned(), ..Default::default() });
+        }
+        Ok(conn)
+    }
 }
 
 impl ConnectionConfig {
@@ -877,242 +874,227 @@ impl ConnectionConfig {
     }
 }
 
-/// Serialize `LlmSection` for public HTTP APIs with all plaintext `api_key` values stripped to `""`
-/// and explicit `hasApiKey` / `apiKeyConfigured` booleans exposed instead.
-pub fn redacted_llm_config(llm: &LlmSection) -> Value {
-    let connections: Vec<Value> = llm
-        .connections
-        .iter()
-        .map(|conn| {
-            let configured = connection_has_api_key(conn);
-            json!({
-                "id": conn.id,
-                "endpoint": conn.endpoint,
-                "protocol": conn.protocol,
-                "provider": conn.provider,
-                "api_key": "",
-                "api_key_env": conn.api_key_env,
-                "hasApiKey": configured,
-                "apiKeyConfigured": configured,
-                "models": conn.models
-            })
-        })
-        .collect();
-    json!({
-        "default_model": llm.default_model,
-        "connections": connections
-    })
+/// Whitelist fields so new credential fields never enter HTTP responses by default.
+fn public_fallbacks(fallbacks: &[FallbackRouteConfig]) -> Value {
+    Value::Array(fallbacks.iter().map(|fb| json!({
+        "connection": fb.connection, "model": fb.model, "endpoint": fb.endpoint,
+        "protocol": fb.protocol, "api_key_env": fb.api_key_env, "credential_ref": fb.credential_ref
+    })).collect())
 }
 
-/// Serialize `AppliedConfig`'s LLM section with all plaintext `api_key` values stripped,
-/// preserving connection `name`, `credential_ref`, per-model `name`, and `fallbacks`.
+pub fn redacted_llm_config(llm: &LlmSection) -> Value {
+    let connections: Vec<_> = llm.connections.iter().map(|conn| {
+        let configured = connection_has_api_key(conn);
+        json!({
+            "id": conn.id, "endpoint": conn.endpoint, "protocol": conn.protocol,
+            "provider": conn.provider, "api_key": "", "api_key_env": conn.api_key_env,
+            "hasApiKey": configured, "apiKeyConfigured": configured, "models": conn.models
+        })
+    }).collect();
+    json!({"default_model": llm.default_model, "connections": connections})
+}
+
 pub fn redacted_applied_llm_config(cfg: &AppliedConfig) -> Value {
-    let connections: Vec<Value> = cfg
-        .llm
-        .connections
-        .iter()
-        .map(|conn| {
-            let configured = connection_has_api_key(conn);
-            let extras = cfg.connection_extras.get(&conn.id);
-            let models: Vec<Value> = conn
-                .models
-                .iter()
-                .map(|m| {
-                    let mut mv = serde_json::to_value(m).unwrap_or_else(|_| json!({"id": m.id}));
-                    if let Some(mname) = extras.and_then(|e| e.model_names.get(&m.id)) {
-                        if let Some(obj) = mv.as_object_mut() {
-                            obj.insert("name".into(), json!(mname));
-                        }
-                    }
-                    mv
-                })
-                .collect();
-            let mut obj = json!({
-                "id": conn.id,
-                "endpoint": conn.endpoint,
-                "protocol": conn.protocol,
-                "provider": conn.provider,
-                "api_key": "",
-                "api_key_env": conn.api_key_env,
-                "hasApiKey": configured,
-                "apiKeyConfigured": configured,
-                "has_api_key": configured,
-                "models": models
-            });
-            if let Some(ex) = extras {
-                if let Some(map) = obj.as_object_mut() {
-                    if let Some(ref name) = ex.name {
-                        map.insert("name".into(), json!(name));
-                    }
-                    if let Some(ref cred_ref) = ex.credential_ref {
-                        map.insert("credential_ref".into(), json!(cred_ref));
-                    }
-                    if !ex.fallbacks.is_empty() {
-                        let fbs: Vec<Value> = ex
-                            .fallbacks
-                            .iter()
-                            .map(|fb| {
-                                json!({
-                                    "connection": fb.connection,
-                                    "model": fb.model,
-                                    "endpoint": fb.endpoint,
-                                    "protocol": fb.protocol,
-                                    "api_key_env": fb.api_key_env,
-                                    "credential_ref": fb.credential_ref
-                                })
-                            })
-                            .collect();
-                        map.insert("fallbacks".into(), Value::Array(fbs));
-                    }
-                }
+    let mut out = redacted_llm_config(&cfg.llm);
+    for (index, conn) in cfg.llm.connections.iter().enumerate() {
+        let row = &mut out["connections"][index];
+        row["has_api_key"] = row["hasApiKey"].clone();
+        let Some(ex) = cfg.connection_extras.get(&conn.id) else { continue };
+        if let Some(name) = &ex.name { row["name"] = json!(name); }
+        if let Some(reference) = &ex.credential_ref { row["credential_ref"] = json!(reference); }
+        if !ex.fallbacks.is_empty() { row["fallbacks"] = public_fallbacks(&ex.fallbacks); }
+        for (i, model) in conn.models.iter().enumerate() {
+            if let Some(name) = ex.model_names.get(&model.id) {
+                row["models"][i]["name"] = json!(name);
             }
-            obj
-        })
-        .collect();
-    let fallbacks: Vec<Value> = cfg
-        .fallbacks
-        .iter()
-        .map(|fb| {
-            json!({
-                "connection": fb.connection,
-                "model": fb.model,
-                "endpoint": fb.endpoint,
-                "protocol": fb.protocol,
-                "api_key_env": fb.api_key_env,
-                "credential_ref": fb.credential_ref
-            })
-        })
-        .collect();
-    let mut out = json!({
-        "default_model": cfg.llm.default_model,
-        "connections": connections
-    });
-    if !fallbacks.is_empty() {
-        out["fallbacks"] = Value::Array(fallbacks);
+        }
     }
+    if !cfg.fallbacks.is_empty() { out["fallbacks"] = public_fallbacks(&cfg.fallbacks); }
     out
 }
 
-/// Resolve any configured fallback routes (from the active connection's `fallbacks` and
-/// top-level `cfg.fallbacks`) into concrete `ModelRouteConfig` entries.
-pub fn resolve_fallback_routes(cfg: &AppliedConfig) -> Vec<ModelRouteConfig> {
-    let mut specs: Vec<FallbackRouteConfig> = Vec::new();
-    if let Some(sel) = &cfg.llm.default_model {
-        if let Some(ex) = cfg.connection_extras.get(&sel.connection) {
-            specs.extend(ex.fallbacks.iter().cloned());
+impl ConnectionConfig {
+    fn route(&self, model: &str, allow_net: bool, has_credential_ref: bool) -> ModelRouteConfig {
+        let entry = self.models.iter().find(|e| e.id == model);
+        let api_key = resolve_connection_api_key(self).or_else(|| {
+            if has_credential_ref || self.api_key_env.as_deref().is_some_and(|v| !v.trim().is_empty())
+                || self.api_key.as_deref().is_some_and(|v| v.trim().starts_with("env:")) {
+                return None;
+            }
+            openai_key(&self.endpoint)
+        }).unwrap_or_default();
+        ModelRouteConfig {
+            connection_id: self.id.clone(),
+            endpoint: self.endpoint.clone(),
+            protocol: self.model_protocol(),
+            model: model.to_owned(),
+            api_key,
+            context_window: crate::model_catalog::resolve_model_context_window(
+                entry.and_then(|e| e.context_window), &self.endpoint, model, allow_net,
+            ),
+            compact_threshold_tokens: entry.and_then(|e| e.compact_threshold_tokens),
+            max_output_tokens: crate::model_catalog::resolve_model_output_limit(
+                entry.and_then(|e| e.max_output_tokens), &self.endpoint, model, allow_net,
+            ),
+            temperature: entry.and_then(|e| e.temperature),
+            top_p: entry.and_then(|e| e.top_p),
+            top_k: entry.and_then(|e| e.top_k),
+            capabilities: self.model_capabilities(model, entry, allow_net),
+            reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
+            prompt_cache_key: Some(format!("nola-v2-{}", self.id)),
         }
     }
-    specs.extend(cfg.fallbacks.iter().cloned());
 
-    let mut routes = Vec::new();
-    for fb in specs {
-        if let Some(conn_id) = fb.connection.as_deref().filter(|s| !s.trim().is_empty()) {
-            if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == conn_id) {
-                let model_id = fb
-                    .model
-                    .clone()
-                    .or_else(|| conn.models.first().map(|m| m.id.clone()))
-                    .unwrap_or_default();
-                if model_id.is_empty() {
-                    continue;
-                }
-                let entry = conn.models.iter().find(|m| m.id == model_id);
-                let proto_raw = fb
-                    .protocol
-                    .as_deref()
-                    .or(conn.protocol.as_deref())
-                    .or(conn.provider.as_deref())
-                    .unwrap_or("chat_completions");
-                let protocol = ModelProtocol::parse(proto_raw).unwrap_or(ModelProtocol::OpenAiChat);
-                let resolved_endpoint = fb.endpoint.clone().unwrap_or_else(|| conn.endpoint.clone());
-                let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-                    entry.and_then(|e| e.context_window),
-                    &resolved_endpoint,
-                    &model_id,
-                    cfg.network_policy.as_deref() != Some("deny"),
-                );
-                let mut fb_caps = entry
-                    .and_then(|e| e.capabilities.clone())
-                    .unwrap_or_default();
-                let fb_temp = entry.and_then(|e| e.temperature);
-                let fb_top_p = entry.and_then(|e| e.top_p);
-                let fb_top_k = entry.and_then(|e| e.top_k);
-                fb_caps.sampling_parameters =
-                    crate::model_catalog::resolve_sampling_parameters_capability(
-                        entry.and_then(|e| e.capabilities.as_ref()),
-                        &resolved_endpoint,
-                        &model_id,
-                        fb_temp.is_some() || fb_top_p.is_some() || fb_top_k.is_some(),
-                        cfg.network_policy.as_deref() != Some("deny"),
-                    );
-                routes.push(ModelRouteConfig {
-                    connection_id: conn.id.clone(),
-                    endpoint: resolved_endpoint,
-                    protocol,
-                    model: model_id,
-                    api_key: resolve_api_key(conn),
-                    context_window: resolved_ctx,
-                    compact_threshold_tokens: entry.and_then(|e| e.compact_threshold_tokens),
-                    max_output_tokens: entry.and_then(|e| e.max_output_tokens),
-                    temperature: fb_temp,
-                    top_p: fb_top_p,
-                    top_k: fb_top_k,
-                    capabilities: fb_caps,
-                    reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
-                    prompt_cache_key: Some(format!("nola-v2-{}", conn.id)),
-                });
-                continue;
+    fn matches_endpoint(&self, endpoint: &str) -> bool {
+        self.endpoint.trim_end_matches('/') == endpoint.trim_end_matches('/')
+    }
+}
+
+impl AppliedConfig {
+    pub(crate) fn connection(&self, id: &str) -> Option<&ConnectionConfig> {
+        self.llm.connections.iter().find(|c| c.id == id)
+    }
+
+    fn default_selection(&self) -> Option<(&ConnectionConfig, &str)> {
+        self.llm.default_model.as_ref().and_then(|sel| {
+            let conn = self.connection(&sel.connection)?;
+            (sel.connection.starts_with("local:") || conn.models.iter().any(|m| m.id == sel.model))
+                .then_some((conn, sel.model.as_str()))
+        }).or_else(|| self.llm.connections.iter().find_map(|c| Some((c, c.models.first()?.id.as_str()))))
+    }
+
+    /// Split a qualified id only for a configured connection. A colon can also be a model tag.
+    pub(crate) fn model_selection<'a>(&'a self, spec: &'a str) -> Option<(&'a ConnectionConfig, &'a str)> {
+        if let Some((prefix, name)) = spec.split_once(':') {
+            if let Some(conn) = self.connection(prefix.trim()).filter(|_| !name.trim().is_empty()) {
+                return Some((conn, name.trim()));
             }
         }
-        if let (Some(ep), Some(model_id)) = (
-            fb.endpoint.as_deref().filter(|s| !s.trim().is_empty()),
-            fb.model.as_deref().filter(|s| !s.trim().is_empty()),
-        ) {
-            let protocol = fb
-                .protocol
-                .as_deref()
-                .and_then(ModelProtocol::parse)
-                .unwrap_or(ModelProtocol::OpenAiChat);
-            let api_key = fb
-                .api_key_env
-                .as_deref()
-                .and_then(|k| std::env::var(k).ok())
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| {
-                    fb.api_key.as_deref().map(|raw| {
-                        if let Some(env_name) = raw.strip_prefix("env:") {
-                            std::env::var(env_name.trim()).unwrap_or_default()
-                        } else {
-                            raw.to_string()
-                        }
-                    })
-                })
-                .unwrap_or_default();
-            let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-                None,
-                ep,
-                model_id,
-                cfg.network_policy.as_deref() != Some("deny"),
-            );
-            routes.push(ModelRouteConfig {
-                connection_id: fb.connection.unwrap_or_else(|| "fallback".into()),
-                endpoint: ep.to_string(),
-                protocol,
-                model: model_id.to_string(),
-                api_key,
-                context_window: resolved_ctx,
-                compact_threshold_tokens: None,
-                max_output_tokens: None,
-                temperature: None,
-                top_p: None,
-                top_k: None,
-                capabilities: ModelCapabilities::default(),
-                reasoning_effort: None,
-                prompt_cache_key: Some("nola-v2-fallback".into()),
-            });
-        }
+        let preferred = self.default_selection().map(|(c, _)| c);
+        preferred.into_iter().chain(&self.llm.connections)
+            .find(|c| c.models.iter().any(|m| m.id == spec)).map(|conn| (conn, spec))
     }
-    routes
+
+    pub(crate) fn configured_route(&self, conn: &ConnectionConfig, model: &str) -> ModelRouteConfig {
+        let bound = self.connection_extras.get(&conn.id).is_some_and(|ex| ex.credential_ref.is_some());
+        let mut route = conn.route(model, self.network_policy.as_deref() != Some("deny"), bound);
+        if let Some(value) = self.capability_override(&conn.id, route.protocol.as_str(), model) {
+            let caps = &mut route.capabilities;
+            caps.chat_output_token_field = serde_json::from_value(value["chatOutputTokenField"].clone()).ok();
+            caps.sampling_requires_no_reasoning = value["samplingRequiresNoReasoning"] == true;
+            caps.tool_calls = value["toolCalls"] == true;
+            caps.image_input = value["imageInput"] == true;
+            caps.sampling_parameters = value["samplingParameters"] == true;
+            caps.reasoning = value["reasoning"] == true;
+            caps.stream_reasoning = caps.reasoning;
+            if !caps.reasoning {
+                route.reasoning_effort = None;
+                caps.supported_reasoning_levels.clear();
+                caps.supports_reasoning_summary = false;
+            }
+        }
+        route
+    }
+
+    pub(crate) fn capability_override(&self, id: &str, protocol: &str, model: &str) -> Option<&Value> {
+        self.capability_overrides.get(id)?.get(&format!("{}:{model}", crate::model_catalog::wire_protocol(protocol)))
+    }
+
+    pub(crate) fn selected_route(&self, connection: Option<&str>, model: Option<&str>) -> Result<ModelRouteConfig, String> {
+        if let Some(conn) = connection.and_then(|id| self.connection(id)) {
+            let name = model.map(|s| s.split_once(':').filter(|(id, name)| *id == conn.id && !name.is_empty())
+                .map_or(s, |(_, name)| name)).or_else(|| conn.models.first().map(|m| m.id.as_str()))
+                .ok_or_else(|| format!("no model configured for connection '{}'", conn.id))?;
+            return Ok(self.configured_route(conn, name));
+        }
+        if let Some(spec) = model {
+            if let Some((conn, name)) = self.model_selection(spec) {
+                return Ok(self.configured_route(conn, name));
+            }
+        }
+        if let Some((conn, default)) = self.default_selection() {
+            return Ok(self.configured_route(conn, model.unwrap_or(default)));
+        }
+        let (Ok(endpoint), Ok(default)) = (std::env::var("NOLA_LLM_ENDPOINT"), std::env::var("NOLA_LLM_MODEL")) else {
+            return Err("no model configured. Run `nola config edit` to set a connection and default model, then retry. Nola reads the file on startup. You can also set NOLA_LLM_ENDPOINT and NOLA_LLM_MODEL.".into());
+        };
+        let model = model.unwrap_or(&default);
+        let conn = ConnectionConfig {
+            id: "env".into(), endpoint, protocol: std::env::var("NOLA_LLM_PROTOCOL").ok(),
+            api_key: bound_key(Some("NOLA_API_KEY"), None),
+            models: vec![ModelEntry {
+                id: model.to_owned(),
+                context_window: std::env::var("NOLA_LLM_CONTEXT_WINDOW").ok().and_then(|v| v.trim().parse().ok()),
+                compact_threshold_tokens: std::env::var("NOLA_LLM_COMPACT_THRESHOLD_TOKENS").ok()
+                    .and_then(|v| v.trim().parse().ok()).filter(|&v| v >= 1024),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        Ok(self.configured_route(&conn, model))
+    }
+
+    /// Endpoint overrides may only inherit credentials bound to that same endpoint.
+    pub(crate) fn endpoint_route(&self, endpoint: &str, model: &str, connection: Option<&str>) -> ModelRouteConfig {
+        let matched = match connection {
+            Some(id) => self.connection(id).filter(|c| c.matches_endpoint(endpoint)),
+            None => self.llm.connections.iter().find(|c| c.matches_endpoint(endpoint) && c.models.iter().any(|m| m.id == model))
+                .or_else(|| self.llm.connections.iter().find(|c| c.matches_endpoint(endpoint))),
+        };
+        if let Some(conn) = matched {
+            return self.configured_route(conn, model);
+        }
+        let conn = ConnectionConfig {
+            id: connection.unwrap_or("host").to_owned(),
+            endpoint: endpoint.to_owned(),
+            api_key: bound_key(Some("NOLA_API_KEY"), None),
+            ..Default::default()
+        };
+        self.configured_route(&conn, model)
+    }
+}
+
+pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, String> {
+    cfg.selected_route(None, None)
+}
+
+/// A run keeps its config snapshot, but the active connection may change within it.
+pub(crate) fn fallback_resolver(cfg: &AppliedConfig) -> Option<nola_engine::FallbackResolver> {
+    if cfg.fallbacks.is_empty() && cfg.connection_extras.values().all(|ex| ex.fallbacks.is_empty()) {
+        return None;
+    }
+    let cfg = cfg.clone();
+    Some(std::sync::Arc::new(move |route| resolve_fallback_routes(&cfg, route)))
+}
+
+pub fn resolve_fallback_routes(cfg: &AppliedConfig, route: &ModelRouteConfig) -> Vec<ModelRouteConfig> {
+    if matches!(route.protocol, ModelProtocol::SiwcResponses | ModelProtocol::AntigravityAcp) {
+        return Vec::new();
+    }
+    let scoped = cfg.connection(&route.connection_id)
+        .filter(|conn| conn.matches_endpoint(&route.endpoint))
+        .and_then(|conn| cfg.connection_extras.get(&conn.id));
+    scoped.into_iter().flat_map(|ex| &ex.fallbacks).chain(&cfg.fallbacks).filter_map(|fb| {
+        let conn = fb.connection.as_deref().and_then(|id| cfg.connection(id));
+        let model = fb.model.as_deref().or_else(|| Some(conn?.models.first()?.id.as_str()))?;
+        let endpoint = fb.endpoint.as_deref().or_else(|| Some(conn?.endpoint.as_str()))?;
+        if model.trim().is_empty() || endpoint.trim().is_empty() { return None; }
+        let mut fallback = match conn.filter(|c| c.matches_endpoint(endpoint)) {
+            Some(c) => cfg.configured_route(c, model),
+            None => cfg.configured_route(&ConnectionConfig {
+                id: fb.connection.clone().unwrap_or_else(|| "fallback".into()),
+                endpoint: endpoint.to_owned(),
+                ..Default::default()
+            }, model),
+        };
+        if let Some(protocol) = &fb.protocol {
+            fallback.protocol = crate::model_catalog::model_protocol(protocol);
+        }
+        if fb.api_key_env.is_some() || fb.api_key.is_some() || fb.credential_ref.is_some() {
+            fallback.api_key = bound_key(fb.api_key_env.as_deref(), fb.api_key.as_deref()).unwrap_or_default();
+        }
+        Some(fallback)
+    }).collect()
 }
 
 pub(crate) fn resolve_requested_model_selection(
@@ -1144,23 +1126,10 @@ pub(crate) fn resolve_requested_model_selection(
             }
         }
     }
-    // 2. Check `conn_id:model_id` ONLY when `conn_id` matches a real `connection.id`
-    //    (so model names like `llama3:8b` are NEVER split incorrectly!)
-    if let Some((conn_id, model_name)) = mid.split_once(':') {
-        if !model_name.is_empty() && cfg.llm.connections.iter().any(|c| c.id == conn_id) {
-            return Some((conn_id.to_string(), model_name.to_string()));
-        }
+    if let Some((conn, name)) = cfg.model_selection(mid) {
+        return Some((conn.id.clone(), name.to_owned()));
     }
-    // 3. Direct match on any connection's model list
-    if let Some(conn) = cfg
-        .llm
-        .connections
-        .iter()
-        .find(|c| c.models.iter().any(|m| m.id == mid))
-    {
-        return Some((conn.id.clone(), mid.to_string()));
-    }
-    // 4. Match running local models in LocalModelProcessManager cleanly
+    // 3. Match running local models in LocalModelProcessManager cleanly
     let running = nola_modules::LocalModelProcessManager::global().list_running_models();
     let stripped_local = mid.strip_prefix("local:").unwrap_or(mid);
     if let Some(rt) = running.iter().find(|r| {
@@ -1216,28 +1185,12 @@ fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &st
     if selection == parent.model {
         return Ok(parent.clone());
     }
-    let mut cfg = load_active_config(store);
+    let cfg = load_active_config(store);
     let (connection, model) = resolve_requested_model_selection(store, &cfg, selection)
         .ok_or_else(|| format!("unknown expert model: {selection}"))?;
     if let Some(local) = connection.strip_prefix("local:") {
-        let running = nola_modules::LocalModelProcessManager::global().list_running_models();
-        let runtime = running.iter().find(|item| item["id"] == local)
-            .ok_or_else(|| format!("local model is not running: {local}"))?;
-        let endpoint = runtime["endpoint"].as_str().ok_or_else(|| format!("missing local model endpoint: {local}"))?;
-        return Ok(ModelRouteConfig {
-            connection_id: connection.clone(),
-            endpoint: format!("{}/v1", endpoint.trim_end_matches('/')),
-            protocol: ModelProtocol::OpenAiChat,
-            model: runtime["model"].as_str().unwrap_or(&model).into(),
-            api_key: String::new(),
-            context_window: runtime["context_window"].as_u64().unwrap_or(32768) as usize,
-            compact_threshold_tokens: runtime["compact_threshold_tokens"]
-                .as_u64()
-                .map(|v| v as usize)
-                .filter(|&v| v >= 1_024),
-            max_output_tokens: None, temperature: None, top_p: None, top_k: None, capabilities: ModelCapabilities::default(),
-            reasoning_effort: None, prompt_cache_key: None,
-        });
+        let conn = crate::model_control::routing::local_connection(store, &cfg, Some(local))?;
+        return Ok(cfg.configured_route(&conn, &conn.models[0].id));
     }
     let config = cfg.llm.connections.iter()
         .find(|c| c.id == connection && c.models.iter().any(|m| m.id == model))
@@ -1245,135 +1198,7 @@ fn resolve_expert_route(store: &Store, parent: &ModelRouteConfig, selection: &st
     if connection == parent.connection_id && model == parent.model {
         return Ok(parent.clone());
     }
-    let has_binding = connection_has_api_key(config);
-    let official = reqwest::Url::parse(&config.endpoint).is_ok_and(|url|
-        url.scheme() == "https" && url.host_str() == Some("api.openai.com") && url.port_or_known_default() == Some(443)
-    );
-    cfg.llm.default_model = Some(DefaultModelSelection { connection, model });
-    let mut route = resolve_model_route(&cfg)?;
-    if !has_binding && !official && route.connection_id != parent.connection_id {
-        route.api_key.clear();
-    }
-    Ok(route)
-}
-
-/// Resolve the active `ModelRouteConfig` from `AppliedConfig` + environment fallbacks.
-pub fn resolve_model_route(cfg: &AppliedConfig) -> Result<ModelRouteConfig, String> {
-    let resolved_selection: Option<(String, String)> = cfg
-        .llm
-        .default_model
-        .as_ref()
-        .filter(|sel| {
-            cfg.llm.connections.iter().any(|c| {
-                c.id == sel.connection
-                    && (sel.connection.starts_with("local:")
-                        || c.models.iter().any(|m| m.id == sel.model))
-            })
-        })
-        .map(|sel| (sel.connection.clone(), sel.model.clone()))
-        .or_else(|| {
-            cfg.llm.connections.iter().find_map(|c| {
-                c.models
-                    .first()
-                    .map(|m| (c.id.clone(), m.id.clone()))
-            })
-        });
-
-    if let Some((sel_connection, sel_model)) = resolved_selection {
-        if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == sel_connection) {
-            let entry = conn.models.iter().find(|m| m.id == sel_model);
-            let protocol = conn.model_protocol();
-            let api_key = resolve_api_key(conn);
-            let allow_net = cfg.network_policy.as_deref() != Some("deny");
-            let caps = conn.model_capabilities(&sel_model, entry, allow_net);
-            let temp = entry.and_then(|e| e.temperature);
-            let top_p = entry.and_then(|e| e.top_p);
-            let top_k = entry.and_then(|e| e.top_k);
-            let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-                entry.and_then(|e| e.context_window),
-                &conn.endpoint,
-                &sel_model,
-                allow_net,
-            );
-            let resolved_max_out = crate::model_catalog::resolve_model_output_limit(
-                entry.and_then(|e| e.max_output_tokens),
-                &conn.endpoint,
-                &sel_model,
-                allow_net,
-            );
-            return Ok(ModelRouteConfig {
-                connection_id: conn.id.clone(),
-                endpoint: conn.endpoint.clone(),
-                protocol,
-                model: sel_model,
-                api_key,
-                context_window: resolved_ctx,
-                compact_threshold_tokens: entry.and_then(|e| e.compact_threshold_tokens),
-                max_output_tokens: resolved_max_out,
-                temperature: temp,
-                top_p,
-                top_k,
-                capabilities: caps,
-                reasoning_effort: entry.and_then(|e| e.reasoning_effort.clone()),
-                prompt_cache_key: Some(format!("nola-v2-{}", conn.id)),
-            });
-        }
-    }
-
-    // Fallback to environment variables for quick standalone CLI usage
-    if let (Ok(endpoint), Ok(model)) = (
-        std::env::var("NOLA_LLM_ENDPOINT"),
-        std::env::var("NOLA_LLM_MODEL"),
-    ) {
-        let protocol = std::env::var("NOLA_LLM_PROTOCOL")
-            .ok()
-            .and_then(|s| ModelProtocol::parse(&s))
-            .unwrap_or(ModelProtocol::OpenAiChat);
-        let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-            std::env::var("NOLA_LLM_CONTEXT_WINDOW")
-                .ok()
-                .and_then(|s| s.trim().parse::<usize>().ok()),
-            &endpoint,
-            &model,
-            cfg.network_policy.as_deref() != Some("deny"),
-        );
-        return Ok(ModelRouteConfig {
-            connection_id: "env".into(),
-            endpoint,
-            protocol,
-            model,
-            api_key: std::env::var("NOLA_API_KEY")
-                .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .unwrap_or_default(),
-            context_window: resolved_ctx,
-            compact_threshold_tokens: std::env::var("NOLA_LLM_COMPACT_THRESHOLD_TOKENS")
-                .ok()
-                .and_then(|s| s.trim().parse::<usize>().ok())
-                .filter(|&v| v >= 1_024),
-            max_output_tokens: None,
-            temperature: None,
-            top_p: None,
-            top_k: None,
-            capabilities: ModelCapabilities::default(),
-            reasoning_effort: None,
-            prompt_cache_key: Some("nola-v2-env".into()),
-        });
-    }
-
-    Err("no model configured. Run `nola config edit` to set a connection and default model, then retry. Nola reads the file on startup. You can also set NOLA_LLM_ENDPOINT and NOLA_LLM_MODEL.".into())
-}
-
-fn resolve_api_key(conn: &ConnectionConfig) -> String {
-    if let Some(key) = resolve_connection_api_key(conn) {
-        return key;
-    }
-    // An explicit credential reference must never fall through to an unrelated key.
-    if conn.api_key.as_deref().is_some_and(|v| v.trim().starts_with("env:")) {
-        return String::new();
-    }
-    std::env::var("NOLA_BENCHMARK_TOKEN")
-        .or_else(|_| std::env::var("OPENAI_API_KEY"))
-        .unwrap_or_default()
+    Ok(cfg.configured_route(config, &model))
 }
 
 /// Build the immutable Turn-0 frozen system prompt prefix (NEVER mutated mid-session).
@@ -1420,8 +1245,8 @@ pub(crate) fn frozen_system_blocks_with_options(
              {ui_guidance}\
              - Workspace switching: If the user asks you to work on a local repository or folder outside the current workspace root (or asks you to switch/set the workspace), call `set_workspace` with that directory path (it requests user approval in cautious mode and takes effect immediately in this turn) instead of telling the user to manually reconfigure the app.\n\
              - Inspect files before editing; make surgical, verified changes when working on a codebase or files.\n\
-             - Use tool_search when you need specialized deferred tools (browser, spawn_agent, task_control, list_experts, delegate_expert, code_exec, lsp_diagnostics, skills, memory, goals, rooms, MCP).\n\
-             - Web & browser tasks: Always use the `browser` tool for web/browser tasks (you can call `navigate` directly without calling `start` first — Nola auto-uses the connected Chrome extension with a 'Nola' Tab Group or auto-launches its dedicated Chromium CDP debugging browser, and both work in the background without window focus). Never fall back to `computer` (Accessibility) for web pages or browsers.\n\
+             - Use the requested tool and respect explicit tool limits. If its schema is missing, call tool_search by exact name and wait for the result. Never issue dummy calls or substitute another tool without permission.\n\
+             - Use browser for browser interactions, rendered pages and Chrome sessions. Keep the requested target. Never substitute web_fetch, bash or computer for a requested browser. Use web_fetch for direct public text retrieval.\n\
              - Never use bash, grep, or sqlite3 to probe Nola's own internal application data directories (~/.nola, Application Support/Nola/State, nola*.db, or vault files); use Nola's built-in tools instead.\n\
              - Verify your work with real tests/commands before concluding engineering tasks.",
             workspace_root.display()

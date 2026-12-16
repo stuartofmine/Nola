@@ -88,16 +88,4 @@ final class MacAssistantPresentationSession {
         return Frame(text: visibleText, nodes: assembler.finish(), mutableTail: nil,
             replacesText: false, isComplete: true)
     }
-
-    /// Synchronous adapter: append to the accepted cursor and reveal all owned
-    /// pending text, never to a potentially lagging visible prefix.
-    func appendImmediately(_ delta: String) -> Frame {
-        let replacement = accept(authoritative: acceptedText + delta)
-        flushPending()
-        let lease = beginReveal()
-        var nodes = replacement?.nodes ?? []
-        while let frame = nextFrame(lease: lease) { nodes += frame.nodes }
-        return Frame(text: visibleText, nodes: nodes, mutableTail: assembler.mutableTail,
-            replacesText: replacement?.replacesText ?? false, isComplete: false)
-    }
 }

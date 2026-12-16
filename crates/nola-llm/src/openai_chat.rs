@@ -229,20 +229,39 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
         let mut body = serde_json::Map::new();
         body.insert("model".into(), Value::String(route.model.clone()));
         body.insert("messages".into(), Value::Array(messages));
-        let official_openai = Url::parse(&route.endpoint)
-            .is_ok_and(|url| url.host_str() == Some("api.openai.com"));
-        let limit_field = if official_openai { "max_completion_tokens" } else { "max_tokens" };
+        let endpoint = Url::parse(&route.endpoint).ok();
+        let host = endpoint.as_ref().and_then(Url::host_str).unwrap_or_default();
+        let official_openai = host == "api.openai.com";
+        let limit_field = match params.chat_output_token_field.or(route.capabilities.chat_output_token_field) {
+            Some(nola_types::ChatTokenLimit::MaxCompletionTokens) => "max_completion_tokens",
+            Some(nola_types::ChatTokenLimit::MaxTokens) => "max_tokens",
+            None if official_openai => "max_completion_tokens",
+            None => "max_tokens",
+        };
+        if params.enable_thinking == Some(false) && (host == "dashscope.aliyuncs.com"
+            || host.ends_with(".dashscope.aliyuncs.com")) {
+            let model = route.model.to_ascii_lowercase();
+            if ["qwen3", "qwen-3", "qwq"].iter().any(|name| model.contains(name)) {
+                body.insert("enable_thinking".into(), json!(false));
+            }
+        }
         body.insert(limit_field.into(), json!(req.max_output_tokens));
         body.insert("stream".into(), Value::Bool(stream));
         if stream {
             body.insert("stream_options".into(), json!({"include_usage": true}));
         }
-        if route.capabilities.sampling_parameters {
+        if crate::adapter::allows_sampling(route) {
             if let Some(t) = route.temperature {
                 body.insert("temperature".into(), json!(t));
             }
             if let Some(tp) = route.top_p {
                 body.insert("top_p".into(), json!(tp));
+            }
+            if let Some(penalty) = params.presence_penalty {
+                body.insert("presence_penalty".into(), json!(penalty));
+            }
+            if let Some(penalty) = params.frequency_penalty {
+                body.insert("frequency_penalty".into(), json!(penalty));
             }
             if let Some(seed) = params.seed {
                 body.insert("seed".into(), json!(seed));
@@ -309,6 +328,7 @@ impl ProviderWireAdapter for OpenAiChatAdapter {
                 })
                 .collect();
             body.insert("tools".into(), Value::Array(tools));
+            crate::adapter::apply_tool_choice(&mut body, params, route.protocol);
         }
         if let Some(schema) = &req.json_schema {
             body.insert(

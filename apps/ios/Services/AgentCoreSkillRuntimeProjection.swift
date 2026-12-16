@@ -5,53 +5,6 @@
 
 import Foundation
 
-nonisolated public enum AgentCoreSkillToolReference: Codable, Equatable, Hashable, Sendable {
-    case builtin(toolName: String)
-    case mcp(serverID: String, toolName: String)
-
-    private enum CodingKeys: String, CodingKey {
-        case provider
-        case toolName = "tool_name"
-        case serverID = "server_id"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decode(String.self, forKey: .provider) {
-        case "builtin":
-            self = .builtin(toolName: try container.decode(String.self, forKey: .toolName))
-        case "mcp":
-            self = .mcp(
-                serverID: try container.decode(String.self, forKey: .serverID),
-                toolName: try container.decode(String.self, forKey: .toolName)
-            )
-        default:
-            throw DecodingError.dataCorruptedError(
-                forKey: .provider,
-                in: container,
-                debugDescription: "Unknown Core capability provider"
-            )
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .builtin(let toolName):
-            try container.encode("builtin", forKey: .provider)
-            try container.encode(toolName, forKey: .toolName)
-        case .mcp(let serverID, let toolName):
-            try container.encode("mcp", forKey: .provider)
-            try container.encode(serverID, forKey: .serverID)
-            try container.encode(toolName, forKey: .toolName)
-        }
-    }
-}
-
-nonisolated public enum AgentCoreSkillExecutionMode: String, Codable, Sendable {
-    case inline, fork
-}
-
 nonisolated public enum AgentCoreSkillRunStatus: String, Codable, Sendable {
     case running
     case waitingForCatalog = "waiting_for_catalog"

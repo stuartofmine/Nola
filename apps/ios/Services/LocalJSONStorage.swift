@@ -69,20 +69,11 @@ public final class LocalJSONStorage: @unchecked Sendable {
     }
     
     public func saveReminder(_ reminder: ReminderRecord) throws {
-        var result: Result<Void, Error>?
-        queue.sync {
-            do {
-                var reminders = (try loadReminders()) ?? [:]
-                reminders[reminder.id] = reminder
-                let data = try encoder.encode(reminders)
-                try atomicWrite(data, to: remindersPath)
-                result = .success(())
-            } catch {
-                result = .failure(error)
-            }
-        }
-        if let result = result, case .failure(let error) = result {
-            throw error
+        try queue.sync {
+            var reminders = (try loadReminders()) ?? [:]
+            reminders[reminder.id] = reminder
+            let data = try encoder.encode(reminders)
+            try atomicWrite(data, to: remindersPath)
         }
     }
     
@@ -108,7 +99,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
     
     // MARK: - Journal Management
     
-    public struct JournalRecord: Codable, Identifiable {
+    nonisolated public struct JournalRecord: Codable, Identifiable {
         public let id: String
         public var title: String
         public var content: String
@@ -119,20 +110,11 @@ public final class LocalJSONStorage: @unchecked Sendable {
     }
     
     public func saveJournal(_ journal: JournalRecord) throws {
-        var result: Result<Void, Error>?
-        queue.sync {
-            do {
-                var journals = (try loadJournals()) ?? [:]
-                journals[journal.id] = journal
-                let data = try encoder.encode(journals)
-                try atomicWrite(data, to: journalsPath)
-                result = .success(())
-            } catch {
-                result = .failure(error)
-            }
-        }
-        if let result = result, case .failure(let error) = result {
-            throw error
+        try queue.sync {
+            var journals = (try loadJournals()) ?? [:]
+            journals[journal.id] = journal
+            let data = try encoder.encode(journals)
+            try atomicWrite(data, to: journalsPath)
         }
     }
     
@@ -150,7 +132,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
         }
     }
     
-    private func loadJournals() throws -> [String: JournalRecord]? {
+    nonisolated private func loadJournals() throws -> [String: JournalRecord]? {
         guard FileManager.default.fileExists(atPath: journalsPath.path) else { return nil }
         let data = try Data(contentsOf: journalsPath)
         return try decoder.decode([String: JournalRecord].self, from: data)
@@ -166,18 +148,9 @@ public final class LocalJSONStorage: @unchecked Sendable {
     }
     
     public func saveMetadata(_ metadata: StorageMetadata) throws {
-        var result: Result<Void, Error>?
-        queue.sync {
-            do {
-                let data = try encoder.encode(metadata)
-                try atomicWrite(data, to: metadataPath)
-                result = .success(())
-            } catch {
-                result = .failure(error)
-            }
-        }
-        if let result = result, case .failure(let error) = result {
-            throw error
+        try queue.sync {
+            let data = try encoder.encode(metadata)
+            try atomicWrite(data, to: metadataPath)
         }
     }
     
@@ -194,14 +167,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
     // MARK: - Utilities
     
     private func atomicWrite(_ data: Data, to url: URL) throws {
-        let tmp = url.appendingPathExtension("tmp")
-        try data.write(to: tmp, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        do {
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
-        } catch {
-            try? FileManager.default.removeItem(at: tmp)
-            throw error
-        }
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     
     nonisolated public func clearAll() throws {
@@ -370,29 +336,20 @@ public final class LocalJSONStorage: @unchecked Sendable {
     /// keyed by canonical automation run ID. Canonical execution status and receipts remain
     /// owned by IOSApplicationRuntime.
     public func saveScheduledActionRunMetadata(_ record: ScheduledActionRunRecord) throws {
-        var result: Result<Void, Error>?
-        queue.sync {
-            do {
-                var metadata = (try? loadScheduledActionRunMetadata()) ?? [:]
-                metadata[record.id] = record
-                if metadata.count > 500 {
-                    let keptKeys = Set(
-                        metadata.values
-                            .sorted { $0.startedAt > $1.startedAt }
-                            .prefix(500)
-                            .map(\.id)
-                    )
-                    metadata = metadata.filter { keptKeys.contains($0.key) }
-                }
-                let data = try encoder.encode(metadata)
-                try atomicWrite(data, to: scheduledActionRunsPath)
-                result = .success(())
-            } catch {
-                result = .failure(error)
+        try queue.sync {
+            var metadata = try loadScheduledActionRunMetadata()
+            metadata[record.id] = record
+            if metadata.count > 500 {
+                let keptKeys = Set(
+                    metadata.values
+                        .sorted { $0.startedAt > $1.startedAt }
+                        .prefix(500)
+                        .map(\.id)
+                )
+                metadata = metadata.filter { keptKeys.contains($0.key) }
             }
-        }
-        if let result, case .failure(let error) = result {
-            throw error
+            let data = try encoder.encode(metadata)
+            try atomicWrite(data, to: scheduledActionRunsPath)
         }
     }
 
@@ -403,8 +360,28 @@ public final class LocalJSONStorage: @unchecked Sendable {
     }
 
     /// Fetch run records (optionally filtered), newest-first.
-    public func getScheduledActionRuns(limit: Int? = nil, actionId: String? = nil) throws -> [ScheduledActionRunRecord] {
+    nonisolated public func getScheduledActionRuns(limit: Int? = nil, actionId: String? = nil) throws -> [ScheduledActionRunRecord] {
         try scheduledRuns(limit: limit, actionId: actionId, exporting: false).records
+    }
+
+    nonisolated func latestScheduledRuns() throws -> [String: ScheduledActionRunRecord] {
+        try getScheduledActionRuns(limit: 200).reduce(into: [:]) { latest, run in
+            if let current = latest[run.actionId], current.finishedAt >= run.finishedAt { return }
+            latest[run.actionId] = run
+        }
+    }
+
+    nonisolated func scheduledOverview() throws -> ([String: ScheduledActionRunRecord], [String: String]) {
+        let latest = try latestScheduledRuns()
+        let journals = try latest.values.contains { $0.resultJournalId != nil } ? queue.sync { try loadJournals() } : nil
+        let summaries = latest.compactMapValues { run -> String? in
+            let journal = run.resultJournalId.flatMap { journals?[$0]?.content }?
+                .replacingOccurrences(of: "\n\n\n", with: "\n\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let journal, !journal.isEmpty { return String(journal.prefix(240)) }
+            return (run.displayResultText ?? run.errorMessage).map { String($0.prefix(240)) }
+        }
+        return (latest, summaries)
     }
 
     nonisolated func scheduledRuns(limit: Int?, actionId: String?, exporting: Bool) throws -> (records: [ScheduledActionRunRecord], total: Int) {
@@ -417,11 +394,13 @@ public final class LocalJSONStorage: @unchecked Sendable {
                 automationID: actionId?.isEmpty == false ? actionId : nil,
                 limit: requestedLimit
             )
-            let all = try runs.compactMap { run -> ScheduledActionRunRecord? in
-                let observation = try applicationRuntime.observeAutomationExecution(occurrenceID: run.id)
-                guard let receipt = observation.receipt else { return nil }
+            let all = runs.compactMap { run -> ScheduledActionRunRecord? in
+                let terminal = run.receipt?.terminal
                 let status: ScheduledActionRunRecord.Status
-                switch receipt.terminal.result.value.kind {
+                switch terminal?.result.value.kind {
+                case nil:
+                    guard run.status == "launch_failed" else { return nil }
+                    status = .failed
                 case .answered: status = .answered
                 case .actionCompleted: status = .actionCompleted
                 case .delegationAccepted: status = .delegationAccepted
@@ -437,7 +416,7 @@ public final class LocalJSONStorage: @unchecked Sendable {
                     id: run.id,
                     createdAt: Date(timeIntervalSince1970: Double(run.createdAtMs) / 1_000),
                     startedAt: Date(timeIntervalSince1970: Double(run.startedAtMs ?? run.createdAtMs) / 1_000),
-                    finishedAt: Date(timeIntervalSince1970: Double(receipt.terminal.completed_at_ms) / 1_000),
+                    finishedAt: Date(timeIntervalSince1970: Double(terminal?.completed_at_ms ?? run.finishedAtMs ?? run.updatedAtMs) / 1_000),
                     isBackground: run.trigger == "background",
                     actionType: meta?.actionType ?? "scheduled_url_report",
                     actionId: run.automationID,
@@ -448,13 +427,13 @@ public final class LocalJSONStorage: @unchecked Sendable {
                     reason: meta?.reason,
                     failureReason: meta?.failureReason,
                     resultEventId: meta?.resultEventId,
-                    notificationSent: observation.notificationDelivered ? true : meta?.notificationSent,
+                    notificationSent: run.notificationDelivered == true ? true : meta?.notificationSent,
                     notificationError: meta?.notificationError,
                     modelUsed: meta?.modelUsed,
                     tokensUsed: meta?.tokensUsed,
                     processingDurationSec: meta?.processingDurationSec,
                     details: meta?.details,
-                    errorMessage: meta?.errorMessage,
+                    errorMessage: meta?.errorMessage ?? run.launchFailure,
                     eventsCount: meta?.eventsCount,
                     resultJournalId: meta?.resultJournalId,
                     nextEligibleAt: meta?.nextEligibleAt,
@@ -465,17 +444,11 @@ public final class LocalJSONStorage: @unchecked Sendable {
                     executionPath: meta?.executionPath ?? "local",
                     fetchedContentBytes: meta?.fetchedContentBytes
                 )
-                projection.runResult = receipt.terminal.result
-                projection.resultDigest = receipt.terminal.result_digest
+                projection.runResult = terminal?.result
+                projection.resultDigest = terminal?.result_digest
                 return projection
             }
-            let filtered: [ScheduledActionRunRecord] = {
-                if let aid = actionId, !aid.isEmpty {
-                    return all.filter { $0.actionId == aid }
-                }
-                return all
-            }()
-            let sorted = filtered.sorted { $0.startedAt > $1.startedAt }
+            let sorted = all.sorted { $0.startedAt > $1.startedAt }
             if let l = limit, l >= 0, sorted.count > l {
                 return (Array(sorted.prefix(l)), runs.count)
             }

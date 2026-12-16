@@ -197,7 +197,7 @@ final class MacWebSourceStore {
     private let registry: MacDataSourceRegistry
     private let urlSession: URLSession
     private let storeURLOverride: URL?
-    private let synchronizesLaunchAgents: Bool
+    private let triggersDataChangeAutomations: Bool
     private let maximumResponseBytes = 2_000_000
     private let maximumContextCharacters = 60_000
 
@@ -215,12 +215,8 @@ final class MacWebSourceStore {
         registry = .shared
         urlSession = .shared
         storeURLOverride = nil
-        synchronizesLaunchAgents = MacProcessRuntimePolicy.allowsStartupIntegrations
+        triggersDataChangeAutomations = MacProcessRuntimePolicy.allowsStartupIntegrations
         load()
-        let backgroundRefresh = CommandLine.arguments.contains("--nola-background-refresh-web-source")
-        if synchronizesLaunchAgents && !backgroundRefresh {
-            synchronizeLaunchAgents()
-        }
     }
 
     init(
@@ -231,7 +227,7 @@ final class MacWebSourceStore {
         self.registry = registry
         self.urlSession = urlSession
         storeURLOverride = storeURL
-        synchronizesLaunchAgents = false
+        triggersDataChangeAutomations = false
         load()
     }
 
@@ -248,10 +244,6 @@ final class MacWebSourceStore {
         }
         sources.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         persist()
-        if synchronizesLaunchAgents {
-            MacAutomationStore.shared.refreshDataContexts()
-            synchronize(source)
-        }
     }
 
     func delete(_ source: MacWebSource) {
@@ -259,11 +251,9 @@ final class MacWebSourceStore {
             errorMessage = macWebSourceText("mac.web_sources.delete.denied", "You do not have permission to delete this source.")
             return
         }
-        if synchronizesLaunchAgents { synchronize(source) }
         sources.removeAll { $0.id == source.id }
         registry.removeSource(sourceID(for: source))
         persist()
-        if synchronizesLaunchAgents { MacAutomationStore.shared.refreshDataContexts() }
     }
 
     func setEnabled(_ enabled: Bool, for source: MacWebSource) {
@@ -274,10 +264,6 @@ final class MacWebSourceStore {
         }
         sources[index].isEnabled = enabled
         persist()
-        if synchronizesLaunchAgents {
-            MacAutomationStore.shared.refreshDataContexts()
-            synchronize(sources[index])
-        }
     }
 
     func replaceAll(_ restored: [MacWebSource]) {
@@ -298,13 +284,11 @@ final class MacWebSourceStore {
             errorMessage = error.localizedDescription
             throw error
         }
-        if synchronizesLaunchAgents { synchronizeLaunchAgents() }
         sources = sorted
         errorMessage = nil
-        if synchronizesLaunchAgents { synchronizeLaunchAgents() }
     }
 
-    func refresh(_ source: MacWebSource, synchronizeSchedule: Bool = true) async {
+    func refresh(_ source: MacWebSource) async {
         guard !refreshingIDs.contains(source.id), mayRead(source) else { return }
         refreshingIDs.insert(source.id)
         defer { refreshingIDs.remove(source.id) }
@@ -323,8 +307,7 @@ final class MacWebSourceStore {
             }
             persist()
             recordValidatedContract(for: sources[index], fetched: fetched)
-            if synchronizeSchedule && synchronizesLaunchAgents { synchronize(sources[index]) }
-            if contentChanged && synchronizesLaunchAgents {
+            if contentChanged && triggersDataChangeAutomations {
                 MacAutomationStore.triggerDataChangeAutomations(for: .webSources, sourceID: source.id)
             }
         } catch {
@@ -622,105 +605,23 @@ final class MacWebSourceStore {
         case .once:
             guard let scheduledDate = source.scheduledDate else { return false }
             return scheduledDate <= now && lastRun < scheduledDate
-        case .daily:
-            var components = Calendar.current.dateComponents([.year, .month, .day], from: now)
-            components.hour = source.scheduledHour ?? 9
-            components.minute = source.scheduledMinute ?? 0
-            guard var boundary = Calendar.current.date(from: components) else { return false }
-            if boundary > now {
-                boundary = Calendar.current.date(byAdding: .day, value: -1, to: boundary) ?? boundary
-            }
-            return lastRun < boundary
-        case .weekly:
-            var components = DateComponents()
-            components.weekday = max(1, min(7, source.scheduledWeekday ?? 2))
-            components.hour = source.scheduledHour ?? 9
-            components.minute = source.scheduledMinute ?? 0
-            let searchStart = Calendar.current.date(byAdding: .day, value: -8, to: now) ?? now
-            guard let boundary = Calendar.current.nextDate(
-                after: searchStart,
-                matching: components,
-                matchingPolicy: .nextTime,
-                repeatedTimePolicy: .first,
-                direction: .forward
-            ), boundary <= now else { return false }
-            return lastRun < boundary
+        case .daily, .weekly:
+            let schedule = AppleAutomationSchedule(
+                frequency: frequency.rawValue,
+                time: String(format: "%02d:%02d", source.scheduledHour ?? 9, source.scheduledMinute ?? 0),
+                weekday: source.scheduledWeekday ?? 2
+            )
+            // Check the first occurrence since the last attempt. A fixed lookback
+            // can return last week's boundary even after this week's run is due.
+            guard let next = schedule.next(after: lastRun) else { return false }
+            return next <= now
         }
     }
 
     private func load() {
-        let canonical = registry.canonicalWebSources()
-        if !canonical.isEmpty {
-            sources = canonical.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            return
+        sources = registry.canonicalWebSources().sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
-        guard let data = try? Data(contentsOf: storeURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        do {
-            sources = try decoder.decode([MacWebSource].self, from: data)
-        } catch {
-            errorMessage = error.localizedDescription
-            return
-        }
-        registry.replaceWebSources(sources)
-        if registry.persistenceError == nil { try? fileManager.removeItem(at: storeURL) }
-    }
-
-    private static let launchctlQueue = DispatchQueue(label: "com.gaojc.Nola.web-source.launchctl", qos: .utility)
-
-    private func synchronizeLaunchAgents() {
-        let targets = sources.map { (label: launchAgentLabel(for: $0), plistURL: plistURL(for: $0)) }
-        Self.cleanupLegacyLaunchAgents(targets)
-    }
-
-    private func synchronize(_ source: MacWebSource) {
-        Self.cleanupLegacyLaunchAgents([(label: launchAgentLabel(for: source), plistURL: plistURL(for: source))])
-    }
-
-    private nonisolated static func cleanupLegacyLaunchAgents(_ targets: [(label: String, plistURL: URL)]) {
-        guard !targets.isEmpty else { return }
-        launchctlQueue.async {
-            let fileManager = FileManager.default
-            let uid = getuid()
-            for target in targets {
-                guard fileManager.fileExists(atPath: target.plistURL.path) else { continue }
-                try? runLaunchctl(["bootout", "gui/\(uid)/\(target.label)"])
-                try? fileManager.removeItem(at: target.plistURL)
-            }
-        }
-    }
-
-    private nonisolated static func runLaunchctl(_ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw NSError(
-                domain: "MacWebSourceStore",
-                code: Int(process.terminationStatus),
-                userInfo: [
-                    NSLocalizedDescriptionKey: String(
-                        format: String(localized: "launchctl %@ failed"),
-                        arguments.first ?? String(localized: "operation")
-                    )
-                ]
-            )
-        }
-    }
-
-    private func launchAgentLabel(for source: MacWebSource) -> String {
-        "com.gaojc.Nola.web-source.\(source.id.uuidString.lowercased())"
-    }
-
-    private func plistURL(for source: MacWebSource) -> URL {
-        fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-            .appendingPathComponent("\(launchAgentLabel(for: source)).plist")
     }
 
     private func webSourceLogURL(for source: MacWebSource) throws -> URL {

@@ -23,17 +23,17 @@ use nola_modules::updater::{
 };
 use nola_modules::{
     effective_mcp_servers,
-    download_update_package, search_memory_v2, MemorySearchFilter, ModulesSuite,
+    download_update_package, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
-use nola_tools::{ToolContext, ToolRegistry};
+use nola_tools::ToolContext;
 use nola_types::{
-    estimate_continuation_item_tokens, estimate_json_tokens, estimate_text_tokens, new_id, now_ms,
-    FrozenSystemBlock, HostCapabilities, MemoryItem,
+    estimate_continuation_item_tokens, sha256_hex, estimate_text_tokens, new_id, now_ms,
+    FrozenSystemBlock, HostCapabilities,
     PermissionProfile, ToolSpec,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+
 
 use crate::daemon::{clear_active_run, handle_envelope, register_active_run};
 
@@ -210,10 +210,6 @@ fn ffi_catch_void<F: FnOnce()>(f: F) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
 unsafe fn parse_json_slice(ptr: *const u8, len: usize) -> Option<Value> {
     if ptr.is_null() || len == 0 {
         return None;
@@ -383,6 +379,7 @@ pub unsafe extern "C" fn nola_core_application_open(
         set_last_open_error(Some(format!("failed to bind store vault path: {e}")));
         return std::ptr::null_mut();
     }
+    crate::orchestrator::recover_interrupted_runs(&store);
     // Unreadable recovery data must not make other conversations inaccessible.
     if let Err(e) = crate::daemon::recover_embedded_turns(&store) {
         eprintln!("Embedded turn recovery deferred: {e}");
@@ -798,132 +795,12 @@ pub unsafe extern "C" fn nola_core_application_intelligence_ingest(
         return to_owned_c_string(json!({"ok": false, "error": "null application"}).to_string());
     }
     let app_ref = unsafe { &*app };
-    let req = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
-    let ts = now_ms();
-    let mut ingested_events = 0usize;
-    let mut ingested_memories = 0usize;
-    let mut ingested_outcomes = 0usize;
-
-    if let Some(events) = req.arr_any(&["events"]) {
-        for ev in events {
-            let id = ev.str_any(&["id"])
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let title = ev.str_or(&["subject", "kind"], "event")
-                .to_string();
-            let summary = ev.str_or(&["summary"], "")
-                .to_string();
-            let item = MemoryItem {
-                id: id.clone(),
-                namespace: "intelligence:event".into(),
-                title,
-                content: if summary.is_empty() {
-                    ev.to_string()
-                } else {
-                    summary
-                },
-                tags: vec![ev.to_string()],
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            };
-            if app_ref.inner.store.upsert_memory(&item).is_ok() {
-                ingested_events += 1;
-            }
-        }
-    }
-
-    if let Some(cands) = req.arr_any(&["memory_candidates"]) {
-        for cand in cands {
-            let id = cand.str_any(&["semantic_key"])
-                .filter(|s| !s.is_empty())
-                .map(|k| format!("mem:{k}"))
-                .unwrap_or_else(new_id);
-            let statement = cand.str_or(&["statement", "content"], "")
-                .to_string();
-            let kind = cand.str_or(&["kind"], "semantic")
-                .to_string();
-            let mut cand_val = cand.clone();
-            if let Some(obj) = cand_val.as_object_mut() {
-                let missing_status = obj.str_any(&["status"])
-                    .map(|s| s.trim().is_empty())
-                    .unwrap_or(true);
-                if missing_status {
-                    obj.insert("status".into(), json!("active"));
-                }
-            }
-            let item = MemoryItem {
-                id,
-                namespace: "intelligence:memory".into(),
-                title: kind,
-                content: statement,
-                tags: vec![cand_val.to_string()],
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            };
-            if app_ref.inner.store.upsert_memory(&item).is_ok() {
-                ingested_memories += 1;
-            }
-        }
-    }
-
-    if let Some(outcomes) = req.arr_any(&["outcomes"]) {
-        for out in outcomes {
-            let id = out.str_any(&["id"])
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let task_type = out.str_or(&["task_type"], "task")
-                .to_string();
-            let item = MemoryItem {
-                id,
-                namespace: "intelligence:outcome".into(),
-                title: task_type,
-                content: out.to_string(),
-                tags: vec![out.to_string()],
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            };
-            if app_ref.inner.store.upsert_memory(&item).is_ok() {
-                ingested_outcomes += 1;
-            }
-        }
-    }
-
-    // Also support flat `{title, content}` ingestion for simple callers.
-    if ingested_events == 0 && ingested_memories == 0 && ingested_outcomes == 0 {
-        let content = req.str_or(&["content", "text"], "")
-            .to_string();
-        if !content.is_empty() {
-            let id = req.str_any(&["id"])
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let title = req.str_or(&["title"], "Intelligence")
-                .to_string();
-            let item = MemoryItem {
-                id: id.clone(),
-                namespace: "intelligence:memory".into(),
-                title,
-                content,
-                tags: Vec::new(),
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            };
-            if app_ref.inner.store.upsert_memory(&item).is_ok() {
-                ingested_memories += 1;
-            }
-        }
-    }
-
-    to_owned_c_string(
-        json!({
-            "ok": true,
-            "ingested_events": ingested_events,
-            "ingested_memories": ingested_memories,
-            "ingested_outcomes": ingested_outcomes
-        })
-        .to_string(),
-    )
+    let Some(request) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
+        return to_owned_c_string(json!({"ok":false,"error":"invalid_argument"}).to_string());
+    };
+    let result = crate::memory_control::ingest(&app_ref.inner.store, &request)
+        .unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()}));
+    to_owned_c_string(result.to_string())
     })
 }
 
@@ -945,36 +822,8 @@ pub unsafe extern "C" fn nola_core_application_intelligence_recall(
     let req = unsafe { parse_json_slice(json_ptr, json_len) }.unwrap_or_else(|| json!({}));
     let query = req.str_or(&["query"], "");
     let limit = req.u64_any(&["limit"]).unwrap_or(20) as usize;
-    let scored = app_ref
-        .inner
-        .store
-        .search_memory_scored(
-            query,
-            Some(&["intelligence:memory", "default", "intelligence:event"]),
-            limit.saturating_mul(3).clamp(20, 120),
-        )
-        .unwrap_or_default();
-    let mut items = Vec::new();
-    for (item, _) in scored {
-        if !item.eligible_for_context_recall() {
-            continue;
-        }
-        if items.len() >= limit {
-            break;
-        }
-        // This legacy API has no session or provider identity. Only public,
-        // active global memories may enter its prompt.
-        let meta = nola_modules::load_memory_metadata(&app_ref.inner.store, &item.id);
-        if meta.scope != nola_modules::MemoryScope::Global
-            || meta.sensitivity == nola_modules::MemorySensitivity::Sensitive
-            || meta.superseded_by.is_some()
-            || meta.valid_until_ms.is_some_and(|end| end <= nola_types::now_ms())
-            || meta.valid_from_ms.is_some_and(|start| start > nola_types::now_ms())
-        {
-            continue;
-        }
-        items.push(item);
-    }
+    let items: Vec<_> = nola_modules::memory::public_recall(&app_ref.inner.store, query, None, limit)
+        .unwrap_or_default().into_iter().take(limit).map(|rec| rec.item).collect();
     let context = items
         .iter()
         .map(|i| format!("- {}: {}", i.title, i.content))
@@ -1000,77 +849,8 @@ pub unsafe extern "C" fn nola_core_application_intelligence_snapshot(
         );
     }
     let app_ref = unsafe { &*app };
-    let parse_items = |ns: &str| -> Vec<Value> {
-        app_ref
-            .inner
-            .store
-            .search_memory("", Some(ns), 500)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| {
-                m.tags
-                    .first()
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-                    .unwrap_or_else(|| {
-                        json!({"id": m.id, "title": m.title, "statement": m.content, "content": m.content, "status": "active"})
-                    })
-            })
-            .collect()
-    };
-    let events = parse_items("intelligence:event");
-    let memories = parse_items("intelligence:memory");
-    // Additive projection for the two mobile dashboards. Keep the raw
-    // intelligence arrays intact for existing callers and activity history.
-    let store = &app_ref.inner.store;
-    let now = nola_types::now_ms();
-    let Ok(snapshot) = store.memory_snapshot() else {
-        return std::ptr::null_mut();
-    };
-    let active: Vec<Value> = snapshot
-        .into_iter()
-        .filter(|item| item.eligible_for_context_recall())
-        .filter_map(|item| {
-            let meta = nola_modules::load_memory_metadata(store, &item.id);
-            if !meta.is_active_at(now) {
-                return None;
-            }
-            let mut kind = meta.kind;
-            let mut confidence = meta.confidence;
-            let mut evidence = Vec::<String>::new();
-            if item.namespace == "intelligence:memory" {
-                if let Some(candidate) = item.tags.first().and_then(|tag| serde_json::from_str::<Value>(tag).ok()) {
-                    if candidate.str_or(&["status"], "active") != "active" { return None; }
-                    kind = if candidate.arr_any(&["tags"]).is_some_and(|tags| tags.iter().any(|t| t == "response_preference")) {
-                        nola_modules::MemoryKind::Preference
-                    } else {
-                        candidate.str_any(&["kind"]).and_then(nola_modules::MemoryKind::parse).unwrap_or(kind)
-                    };
-                    confidence = candidate.get("confidence").and_then(Value::as_f64).map_or(confidence, |v| v as f32);
-                    evidence.extend(candidate.arr_any(&["source_event_ids"]).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
-                }
-            } else if let Some(session) = meta.provenance.session_id {
-                evidence.push(session);
-            }
-            Some(json!({"id":item.id, "statement":item.content, "kind":kind.as_str(),
-                "confidence":confidence, "status":"active", "source_event_ids":evidence}))
-        }).collect();
-    let outcomes = parse_items("intelligence:outcome");
-    let strategies: Vec<Value> = app_ref
-        .inner
-        .store
-        .list_module_records::<Value>("memory_strategy")
-        .unwrap_or_default();
-    to_owned_c_string(
-        json!({
-            "schema_version": 1,
-            "events": events,
-            "memories": memories,
-            "active_memories": active,
-            "strategies": strategies,
-            "outcomes": outcomes
-        })
-        .to_string(),
-    )
+    crate::memory_control::intelligence_snapshot(&app_ref.inner.store)
+        .map(|value| to_owned_c_string(value.to_string())).unwrap_or(std::ptr::null_mut())
     })
 }
 
@@ -1214,28 +994,14 @@ pub unsafe extern "C" fn nola_core_intelligence_recall(
         );
     };
 
-    let filter = MemorySearchFilter::default();
-    let mut recalled_v2 = search_memory_v2(&store, query, &filter, limit).unwrap_or_default();
-    if recalled_v2.is_empty() && !query.is_empty() {
-        // Fallback: broader token search over all stored memories
-        if let Ok(all_mem) = store.search_memory("", None, 200) {
-            let now = nola_types::now_ms();
-            for m in all_mem.into_iter().filter(|m| m.eligible_for_context_recall()) {
-                let hay =
-                    format!("{} {} {}", m.title, m.content, m.tags.join(" ")).to_ascii_lowercase();
-                let hits = query_tokens
-                    .iter()
-                    .filter(|tok| hay.contains(tok.as_str()))
-                    .count();
-                if hits > 0 {
-                    let meta = nola_modules::load_memory_metadata(&store, &m.id);
-                    if meta.is_active_at(now) {
-                        recalled_v2.push(nola_modules::MemoryRecordV2::from_parts(m, meta));
-                    }
-                }
-            }
-            recalled_v2.truncate(limit);
-        }
+    let mut recalled_v2 = nola_modules::memory::public_recall(&store, query, None, limit).unwrap_or_default();
+    if recalled_v2.is_empty() && !query_tokens.is_empty() {
+        recalled_v2 = nola_modules::memory::public_recall(&store, "", None, 200).unwrap_or_default()
+            .into_iter().filter(|rec| {
+                let m = &rec.item;
+                let hay = format!("{} {} {}", m.title, m.content, m.tags.join(" ")).to_ascii_lowercase();
+                query_tokens.iter().any(|tok| hay.contains(tok))
+            }).take(limit).collect();
     }
 
     let mut items: Vec<Value> = Vec::new();
@@ -1360,36 +1126,17 @@ pub unsafe extern "C" fn nola_core_context_plan(
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
-    let window = nola_types::resolve_context_window(
-        req.u64_any(&["context_window_tokens"])
-            .map(|v| v as usize),
-    );
-    let reserved = req.u64_any(&["reserved_output_tokens"])
-        .unwrap_or(16_384) as usize;
-    let prompt_limit = req.u64_any(&["prompt_token_limit"])
-        .map(|v| v as usize)
-        .unwrap_or_else(|| window.saturating_sub(reserved).max(4_096));
-    let threshold_pct = req.u64_any(&["threshold_percent"])
-        .unwrap_or(60) as usize;
-    let trigger_tokens = req.u64_any(&["compact_threshold_tokens", "token_threshold"])
-        .map(|v| (v as usize).min((prompt_limit * 92) / 100).max(1_024.min(prompt_limit)))
-        .unwrap_or_else(|| (prompt_limit * threshold_pct) / 100);
+    let limits = crate::context_preparation::Limits::new(&req);
+    let prompt_limit = limits.limit;
+    let trigger_tokens = limits.trigger;
     let estimated = req.u64_any(&["estimated_tokens"])
         .unwrap_or(0) as usize;
     let msg_count = req.u64_any(&["message_count"])
         .unwrap_or(0) as usize;
-    let keep_recent = req.u64_any(&["keep_recent_messages"])
-        .unwrap_or(8) as usize;
-    let min_msgs = req.u64_any(&["min_messages_before_compaction"])
-        .unwrap_or(4) as usize;
-
-    let hard_limit_reached = estimated >= prompt_limit;
-    let should_compact = msg_count >= min_msgs && estimated >= trigger_tokens;
-    let archive_count = if should_compact {
-        msg_count.saturating_sub(keep_recent)
-    } else {
-        0
-    };
+    let keep_recent = limits.keep;
+    let hard_limit_reached = estimated > prompt_limit;
+    let should_compact = limits.needs_summary(estimated, msg_count, false);
+    let archive_count = if should_compact { msg_count - keep_recent } else { 0 };
     let usage_pct = if prompt_limit > 0 {
         (estimated as f64 / prompt_limit as f64) * 100.0
     } else {
@@ -1408,7 +1155,7 @@ pub unsafe extern "C" fn nola_core_context_plan(
             "hard_limit_reached": hard_limit_reached,
             "trigger_tokens": trigger_tokens,
             "prompt_token_limit": prompt_limit,
-            "target_tokens": (trigger_tokens * 75) / 100,
+            "target_tokens": limits.target,
             "keep_recent_messages": keep_recent,
             "archive_message_count": archive_count,
             "usage_percent": usage_pct,
@@ -1417,93 +1164,6 @@ pub unsafe extern "C" fn nola_core_context_plan(
         .to_string(),
     )
     })
-}
-
-fn message_tool_call_ids(msg: &Value) -> Vec<String> {
-    let mut ids = Vec::new();
-    for key in ["tool_calls", "toolCalls"] {
-        if let Some(arr) = msg.get(key).and_then(|v| v.as_array()) {
-            for tc in arr {
-                if let Some(id) = tc.str_any(&["id"]) {
-                    if !id.is_empty() {
-                        ids.push(id.to_string());
-                    }
-                }
-            }
-        }
-    }
-    if let Some(arr) = msg.arr_any(&["content"]) {
-        for blk in arr {
-            if blk.str_any(&["type"]) == Some("tool_use") {
-                if let Some(id) = blk.str_any(&["id"]) {
-                    if !id.is_empty() {
-                        ids.push(id.to_string());
-                    }
-                }
-            }
-        }
-    }
-    ids
-}
-
-fn message_tool_result_ids(msg: &Value) -> Vec<String> {
-    let mut ids = Vec::new();
-    if let Some(id) = msg.str_any(&["tool_call_id", "toolCallId", "tool_use_id"])
-    {
-        if !id.is_empty() {
-            ids.push(id.to_string());
-        }
-    }
-    if let Some(arr) = msg.arr_any(&["content"]) {
-        for blk in arr {
-            if blk.str_any(&["type"]) == Some("tool_result") {
-                if let Some(id) = blk.str_any(&["tool_use_id", "tool_call_id"])
-                {
-                    if !id.is_empty() {
-                        ids.push(id.to_string());
-                    }
-                }
-            }
-        }
-    }
-    ids
-}
-
-fn is_tool_result_message(msg: &Value) -> bool {
-    msg.str_any(&["role"]) == Some("tool")
-        || !message_tool_result_ids(msg).is_empty()
-}
-
-/// Find the indices belonging to the oldest removable non-system atomic group
-/// (never splitting a `tool_call` assistant message from its matching `tool_result` messages).
-fn oldest_removable_group_indices(messages: &[Value]) -> Option<Vec<usize>> {
-    let start = messages
-        .iter()
-        .position(|m| m.str_any(&["role"]) != Some("system"))?;
-    let mut group = vec![start];
-    let call_ids: BTreeSet<String> = message_tool_call_ids(&messages[start])
-        .into_iter()
-        .collect();
-    if !call_ids.is_empty() {
-        for (idx, msg) in messages.iter().enumerate().skip(start + 1) {
-            if msg.str_any(&["role"]) == Some("tool") {
-                let res_ids = message_tool_result_ids(msg);
-                if res_ids.is_empty() || res_ids.iter().any(|id| call_ids.contains(id)) {
-                    group.push(idx);
-                    continue;
-                }
-            }
-            let res_ids = message_tool_result_ids(msg);
-            if !res_ids.is_empty() && res_ids.iter().any(|id| call_ids.contains(id)) {
-                group.push(idx);
-                continue;
-            }
-            if !is_tool_result_message(msg) {
-                break;
-            }
-        }
-    }
-    Some(group)
 }
 
 /// Deterministic context preparation using Nola v2 token estimation, tool-pair atomic pruning,
@@ -1520,295 +1180,9 @@ pub unsafe extern "C" fn nola_core_context_prepare(
     let Some(req) = (unsafe { parse_json_slice(json_ptr, json_len) }) else {
         return std::ptr::null_mut();
     };
-    let mut messages = req.arr_any(&["messages"])
-        .cloned()
-        .unwrap_or_default();
-    let tools = req.arr_any(&["tools"])
-        .cloned()
-        .unwrap_or_default();
-    let budget = req.get("budget").cloned().unwrap_or_else(|| json!({}));
-    let reserved = budget.u64_any(&["reserved_output_tokens"])
-        .unwrap_or(16_384) as usize;
-    let window = nola_types::resolve_context_window(
-        budget.u64_any(&["context_window_tokens"])
-            .map(|v| v as usize),
-    );
-    let prompt_limit = budget.u64_any(&["prompt_token_limit"])
-        .map(|v| v as usize)
-        .unwrap_or_else(|| window.saturating_sub(reserved).max(4_096));
-    let keep_recent = budget.u64_any(&["keep_recent_messages"])
-        .unwrap_or(4) as usize;
-
-    let msg_tokens_before: usize = messages
-        .iter()
-        .map(estimate_continuation_item_tokens)
-        .sum();
-    let tool_tokens: usize = tools.iter().map(estimate_json_tokens).sum();
-    let before_tokens = msg_tokens_before + tool_tokens;
-
-    // Tier-1 Micro-Compaction first: before dropping any older turns, shrink oversized older
-    // `role == "tool"` payloads (> 1,200 chars, beyond the last 4 tool messages) while preserving
-    // `output_id`, `path`, `exit_code`, `error`, and a 240-char preview.
-    let mut micro_compacted = 0usize;
-    let mut current_msg_tokens = msg_tokens_before;
-    if current_msg_tokens + tool_tokens > prompt_limit {
-        let tool_indices: Vec<usize> = messages
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| {
-                (m.str_any(&["role"]) == Some("tool")).then_some(i)
-            })
-            .collect();
-        let eligible = tool_indices.len().saturating_sub(4);
-        for &idx in tool_indices.iter().take(eligible) {
-            if let Some(content_str) = messages[idx].get("content").and_then(|v| v.as_str()) {
-                if content_str.len() > 1_200 {
-                    let before_tok = estimate_continuation_item_tokens(&messages[idx]);
-                    let preview: String = content_str.chars().take(240).collect();
-                    let mut compact = serde_json::Map::new();
-                    compact.insert("compacted".into(), Value::Bool(true));
-                    compact.insert("original_bytes".into(), json!(content_str.len()));
-                    if let Ok(parsed) = serde_json::from_str::<Value>(content_str) {
-                        if let Some(obj) = parsed.as_object() {
-                            for key in ["output_id", "path", "exit_code", "error", "count", "status"] {
-                                if let Some(v) = obj.get(key) {
-                                    if !v.is_object() && !v.is_array() {
-                                        compact.insert(key.to_string(), v.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    compact.insert("preview".into(), Value::String(preview));
-                    if let Some(msg_obj) = messages[idx].as_object_mut() {
-                        msg_obj.insert("content".into(), Value::String(Value::Object(compact).to_string()));
-                    }
-                    let after_tok = estimate_continuation_item_tokens(&messages[idx]);
-                    current_msg_tokens =
-                        current_msg_tokens.saturating_sub(before_tok.saturating_sub(after_tok));
-                    micro_compacted += 1;
-                }
-            }
-        }
-    }
-
-    // Tier-2 Atomic Group Compaction when STILL exceeding prompt_limit,
-    // strictly preserving tool_call / tool_result pair integrity.
-    let mut archived = 0usize;
-    let mut transactions = 0usize;
-    let mut dropped_by_role: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
-    let mut record_dropped = |removed: &Value, seq_idx: usize| -> usize {
-        let role = removed.str_or(&["role"], "unknown")
-            .to_string();
-        let mid = removed.str_any(&["id"])
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("{role}:dropped:{seq_idx}"));
-        let tok = estimate_continuation_item_tokens(removed);
-        let entry = dropped_by_role
-            .entry(role)
-            .or_insert_with(|| (0, Vec::new()));
-        entry.0 += tok;
-        entry.1.push(mid);
-        tok
-    };
-    while current_msg_tokens + tool_tokens > prompt_limit && messages.len() > keep_recent.max(1) {
-        let Some(group_indices) = oldest_removable_group_indices(&messages) else {
-            break;
-        };
-        if messages.len().saturating_sub(group_indices.len()) < keep_recent.max(1) {
-            break;
-        }
-        for &idx in group_indices.iter().rev() {
-            let removed = messages.remove(idx);
-            let tok = record_dropped(&removed, archived);
-            current_msg_tokens = current_msg_tokens.saturating_sub(tok);
-            archived += 1;
-        }
-        transactions += 1;
-    }
-
-    // Defensive orphan sweep: ensure no surviving tool_result references a pruned tool_call_id.
-    let surviving_call_ids: BTreeSet<String> =
-        messages.iter().flat_map(message_tool_call_ids).collect();
-    if archived > 0 {
-        let mut idx = 0;
-        while idx < messages.len() {
-            let res_ids = message_tool_result_ids(&messages[idx]);
-            if !res_ids.is_empty() && res_ids.iter().all(|id| !surviving_call_ids.contains(id)) {
-                let removed = messages.remove(idx);
-                let tok = record_dropped(&removed, archived);
-                current_msg_tokens = current_msg_tokens.saturating_sub(tok);
-                archived += 1;
-            } else {
-                idx += 1;
-            }
-        }
-    }
-
-    let (mut component_metrics, injected_comp_tokens) =
-        insert_context_components(&mut messages, req.get("components"));
-    if req.get("components").is_none() && !messages.is_empty() {
-        let used_ids: Vec<String> = messages
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
-                m.str_any(&["id"])
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("msg:{i}"))
-            })
-            .collect();
-        component_metrics.push(json!({
-            "id": "system:messages",
-            "component": "system",
-            "kind": "system",
-            "tokens": current_msg_tokens,
-            "used_tokens": current_msg_tokens,
-            "dropped_tokens": dropped_by_role.values().map(|(t, _)| *t).sum::<usize>(),
-            "truncated_tokens": 0,
-            "used_ids": used_ids,
-            "dropped_ids": dropped_by_role.values().flat_map(|(_, ids)| ids.clone()).collect::<Vec<_>>(),
-            "truncated_ids": [],
-            "chars": messages.iter().map(|m| m.to_string().chars().count()).sum::<usize>(),
-            "included": true
-        }));
-    }
-
-    current_msg_tokens += injected_comp_tokens;
-    let after_tokens = current_msg_tokens + tool_tokens;
-    let changed = archived > 0 || micro_compacted > 0;
-    let action = if changed { "compacted" } else { "ready" };
-    let reason = if archived > 0 {
-        "compacted_to_budget"
-    } else if micro_compacted > 0 {
-        "micro_compacted_to_budget"
-    } else {
-        "within_budget"
-    };
-    let usage_pct = if prompt_limit > 0 {
-        (after_tokens as f64 / prompt_limit as f64) * 100.0
-    } else {
-        0.0
-    };
-    let payload_digest = sha256_hex(
-        json!({"messages": &messages, "tools": &tools})
-            .to_string()
-            .as_bytes(),
-    );
-
-    to_owned_c_string(
-        json!({
-            "schema_version": 1,
-            "action": action,
-            "messages": messages,
-            "tools": tools,
-            "payload_digest": payload_digest,
-            "changed": changed,
-            "reason": reason,
-            "metrics": {
-                "message_tokens": current_msg_tokens,
-                "tool_schema_tokens": tool_tokens,
-                "total_prompt_tokens": after_tokens,
-                "prompt_token_limit": prompt_limit,
-                "reserved_output_tokens": reserved,
-                "usage_percent": usage_pct,
-                "before_tokens": before_tokens,
-                "after_tokens": after_tokens,
-                "trigger_tokens": prompt_limit,
-                "target_tokens": prompt_limit,
-                "archive_message_count": archived,
-                "micro_compacted_tools": micro_compacted,
-                "transaction_count": transactions
-            },
-            "component_metrics": component_metrics
-        })
-        .to_string(),
-    )
+    let messages = req.arr_any(&["messages"]).cloned().unwrap_or_default();
+    to_owned_c_json(crate::context_preparation::prepare(&req, messages, false))
     })
-}
-
-/// Apply the same per-component bounds to both native preparation entry points.
-pub(crate) fn insert_context_components(
-    messages: &mut Vec<Value>,
-    components: Option<&Value>,
-) -> (Vec<Value>, usize) {
-    // Compute real component metrics AND inject context components as bounded system messages,
-    // emitting all 7 canonical MacCoreComponentMetric keys alongside legacy fields.
-    let mut component_metrics: Vec<Value> = Vec::new();
-    let mut injected_system_messages: Vec<Value> = Vec::new();
-    if let Some(components) = components.and_then(|v| v.as_array()) {
-        for comp in components {
-            // Never turn an invalid source reference into unscoped system text.
-            if ["context_source_id", "context_system_source"].iter().any(|key| {
-                comp.get(*key).is_some_and(|origin| !origin.is_null()
-                    && origin.as_str().is_none_or(|id| id.trim().is_empty()))
-            }) {
-                continue;
-            }
-            let id = comp.str_or(&["id", "kind"], "component");
-            let kind = comp.str_or(&["kind"], "context");
-            let raw_text = comp.str_any(&["content"])
-                .map(ToString::to_string)
-                .unwrap_or_else(|| comp.to_string());
-            let raw_chars = raw_text.chars().count();
-            let raw_tokens = estimate_text_tokens(&raw_text);
-            let max_comp_chars = if kind == "platform_data" {
-                3_500
-            } else {
-                16_000
-            };
-            let (bounded_text, was_truncated) = if raw_chars > max_comp_chars {
-                let prefix: String = raw_text.chars().take(max_comp_chars).collect();
-                (format!("{prefix}\n...[truncated]"), true)
-            } else {
-                (raw_text, false)
-            };
-            let used_tok = estimate_text_tokens(&bounded_text);
-            let truncated_tok = if was_truncated {
-                raw_tokens.saturating_sub(used_tok)
-            } else {
-                0
-            };
-            if !bounded_text.trim().is_empty() {
-                let mut message = json!({
-                    "id": id, "role": "system", "content": bounded_text, "context_kind": kind
-                });
-                for key in ["context_source_id", "context_system_source"] {
-                    if let Some(origin) = comp.get(key).and_then(Value::as_str) {
-                        message[key] = json!(origin);
-                    }
-                }
-                injected_system_messages.push(message);
-            }
-            component_metrics.push(json!({
-                "id": id,
-                "component": id,
-                "kind": kind,
-                "tokens": used_tok,
-                "used_tokens": used_tok,
-                "dropped_tokens": 0,
-                "truncated_tokens": truncated_tok,
-                "used_ids": if was_truncated { json!([]) } else { json!([id]) },
-                "dropped_ids": [],
-                "truncated_ids": if was_truncated { json!([id]) } else { json!([]) },
-                "chars": bounded_text.chars().count(),
-                "included": true
-            }));
-        }
-    }
-    let mut injected_comp_tokens = 0usize;
-    if !injected_system_messages.is_empty() {
-        for msg in &injected_system_messages {
-            injected_comp_tokens += estimate_text_tokens(&msg.to_string());
-        }
-        let insert_pos = messages
-            .iter()
-            .position(|m| m.str_any(&["role"]) != Some("system"))
-            .unwrap_or(messages.len());
-        for (offset, msg) in injected_system_messages.into_iter().enumerate() {
-            messages.insert(insert_pos + offset, msg);
-        }
-    }
-    (component_metrics, injected_comp_tokens)
 }
 
 /// Deterministic memory selection policy filter for mobile hosts.
@@ -2092,11 +1466,14 @@ fn is_data_source_contract_stale(
     }
 
     // Schema B: `observedAt` / `validatedAt` + `maximumAgeMinutes` (Apple/Android canonical contract)
-    let observed_val = obj
-        .get("observedAt")
-        .or_else(|| obj.get("observed_at"))
+    // Apple encodes an absent observation as JSON null. Fall back to validation
+    // only for missing observations, never for malformed non-null timestamps.
+    let observed = obj.get("observedAt").or_else(|| obj.get("observed_at"));
+    let observed_val = observed
+        .filter(|v| !v.is_null())
         .or_else(|| obj.get("validatedAt"))
-        .or_else(|| obj.get("validated_at"));
+        .or_else(|| obj.get("validated_at"))
+        .or(observed);
     let max_age_min = obj.u64_any(&["maximumAgeMinutes", "maximum_age_minutes"]);
     if let (Some(obs_v), Some(max_min)) = (observed_val, max_age_min) {
         let Some(observed_at) = parse_timestamp_utc(obs_v) else {
@@ -2369,10 +1746,39 @@ fn declared_tool_metadata(tool: &Value) -> (String, String, String) {
     (capability, permission, risk)
 }
 
-/// Resolve deterministic tool policy decision for mobile hosts (matches `tool_policy_v1_golden.json`).
-/// Strictly derives policy from explicit declared `effect`/`capability`/`permission`/`risk` fields
-/// rather than guessing from `tool_id` keywords.
-///
+// Both policy layers can narrow access. Empty lists impose no additional
+// restriction. A malformed list must never broaden access.
+fn policy_denial(policy: &Value, tool: &str, capability: &str) -> Option<&'static str> {
+    let restricted = |layer: &Value, key: &str, target: &str, allow: bool| {
+        let Some(value) = layer.get(key) else { return false };
+        let Some(items) = value.as_array() else { return true };
+        if items.is_empty() { return false; }
+        let found = items.iter().any(|item| item.as_str().is_some_and(|name| {
+            name == target || (target == "skill" && name == "Skill")
+        }));
+        items.iter().any(|item| !item.is_string()) || found != allow
+    };
+    for layer in [policy.get("user_policy"), policy.get("conversation")].into_iter().flatten() {
+        if !layer.is_object() || restricted(layer, "deny_tools", tool, false)
+            || restricted(layer, "allow_tools", tool, true) {
+            return Some("denied_by_policy");
+        }
+        if restricted(layer, "deny_capabilities", capability, false)
+            || restricted(layer, "allow_capabilities", capability, true) {
+            return Some("capability_denied");
+        }
+    }
+    None
+}
+
+fn identity_matches(policy: &Value) -> bool {
+    let Some(expected) = policy.get("expected_identity").filter(|v| !v.is_null()) else { return true };
+    expected.is_object() && ["host_id", "client_id", "session_id"].iter().all(|&field| {
+        expected[field].is_null() || (expected[field].is_string() && expected[field] == policy["runtime"][field])
+    })
+}
+
+/// Resolve tool policy for native clients.
 /// # Safety
 /// `json_ptr` must point to `json_len` readable UTF-8 bytes.
 #[no_mangle]
@@ -2387,61 +1793,19 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
     let platform = req.str_or(&["platform"], "ios");
     let now_ms_val = req.i64_any(&["now_ms"])
         .unwrap_or_else(now_ms);
-    let runtime = req.get("runtime").cloned().unwrap_or_else(|| json!({}));
+    let runtime = &req["runtime"];
     let manifest_valid_until_ms = runtime.i64_any(&["expires_at_ms"])
         .unwrap_or(now_ms_val + 60_000);
     let max_risk = req
         .pointer("/user_policy/max_risk")
         .and_then(|v| v.as_str())
         .unwrap_or("high");
-    let user_deny_tools: Vec<String> = req
-        .pointer("/user_policy/deny_tools")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let conv_deny_tools: Vec<String> = req
-        .pointer("/conversation/deny_tools")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let user_deny_caps: Vec<String> = req
-        .pointer("/user_policy/deny_capabilities")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let valid_identity = identity_matches(&req);
     let authorizations = runtime.get("authorizations").and_then(|v| v.as_object());
-    let egress_routes: Vec<String> = req
-        .pointer("/user_policy/allow_result_egress_routes")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let egress_grants = req.arr_any(&["result_egress_grants"])
-        .cloned()
-        .unwrap_or_default();
-
-    let tools_raw: Vec<Value> = runtime
-        .get("tools")
-        .or_else(|| req.get("available_tools"))
-        .or_else(|| req.get("tools"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let egress_routes = req.pointer("/user_policy/allow_result_egress_routes")
+        .and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let egress_grants = req.arr_any(&["result_egress_grants"]).map(Vec::as_slice).unwrap_or_default();
+    let tools_raw = runtime.arr_any(&["tools"]).map(Vec::as_slice).unwrap_or_default();
 
     let mut enabled_tools = Vec::new();
     let mut disabled_tools = Vec::new();
@@ -2451,7 +1815,7 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
         .and_then(|v| v.as_str())
         .unwrap_or("device");
 
-    for tool in &tools_raw {
+    for tool in tools_raw {
         let raw_tool_id = tool.str_or(&["tool_id", "name"], "");
         if raw_tool_id == "skill_context" {
             continue;
@@ -2497,23 +1861,24 @@ pub unsafe extern "C" fn nola_core_tool_policy_resolve(
             Some("tool_unavailable")
         } else if manifest_valid_until_ms <= now_ms_val {
             Some("manifest_expired")
-        } else if user_deny_tools.iter().any(|d| d == &tool_id)
-            || conv_deny_tools.iter().any(|d| d == &tool_id)
-        {
+        } else if !valid_identity {
             Some("denied_by_policy")
-        } else if user_deny_caps.iter().any(|c| c == &capability) {
-            Some("capability_denied")
+        } else if let Some(reason) = policy_denial(&req, &tool_id, &capability) {
+            Some(reason)
         } else if !matches!(authorization.as_str(), "granted" | "not_required" | "ask") {
             Some("authorization_not_granted")
         } else if risk_rank(&risk) > risk_rank(max_risk) {
             Some("risk_exceeds_user_policy")
-        } else if !egress_routes.is_empty() && !egress_routes.iter().any(|r| r == &route) {
+        } else if !egress_routes.is_empty() && !egress_routes.iter().any(|r| r == route.as_str()) {
             Some("result_egress_route_denied")
         } else if !egress_grants.is_empty()
             && !egress_grants.iter().any(|g| {
                 g.str_any(&["tool_id"]) == Some(tool_id.as_str())
-                    && g.i64_any(&["expires_at_ms"])
-                        .is_none_or(|exp| exp > now_ms_val)
+                    && g["route"] == route
+                    && ["manifest_id", "host_id", "client_id", "session_id"].iter().all(|&key| {
+                        g.str_non_empty(&[key]).is_some() && g[key] == runtime[key]
+                    })
+                    && g.i64_any(&["expires_at_ms"]).is_some_and(|exp| exp > now_ms_val)
             })
         {
             Some("result_egress_grant_missing")
@@ -2586,117 +1951,29 @@ pub unsafe extern "C" fn nola_core_tool_policy_mcp_allowed(
     let policy = req.get("policy");
     let desc = req.get("descriptor");
 
-    let target_id = desc
-        .and_then(|d| {
-            d.get("tool_id")
-                .or_else(|| d.get("id"))
-                .or_else(|| d.get("tool_name"))
-                .or_else(|| d.get("name"))
-                .or_else(|| d.get("server_id"))
-        })
-        .or_else(|| {
-            req.get("server_id")
-                .or_else(|| req.get("tool_id"))
-                .or_else(|| req.get("tool_name"))
-                .or_else(|| req.get("id"))
-        })
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let Some(tool_id) = target_id else {
+    let Some(tool_id) = desc.and_then(|d| d.str_non_empty(&["tool_id", "id", "tool_name", "name"]))
+        .or_else(|| req.str_non_empty(&["tool_id", "tool_name", "id"])) else { return false };
+    for source in [Some(&req), policy, desc].into_iter().flatten() {
+        if source.bool_any(&["denied"]) == Some(true)
+            || source.bool_any(&["enabled"]) == Some(false)
+            || source.str_any(&["authorization"]).is_some_and(|a| !matches!(a, "granted" | "not_required")) {
+            return false;
+        }
+    }
+    let p = policy.unwrap_or(&req);
+    let capability = desc.and_then(|d| d.str_any(&["capability"])).unwrap_or("mcp");
+    if !identity_matches(p) || policy_denial(p, tool_id, capability).is_some() {
         return false;
+    }
+    let Some(runtime) = p.get("runtime") else {
+        return p.bool_any(&["enabled"]) == Some(true);
     };
-
-    let denied = policy
-        .and_then(|p| p.bool_any(&["denied"]))
-        .or_else(|| desc.and_then(|d| d.bool_any(&["denied"])))
-        .or_else(|| req.bool_any(&["denied"]))
-        .unwrap_or(false);
-    if denied {
-        return false;
-    }
-
-    let auth_ok = policy
-        .and_then(|p| p.str_any(&["authorization"]))
-        .or_else(|| desc.and_then(|d| d.str_any(&["authorization"])))
-        .or_else(|| req.str_any(&["authorization"]))
-        .is_none_or(|a| a == "granted" || a == "not_required");
-    if !auth_ok {
-        return false;
-    }
-
-    // Case 1: Explicit boolean `enabled` in `policy` or top-level `req`
-    if let Some(enabled) = policy
-        .and_then(|p| p.bool_any(&["enabled"]))
-        .or_else(|| req.bool_any(&["enabled"]))
-    {
-        if !enabled {
-            return false;
-        }
-        if desc.and_then(|d| d.bool_any(&["enabled"])) == Some(false) {
-            return false;
-        }
-        return true;
-    }
-
-    // Case 2: Full macOS `ToolPolicyInput` object inside `policy` (`user_policy` / `runtime`)
-    if let Some(p) = policy {
-        if p.get("user_policy").is_some() || p.get("runtime").is_some() {
-            if desc.and_then(|d| d.bool_any(&["enabled"])) == Some(false) {
-                return false;
-            }
-            let now_ms_val = p.i64_any(&["now_ms"])
-                .unwrap_or_else(now_ms);
-            if let Some(exp) = p.pointer("/runtime/expires_at_ms").and_then(|v| v.as_i64()) {
-                if exp <= now_ms_val {
-                    return false;
-                }
-            }
-            let deny_hit = |ptr: &str| -> bool {
-                p.pointer(ptr)
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(tool_id)))
-            };
-            if deny_hit("/user_policy/deny_tools") || deny_hit("/conversation/deny_tools") {
-                return false;
-            }
-            let capability = desc
-                .and_then(|d| d.str_any(&["capability"]))
-                .unwrap_or("mcp");
-            if p.pointer("/user_policy/deny_capabilities")
-                .and_then(|v| v.as_array())
-                .is_some_and(|arr| arr.iter().any(|c| c.as_str() == Some(capability)))
-            {
-                return false;
-            }
-            let max_risk = p
-                .pointer("/user_policy/max_risk")
-                .and_then(|v| v.as_str())
-                .unwrap_or("high");
-            let risk = desc
-                .and_then(|d| {
-                    d.str_any(&["risk", "effect"])
-                })
-                .unwrap_or("medium");
-            if risk_rank(risk) > risk_rank(max_risk) {
-                return false;
-            }
-            if let Some(cap_auth) = p
-                .pointer("/runtime/authorizations")
-                .and_then(|v| v.as_object())
-                .and_then(|m| m.get(capability))
-                .and_then(|v| v.as_str())
-            {
-                if cap_auth != "granted" && cap_auth != "not_required" {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
-    false
+    let risk = desc.and_then(|d| d.str_any(&["risk", "effect"])).unwrap_or("medium");
+    let max_risk = p["user_policy"].str_or(&["max_risk"], "high");
+    runtime.i64_any(&["expires_at_ms"]).is_some_and(|exp| exp > now_ms())
+        && risk_rank(risk) <= risk_rank(max_risk)
+        && runtime["authorizations"][capability].as_str()
+            .is_none_or(|a| matches!(a, "granted" | "not_required"))
     })
 }
 
@@ -3233,8 +2510,7 @@ pub unsafe extern "C" fn nola_core_child_pump_start(
                 if let (Some(route), false) = (resolved_route, force_host_exchange) {
                     match crate::config::http_model_caller(120) {
                         Ok(caller) => {
-                            let mut reg = ToolRegistry::with_builtin_tools();
-                            suite.register_tools(&mut reg);
+                            let reg = suite.tool_registry();
                             let engine =
                                 AgentEngine::new(store.clone(), Arc::new(reg), Arc::new(caller));
                             let sys_prompt = req.str_or(&["system_prompt"], "You are a helpful Nola child assistant.");
@@ -5293,7 +4569,7 @@ ffi_json_fn!(nola_core_lan_discover_json, |req| {
 });
 
 ffi_json_fn!(nola_core_automation_plan_json, |req| {
-    crate::remote_host_client::automation_plan_json(&req.unwrap_or_else(|| json!({})))
+    crate::automation_schedule::automation_plan_json(&req.unwrap_or_else(|| json!({})))
 });
 
 /// Safe UTF-8 token estimator exported across the C-ABI boundary.

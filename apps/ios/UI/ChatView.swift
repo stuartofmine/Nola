@@ -1880,7 +1880,6 @@ struct ChatView: View {
                 await expertSubmission?.restoreConversation(id.uuidString)
                 guard !Task.isCancelled else { return }
                 applyExpertHistoryContinuation()
-                if inputText.isEmpty, let text = expertSubmission?.pendingAdmissionText { inputText = text }
                 if let association = expertSubmission?.conversationAssociation {
                     do {
                         try agentRoomWorkspace.open(association.room, container: container)
@@ -3058,20 +3057,29 @@ struct ChatView: View {
 
     private func errorRecoveryBanner(_ message: String, occurrenceID: UUID) -> some View {
         let canRetry = messages.contains(where: { $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        let alreadyShown = messages.last.map { last in
+            last.role == .assistant && ChatResponseStatusPolicy.terminalState(last.metadata) == .failed &&
+                message.hasSuffix(ChatResponseStatusPolicy.failedSummary(for: last))
+        } ?? false
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(DesignTokens.dangerColor)
-                    .padding(.top, 1)
-                    .accessibilityHidden(true)
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .center, spacing: 8) {
+                if alreadyShown && canRetry {
+                    editFailedPromptButton(occurrenceID)
+                    Spacer(minLength: 0)
+                } else {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(DesignTokens.dangerColor)
+                        .padding(.top, 1)
+                        .accessibilityHidden(true)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Button {
                     dismissChatError(occurrenceID)
                 } label: {
@@ -3084,25 +3092,26 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("chat.error.dismiss", "Dismiss", comment: "Dismiss chat error"))
             }
-            if canRetry {
-                HStack(spacing: 12) {
-                    Button {
-                        restoreLastPromptForEditing(occurrenceID)
-                    } label: {
-                        Text(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DesignTokens.primaryColor)
-                            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Spacer(minLength: 0)
-                }
+            if canRetry && !alreadyShown {
+                editFailedPromptButton(occurrenceID)
             }
         }
         .padding(.horizontal, DesignTokens.spacing_lg)
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
+    }
+
+    private func editFailedPromptButton(_ occurrenceID: UUID) -> some View {
+        Button {
+            restoreLastPromptForEditing(occurrenceID)
+        } label: {
+            Text(tr("chat.error.edit_retry", "Edit and try again", comment: "Edit failed prompt action"))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.primaryColor)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func restoreLastPromptForEditing(_ occurrenceID: UUID) {
@@ -3709,6 +3718,7 @@ struct ChatView: View {
         container.chatManager.clearHostPermissionSubmissionError()
         do { try container.chatManager.validateNewMessageAdmission() }
         catch IOSLocalRunAdmissionError.blocked(let owner, let run) {
+            composerFocused = false
             activeAlert = .blockedRun(owner, run)
             return
         } catch {
@@ -3891,6 +3901,7 @@ struct ChatView: View {
                     submittedTurns.removeValue(forKey: conversationId)
                     if container.chatManager.currentConversationId == owner {
                         messages.removeAll { $0.id == userMessageId || $0.id == assistantMessageId }
+                        composerFocused = false
                         activeAlert = .blockedRun(owner, run)
                     }
                     return
@@ -5000,10 +5011,10 @@ private struct IOSConversationAccessSheet: View {
                             }
                             if systemSources?.allowed.contains(key) == true,
                                let status = systemPermission[type], status != .authorized || (type == .health && !container.healthDataSourceEnabled) {
-                                if type == .health && container.healthDataSourceEnabled && HealthDataSource.hasCompletedAuthorizationRequest {
+                                if status == .denied || status == .insufficient || status == .restricted || (type == .health && container.healthDataSourceEnabled && HealthDataSource.hasCompletedAuthorizationRequest) {
                                     Button(L10n.string("permission.go_to_settings")) { container.openAppSettings() }
                                 } else {
-                                    Button(String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)) {
+                                    Button(NSLocalizedString("data_sources.runtime.action.allow", value: "Allow access", comment: "Allow data source access action")) {
                                         requestSource(type, key: key)
                                     }.disabled(requestingSource != nil)
                                 }
@@ -5044,9 +5055,7 @@ private struct IOSConversationAccessSheet: View {
 
     private func refreshSystemPermissions() async {
         var statuses = DataSourcePermissionManager.shared.checkAllPermissions()
-        if let health = container.healthDataSource, await health.currentReadAuthorizationState() == .authorized {
-            statuses[.health] = .authorized
-        }
+        statuses[.health] = await container.sourceReadPermission(.health)
         systemPermission = statuses
     }
 
@@ -5056,15 +5065,7 @@ private struct IOSConversationAccessSheet: View {
         Task { @MainActor in
             defer { requestingSource = nil }
             do {
-                let permissions = DataSourcePermissionManager.shared
-                let ready: Bool
-                switch type {
-                case .health: ready = await container.requestHealthAuthorization()
-                case .contacts: ready = try await permissions.requestContactsPermission()
-                case .calendars: ready = try await permissions.requestCalendarPermission()
-                case .reminders: ready = try await permissions.requestRemindersPermission()
-                case .url: return
-                }
+                let ready = try await container.requestSourceReadAccess(type)
                 await refreshSystemPermissions()
                 guard ready else {
                     failure = String(format: NSLocalizedString("data_source_detail.permission_alert.message_format", comment: ""), type.displayName)

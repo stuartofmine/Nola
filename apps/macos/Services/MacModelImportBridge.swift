@@ -156,7 +156,11 @@ nonisolated final class MacModelImportBridge: @unchecked Sendable {
             guard let raw = response["snapshot"] else { throw invalidResponse() }
             let updated = try JSONDecoder().decode(MacModelConnectionSnapshot.self,
                 from: JSONSerialization.data(withJSONObject: raw))
-            guard updated.id == confirmation.connection_id, updated.revision > confirmation.expected_revision,
+            guard updated.id == confirmation.connection_id, updated.revision == confirmation.expected_revision,
+                  updated.document.capability_assessments?.contains(where: {
+                      $0.model_id == confirmation.model_id && $0.protocol == confirmation.protocol &&
+                      $0.evidence?.text_generation == true && $0.evidence?.credential_binding == confirmation.credential_binding
+                  }) == true,
                   updated.document.connection.account_id == confirmation.account_id,
                   updated.document.connection.base_url == probeRoute?.document.connection.base_url else { throw invalidResponse() }
             return updated

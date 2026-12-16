@@ -333,7 +333,9 @@ val fetchLlamaAndroidRelease by tasks.registering(org.gradle.api.tasks.Exec::cla
     val repoRoot = rootProject.projectDir.parentFile.parentFile
     val outputDir = layout.buildDirectory.dir("llama-release").get().asFile
     workingDir(repoRoot)
-    commandLine("bash", "scripts/fetch_android_llama_release.sh", outputDir.absolutePath)
+    val fetchScript = repoRoot.resolve("scripts/fetch_android_llama_release.sh")
+    inputs.file(fetchScript)
+    commandLine("bash", fetchScript.absolutePath, outputDir.absolutePath)
     outputs.dir(outputDir)
 }
 

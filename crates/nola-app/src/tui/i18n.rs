@@ -477,15 +477,8 @@ impl TuiLocale {
         route: &ModelRouteConfig,
         latest_usage: &TokenUsage,
     ) -> String {
-        let excl_cache = route.protocol == ModelProtocol::AnthropicMessages
-            || latest_usage.cache_read_tokens > latest_usage.input_tokens;
-        let used_tokens = if excl_cache {
-            latest_usage.input_tokens
-                .saturating_add(latest_usage.cache_read_tokens)
-                .saturating_add(latest_usage.cache_write_tokens)
-        } else {
-            latest_usage.input_tokens
-        };
+        let excl_cache = route.protocol == ModelProtocol::AnthropicMessages;
+        let used_tokens = latest_usage.prompt_tokens(excl_cache);
         let window = route.context_window.max(1) as u64;
         let pct = ((used_tokens as f64 / window as f64) * 100.0).min(100.0);
         let used_k = used_tokens as f64 / 1000.0;

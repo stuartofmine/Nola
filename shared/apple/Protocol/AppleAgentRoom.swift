@@ -152,14 +152,3 @@ nonisolated struct AppleRoomExecutionClaim<JSON: Codable & Sendable>: Decodable,
         case dispatchPermitted = "dispatch_permitted"
     }
 }
-
-nonisolated struct AppleRoomUserMessageAdmission: Codable, Equatable, Sendable {
-    let conversationID: String
-    let messageID: String
-    let text: String
-    let createdAtMs: Int64
-    enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", messageID = "message_id", text
-        case createdAtMs = "created_at_ms"
-    }
-}

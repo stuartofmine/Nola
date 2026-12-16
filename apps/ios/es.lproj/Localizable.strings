@@ -143,10 +143,6 @@
 "model.test.output" = "Salida";
 "model.test.empty" = "Ejecuta una prueba para ver aquí la respuesta.";
 "model.test.close" = "Cerrar";
-"notification.about_summary.desc" = "Los resúmenes se generan a partir de tu calendario, tareas pendientes, datos de salud y más para ayudarte a planificar tu día.";
-"notification.about_summary.title" = "Acerca de resúmenes inteligentes";
-"notification.ai_summary.desc" = "Este resumen es generado por IA basado en tu horario, recordatorios y otros datos";
-"notification.ai_summary.title" = "Resumen inteligente de IA";
 "notification.cancelled" = "Notificación cancelada";
 "notification.content.removed" = "Este contenido ha sido eliminado o está temporalmente no disponible";
 "notification.content.unavailable" = "Contenido no disponible";
@@ -157,10 +153,7 @@
 "notification.notes.title" = "Notas";
 "notification.open.raw" = "Abrir contenido crudo";
 "notification.pending.title" = "Notificación pendiente";
-"notification.priority" = "Prioridad";
 "notification.scheduled.notice" = "Esta notificación está programada y se enviará a la hora designada. Puedes marcarla como manejada temprano para cancelar la entrega.";
-"notification.suggested_actions" = "Acciones sugeridas";
-"notification.tap_summary_action" = "Toca el resumen para realizar acciones relacionadas";
 "notification.undo" = "Deshacer";
 "notification.view_in_browser" = "Ver contenido completo en el navegador";
 "onboarding.complete" = "Todo listo";
@@ -231,11 +224,6 @@
 "urlsources.delete.title" = "Eliminar acción";
 "urlsources.detected_format" = "Detectado: %1$@";
 
-"background_refresh.section.title" = "Actualización en segundo plano";
-"background_refresh.disabled.message" = "La actualización en segundo plano está desactivada o restringida. Es posible que las acciones programadas no se ejecuten en segundo plano.";
-"background_refresh.open_settings" = "Abrir ajustes del sistema";
-"background_refresh.hint" = "Actívala en Ajustes > General > Actualización en segundo plano (global + por app) y desactiva el modo de bajo consumo si es necesario.";
-"background_refresh.low_power_mode_note" = "El modo de bajo consumo está activado; iOS puede limitar aún más la actividad en segundo plano.";
 
 "urlsources.format.auto_detect" = "Auto";
 "urlsources.data_type.title" = "Formato de datos";
@@ -245,9 +233,8 @@
 "urlsources.validation.ready_note" = "Listo. Puedes guardar y usar.";
 "urlsources.validation.failure_note" = "Revisa la URL o la conexión de red.";
 "urlsources.max_limit_reached" = "Se alcanzó el número máximo permitido de acciones programadas (%1$@). Contacta con soporte si necesitas más.";
-"urlsources.usage_format" = "%1$d/%2$d";
 "urlsources.validate" = "Validar URL";
-"urlsources.validate.success" = "Validación exitosa: eventos %d encontrados";
+"urlsources.validate.success" = "Validación correcta · Registros %d";
 "urlsources.validating" = "Validando...";
 
 /* Missing keys (added by audit) */
@@ -272,7 +259,6 @@
 
 "settings.clear_all_data.warning" = "Esto eliminará permanentemente todos los datos locales.";
 
-"urlsources.delete.message" = "Esto eliminará \"%1$@\" y su historial.";
 
 "data_source_detail.open_system_settings" = "Abrir Ajustes del sistema";
 "data_source_detail.refreshing" = "Actualizando…";
@@ -284,19 +270,8 @@
 "data_source_detail.permission_alert.message_format" = "Se requiere acceso a %1$@.";
 "data_source_detail.error_alert.title" = "Error";
 "data_source_detail.error.fetch_failed_format" = "No se pudieron obtener los datos: %1$@";
-"data_source_detail.status.disabled" = "Desactivado";
-"data_source_detail.status.ok" = "Correcto";
-"data_source_detail.status.insufficient" = "Permiso insuficiente";
-"data_source_detail.status.denied" = "Permiso denegado";
-"data_source_detail.status.needs_auth" = "Se requiere autorización";
 "data_source_detail.stat.permission_status" = "Permiso";
-"data_source_detail.stat.source" = "Fuente";
-"data_source_detail.stat.enabled" = "Activado";
-"data_source_detail.stat.disabled" = "Desactivado";
-"data_source_detail.stat.event_count" = "Eventos";
 "data_source_detail.last_updated_prefix_format" = "Última actualización: %1$@";
-"data_source_detail.permission.access_title" = "Acceso";
-"data_source_detail.permission.request_button" = "Solicitar permiso";
 "health.dashboard.today" = "Hoy";
 "health.dashboard.steps" = "Pasos";
 "health.dashboard.distance" = "Distancia";
@@ -315,35 +290,14 @@
 "health.dashboard.value_bpm_format" = "%@ lpm";
 "health.dashboard.value_hours_format" = "%@ h";
 "health.dashboard.value_minutes_format" = "%@ min";
-"chat.host_tool.name.command" = "Ejecutar comando";
-"chat.host_tool.name.read_file" = "Leer archivo";
-"chat.host_tool.name.write_file" = "Escribir archivo";
-"chat.host_tool.name.edit_file" = "Editar archivo";
-"chat.host_tool.name.delete_file" = "Eliminar archivo";
-"chat.host_tool.name.list_folder" = "Ver carpeta";
-"chat.host_tool.name.search_files" = "Buscar archivos";
-"chat.host_tool.name.workspace" = "Revisar espacio de trabajo";
-"chat.host_tool.name.changes" = "Revisar cambios";
-"chat.host_tool.name.project_overview" = "Revisar resumen del proyecto";
-"chat.host_tool.name.web_search" = "Buscar en la web";
-"chat.host_tool.name.web_read" = "Leer página web";
 "chat.host_tool.name.read_output" = "Leer salida de herramienta";
 "chat.host_tool.name.search_tools" = "Buscar herramientas";
-"chat.host_tool.name.memory" = "Gestionar memoria";
-"chat.host_tool.name.subtask" = "Ejecutar subtarea";
-"chat.host_tool.name.plan" = "Actualizar plan";
-"chat.host_tool.name.time" = "Leer hora del sistema";
 "chat.host_tool.name.browser" = "Controlar navegador";
 "chat.host_tool.name.computer" = "Controlar el ordenador";
-"chat.host_tool.name.find_skill" = "Buscar un skill en GitHub";
 "chat.host_tool.name.install_skill" = "Instalar y activar el skill";
-"chat.host_tool.name.read_skill_resource" = "Leer un recurso del skill";
 "chat.host_tool.name.skill" = "Usar skill";
 "chat.host_tool.name.mcp" = "Invocar MCP";
 "chat.host_tool.name.background" = "Tarea en segundo plano";
-"chat.host_tool.name.clipboard" = "Usar portapapeles";
-"chat.host_tool.name.calendar" = "Usar calendario";
-"chat.host_tool.name.location" = "Leer ubicación";
 "chat.host_tool.name.generic" = "Herramienta";
 "chat.host_tool.name.unknown_format" = "Herramienta · %@";
 "health.dashboard.value_energy_date_format" = "%1$@ kcal · %2$@";
@@ -391,12 +345,7 @@
 "scheduled_actions.overview.status.failed" = "Fallido";
 "scheduled_actions.run_now" = "Ejecutar ahora";
 "scheduled_actions.running" = "Correr…";
-"scheduled_actions.run_now.no_actions" = "No se han configurado acciones programadas";
 "scheduled_actions.run_now.completed" = "Ejecución terminada";
-"scheduled_actions.run_now.completed.message" = "Los resultados llegarán a través de notificaciones y se guardarán en Ejecuciones de ejecución.";
-"scheduled_actions.run_now.result.failed.message" = "Verifique la configuración de su modelo/proveedor e inténtelo nuevamente. Los detalles se guardan en Ejecuciones de ejecución.";
-"scheduled_actions.run_now.result.partial.message" = "La ejecución fue parcialmente exitosa. Los detalles se guardan en Ejecuciones de ejecución.";
-"scheduled_actions.run_now.result.skipped.message" = "La ejecución se omitió por una política (por ejemplo, horas de silencio o sin eventos). Los detalles se guardan en Ejecuciones.";
 "scheduled_actions.runs.title" = "Ejecuciones de ejecución";
 "scheduled_actions.runs.empty" = "Aún no hay registros de ejecución.";
 
@@ -452,9 +401,6 @@
 
 "home.data_source.local_storage" = "Datos almacenados en el dispositivo";
 "home.data_source.privacy_description" = "Nola combina fuentes de datos autorizadas para generar el resumen y las sugerencias de hoy. De forma predeterminada, los datos se procesan y almacenan en el dispositivo cuando es posible.";
-"home.priority.high" = "Alta";
-"home.priority.low" = "Baja";
-"home.priority.medium" = "Media";
 "home.priority.percent_format" = "%d%%";
 
 "mlx.test.logs_title" = "Registros";
@@ -473,9 +419,6 @@
 "notification.ai_explain.title" = "Explicación de IA";
 "notification.complete_item" = "Completar";
 "notification.detail.title" = "Detalles";
-"notification.related_event" = "Evento relacionado";
-"notification.summary_detail.title" = "Detalles del resumen";
-"notification.view_detail" = "Ver detalles";
 
 "scheduled_actions.latest_run.failed" = "Última ejecución programada: Fallida";
 "scheduled_actions.latest_run.partial" = "Última ejecución programada: Parcial";
@@ -850,7 +793,6 @@
 "model.parameters.stop_sequences.hint" = "Se utilizan como máximo 8 secuencias de paradas; Semilla vacía significa muestreo no determinista.";
 "scheduled.runs.path.server" = "Servidor";
 "scheduled.runs.path.local" = "Local";
-"scheduled.runs.events_count" = "%d elementos";
 "scheduled.run_detail.status.trigger" = "Desencadenar";
 "scheduled.run_detail.status.path" = "Ruta de ejecución";
 "scheduled.run_detail.trigger.manual" = "Ejecutar ahora manualmente";
@@ -863,7 +805,6 @@
 "scheduled.run_detail.source.section" = "Fuente";
 "scheduled.run_detail.source.name" = "Nombre";
 "scheduled.run_detail.source.url" = "URL";
-"scheduled.run_detail.events_count" = "%d elementos";
 "chat.topbar.accessibility.summary" = "%@, %@";
 "scheduled.run_detail.error.section" = "Error / Notas";
 "scheduled.run_detail.processing.section" = "Tratamiento";
@@ -1024,7 +965,6 @@
 "privacy.disclosure.principle.2" = "Solo las solicitudes API que configuras explícitamente se envían al endpoint elegido.";
 "privacy.disclosure.principle.3" = "Puedes borrar los datos locales en cualquier momento desde Ajustes.";
 "privacy.disclosure.principles.header" = "Principios";
-"scheduled.actions.ai_only.empty.body" = "Crea una en el chat de IA con una frase natural, por ejemplo: \"Resume este feed RSS todos los lunes a las 8:00.\" Los recordatorios van a tareas locales en lugar de a la lista de automatizaciones.";
 "scheduled.actions.ai_only.empty.title" = "Aún no hay automatizaciones";
 "scheduled.actions.badge.paused" = "Pausado";
 "scheduled.actions.frequency.once" = "Una vez";
@@ -1117,8 +1057,8 @@
 
 "scheduled.timeline.next" = "Próxima automatización";
 "scheduled.timeline.none" = "No hay nada programado";
-"scheduled.timeline.create.detail" = "Describe una rutina en el chat y Nola la programará.";
-"scheduled.timeline.create" = "Crear en el chat";
+"scheduled.timeline.create.detail" = "Elige o añade una fuente de datos y configura la frecuencia de ejecución.";
+"scheduled.timeline.create" = "Crear automatización";
 "scheduled.timeline.history" = "Historial de ejecución";
 
 /* Web Host and hybrid device UI */
@@ -1248,12 +1188,12 @@
 "data_source.policy.section" = "Acceso al contexto";
 "data_source.policy.note" = "Elige si esta fuente se usa automáticamente, por conversación, solo tras preguntar o queda bloqueada.";
 "data_source.contract.title" = "Contrato de lectura verificado";
-"data_source.contract.summary" = "%d registros · actualizar tras %d min";
+"data_source.contract.summary" = "Registros %d · Actualizar tras %d min";
 "data_source.contract.verified" = "Verificado";
 "data_source.contract.needs_validation" = "Requiere validación";
 "data_source.contract.reader" = "Lector";
 "data_source.contract.format" = "Formato: %@";
-"data_source.contract.records" = "%d registros";
+"data_source.contract.records" = "Registros %d";
 "data_source.contract.validated" = "Validada %@";
 "data_source.saved" = "%@ está lista";
 "data_sources.usage.title" = "Uso reciente";
@@ -1568,11 +1508,6 @@
 "data_source.policy.summary.conversation_opt_in" = "Está disponible en los ajustes de conversación y solo se usa cuando la seleccionas.";
 "data_source.policy.summary.ask_when_relevant" = "Nola pide permiso antes de usar esta fuente cuando resulta relevante.";
 "data_source.policy.summary.blocked" = "No se comparte con conversaciones ni automatizaciones.";
-"chat.host_tool.name.search_calendar" = "Buscar en Calendario";
-"chat.host_tool.name.create_calendar_event" = "Crear evento de calendario";
-"chat.host_tool.name.search_reminders" = "Buscar recordatorios";
-"chat.host_tool.name.create_reminder" = "Crear recordatorio";
-"chat.host_tool.name.update_reminder" = "Actualizar recordatorio";
 "personal.capabilities.gateway.summary" = "%d Skills · %d MCP";
 "prompt.templates.discard.action" = "Descartar cambios";
 "prompt.templates.discard.title" = "¿Descartar los cambios sin guardar?";
@@ -1826,8 +1761,8 @@
 "移除未执行的表单操作" = "Eliminar acción de formulario no ejecutada";
 
 "chat.context.compact.completed" = "Se completó el mantenimiento del contexto.";
-"chat.context.host.compacted" = "Contexto del Host compactado (%lld elementos archivados).";
-"chat.context.host.no_history" = "No hay ningún turno histórico completo que se pueda compactar en el Host.";
+"chat.context.host.compacted" = "Contexto comprimido.";
+"chat.context.host.no_history" = "No se ahorró espacio. Conversación sin cambios.";
 "chat.context.host.unconfirmed" = "No se pudo confirmar el mantenimiento del contexto del Host. Recarga el estado del Host antes de volver a intentarlo.";
 "chat.history.awaiting_permission" = "Esperando aprobación";
 "chat.history.create_failed" = "No se pudo crear la conversación. Inténtalo de nuevo.";
@@ -2294,10 +2229,6 @@
 
 "run.blocked.inputBudget" = "La solicitud supera el presupuesto de entrada del modelo. Acorta la conversación o los adjuntos, reduce las herramientas o elige un modelo con mayor contexto.";
 "chat.task.state.retry_waiting" = "Esperando reintento";
-"chat.host_tool.name.goal_complete" = "Completar objetivo";
-"chat.host_tool.name.ask_user" = "Solicitar datos al usuario";
-"chat.host_tool.name.mcp_list" = "Listar recursos MCP";
-"chat.host_tool.name.mcp_read" = "Leer recurso MCP";
 "chat.conversations.rename" = "Renombrar conversación";
 "chat.conversations.title_field" = "Título";
 "a2ui.history.readOnly" = "Los formularios históricos son de solo lectura.";
@@ -3069,3 +3000,8 @@
 "skills.builtin.deep-research" = "Investiga varias fuentes, sintetiza los resultados y verifica las citas.";
 "skills.builtin.writing-polish" = "Mejora la claridad, la concisión y el tono de documentos y mensajes.";
 "skills.builtin.meeting-summary" = "Extrae decisiones, responsables y tareas de notas y debates.";
+
+"chat.execution.stage.skill.active" = "Cargando habilidad…";
+"chat.execution.stage.skill.group" = "Habilidades";
+"chat.execution.stage.desktop.active" = "Controlando aplicación de escritorio…";
+"chat.execution.stage.desktop.group" = "Acciones de escritorio";

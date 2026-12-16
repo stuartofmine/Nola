@@ -54,31 +54,40 @@ pub struct RetryNotice {
     pub attempt: usize,
     pub max_retries: usize,
     pub model: String,
-    pub reason: String,
+    pub fallback_from: Option<String>,
 }
 
 impl RetryNotice {
-    pub fn display_message(&self) -> String {
-        let secs = if self.delay_ms >= 1000 {
-            format!("{:.1}s", self.delay_ms as f64 / 1000.0)
-        } else {
-            format!("{}ms", self.delay_ms)
-        };
-        match self.status {
-            Some(429) => format!(
-                "Rate limited (HTTP 429) on {} — retrying in {} ({}/{})",
-                self.model, secs, self.attempt, self.max_retries
-            ),
-            Some(code) => format!(
-                "Provider HTTP {code} on {} — retrying in {} ({}/{})",
-                self.model, secs, self.attempt, self.max_retries
-            ),
-            None if !self.reason.is_empty() => self.reason.clone(),
-            None => format!(
-                "Retrying {} in {} ({}/{})",
-                self.model, secs, self.attempt, self.max_retries
-            ),
+    pub fn display_message(&self, locale: &str) -> String {
+        let model = &self.model;
+        let status = self.status.map(|code| format!(" (HTTP {code})")).unwrap_or_default();
+        if let Some(from) = &self.fallback_from {
+            let label = match locale {
+                "zh-Hans" => "无法使用，正在切换到备用模型",
+                "zh-Hant" => "無法使用，正在切換到備用模型",
+                "ja" => "を利用できないため、次のモデルに切り替えます",
+                "ko" => "사용 불가. 다음 대체 모델로 전환 중",
+                "de" => "ist nicht verfügbar. Wechsel zum Ersatzmodell",
+                "es" => "no está disponible. Cambiando al modelo alternativo",
+                "fr" => "est indisponible. Passage au modèle de secours",
+                "ru" => "недоступна. Переход на резервную модель",
+                _ => "is unavailable. Switching to fallback model",
+            };
+            return format!("{from}{status} {label} {model}");
         }
+        let delay = format!("{:.1} s", self.delay_ms as f64 / 1000.0);
+        let label = match locale {
+            "zh-Hans" => format!("{delay} 后重试"),
+            "zh-Hant" => format!("{delay} 後重試"),
+            "ja" => format!("{delay} 後に再試行"),
+            "ko" => format!("{delay} 후 재시도"),
+            "de" => format!("Neuer Versuch in {delay}"),
+            "es" => format!("Nuevo intento en {delay}"),
+            "fr" => format!("Nouvel essai dans {delay}"),
+            "ru" => format!("Повтор через {delay}"),
+            _ => format!("Retrying in {delay}"),
+        };
+        format!("{model}{status} · {label} ({}/{})", self.attempt, self.max_retries)
     }
 }
 
@@ -248,15 +257,31 @@ impl LlmClient {
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self, LlmError> {
+        Self::build(connect_timeout, request_timeout, None)
+    }
+
+    /// Pin a validated endpoint for a single model probe, including loopback.
+    pub fn new_pinned(timeout_secs: u64, host: &str, addrs: &[std::net::SocketAddr]) -> Result<Self, LlmError> {
+        let timeout = Duration::from_secs(timeout_secs.max(10));
+        Self::build(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS), timeout, Some((host, addrs)))
+    }
+
+    fn build(connect_timeout: Duration, request_timeout: Duration, pin: Option<(&str, &[std::net::SocketAddr])>) -> Result<Self, LlmError> {
         let request_timeout = request_timeout.max(Duration::from_millis(100));
         let connect_timeout = connect_timeout
             .max(Duration::from_millis(50))
             .min(request_timeout);
         // A redirect may replay the inference body to an endpoint outside its authorized route.
         // All model retries and route changes must pass through the per-attempt disclosure guard.
-        let builder = || reqwest::Client::builder()
-            .connect_timeout(connect_timeout)
-            .redirect(reqwest::redirect::Policy::none());
+        let builder = || {
+            let client = reqwest::Client::builder()
+                .connect_timeout(connect_timeout)
+                .redirect(reqwest::redirect::Policy::none());
+            match pin {
+                Some((host, addrs)) => client.no_proxy().resolve_to_addrs(host, addrs),
+                None => client,
+            }
+        };
         let transport = builder()
             .build()
             .map_err(|e| LlmError::Http(e.to_string()))?;
@@ -448,21 +473,12 @@ impl LlmClient {
                                 _ => None,
                             };
                             retry_cb(RetryNotice {
-                                status: None,
+                                status,
                                 delay_ms: 0,
                                 attempt: route_idx + 1,
                                 max_retries: routes.len().saturating_sub(1),
                                 model: next_route.model.clone(),
-                                reason: match status {
-                                    Some(code) => format!(
-                                        "Switching to fallback model {} after HTTP {code} on {}",
-                                        next_route.model, candidate.model
-                                    ),
-                                    None => format!(
-                                        "Switching to fallback model {} after error on {}",
-                                        next_route.model, candidate.model
-                                    ),
-                                },
+                                fallback_from: Some(candidate.model.clone()),
                             });
                         }
                         last_err = Some(err);
@@ -635,12 +651,11 @@ impl LlmClient {
                                         _ => None,
                                     };
                                     let delay_ms = retry_backoff_ms(attempt);
-                                    let reason = err.to_string();
                                     last_err = Some(err);
                                     if let Some(reset_cb) = &call_params.on_stream_reset {
                                         reset_cb();
                                     }
-                                    self.notify_and_sleep_retry(call_params, route, attempt, status, delay_ms, reason)?;
+                                    self.notify_and_sleep_retry(call_params, route, attempt, status, delay_ms)?;
                                     continue;
                                 }
                                 Err(err) => return Err(err),
@@ -671,7 +686,7 @@ impl LlmClient {
                     let delay_ms = retry_after_secs
                         .map(|s| s.saturating_mul(1000))
                         .unwrap_or_else(|| retry_backoff_ms(attempt));
-                    self.notify_and_sleep_retry(call_params, route, attempt, Some(status), delay_ms, String::new())?;
+                    self.notify_and_sleep_retry(call_params, route, attempt, Some(status), delay_ms)?;
                     continue;
                 }
                 Err(err) => {
@@ -701,14 +716,7 @@ impl LlmClient {
                 }
             }
             let backoff_ms = retry_backoff_ms(attempt);
-            let reason = format!(
-                "Network error on {} — retrying in {}ms ({}/{})",
-                route.model,
-                backoff_ms,
-                attempt + 1,
-                self.max_retries
-            );
-            self.notify_and_sleep_retry(call_params, route, attempt, None, backoff_ms, reason)?;
+            self.notify_and_sleep_retry(call_params, route, attempt, None, backoff_ms)?;
         }
         Err(last_err.unwrap_or_else(|| LlmError::Http("unknown llm request failure".into())))
     }
@@ -720,7 +728,6 @@ impl LlmClient {
         attempt: usize,
         status: Option<u16>,
         delay_ms: u64,
-        reason: String,
     ) -> Result<(), LlmError> {
         if let Some(retry_cb) = &call_params.on_retry {
             retry_cb(RetryNotice {
@@ -729,7 +736,7 @@ impl LlmClient {
                 attempt: attempt + 1,
                 max_retries: self.max_retries,
                 model: route.model.clone(),
-                reason,
+                fallback_from: None,
             });
         }
         sleep_interruptible(Duration::from_millis(delay_ms), call_params.cancel.as_ref())

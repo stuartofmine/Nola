@@ -60,36 +60,23 @@ impl ToolCatalog {
         }
     }
 
-    fn allows_tool(&self, name: &str, registry: &ToolRegistry) -> bool {
-        let Some(handler) = registry.get(name) else {
-            return false;
-        };
-        let spec = handler.spec();
-        if spec.tier == ToolTier::InteractiveOnly && !self.host_capabilities.interactive_user_input {
-            return false;
-        }
-        true
-    }
-
-    /// Restore previously activated tool names (preserving exact prior prefix order on `--resume`).
     pub fn restore_activated(&mut self, names: &[String], registry: &ToolRegistry) {
-        for name in names {
-            if self.allows_tool(name, registry) && self.active_set.insert(name.clone()) {
-                self.active_names.push(name.clone());
-            }
-        }
+        self.activate_tail(names, registry);
     }
 
-    /// Append newly discovered deferred tools strictly at the tail (0 prefix drift!).
+    /// Resume and discovery both preserve the visible prefix and host restrictions.
     pub fn activate_tail(&mut self, names: &[String], registry: &ToolRegistry) -> Vec<String> {
-        let mut added = Vec::new();
+        let start = self.active_names.len();
         for name in names {
-            if self.allows_tool(name, registry) && self.active_set.insert(name.clone()) {
-                self.active_names.push(name.clone());
-                added.push(name.clone());
+            if self.active_set.contains(name) { continue; }
+            let Some(handler) = registry.get(name) else { continue };
+            if !self.host_capabilities.interactive_user_input && handler.spec().tier == ToolTier::InteractiveOnly {
+                continue;
             }
+            self.active_set.insert(name.clone());
+            self.active_names.push(name.clone());
         }
-        added
+        self.active_names[start..].to_vec()
     }
 
     /// The ONLY authorized way to compile tool schemas for `StructuredModelRequest`.

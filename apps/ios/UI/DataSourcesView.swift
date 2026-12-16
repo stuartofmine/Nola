@@ -4,7 +4,6 @@
 // - Interfaces:
 //   - DataSourcesView
 //   - DataSourceOverviewHero
-//   - DataSourceCapabilityIntro
 //   - OverviewPill
 //   - DataSourcesCardSection
 //   - OverviewStat
@@ -158,7 +157,7 @@ final class DataSourceStatusStore: ObservableObject {
     @Published private(set) var states: [DataSourceType: DataSourceRuntimeState] = [:]
     @Published private(set) var isRefreshing = false
 
-    let systemTypes: [DataSourceType] = [.contacts, .calendars, .reminders, .health]
+    let systemTypes = DataSourceType.systemSources
 
     var readyCount: Int {
         states.values.filter { $0.phase == .ready }.count
@@ -180,7 +179,7 @@ final class DataSourceStatusStore: ObservableObject {
     }
 
     func state(for type: DataSourceType) -> DataSourceRuntimeState {
-        states[type] ?? cachedState(for: type) ?? .checking
+        states[type] ?? .checking
     }
 
     func refresh(container: ServiceContainer, healthDashboard: HealthDashboardStore) async {
@@ -190,11 +189,25 @@ final class DataSourceStatusStore: ObservableObject {
 
         // Keep the last completed read visible while probing. The refresh
         // control owns progress; individual rows change when results arrive.
-        var refreshedStates = states
         for type in systemTypes {
-            refreshedStates[type] = await probe(type, container: container, healthDashboard: healthDashboard)
+            guard !Task.isCancelled else { break }
+            await refresh(type, container: container, healthDashboard: healthDashboard)
         }
-        states = refreshedStates
+    }
+
+    // A detail refresh after a permission change supersedes an older list probe.
+    private var revisions: [DataSourceType: Int] = [:]
+
+    func refresh(_ type: DataSourceType, container: ServiceContainer, healthDashboard: HealthDashboardStore) async {
+        revisions[type, default: 0] += 1
+        let revision = revisions[type]
+        let result = await probe(type, container: container, healthDashboard: healthDashboard)
+        guard revision == revisions[type], !Task.isCancelled else { return }
+        if [.ready, .stale].contains(result.phase), let date = result.lastReadAt, let count = result.itemCount {
+            UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastReadKey(for: type))
+            UserDefaults.standard.set(count, forKey: itemCountKey(for: type))
+        }
+        states[type] = result
     }
 
     private func probe(
@@ -203,35 +216,20 @@ final class DataSourceStatusStore: ObservableObject {
         healthDashboard: HealthDashboardStore
     ) async -> DataSourceRuntimeState {
         let cached = cachedState(for: type)
-        let permission = await permissionStatus(for: type, container: container)
+        let permission = await container.sourceReadPermission(type)
 
         if type == .health {
-            if !container.healthDataSourceEnabled, permission == .authorized {
-                return DataSourceRuntimeState(
-                    phase: .disabled,
-                    permission: permission,
-                    itemCount: cached?.itemCount,
-                    lastReadAt: cached?.lastReadAt,
-                    errorMessage: nil
-                )
+            guard container.healthDataSourceEnabled, permission != .unavailable else {
+                if permission != .unavailable && HealthDataSource.hasCompletedAuthorizationRequest {
+                    return DataSourceRuntimeState(phase: .disabled, permission: permission,
+                        itemCount: nil, lastReadAt: cached?.lastReadAt, errorMessage: nil)
+                }
+                return Self.resolveHealthState(snapshot: nil, errorMessage: nil,
+                    reportedPermission: permission, cached: cached)
             }
-
             await healthDashboard.load()
-            let state = Self.resolveHealthState(
-                snapshot: healthDashboard.snapshot,
-                errorMessage: healthDashboard.errorMessage,
-                reportedPermission: permission,
-                cached: cached
-            )
-            if state.phase == .ready, let snapshot = healthDashboard.snapshot {
-                return successfulState(
-                    type: .health,
-                    permission: .authorized,
-                    count: snapshot.availableMetricCount,
-                    date: snapshot.generatedAt
-                )
-            }
-            return state
+            return Self.resolveHealthState(snapshot: healthDashboard.snapshot, errorMessage: healthDashboard.errorMessage,
+                reportedPermission: permission, cached: cached)
         }
 
         switch permission {
@@ -267,25 +265,21 @@ final class DataSourceStatusStore: ObservableObject {
                 events = try await CalendarsDataSource().fetchEvents(in: range)
             case .reminders:
                 events = try await RemindersDataSource().fetchEvents(in: range)
-            case .health, .url:
-                events = []
+            case .url:
+                let fetcher = container.urlFetcher
+                if let fetcher {
+                    events = try await DataSourceBatchRead.collect(reads: fetcher.sources.filter(\.enabled).map { source in
+                        { try await fetcher.fetchEvents(from: source) }
+                    })
+                } else {
+                    return .checking
+                }
+            case .health: return .checking
             }
-            return successfulState(type: type, permission: permission, count: events.count, date: now)
+            return DataSourceRuntimeState(phase: .ready, permission: permission, itemCount: events.count,
+                lastReadAt: now, errorMessage: nil)
         } catch {
             return failedState(permission: permission, cached: cached, message: error.localizedDescription)
-        }
-    }
-
-    private func permissionStatus(for type: DataSourceType, container: ServiceContainer) async -> AuthorizationStatus {
-        guard type == .health else {
-            return DataSourcePermissionManager.shared.getPermissionStatus(for: type)
-        }
-        let source = container.healthDataSource ?? HealthDataSource()
-        switch await source.currentReadAuthorizationState() {
-        case .authorized: return .authorized
-        case .denied: return .denied
-        case .notDetermined: return .notDetermined
-        case .unavailable: return .unavailable
         }
     }
 
@@ -337,18 +331,6 @@ final class DataSourceStatusStore: ObservableObject {
         }
     }
 
-    private func successfulState(type: DataSourceType, permission: AuthorizationStatus, count: Int, date: Date) -> DataSourceRuntimeState {
-        UserDefaults.standard.set(date.timeIntervalSince1970, forKey: lastReadKey(for: type))
-        UserDefaults.standard.set(count, forKey: itemCountKey(for: type))
-        return DataSourceRuntimeState(
-            phase: Date().timeIntervalSince(date) > 21_600 ? .stale : .ready,
-            permission: permission,
-            itemCount: count,
-            lastReadAt: date,
-            errorMessage: nil
-        )
-    }
-
     private func failedState(permission: AuthorizationStatus, cached: DataSourceRuntimeState?, message: String) -> DataSourceRuntimeState {
         DataSourceRuntimeState(
             phase: .error,
@@ -390,15 +372,32 @@ struct DataSourcesView: View {
     @State private var refreshSourcesError: String? = nil
     @State private var showRefreshSourcesError = false
     @State private var lastAutomaticRefresh = Date.distantPast
-    @State private var policyRefreshNonce = 0
+    @State private var policies: [DataSourceType: URLDataSourceAccessPolicy] = [:]
     @StateObject private var sourceStatusStore = DataSourceStatusStore.shared
     @StateObject private var healthDashboard = HealthDashboardStore.shared
 
-    private func systemPolicy(for type: DataSourceType) -> URLDataSourceAccessPolicy {
-        _ = policyRefreshNonce
-        return SystemDataSourceAccessPolicyStore(applicationRuntime: container.applicationRuntime).policy(for: type)
+    private func reloadPolicies() {
+        let store = SystemDataSourceAccessPolicyStore(applicationRuntime: container.applicationRuntime)
+        policies = Dictionary(uniqueKeysWithValues: store.configurableTypes.map { ($0, store.policy(for: $0)) })
     }
-    
+
+    private func deviceSource(_ type: DataSourceType, title: String, subtitle: String) -> some View {
+        NavigationLink {
+            DataSourceDetailView(sourceType: type)
+                .environmentObject(container)
+        } label: {
+            EnhancedDataSourceRow(
+                icon: type.iconSystemName, title: title, subtitle: subtitle,
+                state: sourceStatusStore.state(for: type),
+                snapshot: type == .health && container.healthDataSourceEnabled ? healthDashboard.snapshot : nil,
+                policy: policies[type] ?? .conversationOptIn
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(NolaPressableButtonStyle())
+        .accessibilityIdentifier("data.center.source.\(type.rawValue)")
+    }
+
     var body: some View {
         ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -410,76 +409,13 @@ struct DataSourcesView: View {
                         titleIdentifier: "data.center.section.device"
                     ) {
                         VStack(spacing: 0) {
-                            NavigationLink {
-                                DataSourceDetailView(sourceType: .contacts)
-                                    .environmentObject(container)
-                            } label: {
-                                EnhancedDataSourceRow(
-                                    icon: "person.2.fill",
-                                    title: L10n.settingsDataSourceContacts,
-                                    subtitle: L10n.dataSourceContactsSubtitle,
-                                    color: DesignTokens.contentColor,
-                                    state: sourceStatusStore.state(for: .contacts),
-                                    policy: systemPolicy(for: .contacts)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NolaPressableButtonStyle())
-                            .accessibilityIdentifier("data.center.source.contacts")
-
+                            deviceSource(.contacts, title: L10n.settingsDataSourceContacts, subtitle: L10n.dataSourceContactsSubtitle)
                             deviceSourceDivider
-
-                            NavigationLink {
-                                DataSourceDetailView(sourceType: .calendars)
-                                    .environmentObject(container)
-                            } label: {
-                                EnhancedDataSourceRow(
-                                    icon: "calendar",
-                                    title: L10n.settingsDataSourceCalendars,
-                                    subtitle: L10n.dataSourceCalendarsSubtitle,
-                                    color: DesignTokens.contentColor,
-                                    state: sourceStatusStore.state(for: .calendars),
-                                    policy: systemPolicy(for: .calendars)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NolaPressableButtonStyle())
-                            .accessibilityIdentifier("data.center.source.calendars")
-
+                            deviceSource(.calendars, title: L10n.settingsDataSourceCalendars, subtitle: L10n.dataSourceCalendarsSubtitle)
                             deviceSourceDivider
-
-                            NavigationLink {
-                                DataSourceDetailView(sourceType: .reminders)
-                                    .environmentObject(container)
-                            } label: {
-                                EnhancedDataSourceRow(
-                                    icon: "checklist",
-                                    title: L10n.settingsDataSourceReminders,
-                                    subtitle: L10n.dataSourceRemindersSubtitle,
-                                    color: DesignTokens.contentColor,
-                                    state: sourceStatusStore.state(for: .reminders),
-                                    policy: systemPolicy(for: .reminders)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NolaPressableButtonStyle())
-                            .accessibilityIdentifier("data.center.source.reminders")
-
+                            deviceSource(.reminders, title: L10n.settingsDataSourceReminders, subtitle: L10n.dataSourceRemindersSubtitle)
                             deviceSourceDivider
-
-                            NavigationLink {
-                                DataSourceDetailView(sourceType: .health, healthDashboard: healthDashboard)
-                                    .environmentObject(container)
-                            } label: {
-                                HealthDataSourceRow(
-                                    dashboard: healthDashboard,
-                                    runtimeState: sourceStatusStore.state(for: .health),
-                                    policy: systemPolicy(for: .health)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(NolaPressableButtonStyle())
-                            .accessibilityIdentifier("data.center.source.health")
+                            deviceSource(.health, title: L10n.homeFeatureHealthTitle, subtitle: L10n.homeFeatureHealthSubtitle)
                         }
                         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
                         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
@@ -548,16 +484,17 @@ struct DataSourcesView: View {
                 }
             }
             .onAppear {
-                policyRefreshNonce += 1
+                reloadPolicies()
             }
             .task {
                 await refreshDataSources(force: false, showErrors: false)
             }
             .onReceive(NotificationCenter.default.publisher(for: .nolaSystemDataSourcePolicyUpdated)) { _ in
-                policyRefreshNonce += 1
+                reloadPolicies()
             }
             .onChange(of: scenePhase) { _, newPhase in
                 guard newPhase == .active else { return }
+                reloadPolicies()
                 Task { await refreshDataSources(force: false, showErrors: false) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .nolaCustomSourcesUpdated)) { _ in
@@ -570,7 +507,7 @@ struct DataSourcesView: View {
                 if let source = notification.object as? HealthDashboardStore, source === healthDashboard {
                     return
                 }
-                Task { await refreshDataSources(force: true, showErrors: false) }
+                Task { await sourceStatusStore.refresh(.health, container: container, healthDashboard: healthDashboard) }
             }
             .alert(L10n.homeDashboardPartialSourcesFailedTitle, isPresented: $showRefreshSourcesError) {
                 Button(L10n.ok, role: .cancel) {}
@@ -596,75 +533,13 @@ struct DataSourcesView: View {
         lastAutomaticRefresh = now
         await sourceStatusStore.refresh(container: container, healthDashboard: healthDashboard)
         isRefreshingSources = false
-        NotificationCenter.default.post(name: .nolaHealthDataDidChange, object: healthDashboard)
+        if container.healthDataSourceEnabled {
+            NotificationCenter.default.post(name: .nolaHealthDataDidChange, object: healthDashboard)
+        }
 
         guard showErrors, !sourceStatusStore.errorMessages.isEmpty else { return }
         refreshSourcesError = sourceStatusStore.errorMessages.sorted().joined(separator: "\n")
         showRefreshSourcesError = true
-    }
-}
-
-struct DataSourceStatusInlineSummary: View {
-    @EnvironmentObject private var container: ServiceContainer
-    @ObservedObject var store: DataSourceStatusStore
-    @StateObject private var healthDashboard = HealthDashboardStore.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                statusPill(
-                    value: store.readyCount,
-                    label: NSLocalizedString(
-                        "data_sources.runtime.metric.ready",
-                        value: "Ready",
-                        comment: "Ready data source count"
-                    ),
-                    tint: .green
-                )
-
-                statusPill(
-                    value: store.attentionCount,
-                    label: NSLocalizedString("data_sources.runtime.metric.attention", value: "Attention", comment: "Data sources needing attention count"),
-                    tint: store.attentionCount > 0 ? .orange : .secondary
-                )
-            }
-
-            if let lastRead = store.lastSuccessfulRead {
-                Text(lastReadText(lastRead))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .task {
-            await store.refresh(container: container, healthDashboard: healthDashboard)
-        }
-    }
-
-    private func statusPill(value: Int, label: String, tint: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(tint)
-                .frame(width: 6, height: 6)
-            Text("\(value) \(label)")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(tint.opacity(0.1), in: Capsule())
-    }
-
-    private func lastReadText(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .short
-        let relative = formatter.localizedString(for: date, relativeTo: Date())
-        let format = NSLocalizedString(
-            "data_sources.runtime.last_read_format",
-            value: "Latest successful read %1$@",
-            comment: "Latest successful data source read"
-        )
-        return String(format: format, locale: Locale.current, relative)
     }
 }
 
@@ -732,88 +607,6 @@ struct DataSourceOverviewHero: View {
     }
 }
 
-private struct DataSourceCapabilityIntro: View {
-    @State private var isExpanded = false
-
-    private let capabilities: [(String, String, Color)] = [
-        ("text.badge.plus", NSLocalizedString("data_sources.capability.context", value: "Inject into chat context", comment: "Data source capability context"), DesignTokens.primaryColor),
-        ("message.badge.waveform", NSLocalizedString("data_sources.capability.configure_in_chat", value: "Configurable in chat", comment: "Data source capability configure in chat"), .teal),
-        ("clock.badge.checkmark", NSLocalizedString("data_sources.capability.scheduled", value: "Schedule and notify", comment: "Data source capability scheduled"), .orange),
-        ("lock.shield", NSLocalizedString("data_sources.capability.local_first", value: "Local-first storage", comment: "Data source capability local first"), .green)
-    ]
-
-    private let kinds: [DataSourceKind] = [.website, .webSearch, .folder, .file, .api, .rss, .sqlite, .git, .imap, .system, .custom]
-
-    var body: some View {
-        NolaDisclosure(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(NSLocalizedString("data_sources.capability.section_subtitle", value: "Data sources are not just URLs. They are any source Nola can read, summarize, search, and inject into context. You can reference them in chat or let Nola create and adjust scheduled actions.", comment: "Data source capability section subtitle"))
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 10) {
-                    ForEach(capabilities, id: \.1) { item in
-                        HStack(spacing: 8) {
-                            Image(systemName: item.0)
-                                .font(.caption)
-                                .foregroundColor(item.2)
-                            Text(item.1)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.primary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(kinds, id: \.self) { kind in
-                            HStack(spacing: 6) {
-                                Image(systemName: kind.iconSystemName)
-                                Text(kind.displayName)
-                            }
-                            .font(.caption2.weight(.medium))
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(Color.secondary.opacity(0.10))
-                            .clipShape(Capsule())
-                        }
-                    }
-                }
-            }
-            .padding(.top, 12)
-        } label: {
-            HStack(spacing: 11) {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.teal)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        DesignTokens.successColor.opacity(0.09),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(NSLocalizedString("data_sources.capability.section_title", value: "Unified data source capabilities", comment: "Data source capability section title"))
-                        .font(.subheadline.weight(.semibold))
-                    Text(NSLocalizedString("data_sources.capability.section_subtitle", value: "Data sources are not just URLs. They are any source Nola can read, summarize, search, and inject into context. You can reference them in chat or let Nola create and adjust scheduled actions.", comment: "Data source capability section subtitle"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.cardBackgroundColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-    }
-}
-
 struct OverviewPill: View {
     let icon: String
     let label: String
@@ -878,38 +671,32 @@ struct DataSourcesCardSection<Content: View>: View {
     }
 }
 
-struct OverviewStat: View {
-    let icon: String
-    let color: Color
-    let label: String
-    let value: String
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: icon)
-                .font(.title3)
-                .foregroundColor(color)
-            
-            Text(value)
-                .font(.title2)
-                .fontWeight(.bold)
-            
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 struct EnhancedDataSourceRow: View {
     let icon: String
     let title: String
     let subtitle: String
-    let color: Color
     let state: DataSourceRuntimeState
+    let snapshot: HealthDashboardSnapshot?
     let policy: URLDataSourceAccessPolicy
     
+    private var summaryText: String {
+        guard [.ready, .stale].contains(state.phase),
+              let snapshot,
+              snapshot.hasReadableData else {
+            return state.detailText
+        }
+        let format = NSLocalizedString(
+            "health.dashboard.summary_format",
+            value: "%1$@ steps · %2$@ kcal",
+            comment: "Health source row summary"
+        )
+        return String(
+            format: format,
+            snapshot.todaySteps.formatted(.number.precision(.fractionLength(0))),
+            snapshot.todayActiveEnergyKilocalories.formatted(.number.precision(.fractionLength(0)))
+        )
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
@@ -952,7 +739,7 @@ struct EnhancedDataSourceRow: View {
                     .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
                     .lineLimit(1)
                 
-                Text(state.detailText)
+                Text(summaryText)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .font(.caption)
@@ -963,7 +750,7 @@ struct EnhancedDataSourceRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
-        .accessibilityValue("\(state.statusText), \(policy.displayName), \(state.detailText)")
+        .accessibilityValue("\(state.statusText), \(policy.displayName), \(summaryText)")
     }
 }
 
@@ -978,36 +765,6 @@ struct DataSourceStatusPill: View {
             .padding(.vertical, 5)
             .background(state.tint.opacity(0.09), in: Capsule())
             .lineLimit(1)
-    }
-}
-
-struct DataSourceRow: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-    let isEnabled: Bool
-    
-    var body: some View {
-        HStack {
-            Image(systemName: icon)
-                .foregroundColor(.blue)
-                .frame(width: 30)
-            
-            VStack(alignment: .leading) {
-                Text(title)
-                    .font(.body)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-            
-            Spacer()
-            
-            if isEnabled {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundColor(.green)
-            }
-        }
     }
 }
 
@@ -1197,6 +954,7 @@ private struct InlineURLSourcesList: View {
                                             .font(.system(size: 17, weight: .semibold))
                                             .foregroundStyle(DesignTokens.primaryColor)
                                             .frame(width: 24)
+                                        let usable = source.validationContract?.isUsable == true
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(source.name)
                                                 .font(.headline)
@@ -1204,23 +962,20 @@ private struct InlineURLSourcesList: View {
                                                 .font(.caption)
                                                 .foregroundColor(.secondary)
                                                 .lineLimit(1)
-                                            HStack(spacing: 7) {
-                                                Text(source.kind.displayName)
-                                                Text("·")
-                                                Text(source.accessPolicy.displayName)
-                                                Text("·")
-                                                Label(
-                                                    source.validationContract?.isUsable == true
-                                                        ? NSLocalizedString("data_source.contract.verified", value: "Verified", comment: "Verified source contract")
-                                                        : NSLocalizedString("data_source.contract.needs_validation", value: "Needs validation", comment: "Unverified source contract"),
-                                                    systemImage: source.validationContract?.isUsable == true ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
-                                                )
-                                                .foregroundColor(source.validationContract?.isUsable == true ? .green : .orange)
-                                            }
+                                            Text(verbatim: "\(source.kind.displayName) · \(source.accessPolicy.displayName)")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            Label(
+                                                usable
+                                                    ? NSLocalizedString("data_source.contract.verified", value: "Verified", comment: "Verified source contract")
+                                                    : NSLocalizedString("data_source.contract.needs_validation", value: "Needs validation", comment: "Unverified source contract"),
+                                                systemImage: usable ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                                            )
+                                            .foregroundColor(usable ? .green : .orange)
                                             .font(.caption2.weight(.medium))
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                            if source.validationContract?.isUsable == true {
+                                            .fixedSize(horizontal: false, vertical: true)
+                                            if usable {
                                                 InlineDataSourceContractSummary(source: source)
                                             }
                                         }
@@ -1347,51 +1102,18 @@ private struct InlineURLSourcesList: View {
 private struct InlineDataSourceContractSummary: View {
     let source: URLDataSource
 
-    private var validationTime: String {
-        guard let date = source.validationContract?.validatedAt else { return "" }
-        return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
-    }
-
     var body: some View {
         if let contract = source.validationContract {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text(NSLocalizedString("data_source.contract.reader", value: "Reader", comment: "Data source contract reader label"))
-                        .foregroundStyle(.secondary)
-                    Text(contract.readerDescription)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 8) {
-                    Text(
-                        String(
-                            format: NSLocalizedString("data_source.contract.format", value: "Format: %@", comment: "Data source contract format"),
-                            source.format.rawValue.uppercased()
-                        )
-                    )
-                    Text("·")
-                    Text(
-                        String(
-                            format: NSLocalizedString("data_source.contract.records", value: "%d records", comment: "Data source contract record count"),
-                            contract.recordCount
-                        )
-                    )
-                    Text("·")
-                    Text(
-                        String(
-                            format: NSLocalizedString("data_source.contract.validated", value: "Validated %@", comment: "Data source contract validation time"),
-                            validationTime
-                        )
-                    )
-                }
+            let time = RelativeDateTimeFormatter().localizedString(for: contract.validatedAt, relativeTo: .now)
+            let details = [
+                String(format: NSLocalizedString("data_source.contract.format", value: "Format: %@", comment: "Data source format"), source.format.rawValue.uppercased()),
+                String(format: NSLocalizedString("data_source.contract.records", value: "Records %d", comment: "Record count"), contract.recordCount),
+                String(format: NSLocalizedString("data_source.contract.validated", value: "Validated %@", comment: "Validation time"), time)
+            ]
+            Text(verbatim: details.joined(separator: " · "))
+                .font(.caption2)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-            .font(.caption2)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -1465,112 +1187,5 @@ private struct DataSourceUsageTimeline: View {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
-    }
-}
-
-struct HealthDataSourceRow: View {
-    @ObservedObject var dashboard: HealthDashboardStore
-    let runtimeState: DataSourceRuntimeState
-    let policy: URLDataSourceAccessPolicy
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "heart.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(DesignTokens.contentColor)
-                .frame(width: 36, height: 36)
-                .background(
-                    DesignTokens.rowFillColor,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-
-            VStack(alignment: .leading, spacing: 5) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(L10n.homeFeatureHealthTitle)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .lineLimit(1)
-                        Spacer(minLength: 6)
-                        DataSourceStatusPill(state: runtimeState)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(L10n.homeFeatureHealthTitle)
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                        DataSourceStatusPill(state: runtimeState)
-                    }
-                }
-
-                Text(L10n.homeFeatureHealthSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Label(policy.displayName, systemImage: policy.systemImageName)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(policy == .blocked ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
-                    .lineLimit(1)
-
-                Text(summaryText)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryContentColor)
-            }
-
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue("\(runtimeState.statusText), \(policy.displayName), \(runtimeState.detailText)")
-        .accessibilityIdentifier("data.center.health")
-    }
-
-    private var summaryText: String {
-        guard [.ready, .stale].contains(runtimeState.phase),
-              let snapshot = dashboard.snapshot,
-              snapshot.hasReadableData else {
-            return runtimeState.detailText
-        }
-        let format = NSLocalizedString(
-            "health.dashboard.summary_format",
-            value: "%1$@ steps · %2$@ kcal",
-            comment: "Health source row summary"
-        )
-        return String(
-            format: format,
-            snapshot.todaySteps.formatted(.number.precision(.fractionLength(0))),
-            snapshot.todayActiveEnergyKilocalories.formatted(.number.precision(.fractionLength(0)))
-        )
-    }
-
-}
-
-struct LockedFeatureRow: View {
-    let title: String
-    let icon: String
-    let description: String
-    
-    var body: some View {
-        HStack {
-            Image(systemName: icon)
-                .foregroundColor(.gray)
-                .frame(width: 30)
-            
-            VStack(alignment: .leading) {
-                HStack {
-                    Text(title)
-                    Image(systemName: "lock.fill")
-                        .font(.caption)
-                        .foregroundColor(.gray)
-                }
-                Text(description)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-        }
     }
 }

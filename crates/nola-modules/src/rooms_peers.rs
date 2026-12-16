@@ -481,8 +481,7 @@ fn execute_single_expert_turn(
         route.reasoning_effort = Some(effort.to_owned());
         route.capabilities.reasoning = true;
     }
-    let mut registry = ToolRegistry::with_builtin_tools();
-    turn_ctx.suite.register_tools(&mut registry);
+    let mut registry = turn_ctx.suite.tool_registry();
     let store = &turn_ctx.suite.store;
     let owner = &turn_ctx.room.session_id;
     let controls = store.get_kv(&format!("session_draft:{owner}"));

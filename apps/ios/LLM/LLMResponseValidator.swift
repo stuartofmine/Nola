@@ -2,6 +2,21 @@
 import Foundation
 
 public final class LLMResponseValidator {
+    static func summary(_ text: String, input: ModelInput) throws -> ModelOutput {
+        if input.userPrefs["purpose"] == "context_maintenance" {
+            return ModelOutput(items: [], explain: text)
+        }
+        let decoder = JSONDecoder()
+        if let output = try? decoder.decode(ModelOutput.self, from: Data(text.utf8)) {
+            return output
+        }
+        guard let json = extractJSONSubstring(from: text),
+              let output = try? decoder.decode(ModelOutput.self, from: Data(json.utf8)) else {
+            throw NolaError.llm(.decoding)
+        }
+        return output
+    }
+
     /// Try to extract a JSON substring from a possibly noisy LLM response.
     /// Strategy:
     /// 1. Look for a ```json ... ``` fenced block via regex.

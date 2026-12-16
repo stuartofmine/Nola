@@ -2172,15 +2172,14 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let output = try await generateRemoteAuxiliaryJSON(inputData: encoder.encode(input),
             operationID: operationID, scenario: scenario, timeout: timeout,
             existingReceipt: existingReceipt, observe: observe)
-        guard case .object(let fields) = output else {
-            throw IOSApplicationRuntimeError.rejected("Invalid auxiliary output receipt")
+        guard case .object(let fields) = output, case .string(let text)? = fields["content"] else {
+            throw NolaError.llm(.decoding)
         }
-        let reason: String? = if case .string(let value)? = fields["finish_reason"] { value } else { nil }
         let tools: Bool? = if case .bool(let value)? = fields["has_tool_calls"] { value } else { nil }
         return LLMSummaryPhysicalReceipt(
-            output: try JSONDecoder().decode(ModelOutput.self, from: JSONEncoder().encode(output)),
-            finishReason: reason, hasToolCalls: tools)
-
+            output: try LLMResponseValidator.summary(text, input: input),
+            finishReason: fields["finish_reason"]?.stringScalar, hasToolCalls: tools,
+            usage: fields["usage"] ?? .null)
     }
 
     func generateRemoteAuxiliaryJSON(inputData: Data, operationID: UUID,

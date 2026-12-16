@@ -472,12 +472,11 @@ nonisolated enum IOSCoreAgentTurnRunner {
             ])
             return
         }
-        let argsVal: AgentCoreJSONValue
-        if let data = try? JSONSerialization.data(withJSONObject: rawArguments),
-           let decoded = try? JSONDecoder().decode(AgentCoreJSONValue.self, from: data) {
-            argsVal = decoded
-        } else {
-            argsVal = .object([:])
+        guard let argsVal = try? AgentCoreJSONValue(foundationValue: rawArguments),
+              case .object = argsVal else {
+            _ = pump.respond(["request_id": requestId, "is_error": true,
+                              "error_code": "invalid_arguments", "output": ["error": "invalid_arguments"]])
+            return
         }
         let result = await hostExecutor.executeBridge(
             callId: requestId,
@@ -487,12 +486,10 @@ nonisolated enum IOSCoreAgentTurnRunner {
             grant: nil,
             sessionId: sessionId
         )
-        let encodedOutput: Any
-        if let data = try? JSONEncoder().encode(result.output),
-           let obj = try? JSONSerialization.jsonObject(with: data) {
-            encodedOutput = obj
-        } else {
-            encodedOutput = ["ok": !result.isError]
+        guard let encodedOutput = try? result.output.foundationValue() else {
+            _ = pump.respond(["request_id": requestId, "is_error": true,
+                              "error_code": "invalid_output", "output": ["error": "invalid_output"]])
+            return
         }
         _ = pump.respond([
             "request_id": requestId,

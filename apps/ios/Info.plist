@@ -52,12 +52,12 @@
 	<array>
 		<string>_nola._tcp</string>
 	</array>
-	<key>NSCalendarsUsageDescription</key>
-	<string>$(PRODUCT_NAME) uses your calendar for summaries and actions you approve. Calendar data stays on this device unless you explicitly approve sharing a specific result with a paired host.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Nola reads your schedule and can add events at your request. When you enable this source in chat, results may be sent to the selected model, including cloud models.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>$(PRODUCT_NAME) uses the camera only when you ask the assistant to capture visual context.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>$(PRODUCT_NAME) needs access to your contacts to read birthday information and remind you of important dates. All data is processed locally on your device and never uploaded to any server.</string>
+	<string>Nola looks up contact details and birthdays. When you enable this source in chat, results may be sent to the selected model, including cloud models.</string>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Nola reads the Health categories you choose to show activity and health summaries. When Health is enabled for a conversation, its summaries are sent to the selected model, which may run in the cloud.</string>
 	<key>NSHealthUpdateUsageDescription</key>
@@ -70,8 +70,8 @@
 	<string>$(PRODUCT_NAME) uses the microphone only when you ask the assistant to capture audio.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>$(PRODUCT_NAME) accesses selected photos only when you approve a visual assistant action.</string>
-	<key>NSRemindersUsageDescription</key>
-	<string>$(PRODUCT_NAME) needs access to your reminders to detect upcoming tasks (such as bill payments) and ensure you don't miss important items. All data is processed locally on your device and never uploaded to any server.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Nola looks up tasks and due dates. When you enable this source in chat, results may be sent to the selected model, including cloud models.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

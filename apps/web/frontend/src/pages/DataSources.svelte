@@ -6,7 +6,7 @@
     const pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
     import { onMount, tick } from 'svelte';
-    import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { sourceKindLabel } from '../lib/sourceKindLabel';
     import { locale, t } from '../lib/i18n';
     import { latestRequest } from '../lib/latestRequest';
@@ -222,9 +222,10 @@
         if (busy || disposed) return;
         const id = kind === 'test' || kind === 'index' ? source?.id : editorId;
         if (!id) return;
-        let payload;
+        const revision = (source ?? existing)?.revision;
+        let payload: Record<string, unknown> | undefined = revision ? { expected_revision: revision } : undefined;
         if (kind === 'save') {
-            try { payload = { ...sourcePayload(draft), id }; } catch (cause) { formError = cause; return; }
+            try { payload = { ...payload, ...sourcePayload(draft), id }; } catch (cause) { formError = cause; return; }
         }
         if (kind === 'delete') {
             const version = editorVersion; confirming = true;
@@ -235,10 +236,10 @@
         cancelReads(); operation = kind; formError = undefined; notice = '';
         try {
             const path = `/api/data-sources/${encodeURIComponent(id)}`;
-            const suffix = kind === 'test' ? '/test' : kind === 'index' ? '/index' : '';
+            const suffix = kind === 'delete' ? `?expected_revision=${revision}` : kind === 'test' ? '/test' : kind === 'index' ? '/index' : '';
             const response = await api(kind === 'save' && !existing ? '/api/data-sources' : path + suffix, {
                 method: kind === 'delete' ? 'DELETE' : kind === 'save' && existing ? 'PATCH' : 'POST',
-                ...(payload ? { body: JSON.stringify(payload) } : {}),
+                ...(payload && kind !== 'delete' ? { body: JSON.stringify(payload) } : {}),
             });
             if (disposed) return;
             if (kind === 'delete') {
@@ -246,13 +247,27 @@
                 notice = 'data_sources.success.deleted';
             } else if (kind === 'index') {
                 notice = 'data_sources.success.indexed';
-            } else if (kind === 'test') {
-                sources = replaceSource(sources, sourceReceipt(response, id));
-                notice = 'data_sources.success.tested';
-            } else { sources = replaceSource(sources, sourceReceipt(response, id)); notice = 'data_sources.success.saved'; }
-            if (kind !== 'test' && kind !== 'index') closeNow();
+            } else {
+                const saved = sourceReceipt(response, id);
+                sources = replaceSource(sources, saved);
+                if (saved.lastError || saved.validationContract?.validationState === 'failed') {
+                    if (kind === 'save') existing = saved;
+                    formError = new DataSourceError('data_sources.error.validationSaved');
+                    if (kind === 'test') notice = 'data_sources.state.failed';
+                    return;
+                }
+                notice = kind === 'test' ? 'data_sources.success.tested' : 'data_sources.success.saved';
+            }
+            if (kind === 'save' || kind === 'delete') closeNow();
         } catch (cause) {
-            if (!disposed) { formError = cause; notice = 'data_sources.error.mutation'; }
+            if (disposed) return;
+            if (cause instanceof ApiError && cause.status === 409) {
+                formError = new DataSourceError('data_sources.error.conflict');
+                if (!editorId) notice = 'data_sources.error.conflict';
+            } else {
+                formError = cause;
+                notice = 'data_sources.error.mutation';
+            }
         } finally {
             if (!disposed) {
                 // Failure may have persisted a draft before validation. Never reset the editor.
@@ -307,7 +322,7 @@
     {/if}
     <div class="data-panel" id="data-panel-knowledge" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-knowledge" hidden={tab !== 'knowledge'}>{#if knowledgeVisited}<InformationKnowledge />{/if}</div>
     <div class="card data-panel sources-panel" id="data-panel-sources" role={viewportWidth <= 760 ? 'region' : 'tabpanel'} aria-labelledby="data-tab-sources" hidden={tab !== 'sources'} aria-busy={sourcesLoading || !!operation}>
-        {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError}{message(formError)}{/if}</p>{/if}
+        {#if notice && !editorId}<p role="status" class:error={!!formError}>{t($locale, notice)} {#if formError && message(formError) !== t($locale, notice)}{message(formError)}{/if}</p>{/if}
         <div class="row between"><h2>{t($locale, 'data_sources.section.sources')}</h2><RefreshButton disabled={busy} loading={sourcesLoading} refresh={loadSources} /></div>
         <p class="muted">{t($locale, 'data_sources.refresh_hint')}</p>
         {#if sourcesError}<div role="alert" class="error">{t($locale, 'data_sources.error.load')}{message(sourcesError)}{#if sourcesLoaded}<p>{t($locale, 'data_sources.stale')}</p>{/if}</div>{/if}

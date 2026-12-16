@@ -73,15 +73,15 @@ nonisolated enum IOSPermissionConfigurationOwner: Equatable, Sendable {
             "unresolved_run_ids": .array(unresolvedRunID.map { [.string($0)] } ?? []),
             "source_unconfirmed": .bool(sourceUnconfirmed),
         ]))
-        guard let value = response.permissionOwnerObject,
-              value.permissionOwnerString("conversation_id") == conversationID,
-              let owner = value["owner"]?.permissionOwnerObject else {
+        guard let value = response.objectFields,
+              value.string("conversation_id") == conversationID,
+              let owner = value["owner"]?.objectFields else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
-        switch owner.permissionOwnerString("kind") {
+        switch owner.string("kind") {
         case "inactive": return .inactive
         case "local":
-            guard let runID = owner.permissionOwnerString("run_id"), !runID.isEmpty else {
+            guard let runID = owner.string("run_id"), !runID.isEmpty else {
                 throw IOSApplicationRuntimeError.invalidResponse
             }
             return .local(runID: runID)
@@ -91,17 +91,6 @@ nonisolated enum IOSPermissionConfigurationOwner: Equatable, Sendable {
                 from: JSONEncoder().encode(identity)))
         default: throw IOSApplicationRuntimeError.invalidResponse
         }
-    }
-}
-
-private extension AgentCoreJSONValue {
-    nonisolated var permissionOwnerObject: [String: AgentCoreJSONValue]? {
-        guard case .object(let value) = self else { return nil }; return value
-    }
-}
-private extension Dictionary where Key == String, Value == AgentCoreJSONValue {
-    nonisolated func permissionOwnerString(_ key: String) -> String? {
-        guard case .string(let value)? = self[key] else { return nil }; return value
     }
 }
 

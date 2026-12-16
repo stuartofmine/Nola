@@ -192,16 +192,14 @@ pub(crate) fn parse_tool_schema(raw: &Value) -> Option<ToolSchema> {
     })
 }
 
-fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
-    let obj = req
-        .as_object()
-        .ok_or_else(|| "Core LLM stream request must be a JSON object".to_string())?;
-    let endpoint = obj.str_non_empty(&["endpoint", "base_url"])
-        .ok_or_else(|| "missing non-empty 'endpoint'".to_string())?
-        .to_string();
-    let model = obj.str_non_empty(&["model"])
-        .ok_or_else(|| "missing non-empty 'model'".to_string())?
-        .to_string();
+/// Both native agent turns and direct inference use the same provider contract.
+pub(crate) fn native_route(
+    obj: &serde_json::Map<String, Value>,
+    endpoint: &str,
+    model: &str,
+    default_connection: &str,
+) -> Result<ModelRouteConfig, String> {
+    let local = endpoint.is_empty();
     let api_key = obj.str_or(&["api_key"], "")
         .to_string();
     let protocol_str = obj.str_or(&["protocol", "wire_protocol"], "openai_chat");
@@ -211,15 +209,17 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
     let explicit_caps: Option<ModelCapabilities> = obj
         .get("capabilities")
         .or_else(|| obj.get("execution_capabilities"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-    let mut capabilities = explicit_caps.clone().unwrap_or_default();
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose().map_err(|e| format!("invalid model capabilities: {e}"))?;
+
 
     let context_window = crate::model_catalog::resolve_model_context_window(
         obj.u64_any(&["context_window"])
             .map(|n| n as usize),
-        &endpoint,
-        &model,
-        true,
+        endpoint,
+        model,
+        !local,
     );
     let compact_threshold_tokens = obj.u64_any(&["compact_threshold_tokens", "compactThresholdTokens", "auto_compact_threshold_tokens"])
         .map(|n| n as usize)
@@ -235,25 +235,38 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
     let top_k = obj.u64_any(&["top_k", "topK"])
         .filter(|&n| n >= 1)
         .and_then(|n| u32::try_from(n).ok());
-    capabilities.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
+    let sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
         explicit_caps.as_ref(),
-        &endpoint,
-        &model,
+        endpoint,
+        model,
         temperature.is_some() || top_p.is_some() || top_k.is_some(),
-        true,
+        !local,
     );
     let reasoning_effort = obj.str_non_empty(&["reasoning_effort"])
         .map(ToString::to_string);
     let prompt_cache_key = obj.str_non_empty(&["prompt_cache_key"])
-        .map(ToString::to_string);
+        .map(ToString::to_string)
+        .or_else(|| {
+            let digest = obj.str_non_empty(&["stable_prompt_digest"])?;
+            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let url = url::Url::parse(endpoint).ok()?;
+            let host = url.host_str()?;
+            let prefix = obj.str_non_empty(&["prompt_cache_key_prefix"]).unwrap_or("nola");
+            let namespace = (prefix, host, model, digest.to_ascii_lowercase());
+            Some(nola_types::sha256_hex(&serde_json::to_vec(&namespace).ok()?))
+        });
 
-    let route = ModelRouteConfig {
-        connection_id: obj.str_or(&["connection_id"], "core_ffi")
+    let mut capabilities = explicit_caps.unwrap_or_default();
+    capabilities.sampling_parameters = sampling_parameters;
+    Ok(ModelRouteConfig {
+        connection_id: obj.str_non_empty(&["connection_id"]).unwrap_or(default_connection)
             .to_string(),
         protocol,
-        endpoint,
+        endpoint: if local { "local://on-device" } else { endpoint }.to_owned(),
         api_key,
-        model: model.clone(),
+        model: model.to_owned(),
         context_window,
         compact_threshold_tokens,
         max_output_tokens,
@@ -263,7 +276,30 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         reasoning_effort,
         prompt_cache_key,
         capabilities,
-    };
+    })
+}
+
+pub(crate) fn parse_generation(obj: &serde_json::Map<String, Value>) -> Result<GenerationParams, String> {
+    let generation: GenerationParams = obj.get("generation").filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose().map_err(|e| format!("invalid generation parameters: {e}"))?
+        .unwrap_or_default();
+    if [generation.presence_penalty, generation.frequency_penalty].into_iter()
+        .flatten().any(|v| !(-2.0..=2.0).contains(&v)) {
+        return Err("sampling penalty outside -2..2".into());
+    }
+    Ok(generation)
+}
+
+fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
+    let obj = req
+        .as_object()
+        .ok_or_else(|| "Core LLM stream request must be a JSON object".to_string())?;
+    let endpoint = obj.str_non_empty(&["endpoint", "base_url"])
+        .ok_or_else(|| "missing non-empty 'endpoint'".to_string())?;
+    let model = obj.str_non_empty(&["model"])
+        .ok_or_else(|| "missing non-empty 'model'".to_string())?;
+    let route = native_route(obj, endpoint, model, "core_ffi")?;
 
     let mut frozen_system_prefix: Vec<FrozenSystemBlock> = Vec::new();
     if let Some(sys) = obj.str_any(&["system_prompt"])
@@ -277,7 +313,7 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
 
     let top_level_cont = obj
         .get("provider_continuation")
-        .and_then(|v| parse_continuation_value(v, protocol, &model));
+        .and_then(|v| parse_continuation_value(v, route.protocol, &route.model));
 
     let mut history: Vec<HistoryMessage> = Vec::new();
     let mut call_name_by_id: HashMap<String, String> = HashMap::new();
@@ -344,7 +380,7 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
                     let continuation = m
                         .get("continuation")
                         .or_else(|| m.get("provider_continuation"))
-                        .and_then(|v| parse_continuation_value(v, protocol, &model));
+                        .and_then(|v| parse_continuation_value(v, route.protocol, &route.model));
                     history.push(HistoryMessage::Assistant {
                         content,
                         reasoning,
@@ -419,23 +455,28 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         .map(|arr| arr.iter().filter_map(parse_tool_schema).collect())
         .unwrap_or_default();
 
-    let mut generation = GenerationParams::default();
-    if let Some(gen_obj) = obj.get("generation").and_then(|v| v.as_object()) {
-        if let Some(seed) = gen_obj.i64_any(&["seed"]) {
-            generation.seed = Some(seed);
+    let mut generation = parse_generation(obj)?;
+    use nola_types::ToolChoice;
+    generation.parallel_tool_calls = obj.bool_any(&["parallel_tool_calls"]);
+    generation.tool_choice = match obj.get("tool_choice") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(mode)) => Some(match mode.as_str() {
+            "auto" => ToolChoice::Auto,
+            "none" => ToolChoice::Disabled,
+            "required" => ToolChoice::Required,
+            _ => return Err("unsupported tool_choice".into()),
+        }),
+        Some(choice) if choice["type"] == "function" => {
+            let name = choice["function"]["name"].as_str().or_else(|| choice["name"].as_str())
+                .filter(|name| prefix_stable_tools.iter().any(|tool| tool.name == *name))
+                .ok_or_else(|| "tool_choice must reference a supplied tool".to_string())?;
+            Some(ToolChoice::Named(name.to_owned()))
         }
-        if let Some(stops) = gen_obj.arr_any(&["stop"]) {
-            generation.stop = stops
-                .iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect();
-        }
-        generation.top_k = gen_obj.u64_any(&["top_k"])
-            .map(|v| v as u32);
-        generation.repetition_penalty = gen_obj
-            .get("repetition_penalty")
-            .and_then(|v| v.as_f64())
-            .map(|v| v as f32);
+        _ => return Err("invalid tool_choice".into()),
+    };
+    if matches!(generation.tool_choice, Some(ToolChoice::Required | ToolChoice::Named(_)))
+        && (!route.capabilities.tool_calls || prefix_stable_tools.is_empty()) {
+        return Err("required tool is unavailable".into());
     }
 
     let request = StructuredModelRequest {
@@ -443,7 +484,7 @@ fn parse_stream_request(req: &Value) -> Result<ParsedStreamRequest, String> {
         prefix_stable_tools,
         history,
         ephemeral_tail_reminders: Vec::new(),
-        max_output_tokens: max_output_tokens.unwrap_or(16_384),
+        max_output_tokens: route.max_output_tokens.unwrap_or(16_384),
         json_schema: obj.get("json_schema").cloned().filter(|v| !v.is_null()),
     };
 

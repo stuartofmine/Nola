@@ -211,13 +211,6 @@
 "notification.marked.handled" = "已标记为已处理";
 "notification.cancelled" = "通知已取消发送";
 "notification.undo" = "撤销";
-"notification.priority" = "优先级";
-"notification.ai_summary.title" = "AI 智能摘要";
-"notification.ai_summary.desc" = "该摘要由人工智能根据您的日程、提醒和其他数据自动生成";
-"notification.suggested_actions" = "建议操作";
-"notification.tap_summary_action" = "点击此摘要可执行相关操作";
-"notification.about_summary.title" = "关于智能摘要";
-"notification.about_summary.desc" = "摘要会根据您的日程安排、待办事项、健康数据等信息智能生成，帮助您更好地规划每一天。";
 /* Prompt templates */
 "prompt.current" = "当前使用";
 "prompt.builtin" = "内置模板";
@@ -291,7 +284,6 @@
 "history.details.title" = "历史详情";
 
 /* URL 数据源使用格式 */
-"urlsources.usage_format" = "%1$d/%2$d";
 
 /* 模型删除确认 */
 "model.delete.confirm_single" = "确定要删除 \"%1$@\" 吗？删除后需要重新下载才能使用。";
@@ -343,22 +335,16 @@
 "urlsources.validation.failure_note" = "请检查URL是否正确或网络连接";
 "urlsources.validating" = "验证中...";
 "urlsources.validate" = "验证 URL";
-"urlsources.validate.success" = "验证成功：找到 %d 个事件";
+"urlsources.validate.success" = "验证成功 · %d 条记录";
 "urlsources.max_limit_reached" = "已达到允许的最大定时动作数量（%1$@）。如需更多，请联系支持。";
 
 /* 后台刷新 */
-"background_refresh.section.title" = "后台刷新";
-"background_refresh.disabled.message" = "系统已禁用或限制后台 App 刷新，定时动作可能无法在后台按时执行。";
-"background_refresh.open_settings" = "打开系统设置";
-"background_refresh.hint" = "可在 设置 > 通用 > 后台 App 刷新 中开启（全局 + 本应用），必要时关闭低电量模式。";
-"background_refresh.low_power_mode_note" = "已开启低电量模式，iOS 可能进一步限制后台活动。";
 
 /* 准点推送 */
 
 "urlsources.action.save" = "保存";
 "urlsources.action.add" = "添加";
 
-"urlsources.delete.message" = "确定要删除 \"%1$@\" 吗？";
 
 /* 数据源详情 */
 "data_source_detail.open_system_settings" = "打开系统设置";
@@ -371,19 +357,8 @@
 "data_source_detail.permission_alert.message_format" = "需要授权访问%1$@才能使用此数据源";
 "data_source_detail.error_alert.title" = "错误";
 "data_source_detail.error.fetch_failed_format" = "获取数据失败：%1$@";
-"data_source_detail.status.disabled" = "已禁用";
-"data_source_detail.status.ok" = "运行正常";
-"data_source_detail.status.insufficient" = "权限不足";
-"data_source_detail.status.denied" = "权限被拒绝";
-"data_source_detail.status.needs_auth" = "需要授权";
 "data_source_detail.stat.permission_status" = "权限状态";
-"data_source_detail.stat.source" = "数据源";
-"data_source_detail.stat.enabled" = "已启用";
-"data_source_detail.stat.disabled" = "已禁用";
-"data_source_detail.stat.event_count" = "事件数";
 "data_source_detail.last_updated_prefix_format" = "上次更新：%1$@";
-"data_source_detail.permission.access_title" = "访问权限";
-"data_source_detail.permission.request_button" = "请求授权";
 "health.dashboard.today" = "今日";
 "health.dashboard.steps" = "步数";
 "health.dashboard.distance" = "距离";
@@ -402,35 +377,14 @@
 "health.dashboard.value_bpm_format" = "%@ 次/分";
 "health.dashboard.value_hours_format" = "%@ 小时";
 "health.dashboard.value_minutes_format" = "%@ 分钟";
-"chat.host_tool.name.command" = "运行命令";
-"chat.host_tool.name.read_file" = "读取文件";
-"chat.host_tool.name.write_file" = "写入文件";
-"chat.host_tool.name.edit_file" = "编辑文件";
-"chat.host_tool.name.delete_file" = "删除文件";
-"chat.host_tool.name.list_folder" = "浏览目录";
-"chat.host_tool.name.search_files" = "搜索文件";
-"chat.host_tool.name.workspace" = "检查工作区";
-"chat.host_tool.name.changes" = "检查变更";
-"chat.host_tool.name.project_overview" = "查看项目概览";
-"chat.host_tool.name.web_search" = "联网搜索";
-"chat.host_tool.name.web_read" = "读取网页";
 "chat.host_tool.name.read_output" = "读取工具输出";
 "chat.host_tool.name.search_tools" = "搜索工具";
-"chat.host_tool.name.memory" = "管理记忆";
-"chat.host_tool.name.subtask" = "执行子任务";
-"chat.host_tool.name.plan" = "更新计划";
-"chat.host_tool.name.time" = "读取系统时间";
 "chat.host_tool.name.browser" = "控制浏览器";
 "chat.host_tool.name.computer" = "操作电脑";
-"chat.host_tool.name.find_skill" = "查找 GitHub 技能";
 "chat.host_tool.name.install_skill" = "安装并启用技能";
-"chat.host_tool.name.read_skill_resource" = "读取技能资源";
 "chat.host_tool.name.skill" = "使用技能";
 "chat.host_tool.name.mcp" = "调用 MCP";
 "chat.host_tool.name.background" = "后台任务";
-"chat.host_tool.name.clipboard" = "使用剪贴板";
-"chat.host_tool.name.calendar" = "使用日历";
-"chat.host_tool.name.location" = "读取位置";
 "chat.host_tool.name.generic" = "工具";
 "chat.host_tool.name.unknown_format" = "工具 · %@";
 "health.dashboard.value_energy_date_format" = "%1$@ 千卡 · %2$@";
@@ -518,12 +472,7 @@
 "scheduled_actions.run_status.cancelled" = "已取消";
 "scheduled_actions.run_now" = "立即执行";
 "scheduled_actions.running" = "正在执行…";
-"scheduled_actions.run_now.no_actions" = "还没有已配置的定时动作";
 "scheduled_actions.run_now.completed" = "执行完成";
-"scheduled_actions.run_now.completed.message" = "结果将通过通知发送，并会写入执行记录。";
-"scheduled_actions.run_now.result.failed.message" = "请检查模型/服务端配置后重试。详情已写入执行记录。";
-"scheduled_actions.run_now.result.partial.message" = "本次仅部分成功，详情已写入执行记录。";
-"scheduled_actions.run_now.result.skipped.message" = "本次被策略跳过（如静默时段或无事件），详情已写入执行记录。";
 "scheduled_actions.runs.title" = "执行记录";
 "scheduled_actions.runs.empty" = "暂无执行记录";
 
@@ -563,9 +512,6 @@
 "home.data_source.local_storage" = "数据存储在本机";
 "home.data_source.privacy_description" = "Nola 会整合您授权的数据源，生成今日摘要与提醒建议。默认仅在设备本地处理与存储，尽可能保护隐私。";
 
-"home.priority.high" = "高";
-"home.priority.medium" = "中";
-"home.priority.low" = "低";
 "home.priority.percent_format" = "%d%%";
 
 "history.processing_info.title" = "处理信息";
@@ -594,9 +540,6 @@
 "notification.detail.title" = "详情";
 "notification.complete_item" = "标记为已处理";
 "notification.ai_explain.title" = "AI 说明";
-"notification.related_event" = "关联事件";
-"notification.view_detail" = "查看详情";
-"notification.summary_detail.title" = "摘要详情";
 
 "urlsources.format.html" = "超文本标记语言";
 "urlsources.format.rss" = "RSS";
@@ -945,7 +888,6 @@
 "model.parameters.stop_sequences.hint" = "停止词最多会取前 8 个；Seed 留空表示不固定随机种子。";
 "scheduled.runs.path.server" = "服务器";
 "scheduled.runs.path.local" = "本地";
-"scheduled.runs.events_count" = "%d 条";
 "scheduled.run_detail.status.trigger" = "触发方式";
 "scheduled.run_detail.status.path" = "执行路径";
 "scheduled.run_detail.trigger.manual" = "手动立即执行";
@@ -958,7 +900,6 @@
 "scheduled.run_detail.source.section" = "数据源";
 "scheduled.run_detail.source.name" = "名称";
 "scheduled.run_detail.source.url" = "地址";
-"scheduled.run_detail.events_count" = "%d 条";
 "chat.topbar.accessibility.summary" = "%@，%@";
 "scheduled.run_detail.error.section" = "错误 / 说明";
 "scheduled.run_detail.processing.section" = "处理信息";
@@ -1119,7 +1060,6 @@
 "privacy.disclosure.principle.2" = "只有你明确配置的 API 请求会发送到你选择的端点。";
 "privacy.disclosure.principle.3" = "你可以随时在设置中清除本地数据。";
 "privacy.disclosure.principles.header" = "原则";
-"scheduled.actions.ai_only.empty.body" = "在 AI 聊天中用一句自然语言创建，例如：“每周一 8:00 总结这个 RSS 订阅。”提醒事项会进入本地任务，而不是自动化列表。";
 "scheduled.actions.ai_only.empty.title" = "暂无自动化";
 "scheduled.actions.badge.paused" = "已暂停";
 "scheduled.actions.frequency.once" = "一次";
@@ -1281,8 +1221,8 @@
 
 "scheduled.timeline.next" = "下一项自动化";
 "scheduled.timeline.none" = "暂时没有计划";
-"scheduled.timeline.create.detail" = "在对话中描述一个例行任务，Nola 会为你安排。";
-"scheduled.timeline.create" = "在对话中创建";
+"scheduled.timeline.create.detail" = "选择或添加数据源，再设置运行频率。";
+"scheduled.timeline.create" = "新建自动化";
 "scheduled.timeline.history" = "执行记录";
 
 "chat.scope.current_conversation" = "当前对话";
@@ -1674,11 +1614,6 @@
 "data_source.policy.summary.conversation_opt_in" = "可在对话设置中选择，只有手动启用后才会使用。";
 "data_source.policy.summary.ask_when_relevant" = "当此来源与当前任务相关时，Nola 会先询问再使用。";
 "data_source.policy.summary.blocked" = "不会提供给对话或自动化任务。";
-"chat.host_tool.name.search_calendar" = "搜索日历";
-"chat.host_tool.name.create_calendar_event" = "创建日历事件";
-"chat.host_tool.name.search_reminders" = "搜索提醒事项";
-"chat.host_tool.name.create_reminder" = "创建提醒事项";
-"chat.host_tool.name.update_reminder" = "更新提醒事项";
 "personal.capabilities.gateway.summary" = "%d 个技能 · %d 个 MCP";
 "prompt.templates.discard.action" = "放弃更改";
 "prompt.templates.discard.title" = "放弃未保存的更改？";
@@ -1937,8 +1872,8 @@
 
 // Authoritative context maintenance results
 "chat.context.host.unconfirmed" = "无法确认 Host 上下文维护结果。请先重新加载 Host 状态，再决定是否重试。";
-"chat.context.host.compacted" = "Host 上下文已压缩（归档 %lld 项）。";
-"chat.context.host.no_history" = "Host 当前没有可压缩的完整历史轮次。";
+"chat.context.host.compacted" = "已压缩上下文。";
+"chat.context.host.no_history" = "未节省上下文空间，已保留原对话。";
 "chat.context.compact.completed" = "上下文维护已完成。";
 
 /* Store startup diagnostics */
@@ -2424,10 +2359,6 @@
 
 "run.blocked.inputBudget" = "请求超出了模型的输入预算。请缩短对话或附件、减少启用的工具，或选择上下文窗口更大的模型。";
 "chat.task.state.retry_waiting" = "等待重试";
-"chat.host_tool.name.goal_complete" = "完成目标";
-"chat.host_tool.name.ask_user" = "请求用户输入";
-"chat.host_tool.name.mcp_list" = "列出 MCP 资源";
-"chat.host_tool.name.mcp_read" = "读取 MCP 资源";
 "chat.conversations.rename" = "重命名对话";
 "chat.conversations.title_field" = "标题";
 "a2ui.history.readOnly" = "历史表单不可提交。";
@@ -3201,3 +3132,8 @@
 "skills.builtin.deep-research" = "查阅多个来源，综合研究结论并核实引用。";
 "skills.builtin.writing-polish" = "精简文档和消息，让表达更清晰、语气更恰当。";
 "skills.builtin.meeting-summary" = "从笔记和讨论中提炼决策、负责人和待办事项。";
+
+"chat.execution.stage.skill.active" = "正在读取技能…";
+"chat.execution.stage.skill.group" = "技能";
+"chat.execution.stage.desktop.active" = "正在操作桌面应用…";
+"chat.execution.stage.desktop.group" = "桌面操作";

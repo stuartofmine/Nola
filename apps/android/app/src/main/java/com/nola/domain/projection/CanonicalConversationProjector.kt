@@ -32,22 +32,26 @@ object CanonicalConversationProjector {
         require(existing.all { it.conversationId == updated.conversationId } &&
             admissionWindow.all { it.conversationId == updated.conversationId })
         require(admissionWindow.any { it.id == updated.id }) { "Journal message has no canonical admission" }
-        val knownIds = existing.mapTo(HashSet()) { it.id }
-        if (admissionWindow.all { it.id in knownIds }) {
-            return existing.map { if (it.id == updated.id) updated else it }
+        // Replace the optimistic user row too. Its local copy lacks the
+        // canonical revision needed to edit or resend after completion.
+        val admissions = admissionWindow.associateBy { it.id }
+        val messages = existing.mapTo(ArrayList(existing.size)) { row ->
+            when {
+                row.id == updated.id -> updated
+                row.role == ChatRole.user && row.meta?.get("nola.canonicalMessageRevision") == null ->
+                    admissions[row.id] ?: row
+                else -> row
+            }
         }
-        val messages = existing.toMutableList()
+        val known = messages.mapTo(HashSet()) { it.id }
         for ((position, admitted) in admissionWindow.withIndex()) {
-            if (messages.any { it.id == admitted.id }) continue
+            if (!known.add(admitted.id)) continue
             val preceding = admissionWindow.take(position).asReversed()
                 .firstNotNullOfOrNull { prior -> messages.indexOfFirst { it.id == prior.id }.takeIf { it >= 0 } }
             val following = admissionWindow.drop(position + 1)
                 .firstNotNullOfOrNull { next -> messages.indexOfFirst { it.id == next.id }.takeIf { it >= 0 } }
-            messages.add(preceding?.plus(1) ?: following ?: messages.size, admitted)
+            messages.add(preceding?.plus(1) ?: following ?: messages.size, if (admitted.id == updated.id) updated else admitted)
         }
-        val index = messages.indexOfFirst { it.id == updated.id }
-        check(index >= 0)
-        messages[index] = updated
         return messages
     }
 

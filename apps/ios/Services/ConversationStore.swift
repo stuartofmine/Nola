@@ -31,7 +31,7 @@ nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable
     public let createdAt: Date
     public let summary: String
     public let rawExcerpt: String
-    public let archivedMessageIDs: [UUID]
+    public let archivedMessageIDs: [String]
     public let archiveID: String?
     public let archiveDigest: String?
     public let payloadDigest: String?
@@ -41,7 +41,7 @@ nonisolated public struct CompactedMemoryEntry: Identifiable, Codable, Equatable
         createdAt: Date = Date(),
         summary: String,
         rawExcerpt: String,
-        archivedMessageIDs: [UUID],
+        archivedMessageIDs: [String],
         archiveID: String? = nil,
         archiveDigest: String? = nil,
         payloadDigest: String? = nil
@@ -162,6 +162,8 @@ nonisolated public struct Conversation: Identifiable, Codable {
 }
 
 nonisolated public struct ConversationMessage: Identifiable, Codable {
+    var canonicalMessageID: String { meta?["nola.canonicalMessageID"] ?? id.uuidString }
+
     public let id: UUID
     public let conversationId: UUID
     public let role: ChatRole
@@ -207,7 +209,7 @@ nonisolated public protocol ConversationStore: AnyObject {
     // Update conversation metadata: language, selected prompt template, and associated data sources
     func updateConversationMetadata(conversationId: UUID, language: String?, selectedPromptTemplateID: UUID?, dataSourceOverrides: [String: Bool]?) throws
     // Merge a conversation from remote source into local store.
-    func upsertConversation(_ conversation: Conversation) throws
+    func updateConversationConfiguration(_ conversation: Conversation) throws
     // Append only messages not already present locally (incremental sync, dedup by remoteMessageId).
     func upsertMessages(conversationId: UUID, messages: [ConversationMessage]) throws
     // Import finalized history with explicit provenance. Interactive messages
@@ -286,18 +288,9 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     public func createConversation(title: String?, language: String?) throws -> Conversation {
         try queue.sync {
             let now = Date()
-            let conversation = Conversation(
-                title: title,
-                createdAt: now,
-                lastActiveAt: now,
-                language: language,
-                persistenceEnabled: true
-            )
-            try persistCanonical(conversation, messages: [])
-            guard let created = try applicationRuntime.loadConversation(id: conversation.id.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable")
-            }
-            return try domainConversation(created)
+            let conversation = Conversation(title: title, createdAt: now, lastActiveAt: now,
+                language: language, persistenceEnabled: true)
+            return try create(conversation, settings: settingsJSON(conversation))
         }
     }
 
@@ -328,13 +321,19 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 fields["modelSelectionID"] = key
             }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]), as: UTF8.self)
-            try applicationRuntime.createConversation(id: conversation.id.uuidString, title: title ?? "",
-                settingsJSON: json, createdAtMs: now.millisecondsSince1970, updatedAtMs: now.millisecondsSince1970)
-            guard let created = try applicationRuntime.loadConversation(id: conversation.id.uuidString) else {
-                throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable")
-            }
-            return try domainConversation(created)
+            return try create(conversation, settings: json)
         }
+    }
+
+    private func create(_ conversation: Conversation, settings: String) throws -> Conversation {
+        let id = conversation.id.uuidString
+        try applicationRuntime.createConversation(id: id, title: conversation.title ?? "",
+            settingsJSON: settings, createdAtMs: conversation.createdAt.millisecondsSince1970,
+            updatedAtMs: conversation.lastActiveAt.millisecondsSince1970)
+        guard let created = try applicationRuntime.loadConversationHeader(id: id) else {
+            throw IOSApplicationRuntimeError.rejected("Created conversation is unavailable")
+        }
+        return try domainConversation(created)
     }
 
     func loadConversationProjection(conversationId: UUID) throws -> IOSConversationProjectionV1 {
@@ -343,7 +342,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func selectConversationModel(conversationID: UUID, model: ModelInfo, initialParameters: ModelParameters) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: conversationID.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversationID.uuidString) else {
                 throw IOSApplicationRuntimeError.rejected("Conversation not found")
             }
             if !model.isWebBackend { try validateModel(model) }
@@ -511,42 +510,8 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         try FileConversationDraftRepository.scoped(to: applicationRuntime).remove(.conversation(conversationId))
     }
 
-    /// A user rename owns its title even when it equals the current first message.
-    /// Read the source after the revision so a concurrent rename invalidates our write.
-    func refreshFirstMessageTitle(conversationId: UUID) throws -> String? {
-        try queue.sync {
-            let id = conversationId.uuidString
-            var page = try applicationRuntime.loadConversationTitlePage(id: id, offset: 0)
-            let revision = page.revision
-            let source = try applicationRuntime.conversationTitleSource(id: id)
-            guard source == "automatic" || ((source == nil || source == "first_message") && page.title.isEmpty) else { return nil }
-            var offset = 0
-            var seen = Set<String>()
-            while !page.messages.isEmpty {
-                for first in page.messages {
-                    guard seen.insert(first.messageID).inserted else { return nil }
-                    guard first.role == .user, let message = domainMessage(first, conversationID: conversationId) else { continue }
-                    let title = ChatTextPolicy.normalizedConversationTitle(from: message.text)
-                    if !title.isEmpty {
-                        try applicationRuntime.renameConversation(id: id, title: title,
-                            updatedAtMs: Date().millisecondsSince1970, firstMessageAtRevision: revision)
-                        return title
-                    }
-                }
-                guard page.messages.count == 32 else { return nil }
-                offset += page.messages.count
-                page = try applicationRuntime.loadConversationTitlePage(id: id, offset: offset)
-                guard page.revision == revision else { return nil }
-            }
-            return nil
-        }
-    }
-
     public func updateConversationTitle(conversationId: UUID, title: String) throws {
         try queue.sync {
-            guard try applicationRuntime.loadConversationHeader(id: conversationId.uuidString) != nil else {
-                throw NSError(domain: "LocalConversationStore", code: -1, userInfo: [NSLocalizedDescriptionKey: L10n.format("conversation_store.error.conversation_not_found_format", conversationId.uuidString)])
-            }
             try applicationRuntime.renameConversation(
                 id: conversationId.uuidString,
                 title: title,
@@ -557,7 +522,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
 
     func setSourceSelection(owner: UUID, source: String, allowed: Bool) throws {
         try queue.sync {
-            guard let stored = try applicationRuntime.loadConversation(id: owner.uuidString) else {
+            guard let stored = try applicationRuntime.loadConversationHeader(id: owner.uuidString) else {
                 throw IOSApplicationRuntimeError.invalidResponse
             }
             if UUID(uuidString: source) != nil {
@@ -629,22 +594,13 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
         }
     }
 
-    public func upsertConversation(_ conversation: Conversation) throws {
+    public func updateConversationConfiguration(_ conversation: Conversation) throws {
         try queue.sync {
-            if let stored = try applicationRuntime.loadConversation(id: conversation.id.uuidString) {
-                guard conversation.configurationRevision == stored.configurationRevision else {
-                    throw IOSApplicationRuntimeError.rejected("Conversation configuration changed; your edit is retained")
-                }
-                try patchConfiguration(stored: stored, conversation: conversation)
-                try applicationRuntime.renameConversation(
-                    id: conversation.id.uuidString,
-                    title: conversation.title ?? "",
-                    updatedAtMs: conversation.lastActiveAt.millisecondsSince1970
-                )
-                if stored.messages.isEmpty { return }
-            } else {
-                try persistCanonical(conversation, messages: [])
+            guard let stored = try applicationRuntime.loadConversationHeader(id: conversation.id.uuidString),
+                  conversation.configurationRevision == stored.configurationRevision else {
+                throw IOSApplicationRuntimeError.rejected("Conversation configuration changed; your edit is retained")
             }
+            try patchConfiguration(stored: stored, conversation: conversation)
         }
     }
 
@@ -728,28 +684,6 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
                 guard let stored = try applicationRuntime.loadConversationHeader(id: summary.id, includeSourceOverrides: true) else { return nil }
                 return try domainConversation(stored)
             }
-        }
-    }
-
-    private func persistCanonical(_ conversation: Conversation, messages: [ConversationMessage]) throws {
-        try applicationRuntime.createConversation(
-            id: conversation.id.uuidString,
-            title: conversation.title ?? "",
-            settingsJSON: try settingsJSON(conversation),
-            createdAtMs: conversation.createdAt.millisecondsSince1970,
-            updatedAtMs: conversation.lastActiveAt.millisecondsSince1970
-        )
-        if !messages.isEmpty {
-            try applicationRuntime.importConversationTranscript(
-                importID: "external-archive:\(conversation.id.uuidString)",
-                source: ConversationMessageImportSource.externalArchive.rawValue,
-                conversationID: conversation.id.uuidString,
-                expectedMessageCount: 0,
-                messages: messages.enumerated().map {
-                    canonicalMessage($0.element, ordinal: Int64($0.offset + 1))
-                },
-                importedAtMs: conversation.lastActiveAt.millisecondsSince1970
-            )
         }
     }
 
@@ -926,7 +860,7 @@ nonisolated final class LocalConversationStore: ConversationPermissionStore, Con
     }
 
     private func canonicalMessage(_ message: ConversationMessage, ordinal: Int64) -> IOSCanonicalConversationMessage {
-        let canonicalID = message.meta?["nola.canonicalMessageID"] ?? message.id.uuidString
+        let canonicalID = message.canonicalMessageID
         return IOSCanonicalConversationMessage(
             id: canonicalID,
             runID: nil,

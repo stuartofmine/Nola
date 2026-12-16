@@ -10,7 +10,7 @@
 //! - Strict URL scheme validation (`http`/`https` only — blocks `file://`, userinfo, non-loopback when offline)
 //! - Cooperative cancellation (`ctx.cancel`) across both managed CDP and attached Chrome extension bridge
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1787,37 +1787,41 @@ impl Drop for ManagedBrowserSession {
     }
 }
 
-/// Manages a local loopback Chromium CDP session plus the native extension bridge.
+/// Only the extension bridge is host-wide. A managed tab, connection and
+/// disposable profile belong to one engine session, including child agents.
 #[derive(Default)]
 pub struct BrowserManager {
-    session: Mutex<Option<ManagedBrowserSession>>,
+    managed: Mutex<BTreeMap<String, Arc<ManagedBrowser>>>,
     pub native_bridge: Arc<NativeBrowserBridge>,
 }
 
 impl BrowserManager {
-    /// Construct a `BrowserManager` sharing an externally-owned `NativeBrowserBridge`
-    /// (e.g. shared with `web_server.rs` so `target="attached"` routes to the live bridge).
-    pub fn with_native_bridge(bridge: Arc<NativeBrowserBridge>) -> Self {
-        Self {
-            session: Mutex::new(None),
-            native_bridge: bridge,
-        }
+    pub fn with_native_bridge(native_bridge: Arc<NativeBrowserBridge>) -> Self {
+        Self { native_bridge, managed: Mutex::default() }
     }
 
     pub fn native_bridge(&self) -> &Arc<NativeBrowserBridge> {
         &self.native_bridge
     }
 
-    pub fn is_running(&self) -> bool {
-        let mut g = self.session.lock().unwrap();
-        if let Some(s) = g.as_mut() {
-            if !s.is_alive() {
-                *g = None;
-                return false;
-            }
-            return true;
+    fn for_conversation(&self, owner: &str) -> Arc<ManagedBrowser> {
+        let mut sessions = self.managed.lock().unwrap();
+        if let Some(browser) = sessions.get(owner) {
+            return browser.clone();
         }
-        false
+        // Never wait on another conversation's in-flight CDP operation.
+        sessions.retain(|_, browser| Arc::strong_count(browser) > 1 || browser.is_running());
+        sessions.entry(owner.to_owned()).or_default().clone()
+    }
+
+    pub fn close_for_conversation(&self, owner: &str) {
+        let removed = self.managed.lock().unwrap().remove(owner);
+        drop(removed); // terminate outside the registry lock
+    }
+
+    pub fn is_running(&self) -> bool {
+        let sessions: Vec<_> = self.managed.lock().unwrap().values().cloned().collect();
+        sessions.iter().any(|browser| browser.is_running())
     }
 
     pub fn is_attached_connected(&self) -> bool {
@@ -1832,13 +1836,7 @@ impl BrowserManager {
         false
     }
 
-    pub fn status(&self) -> Value {
-        let mut g = self.session.lock().unwrap();
-        if let Some(s) = g.as_mut() {
-            if !s.is_alive() {
-                *g = None;
-            }
-        }
+    fn status(&self, browser: &ManagedBrowser) -> Value {
         let native_status = if self.native_bridge.is_locally_connected() {
             self.native_bridge.status()
         } else if let Some((base_url, token)) = remote_native_browser_config() {
@@ -1847,7 +1845,7 @@ impl BrowserManager {
         } else {
             self.native_bridge.status()
         };
-        match g.as_ref() {
+        match browser.live_session().as_ref() {
             Some(s) => json!({
                 "running": true,
                 "cdp_endpoint": format!("http://127.0.0.1:{}", s.cdp_port),
@@ -1863,18 +1861,35 @@ impl BrowserManager {
         }
     }
 
+}
+
+#[derive(Default)]
+struct ManagedBrowser {
+    session: Mutex<Option<ManagedBrowserSession>>,
+}
+
+impl ManagedBrowser {
+    fn live_session(&self) -> std::sync::MutexGuard<'_, Option<ManagedBrowserSession>> {
+        let mut guard = self.session.lock().unwrap();
+        if guard.as_mut().is_some_and(|s| !s.is_alive()) {
+            *guard = None;
+        }
+        guard
+    }
+
+    fn is_running(&self) -> bool {
+        self.live_session().is_some()
+    }
+
     fn start(&self, headless: bool, profile_name: Option<&str>) -> Result<Value, String> {
-        let mut g = self.session.lock().unwrap();
-        if let Some(s) = g.as_mut() {
-            if s.is_alive() {
-                return Ok(json!({
-                    "running": true,
-                    "cdp_endpoint": format!("http://127.0.0.1:{}", s.cdp_port),
-                    "active_target_id": s.active_target_id,
-                    "persistent_profile": s.persistent_profile
-                }));
-            }
-            *g = None;
+        let mut g = self.live_session();
+        if let Some(s) = g.as_ref() {
+            return Ok(json!({
+                "running": true,
+                "cdp_endpoint": format!("http://127.0.0.1:{}", s.cdp_port),
+                "active_target_id": s.active_target_id,
+                "persistent_profile": s.persistent_profile
+            }));
         }
         let bin = find_chromium_binary()
             .ok_or_else(|| "no Chrome/Chromium binary found on PATH".to_string())?;
@@ -1984,13 +1999,7 @@ impl BrowserManager {
     }
 
     fn cdp_port(&self) -> Result<u16, String> {
-        let mut g = self.session.lock().unwrap();
-        if let Some(s) = g.as_mut() {
-            if !s.is_alive() {
-                *g = None;
-            }
-        }
-        g.as_ref()
+        self.live_session().as_ref()
             .map(|s| s.cdp_port)
             .ok_or_else(|| "browser is not running; call browser with action='start' first".into())
     }
@@ -3263,14 +3272,7 @@ const MANAGED_CDP_ACTIONS: &[&str] = &[
     "network_body", "inspect_element", "storage", "emulate",
 ];
 
-const ATTACHED_EXTRA_ACTIONS: &[&str] = &["screenshot", "tabs", "new_tab", "close_tab", "switch_page"];
-
-const ATTACHED_SUPPORTED_ACTIONS: &[&str] = &[
-    "status", "tabs", "snapshot", "inspect_element", "navigate", "new_tab", "switch_page",
-    "type", "storage", "click", "type_text", "scroll", "press_key", "hover", "drag",
-    "select_option", "set_checked", "wait_for", "accessibility_snapshot", "console_logs",
-    "network_events", "screenshot",
-];
+const BROWSER_SESSION_ACTIONS: &[&str] = &["screenshot", "tabs", "new_tab", "close_tab", "switch_page"];
 
 fn default_managed_headless(args: &Value) -> bool {
     if let Some(explicit) = args.get("headless").and_then(Value::as_bool) {
@@ -3316,92 +3318,43 @@ pub struct BrowserTool;
 
 impl ToolHandler for BrowserTool {
     fn spec(&self) -> ToolSpec {
-        let mut all_actions: Vec<&str> = vec!["start", "status"];
-        all_actions.extend_from_slice(MANAGED_CDP_ACTIONS);
-        all_actions.extend_from_slice(ATTACHED_EXTRA_ACTIONS);
-        all_actions.push("stop");
-        let mut props = match json!({
-            "action": { "type": "string", "enum": all_actions },
-            "target": {
-                "type": "string",
-                "enum": ["managed", "attached"],
-                "description": "Execution target. When omitted, auto-uses connected Chrome extension ('attached', with automatic 'Nola' Tab Group) if available and managed browser is not already running, otherwise auto-launches 'managed' Chromium CDP debugging browser. Both work in the background without window focus."
-            },
-            "url": { "type": "string" },
-            "wait_until": { "type": "string", "enum": ["load", "domcontentloaded", "none"], "description": "Navigation readiness wait for action=navigate (default 'load')" },
-            "profile": { "type": "string", "description": "Optional persistent profile for action=start. Omit or leave empty for a disposable session." },
-            "ref": { "type": "string", "description": "Stable interactive element ref from snapshot (e.g. 'e1', 'e12') — preferred over CSS selector" },
-            "selector": { "type": "string", "description": "Optional CSS selector fallback when 'ref' is not used" },
-            "x": { "type": "number", "description": "Optional viewport X coordinate for click or scroll (use x and y together)" },
-            "y": { "type": "number", "description": "Optional viewport Y coordinate for click or scroll (use x and y together)" },
-            "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button for action=click (default 'left')" },
-            "click_count": { "type": "integer", "description": "Click count for action=click (1=single, 2=double)" },
-            "text": { "type": "string", "description": "Text to type via real CDP Input.insertText or substring filter for wait_for/console_logs" },
-            "clear": { "type": "boolean", "description": "Clear existing field content before typing, or clear buffered console_logs/network_events after reading (default false)" },
-            "submit": { "type": "boolean", "description": "Press Enter after typing (default false)" },
-            "annotate": { "type": "boolean", "description": "Overlay numbered Set-of-Mark ref boxes on screenshot (default false)" },
-            "full_page": { "type": "boolean", "description": "Capture beyond viewport for action=screenshot (default false)" },
-            "url_substring": { "type": "string", "description": "URL or title substring for action=switch_page" },
-            "url_contains": { "type": "string", "description": "URL substring filter for wait_for or network_events" },
-            "tab_index": { "type": "integer", "description": "0-based tab index for action=switch_page" },
-            "target_id": { "type": "string", "description": "Explicit CDP target ID for action=switch_page or action=close_tab" },
-            "source_ref": { "type": "string", "description": "Drag source ref ID for action=drag" },
-            "target_ref": { "type": "string", "description": "Drag target ref ID for action=drag" },
-            "source_selector": { "type": "string", "description": "Drag source CSS selector for action=drag" },
-            "target_selector": { "type": "string", "description": "Drag target CSS selector for action=drag" }
-        }) {
-            Value::Object(m) => m,
-            _ => unreachable!(),
-        };
-        if let Value::Object(extra) = json!({
-            "value": { "type": "string", "description": "Option value for action=select_option" },
-            "label": { "type": "string", "description": "Option label for action=select_option" },
-            "checked": { "type": "boolean", "description": "Checked state for action=set_checked (default true)" },
-            "path": { "type": "string", "description": "Workspace file path for action=upload_file" },
-            "paths": { "type": "array", "items": { "type": "string" }, "description": "Workspace file paths for action=upload_file" },
-            "accept": { "type": "boolean", "description": "Accept (true) or dismiss (false) JS alert/confirm/prompt for action=handle_dialog" },
-            "prompt_text": { "type": "string", "description": "Optional text for JS prompt dialog in action=handle_dialog" },
-            "expression": { "type": "string", "description": "JavaScript expression for action=eval" },
-            "delta_y": { "type": "integer", "description": "Scroll pixels (+down, -up). Omit target for document; use x/y over a sidebar or selector inside a scrollable panel. Check moved, then snapshot for current viewport text." },
-            "delta_x": { "type": "integer", "description": "Optional horizontal scroll delta in pixels for action=scroll" },
-            "key": { "type": "string", "description": "Key name or chord for action=press_key (e.g. 'Enter', 'Escape', 'Tab', 'Cmd+a', 'Ctrl+Shift+K')" },
-            "modifiers": { "type": "array", "items": { "type": "string" }, "description": "Optional modifier keys for action=press_key (e.g. ['Meta', 'Shift'])" },
-            "level": { "type": "string", "enum": ["error", "warn", "log", "exception"], "description": "Filter console_logs by level" },
-            "filter": { "type": "string", "description": "Substring filter for console_logs or network_events" },
-            "limit": { "type": "integer", "description": "Max entries to return for console_logs or network_events" },
-            "failed_only": { "type": "boolean", "description": "Return only failed or HTTP >= 400 requests for network_events" },
-            "min_status": { "type": "integer", "description": "Filter network_events by minimum HTTP status code (e.g. 400)" },
-            "method": { "type": "string", "description": "Filter network_events by HTTP method (e.g. 'POST')" },
-            "resource_type": { "type": "string", "description": "Filter network_events by resource type (e.g. 'XHR', 'Fetch', 'Document')" },
-            "request_id": { "type": "string", "description": "CDP request_id from network_events for action=network_body" },
-            "hidden": { "type": "boolean", "description": "For action=wait_for, wait until selector is absent or hidden" },
-            "network_idle": { "type": "boolean", "description": "For action=wait_for, wait until no in-flight network requests for 500ms" },
-            "width": { "type": "integer", "description": "Viewport width in px for action=emulate" },
-            "height": { "type": "integer", "description": "Viewport height in px for action=emulate" },
-            "device_scale_factor": { "type": "number", "description": "Device pixel ratio for action=emulate (default 1)" },
-            "mobile": { "type": "boolean", "description": "Emulate mobile viewport for action=emulate (default false)" },
-            "color_scheme": { "type": "string", "enum": ["dark", "light", "no-preference"], "description": "Emulate prefers-color-scheme media feature for action=emulate" },
-            "reset": { "type": "boolean", "description": "Clear emulation overrides for action=emulate" },
-            "duration_ms": { "type": "integer", "description": "Capture duration in ms for console_logs/network_events (default 200)" },
-            "timeout_ms": { "type": "integer", "description": "Wait timeout in ms for navigate, wait_for, or target=attached" },
-            "headless": { "type": "boolean", "description": "Optional headless override for managed browser (defaults to false visible debugging window on macOS/Windows desktop, true in CI/headless Linux)" },
-            "group": { "type": "boolean", "description": "For target=attached open_page/switch_page, place the tab in Chrome's 'Nola' Tab Group (default true)" },
-            "group_title": { "type": "string", "description": "Optional Chrome Tab Group title for target=attached (default 'Nola')" },
-            "group_color": { "type": "string", "enum": ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"], "description": "Optional Chrome Tab Group color for target=attached (default 'blue')" }
-        }) {
-            props.extend(extra);
+        let actions = ["start", "status"].into_iter()
+            .chain(MANAGED_CDP_ACTIONS.iter().copied())
+            .chain(BROWSER_SESSION_ACTIONS.iter().copied())
+            .chain(["stop"]).collect::<Vec<_>>();
+        let mut props = json!({
+            "action": {"type":"string", "enum":actions},
+            "target": {"type":"string", "enum":["managed","attached"], "description":"managed: isolated Chromium. attached: user's Chrome via Nola extension. Keep the requested target throughout."},
+            "wait_until": {"type":"string", "enum":["load","domcontentloaded","none"]},
+            "profile": {"type":"string", "description":"Persistent managed profile for start. Omit for disposable."},
+            "button": {"type":"string", "enum":["left","right","middle"]},
+            "text": {"type":"string", "description":"Text for type_text, wait_for or console_logs"},
+            "clear": {"type":"boolean", "description":"Clear input before typing or clear logs after reading"},
+            "tab_index": {"type":"integer", "description":"Zero-based index for switch_page"},
+            "paths": {"type":"array", "items":{"type":"string"}, "description":"Workspace files for upload_file"},
+            "delta_y": {"type":"integer", "description":"Scroll pixels (+down). Use selector or x/y for panels, then snapshot."},
+            "modifiers": {"type":"array", "items":{"type":"string"}},
+            "level": {"type":"string", "enum":["error","warn","log","exception"]},
+            "color_scheme": {"type":"string", "enum":["dark","light","no-preference"]},
+            "group_color": {"type":"string", "enum":["grey","blue","red","yellow","green","pink","purple","cyan","orange"]}
+        });
+        for (kind, names) in [
+            ("string", "url ref selector url_substring url_contains target_id source_ref target_ref source_selector target_selector value label path prompt_text expression key filter method resource_type request_id group_title"),
+            ("number", "x y device_scale_factor"),
+            ("integer", "click_count delta_x limit min_status width height duration_ms timeout_ms"),
+            ("boolean", "submit annotate full_page checked accept failed_only hidden network_idle mobile reset headless group"),
+        ] {
+            for name in names.split_ascii_whitespace() {
+                props[name] = json!({"type":kind});
+            }
         }
         ToolSpec {
             schema: ToolSchema {
                 name: "browser".into(),
-                description: "Primary tool for ALL web and browser tasks. Works out-of-the-box in the background without requiring window focus: you can call action='navigate' directly without calling 'start' first. Prefer read-only action='snapshot' (includes page text, interactive refs, and link hrefs without requiring approval) over 'eval' when reading page content. Supports two targets: (1) target='managed' auto-launches a dedicated Chromium CDP debugging browser (navigate -> snapshot assigning stable element refs 'e1', 'e2', ... across Shadow DOM & same-origin iframes -> click/type_text/hover/select_option/set_checked/upload_file using 'ref', CSS 'selector', or '(x, y)'); (2) target='attached' drives the user's logged-in Chrome via the Nola Native Browser Bridge extension and automatically organizes Nola tabs into a dedicated Chrome 'Nola' Tab Group (tabs -> switch_page with 0-based tab_index -> snapshot -> click/type_text using CSS selector or (x, y), never managed refs). When target is omitted, automatically uses 'attached' if connected (and managed is not running), otherwise 'managed'. Includes DevTools debugging actions: console_logs (with uncaught exceptions), network_events, network_body, inspect_element, storage, emulate, new_tab, close_tab, and screenshot (with annotate=true Set-of-Mark, full_page, or element clip).".into(),
-                parameters: json!({
-                    "type": "object",
-                    "properties": Value::Object(props),
-                    "required": ["action"]
-                }),
+                description: "Control a real browser. Start with navigate(url), then snapshot for visible text and links. Managed: prefer snapshot ref (e1 etc.) for interactions. Attached: tabs, switch_page, snapshot then CSS selector or x/y, never managed refs. Omitted target prefers connected Chrome unless managed is running. Prefer snapshot over eval. Use press_key for chords, type_text with submit for Enter, screenshot with annotate for numbered targets. Stop and explain if the requested target is unavailable.".into(),
+                parameters: json!({"type":"object", "properties":props, "required":["action"]}),
             },
-            tier: ToolTier::Deferred,
+            tier: ToolTier::Core,
             domain: CapabilityDomain::Browser,
             read_only: false,
         }
@@ -3409,23 +3362,15 @@ impl ToolHandler for BrowserTool {
 
     fn execute(&self, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let action = str_or(&args, "action", "status");
+        let browser = ctx.browser.for_conversation(&ctx.session_id);
         let target = if let Some(explicit) = args.get("target").and_then(Value::as_str) {
             explicit
         } else if matches!(action, "start" | "stop")
-            || ctx.browser.is_running()
+            || browser.is_running()
             || args.get("ref").is_some()
         {
             "managed"
         } else if ctx.browser.is_attached_connected() {
-            if !ATTACHED_SUPPORTED_ACTIONS.contains(&action) {
-                return ToolExecutionResult::err_structured(
-                    "unsupported_action",
-                    format!(
-                        "action '{action}' is not supported on target='attached'; pass target='managed' if you want to use the managed debugging browser"
-                    ),
-                    None,
-                );
-            }
             "attached"
         } else {
             "managed"
@@ -3499,9 +3444,7 @@ impl ToolHandler for BrowserTool {
                 | "console_logs" | "network_events" | "screenshot" => action,
                 _ => return ToolExecutionResult::err_structured(
                     "unsupported_action",
-                    format!(
-                        "attached Chrome browser does not support action '{action}'. Supported attached actions: navigate, snapshot, inspect_element, click, type_text, scroll, press_key, hover, drag, select_option, set_checked, wait_for, accessibility_snapshot, console_logs, network_events, screenshot, tabs, switch_page, new_tab, close_tab, go_back, go_forward, reload, storage, status. For JavaScript 'eval' or unsupported DevTools actions, use target=\"managed\"."
-                    ),
+                    format!("Action '{action}' is unavailable in attached Chrome. Keep the requested target and report the limitation."),
                     None,
                 ),
             };
@@ -3635,43 +3578,45 @@ impl ToolHandler for BrowserTool {
             };
         }
 
-        // Auto-start the managed CDP debugging browser on first navigation/interaction
-        // so callers never hit a redundant "call action='start' first" failure.
-        if !matches!(action, "status" | "start" | "stop" | "close_tab")
-            && !ctx.browser.is_running()
+        // A query must not spawn a fresh process or create an about:blank tab.
+        if action == "tabs" && !browser.is_running() {
+            return ToolExecutionResult::ok_structured(
+                json!({"count": 0, "active_target_id": null, "tabs": []}),
+                "Listed 0 browser tab(s)",
+            );
+        }
+        if !matches!(action, "status" | "stop" | "tabs" | "close_tab" | "switch_page")
+            && (action == "start" || !browser.is_running())
         {
-            let headless = default_managed_headless(&args);
-            if let Err(e) = ctx.browser.start(headless, trimmed_str(&args, "profile")) {
-                return ToolExecutionResult::err_structured("browser_start_error", e, None);
+            match browser.start(default_managed_headless(&args), trimmed_str(&args, "profile")) {
+                Ok(v) if action == "start" => return ToolExecutionResult::ok_structured(v, "Started managed Chromium CDP session"),
+                Ok(_) => {}
+                Err(e) => return ToolExecutionResult::err_structured("browser_start_error", e, None),
             }
         }
 
         match action {
-            "status" => ToolExecutionResult::ok_structured(ctx.browser.status(), "Checked browser automation status"),
-            "start" => match ctx.browser.start(default_managed_headless(&args), trimmed_str(&args, "profile")) {
-                Ok(v) => ToolExecutionResult::ok_structured(v, "Started managed Chromium CDP session"),
-                Err(e) => ToolExecutionResult::err_structured("browser_start_error", e, None),
-            },
-            "stop" => ToolExecutionResult::ok_structured(ctx.browser.stop(), "Stopped managed browser"),
-            "tabs" => match ctx.browser.list_tabs() {
+            "status" => ToolExecutionResult::ok_structured(ctx.browser.status(&browser), "Checked browser automation status"),
+            "stop" => ToolExecutionResult::ok_structured(browser.stop(), "Stopped managed browser"),
+            "tabs" => match browser.list_tabs() {
                 Ok(tabs) => {
                     let count = tabs.len();
                     ToolExecutionResult::ok_structured(
-                        json!({"count": count, "active_target_id": ctx.browser.active_target_id(), "tabs": tabs}),
+                        json!({"count": count, "active_target_id": browser.active_target_id(), "tabs": tabs}),
                         format!("Listed {count} browser tab(s)"),
                     )
                 }
                 Err(e) => ToolExecutionResult::err_structured("browser_error", e, None),
             },
-            "new_tab" => match ctx.browser.new_tab(trimmed_str(&args, "url").unwrap_or("about:blank"), ctx.cancel.as_deref()) {
+            "new_tab" => match browser.new_tab(trimmed_str(&args, "url").unwrap_or("about:blank"), ctx.cancel.as_deref()) {
                 Ok(v) => ToolExecutionResult::ok_structured(v, "Opened new browser tab"),
                 Err(e) => ToolExecutionResult::err_structured("browser_tab_error", e, None),
             },
-            "close_tab" => match ctx.browser.close_tab(args.get("target_id").and_then(Value::as_str), ctx.cancel.as_deref()) {
+            "close_tab" => match browser.close_tab(args.get("target_id").and_then(Value::as_str), ctx.cancel.as_deref()) {
                 Ok(v) => ToolExecutionResult::ok_structured(v, "Closed browser tab"),
                 Err(e) => ToolExecutionResult::err_structured("browser_tab_error", e, None),
             },
-            "switch_page" => match ctx.browser.switch_page(&args) {
+            "switch_page" => match browser.switch_page(&args) {
                 Ok(v) => ToolExecutionResult::ok_structured(v, "Switched active browser page"),
                 Err(e) => ToolExecutionResult::err_structured("browser_switch_error", e, None),
             },
@@ -3679,14 +3624,14 @@ impl ToolHandler for BrowserTool {
                 if action == "press_key" && args.get("key").and_then(Value::as_str).is_none_or(str::is_empty) {
                     return ToolExecutionResult::err_structured("missing_param", "browser press_key requires non-empty 'key'", None);
                 }
-                match ctx.browser.execute_cdp_action(action, &args, &ctx.workspace_root, None, ctx.cancel.as_deref()) {
+                match browser.execute_cdp_action(action, &args, &ctx.workspace_root, None, ctx.cancel.as_deref()) {
                     Ok(v) => cdp_payload_result(v, "browser_action_failed", "browser action failed", format!("Browser {action} completed")),
                     Err(e) => ToolExecutionResult::err_structured("browser_action_error", e, None),
                 }
             }
             "screenshot" => {
                 let out_path = std::env::temp_dir().join(format!("nola-browser-shot-{}.png", new_id()));
-                let res = match ctx.browser.execute_cdp_action(
+                let res = match browser.execute_cdp_action(
                     "screenshot", &args, &ctx.workspace_root, Some(&out_path), ctx.cancel.as_deref(),
                 ) {
                     Ok(v) => {

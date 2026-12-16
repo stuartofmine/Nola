@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // File Overview:
-// - Purpose: Typed iOS boundary for Core's managed-resource visibility and editing contract.
+// - Purpose: Shared Apple boundary for Core's managed-resource visibility and editing contract.
 // - Boundary: Resource access never grants Skill, MCP, data-source, or tool execution.
 
 import Foundation
@@ -219,7 +219,12 @@ private nonisolated struct AgentCoreResourceAccessResponse: Decodable, Sendable 
 }
 
 public nonisolated enum AgentCoreResourceAccess {
+    private static let principalLock = NSLock()
+#if os(macOS)
+    private static let localPrincipalDefaultsKey = "mac.resourceAccess.localPrincipalID"
+#else
     private static let localPrincipalDefaultsKey = "ios.resourceAccess.localPrincipalID"
+#endif
 
     public static var isAvailable: Bool {
 #if canImport(NolaCore)
@@ -230,6 +235,8 @@ public nonisolated enum AgentCoreResourceAccess {
     }
 
     public static func localPrincipal(defaults: UserDefaults = .standard) -> AgentCoreResourcePrincipal {
+        principalLock.lock()
+        defer { principalLock.unlock() }
         if let stored = defaults.string(forKey: localPrincipalDefaultsKey), !stored.isEmpty {
             return AgentCoreResourcePrincipal(kind: "local_user", id: stored)
         }

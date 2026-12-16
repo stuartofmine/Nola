@@ -4,35 +4,6 @@
 import Foundation
 import Darwin
 
-private extension Dictionary where Key == String, Value == AgentCoreJSONValue {
-    nonisolated func iosString(_ key: String) -> String? {
-        guard case .string(let value)? = self[key] else { return nil }
-        return value
-    }
-
-    nonisolated func iosArray(_ key: String) -> [AgentCoreJSONValue] {
-        guard case .array(let value)? = self[key] else { return [] }
-        return value
-    }
-
-    nonisolated func iosInt64(_ key: String) -> Int64? {
-        switch self[key] {
-        case .signedInteger(let value): return value
-        case .unsignedInteger(let value): return Int64(exactly: value)
-        case .number(let value): return Int64(exactly: value)
-        default: return nil
-        }
-    }
-    nonisolated func iosUInt64(_ key: String) -> UInt64? {
-        switch self[key] {
-        case .unsignedInteger(let value): return value
-        case .signedInteger(let value): return UInt64(exactly: value)
-        case .number(let value): return UInt64(exactly: value)
-        default: return nil
-        }
-    }
-}
-
 nonisolated protocol IOSAgentApplicationCommandStore: Sendable {
     func executeAgentCommand(_ command: AgentCoreJSONValue) throws -> AgentCoreJSONValue
 }
@@ -190,14 +161,14 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
     func taskCancellationResponse(request: AgentCoreJSONValue, delivery: AgentCoreJSONValue?, nowMs: Int64) throws -> AgentCoreJSONValue {
         guard case .object(var envelope) = request,
               case .object(let payload)? = envelope["payload"], payload["type"] == .string("cancel_task"),
-              let taskID = payload.iosString("task_id") else { throw IOSApplicationRuntimeError.invalidResponse }
+              let taskID = payload.string("task_id") else { throw IOSApplicationRuntimeError.invalidResponse }
         if let delivery { envelope["delivery"] = delivery }
         let result = try store.executeAgentCommand(.object([
             "type": .string("execute_task_cancellation_for_effect"), "request": .object(envelope),
             "now_ms": .signedInteger(nowMs),
         ]))
         guard case .object(let value) = result else { throw IOSApplicationRuntimeError.invalidResponse }
-        switch value.iosString("kind") {
+        switch value.string("kind") {
         case "applied":
             guard Set(value.keys) == ["kind", "cancel_requested"], case .bool(let requested)? = value["cancel_requested"] else {
                 throw IOSApplicationRuntimeError.invalidResponse
@@ -225,8 +196,8 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         ]))
         guard case .object(let value) = result,
               Set(value.keys) == Set(["worker_generation", "lease_owner"]),
-              let generation = value.iosString("worker_generation"), !generation.isEmpty,
-              let owner = value.iosString("lease_owner"), !owner.isEmpty else {
+              let generation = value.string("worker_generation"), !generation.isEmpty,
+              let owner = value.string("lease_owner"), !owner.isEmpty else {
             throw IOSCanonicalAgentApplicationError.invalidResult("Core worker identity is unavailable")
         }
         workerIdentity = (generation, owner)
@@ -260,7 +231,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             "current_process": IOSHostProcessObservation.observe(pid: getpid()),
             "observations": .array(observations),
         ]))
-        guard case .object(let request) = target, let effect = request.iosString("effect_id"),
+        guard case .object(let request) = target, let effect = request.string("effect_id"),
               case .object(let original) = control, case .object(let payload)? = original["payload"],
               payload["target_effect_id"] == .string(effect),
               request["session_id"] == original["session_id"], request["turn_id"] == original["turn_id"] else {
@@ -382,8 +353,8 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         let result = try store.executeAgentCommand(.object([
             "type": .string("active_run"), "conversation_id": .string(conversationID)]))
         guard case .object(let active) = result,
-              active.iosString("run_id") == expectedRunID,
-              let assistantID = active.iosString("assistant_message_id") else {
+              active.string("run_id") == expectedRunID,
+              let assistantID = active.string("assistant_message_id") else {
             throw IOSCanonicalAgentApplicationError.invalidResult("Active recovery Run changed")
         }
         return try IOSCanonicalAgentTurnIdentity(recoveringSubmissionID: expectedRunID,
@@ -460,14 +431,14 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         let keys: Set<String> = ["conversation_id", "run_id", "assistant_message_id", "invocation_config_digest", "status", "host_invocation", "context_budget",
             "core_session_id", "checkpoint_revision", "checkpoint_event_cursor", "checkpoint_sha256", "remote_tool_plan"]
         guard case .object(let value) = result, Set(value.keys).subtracting(["recovery_context"]) == keys,
-              value.iosString("conversation_id") == conversationID,
-              value.iosString("run_id") == runID,
-              value.iosString("assistant_message_id") == assistantMessageID,
-              let digest = value.iosString("invocation_config_digest"), digest.utf8.count == 64,
+              value.string("conversation_id") == conversationID,
+              value.string("run_id") == runID,
+              value.string("assistant_message_id") == assistantMessageID,
+              let digest = value.string("invocation_config_digest"), digest.utf8.count == 64,
               digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               let remoteToolPlan = value["remote_tool_plan"],
               remoteToolPlan == .null || { if case .object = remoteToolPlan { return true }; return false }(),
-              let status = value.iosString("status"), !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let status = value.string("status"), !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               case .object(let binding)? = value["host_invocation"], !binding.isEmpty,
               case .object(let context)? = value["context_budget"],
               Set(context.keys) == Set(["context_window_tokens", "reserved_output_tokens", "prompt_token_limit", "auto_compact_tokens", "compaction_target_tokens", "auto_compact_percent", "compaction_target_percent"]),
@@ -477,10 +448,10 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         }
         let proofKeys = ["core_session_id", "checkpoint_revision", "checkpoint_event_cursor", "checkpoint_sha256"]
         let hasCheckpoint = !proofKeys.allSatisfy { value[$0] == .null }
-        let coreSessionID = value.iosString("core_session_id")
+        let coreSessionID = value.string("core_session_id")
         let checkpointRevision = value.iosInt64("checkpoint_revision")
         let checkpointEventCursor = value.iosInt64("checkpoint_event_cursor")
-        let checkpointSHA256 = value.iosString("checkpoint_sha256")
+        let checkpointSHA256 = value.string("checkpoint_sha256")
         if hasCheckpoint {
             guard let coreSessionID, !coreSessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let checkpointRevision, checkpointRevision >= 0,
@@ -521,11 +492,11 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                   case .array(let values)? = page["events"], values.count <= 256,
                   next - cursor == Int64(values.count),
                   through == nil || through == frontier,
-                  traceID == nil || traceID == page.iosString("trace_id") else {
+                  traceID == nil || traceID == page.string("trace_id") else {
                 throw IOSCanonicalAgentApplicationError.invalidResult("Exact trace replay page is invalid")
             }
             through = frontier
-            traceID = page.iosString("trace_id")
+            traceID = page.string("trace_id")
             for value in values {
                 let event = try JSONDecoder().decode(AgentTraceEvent.self, from: JSONEncoder().encode(value))
                 guard event.conversationId == descriptor.conversationID,
@@ -617,10 +588,10 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             "conversation_id": .string(descriptor.conversationID),
         ]))
         guard case .object(let activeRun) = active,
-              activeRun.iosString("run_id") == descriptor.runID,
-              activeRun.iosString("kind") == "conversation",
-              activeRun.iosString("assistant_message_id") == descriptor.identity.assistantMessageID,
-              let digest = activeRun.iosString("invocation_config_digest"),
+              activeRun.string("run_id") == descriptor.runID,
+              activeRun.string("kind") == "conversation",
+              activeRun.string("assistant_message_id") == descriptor.identity.assistantMessageID,
+              let digest = activeRun.string("invocation_config_digest"),
               digest == frozen.invocationConfigDigest else {
             throw IOSCanonicalAgentApplicationError.invalidResult(
                 "Active Agent Run identity or invocation config digest does not match recovery"
@@ -689,12 +660,12 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                     "Permission wait has no effect-work schedule"
                 )
             }
-            let ready = scheduleObject.iosArray("runs").first { value in
+            let ready = (scheduleObject.array("runs") ?? []).first { value in
                 guard case .object(let run) = value else { return false }
-                return run.iosString("run_id") == descriptor.runID
+                return run.string("run_id") == descriptor.runID
             }
             if case .object(let work)? = ready {
-                guard let reason = work.iosString("reason"), ["pending", "retry", "resume", "recover_expired_lease"].contains(reason) else {
+                guard let reason = work.string("reason"), ["pending", "retry", "resume", "recover_expired_lease"].contains(reason) else {
                     throw IOSCanonicalAgentApplicationError.invalidResult("Unknown recovery work reason")
                 }
                 if reason != "recover_expired_lease" { break }
@@ -719,7 +690,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                 }
                 continue // Re-observe: an intervening heartbeat may have renewed the lease.
             }
-            let wakeTime = scheduleObject.iosString("next_wake_at_ms").flatMap(Int64.init) ?? scheduleObject.iosInt64("next_wake_at_ms")
+            let wakeTime = scheduleObject.string("next_wake_at_ms").flatMap(Int64.init) ?? scheduleObject.iosInt64("next_wake_at_ms")
             guard let wakeAt = wakeTime else {
                 // Unknown physical outcomes are deliberately absent from the
                 // runnable schedule. Ask Core for the exact decision owner;
@@ -768,8 +739,8 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         ]))
         guard case .object(let state) = execution,
               case .object(let control)? = state["control"],
-              control.iosString("session_id") == coreSessionID,
-              let turnID = control.iosString("active_turn_id"), !turnID.isEmpty,
+              control.string("session_id") == coreSessionID,
+              let turnID = control.string("active_turn_id"), !turnID.isEmpty,
               case .object(let permissions)? = state["permissions"],
               let revision = control["permission_projection_revision"], revision != .null,
               permissions["revision"] == revision,
@@ -781,7 +752,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             "conversation_id": .string(descriptor.conversationID),
         ]))
         guard case .object(let taskFields) = taskRead,
-              taskFields.iosString("core_session_id") == coreSessionID,
+              taskFields.string("core_session_id") == coreSessionID,
               taskFields.iosInt64("checkpoint_revision") == frozen.checkpointRevision,
               taskFields.iosInt64("checkpoint_event_cursor") == frozen.checkpointEventCursor,
               let taskValue = taskFields["task_projection"] else {
@@ -808,7 +779,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                 leaseOwner: leaseOwner, claimedAtMs: claimedAt)
             guard !requests.isEmpty, requests.allSatisfy({ value in
                 guard case .object(let request) = value else { return false }
-                return request.iosString("session_id") == coreSessionID
+                return request.string("session_id") == coreSessionID
             }) else {
                 throw IOSCanonicalAgentApplicationError.invalidResult("Exact Run has no claimable, owned Host work")
             }
@@ -835,10 +806,10 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                 "conversation_id": .string(descriptor.conversationID),
                 "expected_run_id": .string(descriptor.runID)]))
             guard case .object(let fields) = plan,
-                  fields.iosString("conversation_id") == descriptor.conversationID,
-                  fields.iosString("run_id") == descriptor.runID,
-                  fields.iosString("assistant_message_id") == descriptor.identity.assistantMessageID,
-                  fields.iosString("invocation_config_digest") == frozen.invocationConfigDigest,
+                  fields.string("conversation_id") == descriptor.conversationID,
+                  fields.string("run_id") == descriptor.runID,
+                  fields.string("assistant_message_id") == descriptor.identity.assistantMessageID,
+                  fields.string("invocation_config_digest") == frozen.invocationConfigDigest,
                   fields["host_invocation"] == frozen.hostInvocation,
                   case .bool(let hasSessionLease)? = fields["has_session_lease"],
                   case .array(let owners)? = fields["process_owners"],
@@ -938,7 +909,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             transition["host_requests"] = .array(try claimCommittedHostRequests(claimedAtMs: committedAtMs))
             return .object(transition)
         }
-        guard let session = control.iosString("session_id"), !session.isEmpty,
+        guard let session = control.string("session_id"), !session.isEmpty,
               let turn = control["active_turn_id"],
               let revision = control["permission_projection_revision"],
               case .object(let cursor)? = control["last_event_cursor"], let sequence = cursor["sequence"] else {
@@ -974,7 +945,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                       Set(policy.keys) == ["run_id", "configuration_revision", "profile"],
                       policy["run_id"] == turn,
                       let policyRevision = policy.iosUInt64("configuration_revision"), policyRevision > 0,
-                      let profile = policy.iosString("profile"), ["workspace_auto", "cautious", "allow_all"].contains(profile) else {
+                      let profile = policy.string("profile"), ["workspace_auto", "cautious", "allow_all"].contains(profile) else {
                     throw IOSCanonicalAgentApplicationError.invalidResult("Active permission policy has another Run owner or invalid configuration")
                 }
             }
@@ -1080,8 +1051,8 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
     /// model supplied owner is forwarded to the store.
     func publishUISurface(request: AgentCoreJSONValue, delivery: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
         guard case .object(let envelope) = request,
-              let effectID = envelope.iosString("effect_id"),
-              let requestID = envelope.iosString("request_id") else {
+              let effectID = envelope.string("effect_id"),
+              let requestID = envelope.string("request_id") else {
             throw IOSCanonicalAgentApplicationError.invalidResult("UI publication lacks its effect identity")
         }
         return try store.executeAgentCommand(.object([
@@ -1118,11 +1089,11 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             "lease_until_ms": .signedInteger(now + Self.effectLeaseMilliseconds),
         ]))
         guard claimed != .null else { return nil }
-        guard case .object(let lease) = claimed, lease.iosString("session_id") == descriptor.conversationID,
-              lease.iosString("lease_owner") == leaseOwner,
+        guard case .object(let lease) = claimed, lease.string("session_id") == descriptor.conversationID,
+              lease.string("lease_owner") == leaseOwner,
               lease.iosInt64("lease_until_ms").map({ $0 > now }) == true,
               lease.iosInt64("delivery_attempt").map({ $0 > 0 }) == true,
-              let commandID = lease.iosString("command_id") else {
+              let commandID = lease.string("command_id") else {
             throw IOSCanonicalAgentApplicationError.invalidResult("Policy notice has another lease owner")
         }
         func settle(_ type: String) throws {
@@ -1131,24 +1102,24 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                 "lease_owner": .string(leaseOwner)]))
         }
         do {
-            guard let payloadJSON = lease.iosString("payload_json"), let data = payloadJSON.data(using: .utf8),
+            guard let payloadJSON = lease.string("payload_json"), let data = payloadJSON.data(using: .utf8),
                   case .object(let payload) = try JSONDecoder().decode(AgentCoreJSONValue.self, from: data) else {
                 try settle("release_agent_command_lease")
                 return nil
             }
-            if payload.iosString("type") == "submission",
+            if payload.string("type") == "submission",
                case .object(let submission)? = payload["submission"],
-               submission.iosString("type") == "user_input",
-               submission.iosString("submission_id") == commandID,
+               submission.string("type") == "user_input",
+               submission.string("submission_id") == commandID,
                let submittedAt = submission.iosInt64("submitted_at_epoch_ms") {
                 let transition = try submitActive(.object(submission),
                     transitionID: "queued-input:\(commandID)", committedAtMs: submittedAt)
                 try settle("acknowledge_agent_command")
                 return transition
             }
-            guard payload.iosString("type") == "permission_policy_available",
+            guard payload.string("type") == "permission_policy_available",
                   case .object(let policy)? = payload["policy"],
-                  let run = policy.iosString("run_id"), let revision = policy.iosInt64("configuration_revision"), revision > 0,
+                  let run = policy.string("run_id"), let revision = policy.iosInt64("configuration_revision"), revision > 0,
                   commandID == "permission-policy:\(run):\(revision)" else {
                 try settle("release_agent_command_lease")
                 return nil
@@ -1157,7 +1128,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
                 let active = try store.executeAgentCommand(.object([
                     "type": .string("active_run"), "conversation_id": .string(descriptor.conversationID),
                 ]))
-                if case .object(let current) = active, current.iosString("run_id") == run {
+                if case .object(let current) = active, current.string("run_id") == run {
                     try settle("release_agent_command_lease")
                     return nil
                 }
@@ -1254,10 +1225,10 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
         for value in requests {
             guard case .object(let request) = value,
                   case .object(let delivery)? = request["delivery"],
-                  let attempt = delivery.iosString("attempt_id"), !attempt.isEmpty,
-                  delivery.iosString("worker_generation") == workerGeneration,
-                  delivery.iosString("lease_owner") == leaseOwner,
-                  let token = delivery.iosString("lease_token"), !token.isEmpty,
+                  let attempt = delivery.string("attempt_id"), !attempt.isEmpty,
+                  delivery.string("worker_generation") == workerGeneration,
+                  delivery.string("lease_owner") == leaseOwner,
+                  let token = delivery.string("lease_token"), !token.isEmpty,
                   let expiry = delivery.iosInt64("lease_expires_at_ms"), expiry > claimedAtMs else {
                 throw IOSCanonicalAgentApplicationError.invalidResult(
                     "Claimed Host request has invalid effect-delivery identity or lease"
@@ -1269,7 +1240,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
     private static func isPermissionRequest(_ value: AgentCoreJSONValue) -> Bool {
         guard case .object(let request) = value,
               case .object(let payload)? = request["payload"] else { return false }
-        return payload.iosString("type") == "request_permission"
+        return payload.string("type") == "request_permission"
     }
 
     static func validateRecoveredPermissionRequests(
@@ -1290,7 +1261,7 @@ nonisolated final class IOSCanonicalAgentApplication: @unchecked Sendable {
             leaseOwner: leaseOwner, claimedAtMs: claimedAtMs)
         for value in requests {
             guard case .object(let request) = value,
-                  request.iosString("session_id") == sessionID,
+                  request.string("session_id") == sessionID,
                   Self.isPermissionRequest(value) else {
                 throw IOSCanonicalAgentApplicationError.invalidResult(
                     "Recovered permission request has invalid identity, lease, or effect type"

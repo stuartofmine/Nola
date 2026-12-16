@@ -48,10 +48,7 @@ export interface SavedPermissionRule {
 export interface ConnectionTrustEntry {
     id: string;
     name: string;
-    kind: string;
     trust_tier: DataTrustTier;
-    default_trust_tier?: DataTrustTier;
-    is_overridden?: boolean;
 }
 
 export interface DataSourceDisclosureEntry {
@@ -63,15 +60,11 @@ export interface DataSourceDisclosureEntry {
 
 export interface SecurityPolicySnapshot {
     schema_version: number;
-    default_local_trust_tier: DataTrustTier;
-    default_cloud_trust_tier: DataTrustTier;
-    connection_trust_tiers: Record<string, DataTrustTier>;
     connections: ConnectionTrustEntry[];
     pii_redaction_mode: PiiRedactionMode;
     auto_recall_memory: boolean;
     memory_host_allowed: boolean;
     retrieval_default: boolean;
-    data_source_cloud_disclosure: Record<string, boolean>;
     data_sources: DataSourceDisclosureEntry[];
     permission_profile: PermissionProfileMode;
     tool_domains: ToolDomainPolicy;
@@ -123,130 +116,10 @@ export interface TrustTierBadgeMeta {
 
 export type SecurityApiFetcher = <T>(path: string, options?: RequestInit) => Promise<T>;
 
-export const DEFAULT_TOOL_DOMAIN_POLICY: ToolDomainPolicy = {
-    files: 'ask',
-    shell: 'ask',
-    network: 'allow',
-    mcp: 'ask',
-    browser_desktop: 'ask',
-    external_agents: 'allow',
-};
-
 function asRecord(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : {};
-}
-
-function pickString(records: Record<string, unknown>[], keys: string[], fallback = ''): string {
-    for (const rec of records) {
-        for (const key of keys) {
-            if (typeof rec[key] === 'string') return rec[key] as string;
-        }
-    }
-    return fallback;
-}
-
-function pickBoolean(records: Record<string, unknown>[], keys: string[], fallback: boolean): boolean {
-    for (const rec of records) {
-        for (const key of keys) {
-            if (typeof rec[key] === 'boolean') return rec[key] as boolean;
-        }
-    }
-    return fallback;
-}
-
-function pickStringArray(records: Record<string, unknown>[], keys: string[]): string[] {
-    for (const rec of records) {
-        for (const key of keys) {
-            const candidate = rec[key];
-            if (Array.isArray(candidate)) {
-                return candidate
-                    .filter((item): item is string => typeof item === 'string')
-                    .map(item => item.trim())
-                    .filter(Boolean);
-            }
-        }
-    }
-    return [];
-}
-
-function parseRetrievalDefault(records: Record<string, unknown>[], fallback = true): boolean {
-    const keys = [
-        'retrieval_default',
-        'assistant_retrieval_default',
-        'web_retrieval_default',
-        'retrieval_enabled',
-    ];
-    for (const rec of records) {
-        for (const key of keys) {
-            const val = rec[key];
-            if (typeof val === 'boolean') return val;
-            if (val && typeof val === 'object' && !Array.isArray(val)) {
-                const obj = val as Record<string, unknown>;
-                if (typeof obj.mode === 'string') {
-                    const mode = obj.mode.trim().toLowerCase();
-                    return mode !== 'off' && mode !== 'disabled' && mode !== 'never';
-                }
-                if (typeof obj.enabled === 'boolean') {
-                    return obj.enabled;
-                }
-            }
-        }
-    }
-    return fallback;
-}
-
-export function normalizeTrustTier(
-    value: unknown,
-    fallback: DataTrustTier = 'controlled_cloud',
-): DataTrustTier {
-    if (typeof value === 'string') {
-        const clean = value.trim().toLowerCase();
-        if (clean === 'local_trusted' || clean === 'controlled_cloud' || clean === 'strict_isolated') {
-            return clean;
-        }
-    }
-    return fallback;
-}
-
-export function normalizePiiRedactionMode(
-    value: unknown,
-    fallback: PiiRedactionMode = 'auto',
-): PiiRedactionMode {
-    if (typeof value === 'string') {
-        const clean = value.trim().toLowerCase();
-        if (clean === 'auto' || clean === 'always' || clean === 'never') {
-            return clean;
-        }
-    }
-    return fallback;
-}
-
-export function normalizePermissionProfile(
-    value: unknown,
-    fallback: PermissionProfileMode = 'cautious',
-): PermissionProfileMode {
-    if (typeof value === 'string') {
-        const clean = value.trim().toLowerCase();
-        if (clean === 'cautious' || clean === 'workspace_auto' || clean === 'allow_all') {
-            return clean;
-        }
-    }
-    return fallback;
-}
-
-export function normalizeToolDomainDecision(
-    value: unknown,
-    fallback: ToolDomainDecision = 'ask',
-): ToolDomainDecision {
-    if (typeof value === 'string') {
-        const clean = value.trim().toLowerCase();
-        if (clean === 'allow' || clean === 'ask' || clean === 'deny') {
-            return clean;
-        }
-    }
-    return fallback;
 }
 
 export function normalizeCapabilityGroup(value: unknown): ConversationCapabilityGroup | null {
@@ -284,225 +157,82 @@ export function trustTierBadgeMeta(tier: DataTrustTier): TrustTierBadgeMeta {
     }
 }
 
+// Core resolves defaults and overrides. Never infer grants or invent rule IDs in the UI.
+function policyValue<T extends string>(value: unknown, choices: readonly T[]): T {
+    if (!choices.includes(value as T)) throw new Error();
+    return value as T;
+}
+
+function policyString(value: unknown): string {
+    if (typeof value !== 'string') throw new Error();
+    return value;
+}
+
+function policyFlag(value: unknown): boolean {
+    if (typeof value !== 'boolean') throw new Error();
+    return value;
+}
+
+function policyList(value: unknown): unknown[] {
+    if (!Array.isArray(value)) throw new Error();
+    return value;
+}
+
 export function parseSecurityPolicySnapshot(raw: unknown): SecurityPolicySnapshot {
     const root = asRecord(raw);
-    const dataBoundary = asRecord(root.data_boundary ?? root.dataBoundary);
-    const toolPerms = asRecord(root.tool_policy ?? root.tool_permissions ?? root.toolPermissions);
-    const savedSection = asRecord(root.saved_rules ?? root.savedRules);
-    const sources = [root, dataBoundary, toolPerms, savedSection];
-
-    const schemaVersion =
-        typeof root.schema_version === 'number' && Number.isInteger(root.schema_version) && root.schema_version >= 1
-            ? root.schema_version
-            : 1;
-
-    const rawTrustMap = asRecord(
-        root.connection_trust_tiers ??
-            dataBoundary.connection_trust_tiers ??
-            root.model_trust_tiers ??
-            dataBoundary.model_trust_tiers,
-    );
-    const connectionTrustTiers: Record<string, DataTrustTier> = {};
-    for (const [key, val] of Object.entries(rawTrustMap)) {
-        if (!key.trim()) continue;
-        connectionTrustTiers[key] = normalizeTrustTier(val);
-    }
-
-    const rawConnections =
-        root.connections ??
-        dataBoundary.connections ??
-        root.model_connections ??
-        dataBoundary.model_connections;
-    const connections: ConnectionTrustEntry[] = Array.isArray(rawConnections)
-        ? rawConnections
-              .map(item => {
-                  const rec = asRecord(item);
-                  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-                  if (!id) return null;
-                  const name =
-                      typeof rec.display_name === 'string' && rec.display_name.trim()
-                          ? rec.display_name.trim()
-                          : typeof rec.name === 'string' && rec.name.trim()
-                            ? rec.name.trim()
-                            : id;
-                  const isLocalOrLan =
-                      typeof rec.is_local_or_lan === 'boolean' ? rec.is_local_or_lan : undefined;
-                  const kind =
-                      typeof rec.kind === 'string' && rec.kind.trim()
-                          ? rec.kind.trim()
-                          : isLocalOrLan !== undefined
-                            ? isLocalOrLan
-                                ? 'local'
-                                : 'cloud_api'
-                            : 'cloud_api';
-                  const defaultTier = rec.default_trust_tier
-                      ? normalizeTrustTier(rec.default_trust_tier)
-                      : undefined;
-                  const tier = normalizeTrustTier(
-                      rec.trust_tier ?? connectionTrustTiers[id],
-                      defaultTier ?? (kind === 'local' ? 'local_trusted' : 'controlled_cloud'),
-                  );
-                  connectionTrustTiers[id] = tier;
-                  return {
-                      id,
-                      name,
-                      kind,
-                      trust_tier: tier,
-                      default_trust_tier: defaultTier,
-                      is_overridden: typeof rec.is_overridden === 'boolean' ? rec.is_overridden : undefined,
-                  } as ConnectionTrustEntry;
-              })
-              .filter((entry): entry is ConnectionTrustEntry => entry !== null)
-        : [];
-
-    const rawDisclosureMap = asRecord(
-        root.data_source_privacy ??
-            dataBoundary.data_source_privacy ??
-            root.data_source_cloud_disclosure ??
-            dataBoundary.data_source_cloud_disclosure ??
-            root.data_source_disclosure ??
-            dataBoundary.data_source_disclosure,
-    );
-    const dataSourceCloudDisclosure: Record<string, boolean> = {};
-    for (const [key, val] of Object.entries(rawDisclosureMap)) {
-        if (!key.trim()) continue;
-        if (typeof val === 'boolean') {
-            dataSourceCloudDisclosure[key] = val;
-        } else if (typeof val === 'string') {
-            dataSourceCloudDisclosure[key] = val === 'allow-cloud-context' || val === 'allow_cloud_context';
-        }
-    }
-
-    const rawDataSources = root.data_sources ?? dataBoundary.data_sources;
-    const dataSources: DataSourceDisclosureEntry[] = Array.isArray(rawDataSources)
-        ? rawDataSources
-              .map(item => {
-                  const rec = asRecord(item);
-                  const id = typeof rec.id === 'string' ? rec.id.trim() : '';
-                  if (!id) return null;
-                  const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : id;
-                  const kind = typeof rec.kind === 'string' ? rec.kind.trim() : undefined;
-                  const rawPrivacy =
-                      typeof rec.privacy === 'string'
-                          ? rec.privacy
-                          : typeof rec.cloud_disclosure === 'string'
-                            ? rec.cloud_disclosure
-                            : undefined;
-                  const allowCloud =
-                      typeof rec.allow_cloud_context === 'boolean'
-                          ? rec.allow_cloud_context
-                          : rawPrivacy !== undefined
-                            ? rawPrivacy.trim().toLowerCase() === 'allow-cloud-context' ||
-                              rawPrivacy.trim().toLowerCase() === 'allow_cloud_context'
-                            : Boolean(dataSourceCloudDisclosure[id]);
-                  dataSourceCloudDisclosure[id] = allowCloud;
-                  return { id, name, kind, allow_cloud_context: allowCloud } as DataSourceDisclosureEntry;
-              })
-              .filter((entry): entry is DataSourceDisclosureEntry => entry !== null)
-        : [];
-
-    const rawDomains = asRecord(
-        root.domain_policies ??
-            toolPerms.domain_policies ??
-            root.tool_domains ??
-            toolPerms.tool_domains ??
-            root.domain_policy ??
-            toolPerms.domain_policy,
-    );
-    const toolDomains: ToolDomainPolicy = {
-        files: normalizeToolDomainDecision(rawDomains.files, DEFAULT_TOOL_DOMAIN_POLICY.files),
-        shell: normalizeToolDomainDecision(rawDomains.shell, DEFAULT_TOOL_DOMAIN_POLICY.shell),
-        network: normalizeToolDomainDecision(rawDomains.network, DEFAULT_TOOL_DOMAIN_POLICY.network),
-        mcp: normalizeToolDomainDecision(rawDomains.mcp, DEFAULT_TOOL_DOMAIN_POLICY.mcp),
-        browser_desktop: normalizeToolDomainDecision(
-            rawDomains.browser_desktop,
-            DEFAULT_TOOL_DOMAIN_POLICY.browser_desktop,
-        ),
-        external_agents: normalizeToolDomainDecision(
-            rawDomains.external_agents,
-            DEFAULT_TOOL_DOMAIN_POLICY.external_agents,
-        ),
-    };
-
-    const rawRules =
-        root.permission_rules ??
-        savedSection.permission_rules ??
-        savedSection.rules ??
-        root.rules;
-    const permissionRules: SavedPermissionRule[] = Array.isArray(rawRules)
-        ? rawRules
-              .map((item, index) => {
-                  const rec = asRecord(item);
-                  const toolPattern = pickString([rec], ['tool_pattern', 'tool'], '');
-                  const resourcePattern = pickString([rec], ['resource_pattern', 'resource'], '');
-                  if (!toolPattern && !resourcePattern) return null;
-                  const id =
-                      pickString([rec], ['id'], '') ||
-                      `rule-${index}-${toolPattern}:${resourcePattern}`;
-                  return {
-                      id,
-                      action: pickString([rec], ['action', 'decision'], 'allow'),
-                      tool_pattern: toolPattern || '*',
-                      resource_pattern: resourcePattern || '*',
-                      enabled: rec.enabled !== false,
-                      source: typeof rec.source === 'string' ? rec.source : undefined,
-                      created_at_ms:
-                          typeof rec.created_at_ms === 'number' && Number.isFinite(rec.created_at_ms)
-                              ? rec.created_at_ms
-                              : undefined,
-                  } as SavedPermissionRule;
-              })
-              .filter((entry): entry is SavedPermissionRule => entry !== null)
-        : [];
-
-    const sharedRoots = pickStringArray(sources, ['shared_root_dirs']);
-    const allowedDirsRaw = pickStringArray(sources, ['allowed_dirs']);
-    const allowedDirs = sharedRoots.length > 0 ? sharedRoots : allowedDirsRaw;
-    const bashPrefixes = pickStringArray(sources, ['bash_prefixes']);
-
+    if (root.schema_version !== 1) throw new Error();
+    const boundary = asRecord(root.data_boundary);
+    const tools = asRecord(root.tool_policy);
+    const saved = asRecord(root.saved_rules);
+    const domains = asRecord(tools.domain_policies);
+    const retrieval = asRecord(boundary.retrieval_default);
+    const roots = policyList(tools.shared_root_dirs);
     return {
-        schema_version: schemaVersion,
-        default_local_trust_tier: normalizeTrustTier(
-            root.default_local_trust_tier ?? dataBoundary.default_local_trust_tier,
-            'local_trusted',
-        ),
-        default_cloud_trust_tier: normalizeTrustTier(
-            root.default_cloud_trust_tier ?? dataBoundary.default_cloud_trust_tier,
-            'controlled_cloud',
-        ),
-        connection_trust_tiers: connectionTrustTiers,
-        connections,
-        pii_redaction_mode: normalizePiiRedactionMode(
-            root.pii_redaction_mode ?? dataBoundary.pii_redaction_mode,
-            'auto',
-        ),
-        auto_recall_memory: pickBoolean(
-            sources,
-            ['auto_recall_memory_default', 'auto_recall_memory', 'memory_default', 'memory_auto_recall'],
-            true,
-        ),
-        memory_host_allowed: pickBoolean(sources, ['memory_host_allowed', 'host_allowed'], true),
-        retrieval_default: parseRetrievalDefault(sources, true),
-        data_source_cloud_disclosure: dataSourceCloudDisclosure,
-        data_sources: dataSources,
-        permission_profile: normalizePermissionProfile(
-            toolPerms.default_permission_profile ??
-                root.default_permission_profile ??
-                root.permission_profile ??
-                toolPerms.permission_profile,
-            'cautious',
-        ),
-        tool_domains: toolDomains,
-        enable_local_dev_tools: pickBoolean(
-            sources,
-            ['enable_local_dev_tools', 'local_dev_tools_enabled'],
-            true,
-        ),
-        default_workspace_dir: pickString(sources, ['default_workspace_dir'], ''),
-        is_scratch_workspace: pickBoolean(sources, ['is_scratch_workspace'], false),
-        allowed_dirs: allowedDirs,
-        permission_rules: permissionRules,
-        bash_prefixes: bashPrefixes,
+        schema_version: root.schema_version,
+        connections: policyList(boundary.connections).map(value => {
+            const item = asRecord(value);
+            return {
+                id: policyString(item.id),
+                name: policyString(item.display_name),
+                trust_tier: policyValue(item.trust_tier, DATA_TRUST_TIERS),
+            };
+        }),
+        data_sources: policyList(boundary.data_sources).map(value => {
+            const item = asRecord(value);
+            return {
+                id: policyString(item.id),
+                name: policyString(item.name),
+                kind: policyString(item.kind),
+                allow_cloud_context: item.privacy === 'allow-cloud-context',
+            };
+        }),
+        pii_redaction_mode: policyValue(boundary.pii_redaction_mode, PII_REDACTION_MODES),
+        auto_recall_memory: policyFlag(boundary.auto_recall_memory_default),
+        memory_host_allowed: boundary.memory_host_allowed !== false,
+        retrieval_default: typeof retrieval.mode === 'string'
+            ? !['off', 'disabled', 'never'].includes(retrieval.mode.trim().toLowerCase())
+            : retrieval.enabled !== false,
+        permission_profile: policyValue(tools.default_permission_profile, PERMISSION_PROFILE_MODES),
+        tool_domains: Object.fromEntries(TOOL_DOMAINS.map(domain => [
+            domain, policyValue(domains[domain], TOOL_DOMAIN_DECISIONS),
+        ])) as ToolDomainPolicy,
+        enable_local_dev_tools: policyFlag(tools.enable_local_dev_tools),
+        default_workspace_dir: policyString(tools.default_workspace_dir),
+        is_scratch_workspace: tools.is_scratch_workspace === true,
+        allowed_dirs: (roots.length ? roots : policyList(tools.allowed_dirs)).map(policyString),
+        permission_rules: policyList(saved.permission_rules).map(value => {
+            const rule = asRecord(value);
+            return {
+                id: policyString(rule.id),
+                action: policyString(rule.action),
+                tool_pattern: policyString(rule.tool_pattern),
+                resource_pattern: policyString(rule.resource_pattern ?? '*'),
+                enabled: policyFlag(rule.enabled),
+                source: typeof rule.source === 'string' ? rule.source : undefined,
+                created_at_ms: typeof rule.created_at_ms === 'number' ? rule.created_at_ms : undefined,
+            };
+        }),
+        bash_prefixes: policyList(saved.bash_prefixes).map(policyString),
     };
 }
 

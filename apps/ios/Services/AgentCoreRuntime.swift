@@ -108,6 +108,7 @@ nonisolated public enum AgentCoreInputSubmission {
 }
 
 nonisolated public enum AgentCoreCapability: String, Codable, Sendable {
+    case skillContext = "skill_context"
     case none
     case filesRead = "files_read"
     case filesWrite = "files_write"
@@ -315,6 +316,7 @@ nonisolated public struct AgentCorePromptCacheFragmentChange: Codable, Sendable,
 }
 
 nonisolated public struct AgentCoreRuntimeConfig: Codable, Sendable {
+    static let localHostID = "ios-local"
     public var platform: AgentCorePlatform
     public var executionMode: AgentCoreExecutionMode
     public var hostId: String?
@@ -415,287 +417,23 @@ nonisolated public struct AgentCoreEvent: Codable, Sendable {
     }
 }
 
-nonisolated public enum AgentCoreTaskKind: String, Codable, Sendable {
-    case agent
-    case tool
-    case skill
-    case dataRefresh = "data_refresh"
-}
-
-nonisolated public enum AgentCoreTaskState: String, Codable, Sendable {
-    case queued, running, waiting, suspended, completed, sealed, failed, cancelled
-    case retryWaiting = "retry_waiting"
-
-    public var isTerminal: Bool {
-        self == .completed || self == .sealed || self == .failed || self == .cancelled
-    }
-}
-
-nonisolated public struct AgentCoreTaskDurability: Codable, Equatable, Sendable {
-    public let runResult: AgentCoreJSONValue?
-    public let resultDigest: String?
-    public let terminalReceiptID: String?
-    public let workerId: String?
-    public let ownershipToken: String?
-    public let leaseUntilEpochMs: Int64?
-    public let lastHeartbeatEpochMs: Int64?
-    public let retryCount: UInt32?
-    public let retryAtEpochMs: Int64?
-    public let lastError: String?
-    public let inputWatermark: Int64?
-    public let completionWatermark: Int64?
-
-    enum CodingKeys: String, CodingKey {
-        case runResult = "run_result"
-        case resultDigest = "result_digest"
-        case terminalReceiptID = "terminal_receipt_id"
-        case workerId = "worker_id"
-        case ownershipToken = "ownership_token"
-        case leaseUntilEpochMs = "lease_until_epoch_ms"
-        case lastHeartbeatEpochMs = "last_heartbeat_epoch_ms"
-        case retryCount = "retry_count"
-        case retryAtEpochMs = "retry_at_epoch_ms"
-        case lastError = "last_error"
-        case inputWatermark = "input_watermark"
-        case completionWatermark = "completion_watermark"
-    }
-}
-
-nonisolated public struct AgentCoreTaskLineage: Codable, Equatable, Sendable {
-    public let parentTaskID: String?
-    public let childSessionID: String?
-    public let parentCallID: String?
-    public let permissionScopeID: String?
-    public let cancellationScopeID: String?
-    public let title: String?
-
-    public init(
-        parentTaskID: String? = nil,
-        childSessionID: String? = nil,
-        parentCallID: String? = nil,
-        permissionScopeID: String? = nil,
-        cancellationScopeID: String? = nil,
-        title: String? = nil
-    ) {
-        self.parentTaskID = parentTaskID
-        self.childSessionID = childSessionID
-        self.parentCallID = parentCallID
-        self.permissionScopeID = permissionScopeID
-        self.cancellationScopeID = cancellationScopeID
-        self.title = title
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case parentTaskID = "parent_task_id"
-        case childSessionID = "child_session_id"
-        case parentCallID = "parent_call_id"
-        case permissionScopeID = "permission_scope_id"
-        case cancellationScopeID = "cancellation_scope_id"
-        case title
-    }
-}
-
-nonisolated public struct AgentCoreTaskHandle: Codable, Equatable, Identifiable, Sendable {
-    public let id: String
-    public let ownerSessionId: String
-    public let ownerTurnId: String
-    public let kind: AgentCoreTaskKind
-    public let state: AgentCoreTaskState
-    public let progress: Double?
-    public let currentStep: String?
-    public let statusMessage: String?
-    public let resultRef: String?
-    public let cancelRequested: Bool
-    public let lineage: AgentCoreTaskLineage?
-    public let durability: AgentCoreTaskDurability?
-
-    enum CodingKeys: String, CodingKey {
-        case id, kind, state, progress, lineage, durability
-        case ownerSessionId = "owner_session_id"
-        case ownerTurnId = "owner_turn_id"
-        case currentStep = "current_step"
-        case statusMessage = "status_message"
-        case resultRef = "result_ref"
-        case cancelRequested = "cancel_requested"
-    }
-
-    public var isStallWarning: Bool {
-        currentStep?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stall_warning"
-    }
-
-    public var isStallTimeout: Bool {
-        currentStep?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "stall_timeout"
-    }
-
-    public var isStalled: Bool {
-        isStallWarning || isStallTimeout
-    }
-
-    public var trimmedStatusMessage: String? {
-        guard let trimmed = statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !trimmed.isEmpty else { return nil }
-        return trimmed
-    }
-
-    var isValid: Bool {
-        !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !ownerSessionId.isEmpty
-            && !ownerTurnId.isEmpty
-            && progress.map { $0.isFinite && (0 ... 1).contains($0) } != false
-            && currentStep.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } != false
-            && resultRef.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } != false
-            && hasValidResultShape
-    }
-
-    // Source and digest authenticity are verified by Core/Store, not this view projection.
-    private var hasValidResultShape: Bool {
-        if state != .sealed {
-            return !(kind == .agent && state == .completed)
-                && durability?.runResult == nil && durability?.resultDigest == nil
-        }
-        guard kind == .agent, let raw = durability?.runResult,
-              let bytes = try? JSONEncoder().encode(raw),
-              let result = try? JSONDecoder().decode(IOSRunResult.self, from: bytes),
-              result.value.hasRequiredEvidenceFields,
-              result.conversation_id == lineage?.childSessionID,
-              let digest = durability?.resultDigest,
-              digest.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
-              let receipt = durability?.terminalReceiptID,
-              !receipt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return true
-    }
-}
-
-nonisolated public struct AgentCoreTaskProjection: Codable, Equatable, Sendable {
-    public var revision: UInt64
-    public var order: [String]
-    public var tasks: [String: AgentCoreTaskHandle]
-    public var guidance: [String: AgentCoreTaskGuidanceQueue]?
-
-    public init(
-        revision: UInt64 = 0,
-        order: [String] = [],
-        tasks: [String: AgentCoreTaskHandle] = [:],
-        guidance: [String: AgentCoreTaskGuidanceQueue]? = nil
-    ) {
-        self.revision = revision
-        self.order = order
-        self.tasks = tasks
-        self.guidance = guidance
-    }
-
-    public var orderedTasks: [AgentCoreTaskHandle] { order.compactMap { tasks[$0] } }
-    public func guidanceQueue(for taskID: String) -> AgentCoreTaskGuidanceQueue? {
-        guidance?[taskID]
-    }
-}
-
-nonisolated public struct AgentCoreTaskGuidanceMessage: Codable, Equatable, Identifiable, Sendable {
-    public let sequence: UInt64
-    public let messageID: String
-    public let parentSessionID: String
-    public let parentTurnID: String
-    public let content: String
-    public let enqueuedAtEpochMS: Int64
-
-    public var id: String { messageID }
-
-    enum CodingKeys: String, CodingKey {
-        case sequence, content
-        case messageID = "message_id"
-        case parentSessionID = "parent_session_id"
-        case parentTurnID = "parent_turn_id"
-        case enqueuedAtEpochMS = "enqueued_at_epoch_ms"
-    }
-}
-
-nonisolated public struct AgentCoreTaskGuidanceQueue: Codable, Equatable, Sendable {
-    public let lastSequence: UInt64
-    public let acknowledgedSequence: UInt64
-    public let pending: [AgentCoreTaskGuidanceMessage]
-    public let acknowledgedMessageIDs: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case pending
-        case lastSequence = "last_sequence"
-        case acknowledgedSequence = "acknowledged_sequence"
-        case acknowledgedMessageIDs = "acknowledged_message_ids"
-    }
-}
-
-nonisolated public struct AgentCoreTaskEventEnvelope: Equatable, Sendable {
-    public let sessionId: String
-    public let turnId: String
-    public let cursor: UInt64
-    public let revision: UInt64
-    public let taskProjectionRevision: UInt64
-    public let task: AgentCoreTaskHandle
-    public let guidance: AgentCoreTaskGuidanceQueue?
-
-    public static func decodeCore(from value: AgentCoreJSONValue) -> Self? {
+nonisolated public extension AgentCoreTaskEventEnvelope {
+    static func decodeCore(from value: AgentCoreJSONValue) -> Self? {
         guard case .object(let envelope) = value,
-              case .string(let sessionId)? = envelope["session_id"],
-              case .string(let turnId)? = envelope["turn_id"],
-              case .object(let cursorObject)? = envelope["cursor"],
-              let cursor = unsigned(cursorObject["sequence"]),
-              let revision = unsigned(envelope["revision"]),
-              case .object(let event)? = envelope["event"],
+              case .object(let cursor)? = envelope["cursor"],
+              case .object(var event)? = envelope["event"],
               case .string("task_updated")? = event["type"] else { return nil }
-        return decodePayload(event, sessionId: sessionId, turnId: turnId, cursor: cursor, revision: revision)
+        event["protocol_version"] = .signedInteger(1)
+        event["type"] = .string("core_task_updated")
+        event["cursor"] = cursor["sequence"]
+        for key in ["session_id", "turn_id", "revision"] { event[key] = envelope[key] }
+        return decodeHost(from: .object(event))
     }
 
-    public static func decodeHost(from value: AgentCoreJSONValue) -> Self? {
-        guard case .object(let envelope) = value,
-              envelope["event"] == nil,
-              unsigned(envelope["protocol_version"]) == 1,
-              case .string("core_task_updated")? = envelope["type"],
-              case .string(let sessionId)? = envelope["session_id"],
-              case .string(let turnId)? = envelope["turn_id"],
-              let cursor = unsigned(envelope["cursor"]),
-              let revision = unsigned(envelope["revision"]) else { return nil }
-        return decodePayload(envelope, sessionId: sessionId, turnId: turnId, cursor: cursor, revision: revision)
-    }
-
-    private static func decodePayload(
-        _ event: [String: AgentCoreJSONValue],
-        sessionId: String,
-        turnId: String,
-        cursor: UInt64,
-        revision: UInt64
-    ) -> Self? {
-        guard let projectionRevision = unsigned(event["task_projection_revision"]),
-              let taskValue = event["task"],
-              let taskData = try? JSONEncoder().encode(taskValue),
-              let task = try? JSONDecoder().decode(AgentCoreTaskHandle.self, from: taskData),
-              task.isValid else { return nil }
-        let guidance: AgentCoreTaskGuidanceQueue? = event["guidance"].flatMap { value in
-            guard let data = try? JSONEncoder().encode(value) else { return nil }
-            return try? JSONDecoder().decode(AgentCoreTaskGuidanceQueue.self, from: data)
-        }
-        return .init(
-            sessionId: sessionId,
-            turnId: turnId,
-            cursor: cursor,
-            revision: revision,
-            taskProjectionRevision: projectionRevision,
-            task: task,
-            guidance: guidance
-        )
-    }
-
-    private static func unsigned(_ value: AgentCoreJSONValue?) -> UInt64? {
-        switch value {
-        case .unsignedInteger(let number):
-            return number
-        case .signedInteger(let number) where number >= 0:
-            return UInt64(number)
-        case .number(let number) where number.isFinite
-            && number >= 0
-            && number.rounded(.towardZero) == number:
-            return UInt64(number)
-        default:
-            return nil
-        }
+    static func decodeHost(from value: AgentCoreJSONValue) -> Self? {
+        guard case .object(let envelope) = value, envelope["event"] == nil,
+              let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 }
 
@@ -714,12 +452,9 @@ nonisolated public struct AgentCoreTaskProjectionReducer: Sendable {
         expectedSessionId: String,
         expectedTurnId: String? = nil
     ) -> AgentCoreTaskProjectionApplyResult {
-        guard restored.tasks.values.allSatisfy({ task in
-            task.isValid && task.ownerSessionId == expectedSessionId
-                && (expectedTurnId == nil || task.ownerTurnId == expectedTurnId)
-                && restored.order.contains(task.id)
-        }), Set(restored.order).count == restored.order.count,
-        Set(restored.order) == Set(restored.tasks.keys) else { return .invalidOwner }
+        guard restored.isConsistent, restored.tasks.values.allSatisfy({ task in
+            task.ownerSessionId == expectedSessionId && (expectedTurnId == nil || task.ownerTurnId == expectedTurnId)
+        }) else { return .invalidOwner }
         guard restored.revision >= projection.revision else { return .stale }
         projection = restored
         return .applied
@@ -1110,24 +845,6 @@ nonisolated public struct AgentCoreContextComponent: Codable, Sendable, Equatabl
     }
 }
 
-nonisolated public struct AgentCoreContextSummaryResult: Codable, Sendable, Equatable {
-    public var archiveId: String
-    public var archiveDigest: String
-    public var content: String
-
-    public init(archiveId: String, archiveDigest: String, content: String) {
-        self.archiveId = archiveId
-        self.archiveDigest = archiveDigest
-        self.content = content
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case archiveId = "archive_id"
-        case archiveDigest = "archive_digest"
-        case content
-    }
-}
-
 nonisolated public struct AgentCoreContextPrepareMessage: Codable, Sendable, Equatable {
     public var id: String
     public var role: String
@@ -1189,7 +906,7 @@ nonisolated public struct AgentCoreContextPrepareBudget: Codable, Sendable, Equa
     public var contextWindowTokens: Int?
     public var promptTokenLimit: Int?
     public var tokenThreshold: Int?
-    public var reservedOutputTokens: Int
+    public var reservedOutputTokens: Int?
     public var thresholdPercent: Int?
     public var keepRecentMessages: Int
     public var minMessagesBeforeCompaction: Int?
@@ -1200,7 +917,7 @@ nonisolated public struct AgentCoreContextPrepareBudget: Codable, Sendable, Equa
         contextWindowTokens: Int?,
         promptTokenLimit: Int? = nil,
         tokenThreshold: Int? = nil,
-        reservedOutputTokens: Int = 4_096,
+        reservedOutputTokens: Int? = nil,
         thresholdPercent: Int? = nil,
         keepRecentMessages: Int = 8,
         minMessagesBeforeCompaction: Int? = nil,
@@ -1240,7 +957,6 @@ nonisolated public struct AgentCoreContextPrepareInput: Codable, Sendable, Equat
     public var budget: AgentCoreContextPrepareBudget
     public var mode: AgentCoreContextPrepareMode
     public var existingSummary: String?
-    public var summaryResult: AgentCoreContextSummaryResult?
 
     public init(
         schemaVersion: Int = 1,
@@ -1250,8 +966,7 @@ nonisolated public struct AgentCoreContextPrepareInput: Codable, Sendable, Equat
         components: [AgentCoreContextComponent] = [],
         budget: AgentCoreContextPrepareBudget,
         mode: AgentCoreContextPrepareMode = .normal,
-        existingSummary: String? = nil,
-        summaryResult: AgentCoreContextSummaryResult? = nil
+        existingSummary: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.messages = messages
@@ -1261,189 +976,19 @@ nonisolated public struct AgentCoreContextPrepareInput: Codable, Sendable, Equat
         self.budget = budget
         self.mode = mode
         self.existingSummary = existingSummary
-        self.summaryResult = summaryResult
     }
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case messages, tools, platform, components, budget, mode
         case existingSummary = "existing_summary"
-        case summaryResult = "summary_result"
     }
 }
 
-nonisolated public struct AgentCoreContextPrepareMetrics: Codable, Sendable, Equatable {
-    public let messageTokens: Int
-    public let toolSchemaTokens: Int
-    public let totalPromptTokens: Int
-    public let promptTokenLimit: Int
-    public let reservedOutputTokens: Int
-    public let usagePercent: Double
-    public let beforeTokens: Int
-    public let afterTokens: Int
-    public let triggerTokens: Int
-    public let targetTokens: Int
-    public let archiveMessageCount: Int
-    public let transactionCount: Int
-
-    public init(
-        messageTokens: Int,
-        toolSchemaTokens: Int,
-        totalPromptTokens: Int,
-        promptTokenLimit: Int,
-        reservedOutputTokens: Int,
-        usagePercent: Double,
-        beforeTokens: Int,
-        afterTokens: Int,
-        triggerTokens: Int = 0,
-        targetTokens: Int = 0,
-        archiveMessageCount: Int = 0,
-        transactionCount: Int = 0
-    ) {
-        self.messageTokens = messageTokens
-        self.toolSchemaTokens = toolSchemaTokens
-        self.totalPromptTokens = totalPromptTokens
-        self.promptTokenLimit = promptTokenLimit
-        self.reservedOutputTokens = reservedOutputTokens
-        self.usagePercent = usagePercent
-        self.beforeTokens = beforeTokens
-        self.afterTokens = afterTokens
-        self.triggerTokens = triggerTokens
-        self.targetTokens = targetTokens
-        self.archiveMessageCount = archiveMessageCount
-        self.transactionCount = transactionCount
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case messageTokens = "message_tokens"
-        case toolSchemaTokens = "tool_schema_tokens"
-        case totalPromptTokens = "total_prompt_tokens"
-        case promptTokenLimit = "prompt_token_limit"
-        case reservedOutputTokens = "reserved_output_tokens"
-        case usagePercent = "usage_percent"
-        case beforeTokens = "before_tokens"
-        case afterTokens = "after_tokens"
-        case triggerTokens = "trigger_tokens"
-        case targetTokens = "target_tokens"
-        case archiveMessageCount = "archive_message_count"
-        case transactionCount = "transaction_count"
-    }
-}
-
-nonisolated public struct AgentCoreContextComponentMetric: Codable, Sendable, Equatable {
-    public let kind: AgentCoreContextComponentKind
-    public let usedTokens: Int
-    public let droppedTokens: Int
-    public let truncatedTokens: Int
-    public let usedIds: [String]
-    public let droppedIds: [String]
-    public let truncatedIds: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case kind
-        case usedTokens = "used_tokens"
-        case droppedTokens = "dropped_tokens"
-        case truncatedTokens = "truncated_tokens"
-        case usedIds = "used_ids"
-        case droppedIds = "dropped_ids"
-        case truncatedIds = "truncated_ids"
-    }
-}
-
-nonisolated public struct AgentCoreContextArchiveRequest: Codable, Sendable, Equatable {
-    public let archiveId: String
-    public let archiveDigest: String
-    public let messageIndices: [Int]
-    public let messageIds: [String]
-    public let messages: [AgentCoreContextPrepareMessage]
-    public let existingSummary: String?
-    public let targetSummaryTokens: Int
-
-    enum CodingKeys: String, CodingKey {
-        case archiveId = "archive_id"
-        case archiveDigest = "archive_digest"
-        case messageIndices = "message_indices"
-        case messageIds = "message_ids"
-        case messages
-        case existingSummary = "existing_summary"
-        case targetSummaryTokens = "target_summary_tokens"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        archiveId = try container.decode(String.self, forKey: .archiveId)
-        archiveDigest = try container.decode(String.self, forKey: .archiveDigest)
-        messageIndices = try container.decodeIfPresent([Int].self, forKey: .messageIndices) ?? []
-        messageIds = try container.decodeIfPresent([String].self, forKey: .messageIds) ?? []
-        messages = try container.decodeIfPresent([AgentCoreContextPrepareMessage].self, forKey: .messages) ?? []
-        existingSummary = try container.decodeIfPresent(String.self, forKey: .existingSummary)
-        targetSummaryTokens = try container.decodeIfPresent(Int.self, forKey: .targetSummaryTokens) ?? 0
-    }
-
-    public init(
-        archiveId: String,
-        archiveDigest: String,
-        messageIndices: [Int],
-        messageIds: [String],
-        messages: [AgentCoreContextPrepareMessage] = [],
-        existingSummary: String? = nil,
-        targetSummaryTokens: Int = 0
-    ) {
-        self.archiveId = archiveId
-        self.archiveDigest = archiveDigest
-        self.messageIndices = messageIndices
-        self.messageIds = messageIds
-        self.messages = messages
-        self.existingSummary = existingSummary
-        self.targetSummaryTokens = targetSummaryTokens
-    }
-}
-
-nonisolated public struct AgentCoreContextPrepareResponse: Codable, Sendable, Equatable {
-    public let schemaVersion: Int
-    public let action: String
-    public let messages: [AgentCoreContextPrepareMessage]
-    public let tools: [AgentCoreJSONValue]
-    public let payloadDigest: String
-    public let changed: Bool
-    public let reason: String
-    public let metrics: AgentCoreContextPrepareMetrics
-    public let componentMetrics: [AgentCoreContextComponentMetric]
-    public let archiveRequest: AgentCoreContextArchiveRequest?
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case action, messages, tools
-        case payloadDigest = "payload_digest"
-        case changed, reason, metrics
-        case componentMetrics = "component_metrics"
-        case archiveRequest = "archive_request"
-    }
-
-    public init(
-        schemaVersion: Int = 1,
-        action: String,
-        messages: [AgentCoreContextPrepareMessage],
-        tools: [AgentCoreJSONValue] = [],
-        payloadDigest: String = "",
-        changed: Bool = false,
-        reason: String = "",
-        metrics: AgentCoreContextPrepareMetrics,
-        componentMetrics: [AgentCoreContextComponentMetric] = [],
-        archiveRequest: AgentCoreContextArchiveRequest? = nil
-    ) {
-        self.schemaVersion = schemaVersion
-        self.action = action
-        self.messages = messages
-        self.tools = tools
-        self.payloadDigest = payloadDigest
-        self.changed = changed
-        self.reason = reason
-        self.metrics = metrics
-        self.componentMetrics = componentMetrics
-        self.archiveRequest = archiveRequest
-    }
-}
+public typealias AgentCoreContextPrepareMetrics = AppleContextMetrics
+public typealias AgentCoreContextComponentMetric = AppleContextComponentMetric<AgentCoreContextComponentKind>
+public typealias AgentCoreContextArchiveRequest = AppleContextArchiveRequest<AgentCoreContextPrepareMessage>
+public typealias AgentCoreContextPrepareResponse = AppleContextResponse<AgentCoreContextPrepareMessage, AgentCoreJSONValue, AgentCoreContextComponentKind>
 
 nonisolated public enum AgentCoreRuntimeError: LocalizedError {
     case libraryUnavailable
@@ -1496,24 +1041,6 @@ nonisolated public enum AgentCoreContextEngine {
     public static func contextPrepare(
         _ input: AgentCoreContextPrepareInput
     ) -> AgentCoreContextPrepareResponse? {
-#if canImport(NolaCore)
-        guard nola_core_context_engine_abi_version() == 1 else { return nil }
-        guard let data = try? JSONEncoder().encode(input) else { return nil }
-        let pointer = data.withUnsafeBytes { bytes in
-            nola_core_context_prepare(
-                bytes.bindMemory(to: UInt8.self).baseAddress,
-                bytes.count
-            )
-        }
-        guard let pointer else { return nil }
-        defer { nola_core_free_c_string(pointer) }
-        guard let json = String(validatingUTF8: pointer) else { return nil }
-        return try? JSONDecoder().decode(
-            AgentCoreContextPrepareResponse.self,
-            from: Data(json.utf8)
-        )
-#else
-        return nil
-#endif
+        AppleContextPreparation.prepare(input, as: AgentCoreContextPrepareResponse.self)
     }
 }

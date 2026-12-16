@@ -216,8 +216,27 @@ pub fn estimate_history_message_tokens(msg: &HistoryMessage) -> usize {
     }
 }
 
-/// Estimate total input tokens of a complete structured model request.
+/// Estimate the same request once for admission and the inspector. Only counts
+/// are checkpointed, never reminder text or private tool content.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize)]
+pub struct RequestTokens {
+    pub system: usize,
+    pub tools: usize,
+    pub memory: usize,
+    pub history: usize,
+}
+
+impl RequestTokens {
+    pub fn total(self) -> usize {
+        self.system.saturating_add(self.tools).saturating_add(self.history).saturating_add(self.memory)
+    }
+}
+
 pub fn estimate_request_tokens(req: &StructuredModelRequest) -> usize {
+    request_tokens(req).total()
+}
+
+pub fn request_tokens(req: &StructuredModelRequest) -> RequestTokens {
     let prefix: usize = req
         .frozen_system_prefix
         .iter()
@@ -237,15 +256,12 @@ pub fn estimate_request_tokens(req: &StructuredModelRequest) -> usize {
         .iter()
         .map(estimate_history_message_tokens)
         .sum();
-    let tail: usize = req
-        .ephemeral_tail_reminders
-        .iter()
-        .map(|r| estimate_text_tokens(&r.text).saturating_add(8))
-        .sum();
-    prefix
-        .saturating_add(tools)
-        .saturating_add(history)
-        .saturating_add(tail)
+    let mut counts = RequestTokens { system: prefix, tools, history, memory: 0 };
+    for reminder in &req.ephemeral_tail_reminders {
+        let bucket = if reminder.tag == "recalled_memory" { &mut counts.memory } else { &mut counts.system };
+        *bucket = bucket.saturating_add(estimate_text_tokens(&reminder.text).saturating_add(8));
+    }
+    counts
 }
 
 /// Authoritative default context window when a model does not declare one (256K tokens).
@@ -545,7 +561,10 @@ impl ContextBudget {
     /// (safely clamped to `<= 92%` of `prompt_token_limit`), otherwise scales cleanly at
     /// `auto_compact_percent` (default 85%) of `prompt_token_limit`.
     pub fn auto_compact_threshold(&self) -> usize {
-        let limit = self.prompt_token_limit();
+        self.auto_compact_threshold_for_limit(self.prompt_token_limit())
+    }
+
+    pub fn auto_compact_threshold_for_limit(&self, limit: usize) -> usize {
         if let Some(explicit) = self.explicit_compact_threshold_tokens.filter(|&v| v >= 1_024) {
             let max_safe = limit.saturating_mul(92) / 100;
             let min_safe = 1_024.min(max_safe.max(1));
@@ -559,12 +578,16 @@ impl ContextBudget {
     /// Post-compaction target tokens (always strictly below `auto_compact_threshold`,
     /// scaling down to <= 60% of an explicit per-model threshold to avoid compaction loops).
     pub fn compact_target_tokens(&self) -> usize {
-        let auto_thresh = self.auto_compact_threshold();
+        self.compact_target_for_limit(self.prompt_token_limit())
+    }
+
+    pub fn compact_target_for_limit(&self, limit: usize) -> usize {
+        let auto_thresh = self.auto_compact_threshold_for_limit(limit);
         let clamped_auto = self.auto_compact_percent.clamp(50, 92);
         let pct = self
             .compact_target_percent
             .clamp(20, clamped_auto.saturating_sub(5).max(20)) as usize;
-        let pct_target = self.prompt_token_limit().saturating_mul(pct) / 100;
+        let pct_target = limit.saturating_mul(pct) / 100;
         let ratio_cap = auto_thresh.saturating_mul(60) / 100;
         pct_target
             .min(ratio_cap.max(512.min(auto_thresh)))

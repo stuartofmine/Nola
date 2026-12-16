@@ -12,7 +12,7 @@ internal object BuiltinToolNames {
     }
 
     fun label(id: String, title: String?, locale: Locale): String? {
-        val key = id.trim().lowercase(Locale.ROOT).replace('-', '_')
+        val key = id.trim().lowercase(Locale.ROOT).replace(Regex("[\\s-]+"), "_")
         val aliases = catalog.getValue("aliases").jsonObject
         val canonical = aliases[key]?.jsonPrimitive?.content ?: key
         val labels = catalog.getValue("labels").jsonObject[canonical]?.jsonObject ?: return null

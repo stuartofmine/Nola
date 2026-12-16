@@ -9,7 +9,6 @@
 /* Begin PBXBuildFile section */
 		9A6601F72EC92397002AC09C /* OpenAI in Frameworks */ = {isa = PBXBuildFile; productRef = 9A6601F62EC92397002AC09C /* OpenAI */; };
 		9AC100032EF03C1000B71A10 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = 9AC100022EF03C1000B71A10 /* SwiftMath */; };
-		9AD100032EF66E0100B71A10 /* BeautifulMermaid in Frameworks */ = {isa = PBXBuildFile; productRef = 9AD100022EF66E0100B71A10 /* BeautifulMermaid */; };
 		9AE33D412EC5189200F0BDBD /* MLX in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D402EC5189200F0BDBD /* MLX */; };
 		9AE33D432EC5189200F0BDBD /* MLXFFT in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D422EC5189200F0BDBD /* MLXFFT */; };
 		9AE33D452EC5189200F0BDBD /* MLXFast in Frameworks */ = {isa = PBXBuildFile; productRef = 9AE33D442EC5189200F0BDBD /* MLXFast */; };
@@ -41,10 +40,8 @@
 		C10000000000000000000013 /* apps/ios/Services/ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000013 /* apps/ios/Services/ModelDownloader.swift */; };
 		C10000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift */; };
 		C1000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift */; };
-		D40000000000000000000001 /* BeautifulMermaid in Frameworks */ = {isa = PBXBuildFile; productRef = D40000000000000000000002 /* BeautifulMermaid */; };
 		D41000000000000000000001 /* SwiftMath in Frameworks */ = {isa = PBXBuildFile; productRef = 9AC100022EF03C1000B71A10 /* SwiftMath */; };
 		D5A000000000000000000001 /* apps/ios/Services/AgentCoreDataSourceResolution.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5A000000000000000000002 /* apps/ios/Services/AgentCoreDataSourceResolution.swift */; };
-		D5A000000000000000000003 /* apps/ios/Services/AgentCoreResourceAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5A000000000000000000004 /* apps/ios/Services/AgentCoreResourceAccess.swift */; };
 		D61000000000000000000002 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json in Resources */ = {isa = PBXBuildFile; fileRef = D61000000000000000000001 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json */; };
 		D61000000000000000000003 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json in Resources */ = {isa = PBXBuildFile; fileRef = D61000000000000000000001 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json */; };
 		F10000000000000000000001 /* NolaCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* NolaCore.framework */; };
@@ -151,7 +148,6 @@
 		C2000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/AgentCoreModelPrivacy.swift; sourceTree = SOURCE_ROOT; };
 		D50000000000000000000001 /* NolaMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NolaMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D5A000000000000000000002 /* apps/ios/Services/AgentCoreDataSourceResolution.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/AgentCoreDataSourceResolution.swift; sourceTree = SOURCE_ROOT; };
-		D5A000000000000000000004 /* apps/ios/Services/AgentCoreResourceAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/AgentCoreResourceAccess.swift; sourceTree = SOURCE_ROOT; };
 		D61000000000000000000001 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = tests/fixtures/a2ui/form_interaction_v0_9_1.json; sourceTree = SOURCE_ROOT; };
 		F10000000000000000000003 /* shared/apple-core/NolaCore.xcodeproj */ = {isa = PBXFileReference; lastKnownFileType = "wrapper.pb-project"; path = "shared/apple-core/NolaCore.xcodeproj"; sourceTree = SOURCE_ROOT; };
 		F20000000000000000000001 /* nola-mlx-runtime */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "nola-mlx-runtime"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -239,7 +235,6 @@
 				9AE33D652EC5644100F0BDBD /* MLXLMCommon in Frameworks */,
 				9AE33D6D2EC564C600F0BDBD /* MLXVLM in Frameworks */,
 				9AC100032EF03C1000B71A10 /* SwiftMath in Frameworks */,
-				9AD100032EF66E0100B71A10 /* BeautifulMermaid in Frameworks */,
 				9A6601F72EC92397002AC09C /* OpenAI in Frameworks */,
 				9AE33D432EC5189200F0BDBD /* MLXFFT in Frameworks */,
 			);
@@ -266,7 +261,6 @@
 				A91000000000000000000003 /* Markdown in Frameworks */,
 				D41000000000000000000001 /* SwiftMath in Frameworks */,
 				F10000000000000000000002 /* NolaCore.framework in Frameworks */,
-				D40000000000000000000001 /* BeautifulMermaid in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -318,7 +312,6 @@
 				C20000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift */,
 				C2000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift */,
 				D5A000000000000000000002 /* apps/ios/Services/AgentCoreDataSourceResolution.swift */,
-				D5A000000000000000000004 /* apps/ios/Services/AgentCoreResourceAccess.swift */,
 				D61000000000000000000001 /* tests/fixtures/a2ui/form_interaction_v0_9_1.json */,
 				A611CA700000000000000001 /* transport/tailcat/Tailcat.xcconfig */,
 			);
@@ -417,7 +410,6 @@
 				9AE33D6C2EC564C600F0BDBD /* MLXVLM */,
 				9A6601F62EC92397002AC09C /* OpenAI */,
 				9AC100022EF03C1000B71A10 /* SwiftMath */,
-				9AD100022EF66E0100B71A10 /* BeautifulMermaid */,
 			);
 			productName = Nola;
 			productReference = 9A9F768C2EBD3711004F68FB /* Nola.app */;
@@ -496,7 +488,6 @@
 			packageProductDependencies = (
 				A91000000000000000000002 /* Markdown */,
 				9AC100022EF03C1000B71A10 /* SwiftMath */,
-				D40000000000000000000002 /* BeautifulMermaid */,
 			);
 			productName = NolaMac;
 			productReference = B10000000000000000000001 /* Nola.app */;
@@ -605,7 +596,6 @@
 				9AE33D602EC5642E00F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift-lm" */,
 				9A6601F32EC9237D002AC09C /* XCRemoteSwiftPackageReference "OpenAI" */,
 				9AC100012EF03C1000B71A10 /* XCRemoteSwiftPackageReference "SwiftMath" */,
-				9AD100012EF66E0100B71A10 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 9A9F768D2EBD3711004F68FB /* Products */;
@@ -850,7 +840,6 @@
 				C10000000000000000000015 /* apps/ios/Services/AgentCorePromptComposer.swift in Sources */,
 				C1000000000000000000D221 /* apps/ios/Services/AgentCoreModelPrivacy.swift in Sources */,
 				D5A000000000000000000001 /* apps/ios/Services/AgentCoreDataSourceResolution.swift in Sources */,
-				D5A000000000000000000003 /* apps/ios/Services/AgentCoreResourceAccess.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1704,14 +1693,6 @@
 				minimumVersion = 1.7.3;
 			};
 		};
-		9AD100012EF66E0100B71A10 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/lukilabs/beautiful-mermaid-swift";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.4;
-			};
-		};
 		9AE33D3F2EC5189200F0BDBD /* XCRemoteSwiftPackageReference "mlx-swift" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ml-explore/mlx-swift";
@@ -1753,11 +1734,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 9AC100012EF03C1000B71A10 /* XCRemoteSwiftPackageReference "SwiftMath" */;
 			productName = SwiftMath;
-		};
-		9AD100022EF66E0100B71A10 /* BeautifulMermaid */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AD100012EF66E0100B71A10 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */;
-			productName = BeautifulMermaid;
 		};
 		9AE33D402EC5189200F0BDBD /* MLX */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -1853,11 +1829,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A91000000000000000000001 /* XCRemoteSwiftPackageReference "swift-markdown" */;
 			productName = Markdown;
-		};
-		D40000000000000000000002 /* BeautifulMermaid */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 9AD100012EF66E0100B71A10 /* XCRemoteSwiftPackageReference "beautiful-mermaid-swift" */;
-			productName = BeautifulMermaid;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

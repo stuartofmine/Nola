@@ -8,9 +8,6 @@ import Foundation
 #if canImport(CoreLocation)
 import CoreLocation
 #endif
-#if canImport(EventKit)
-import EventKit
-#endif
 
 public enum AgentCoreToolCatalog {
     public static func tools(
@@ -134,7 +131,7 @@ public enum AgentCoreToolCatalog {
         return .object(root)
     }
 
-    private static var locationAuthorization: String {
+    static var locationAuthorization: String {
 #if canImport(CoreLocation)
         switch CLLocationManager().authorizationStatus {
         case .notDetermined: return "ask"
@@ -147,16 +144,14 @@ public enum AgentCoreToolCatalog {
 #endif
     }
 
-    private static var calendarAuthorization: String {
-#if canImport(EventKit)
-        switch EKEventStore.authorizationStatus(for: .event).rawValue {
-        case 0: return "ask"
-        case 1, 2: return "denied"
-        default: return "granted"
+    static var calendarAuthorization: String {
+        switch DataSourcePermissionManager.shared.checkCalendarPermission() {
+        case .notDetermined: return "ask"
+        case .restricted, .denied: return "denied"
+        case .unavailable: return "unavailable"
+        // Write-only access supports creation. Reads check full access at execution.
+        case .authorized, .insufficient: return "granted"
         }
-#else
-        return "unavailable"
-#endif
     }
 
     static let deviceTools: [AgentCoreJSONValue] = [

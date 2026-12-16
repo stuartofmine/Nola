@@ -220,7 +220,7 @@ public final class DataManager {
             }
 
             do {
-                let skills = try runtime.listSkills().filter { $0.source != "built_in" && $0.deletedAtMs == nil }
+                let skills = try runtime.listSkills().filter { $0.source == .user && $0.deletedAtMs == nil }
                 exportData["skills"] = skills.map { skill -> [String: Any] in
                     [
                         "id": skill.id,

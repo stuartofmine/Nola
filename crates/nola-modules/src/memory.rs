@@ -19,329 +19,26 @@ use serde_json::{json, Value};
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json, ok_val, unsupported_action, Args};
 use crate::ModulesSuite;
 
-pub const KIND_MEMORY_META: &str = "memory_meta";
-
-/// Typed owner for a Memory v2 record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryOwner {
-    #[default]
-    User,
-    Assistant,
-    Workspace,
-    System,
-}
-
-impl MemoryOwner {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "user" => Some(Self::User),
-            "assistant" => Some(Self::Assistant),
-            "workspace" => Some(Self::Workspace),
-            "system" => Some(Self::System),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Assistant => "assistant",
-            Self::Workspace => "workspace",
-            Self::System => "system",
-        }
-    }
-}
-
-/// Typed scope for a Memory v2 record (`global` | `workspace:<id>` | `conversation:<id>` | `turn:<id>` | `custom:<name>`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum MemoryScope {
-    #[default]
-    Global,
-    Workspace(String),
-    Conversation(String),
-    Turn(String),
-    Custom(String),
-}
-
-impl MemoryScope {
-    pub fn parse(raw: &str) -> Self {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("global") {
-            return Self::Global;
-        }
-        if trimmed.eq_ignore_ascii_case("workspace") {
-            return Self::Workspace(String::new());
-        }
-        if let Some(rest) = trimmed.strip_prefix("workspace:") {
-            return Self::Workspace(rest.trim().to_string());
-        }
-        if trimmed.eq_ignore_ascii_case("conversation") {
-            return Self::Conversation(String::new());
-        }
-        if let Some(rest) = trimmed.strip_prefix("conversation:") {
-            return Self::Conversation(rest.trim().to_string());
-        }
-        if trimmed.eq_ignore_ascii_case("turn") {
-            return Self::Turn(String::new());
-        }
-        if let Some(rest) = trimmed.strip_prefix("turn:") {
-            return Self::Turn(rest.trim().to_string());
-        }
-        if let Some(rest) = trimmed.strip_prefix("custom:") {
-            let inner = rest.trim();
-            if inner.eq_ignore_ascii_case("workspace") {
-                return Self::Workspace(String::new());
-            }
-            if inner.eq_ignore_ascii_case("conversation") {
-                return Self::Conversation(String::new());
-            }
-            if inner.eq_ignore_ascii_case("turn") {
-                return Self::Turn(String::new());
-            }
-            return Self::Custom(inner.to_string());
-        }
-        Self::Custom(trimmed.to_string())
-    }
-
-    pub fn as_string(&self) -> String {
-        match self {
-            Self::Global => "global".to_string(),
-            Self::Workspace(id) if id.trim().is_empty() => "workspace".to_string(),
-            Self::Workspace(id) => format!("workspace:{id}"),
-            Self::Conversation(id) if id.trim().is_empty() => "conversation".to_string(),
-            Self::Conversation(id) => format!("conversation:{id}"),
-            Self::Turn(id) if id.trim().is_empty() => "turn".to_string(),
-            Self::Turn(id) => format!("turn:{id}"),
-            Self::Custom(name) => format!("custom:{name}"),
-        }
-    }
-}
-
-impl Serialize for MemoryScope {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.as_string())
-    }
-}
-
-impl<'de> Deserialize<'de> for MemoryScope {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Ok(Self::parse(&s))
-    }
-}
-
-/// Semantic kind of memory entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryKind {
-    #[default]
-    Fact,
-    Preference,
-    Procedure,
-    Episode,
-    Decision,
-}
-
-impl MemoryKind {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "fact" | "semantic" => Some(Self::Fact),
-            "preference" | "procedural" => Some(Self::Preference),
-            "procedure" => Some(Self::Procedure),
-            "episode" | "episodic" => Some(Self::Episode),
-            "decision" => Some(Self::Decision),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Fact => "fact",
-            Self::Preference => "preference",
-            Self::Procedure => "procedure",
-            Self::Episode => "episode",
-            Self::Decision => "decision",
-        }
-    }
-}
-
-/// Privacy sensitivity level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MemorySensitivity {
-    #[default]
-    Normal,
-    Sensitive,
-}
-
-impl MemorySensitivity {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "normal" => Some(Self::Normal),
-            "sensitive" => Some(Self::Sensitive),
-            _ => None,
-        }
-    }
-}
-
-/// Provenance tracking where a memory originated and what prior entries it superseded.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct MemoryProvenance {
-    #[serde(default = "default_provenance_source")]
-    pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub supersedes: Vec<String>,
-}
-
-fn default_provenance_source() -> String {
-    "explicit".to_string()
-}
-
-fn default_unit_score() -> f32 {
-    0.8
-}
-
-/// Sidecar Memory v2/v3 metadata persisted alongside `MemoryItem` in `module_records("memory_meta")`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MemoryMetadata {
-    #[serde(default)]
-    pub owner: MemoryOwner,
-    #[serde(default)]
-    pub scope: MemoryScope,
-    #[serde(default)]
-    pub kind: MemoryKind,
-    #[serde(default = "default_unit_score")]
-    pub confidence: f32,
-    #[serde(default = "default_unit_score")]
-    pub importance: f32,
-    #[serde(default)]
-    pub sensitivity: MemorySensitivity,
-    #[serde(default)]
-    pub provenance: MemoryProvenance,
-    #[serde(default)]
-    pub access_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_accessed_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub superseded_by: Option<String>,
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid_from_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid_until_ms: Option<i64>,
-    #[serde(default)]
-    pub core_profile: bool,
-}
-
-impl MemoryMetadata {
-    /// Revisions stay historical even if their successor is later deleted.
-    pub fn is_active_at(&self, now: i64) -> bool {
-        self.superseded_by.is_none()
-            && self.valid_from_ms.is_none_or(|start| start <= now)
-            && self.valid_until_ms.is_none_or(|end| now < end)
-    }
-}
-
-impl Default for MemoryMetadata {
-    fn default() -> Self {
-        Self {
-            owner: MemoryOwner::User,
-            scope: MemoryScope::Global,
-            kind: MemoryKind::Fact,
-            confidence: 0.8,
-            importance: 0.5,
-            sensitivity: MemorySensitivity::Normal,
-            provenance: MemoryProvenance::default(),
-            access_count: 0,
-            last_accessed_ms: None,
-            superseded_by: None,
-            pinned: false,
-            entity: None,
-            valid_from_ms: None,
-            valid_until_ms: None,
-            core_profile: false,
-        }
-    }
-}
+pub use nola_types::memory::*;
 
 /// Enriched Memory v2/v3 view flattening the canonical `MemoryItem` with typed metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemoryRecordV2 {
     #[serde(flatten)]
     pub item: MemoryItem,
-    pub owner: MemoryOwner,
-    pub scope: MemoryScope,
-    pub kind: MemoryKind,
-    pub confidence: f32,
-    pub importance: f32,
-    pub sensitivity: MemorySensitivity,
-    pub provenance: MemoryProvenance,
-    #[serde(default)]
-    pub access_count: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_accessed_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub superseded_by: Option<String>,
-    #[serde(default)]
-    pub pinned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub entity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid_from_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid_until_ms: Option<i64>,
-    #[serde(default)]
-    pub core_profile: bool,
+    #[serde(flatten)]
+    pub meta: MemoryMetadata,
+}
+
+impl std::ops::Deref for MemoryRecordV2 {
+    type Target = MemoryMetadata;
+    fn deref(&self) -> &Self::Target { &self.meta }
 }
 
 impl MemoryRecordV2 {
-    pub fn from_parts(item: MemoryItem, meta: MemoryMetadata) -> Self {
-        Self {
-            item,
-            owner: meta.owner,
-            scope: meta.scope,
-            kind: meta.kind,
-            confidence: meta.confidence.clamp(0.0, 1.0),
-            importance: meta.importance.clamp(0.0, 1.0),
-            sensitivity: meta.sensitivity,
-            provenance: meta.provenance,
-            access_count: meta.access_count,
-            last_accessed_ms: meta.last_accessed_ms,
-            superseded_by: meta.superseded_by,
-            pinned: meta.pinned,
-            entity: meta.entity,
-            valid_from_ms: meta.valid_from_ms,
-            valid_until_ms: meta.valid_until_ms,
-            core_profile: meta.core_profile,
-        }
-    }
-
-    pub fn metadata(&self) -> MemoryMetadata {
-        MemoryMetadata {
-            owner: self.owner,
-            scope: self.scope.clone(),
-            kind: self.kind,
-            confidence: self.confidence,
-            importance: self.importance,
-            sensitivity: self.sensitivity,
-            provenance: self.provenance.clone(),
-            access_count: self.access_count,
-            last_accessed_ms: self.last_accessed_ms,
-            superseded_by: self.superseded_by.clone(),
-            pinned: self.pinned,
-            entity: self.entity.clone(),
-            valid_from_ms: self.valid_from_ms,
-            valid_until_ms: self.valid_until_ms,
-            core_profile: self.core_profile,
-        }
+    pub fn from_parts(item: MemoryItem, mut meta: MemoryMetadata) -> Self {
+        meta.editor = Value::Null;
+        Self { item, meta }
     }
 }
 
@@ -365,7 +62,7 @@ pub struct MemorySearchFilter {
 /// `superseded_by = Some(item.id)` so outdated/contradicted facts never pollute recall.
 pub fn save_memory_v2(
     store: &Store,
-    item: MemoryItem,
+    mut item: MemoryItem,
     mut meta: MemoryMetadata,
 ) -> Result<MemoryRecordV2, nola_store::StoreError> {
     meta.confidence = meta.confidence.clamp(0.0, 1.0);
@@ -375,25 +72,98 @@ pub fn save_memory_v2(
     if meta.valid_from_ms.is_none() {
         meta.valid_from_ms = Some(item.created_at_ms);
     }
-    let now_ts = item.updated_at_ms.max(now_ms());
-    let superseded_targets: Vec<String> = meta
-        .provenance
-        .supersedes
-        .iter()
-        .filter(|old_id| old_id.as_str() != item.id.as_str())
-        .cloned()
-        .collect();
-    store.upsert_memory(&item)?;
-    store.put_module_record(KIND_MEMORY_META, &item.id, &meta)?;
-    for old_id in superseded_targets {
-        let mut old_meta = load_memory_metadata(store, &old_id);
-        old_meta.superseded_by = Some(item.id.clone());
-        if old_meta.valid_until_ms.is_none() {
-            old_meta.valid_until_ms = Some(now_ts);
+    store.with_write_tx(|tx| {
+        if let Some((prior, metadata)) = tx.memory_row(&item.id)? {
+            item.created_at_ms = prior.created_at_ms;
+            item.updated_at_ms = item.updated_at_ms.max(prior.updated_at_ms.saturating_add(1));
+            meta.editor = metadata.unwrap_or_default().editor;
         }
-        let _ = store.put_module_record(KIND_MEMORY_META, &old_id, &old_meta);
+        write_memory(tx, &item, &mut meta)?;
+        Ok(MemoryRecordV2::from_parts(item, meta))
+    })
+}
+
+/// Merge only supplied fields. The indexed row, lifecycle and editor details share one transaction.
+pub fn write_memory_draft(
+    tx: &nola_store::StoreTx<'_>, item: &MemoryItem, previous: Option<MemoryMetadata>, draft: &Value,
+) -> Result<MemoryMetadata, nola_store::StoreError> {
+    let mut meta = previous.unwrap_or_else(|| MemoryMetadata { confidence: 1.0, ..Default::default() });
+    let scope = draft["scope"].as_str().unwrap_or("");
+    let kind = draft["kind"].as_str().unwrap_or("");
+    if !scope.is_empty() {
+        meta.scope = MemoryScope::parse(scope);
     }
-    Ok(MemoryRecordV2::from_parts(item, meta))
+    if let Some(kind) = MemoryKind::parse(kind) {
+        meta.kind = kind;
+    }
+    for (key, score) in [("confidence", &mut meta.confidence), ("importance", &mut meta.importance)] {
+        if let Some(value) = draft[key].as_f64() {
+            *score = value.clamp(0.0, 1.0) as f32;
+        }
+    }
+    if let Some(value) = draft["sensitivity"].as_str().filter(|s| !s.trim().is_empty()) {
+        meta.sensitivity = MemorySensitivity::parse(value).unwrap_or(MemorySensitivity::Sensitive);
+    }
+    let provenance = &draft["provenance"];
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    if let Some(source) = text(&draft["source"]).or_else(|| text(&provenance["source"])) {
+        meta.provenance.source = source;
+    }
+    for (key, slot) in [("session_id", &mut meta.provenance.session_id), ("turn_id", &mut meta.provenance.turn_id)] {
+        if let Some(value) = provenance.get(key) {
+            *slot = text(value);
+        }
+    }
+    for id in draft["supersedes"].as_array().into_iter().flatten().filter_map(text) {
+        if !meta.provenance.supersedes.contains(&id) {
+            meta.provenance.supersedes.push(id);
+        }
+    }
+    for key in ["owner", "namespace", "retention"] {
+        if draft[key].is_object() {
+            meta.editor[key] = draft[key].clone();
+        }
+    }
+    for key in ["kind", "item_ids", "observed_at"] {
+        if let Some(value) = provenance.get(key) {
+            meta.editor["provenance"][key] = value.clone();
+        }
+    }
+    if let Some(kind) = text(&draft["provenance_kind"]) {
+        meta.editor["provenance"]["kind"] = json!(kind);
+    }
+    if let Some(expiry) = draft.get("expires_at").or_else(|| draft.pointer("/retention/expires_at")) {
+        meta.valid_until_ms = if expiry.is_null() {
+            None
+        } else {
+            let date = expiry.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
+                .ok_or_else(|| nola_store::StoreError::Other("invalid_memory_expiry".into()))?;
+            Some(date.timestamp_millis())
+        };
+        meta.editor["retention"] = Value::Null;
+    } else if draft.pointer("/retention/mode").is_some() {
+        meta.valid_until_ms = None;
+    }
+    write_memory(tx, item, &mut meta)?;
+    Ok(meta)
+}
+
+fn write_memory(
+    tx: &nola_store::StoreTx<'_>, item: &MemoryItem, meta: &mut MemoryMetadata,
+) -> Result<(), nola_store::StoreError> {
+    tx.write_memory(item, None)?;
+    meta.provenance.supersedes.retain(|id| id != &item.id && !id.is_empty());
+    tx.put_module_record(KIND_MEMORY_META, &item.id, meta)?;
+    let now = item.updated_at_ms.max(now_ms());
+    for id in &meta.provenance.supersedes {
+        let mut old = tx.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, id)?.unwrap_or_default();
+        if old.superseded_by.is_none() {
+            old.superseded_by = Some(item.id.clone());
+            old.valid_until_ms = Some(old.valid_until_ms.map_or(now, |end| end.min(now)));
+            tx.put_module_record(KIND_MEMORY_META, id, &old)?;
+        }
+    }
+    Ok(())
 }
 
 /// Load typed `MemoryMetadata` for a stored memory ID (defaulting cleanly for legacy rows).
@@ -405,26 +175,18 @@ pub fn load_memory_metadata(store: &Store, id: &str) -> MemoryMetadata {
         .unwrap_or_default()
 }
 
-/// Composite Memory v3 ranking score combining bilingual lexical relevance, recency half-life
-/// decay (45 days, bypassed when `pinned`), importance, confidence, and access frequency boost.
-pub fn score_memory_record(
-    item: &MemoryItem,
-    meta: &MemoryMetadata,
-    lexical_relevance: f64,
-    now_epoch_ms: i64,
-) -> f64 {
-    let age_days = ((now_epoch_ms.saturating_sub(item.updated_at_ms)).max(0) as f64)
-        / 86_400_000.0;
-    let recency = if meta.pinned {
-        1.0
-    } else {
-        0.45 + 0.55 * 0.5_f64.powf(age_days / 45.0)
+/// Recall without a verified session or provider is limited to public global records.
+pub fn public_recall(
+    store: &Store, query: &str, namespace: Option<&str>, limit: usize,
+) -> Result<Vec<MemoryRecordV2>, nola_store::StoreError> {
+    let filter = MemorySearchFilter {
+        scope: Some(MemoryScope::Global), exclude_sensitive: true,
+        namespace: namespace.map(str::to_owned), ..Default::default()
     };
-    let importance = 0.65 + 0.55 * (meta.importance.clamp(0.0, 1.0) as f64);
-    let confidence = 0.55 + 0.45 * (meta.confidence.clamp(0.0, 1.0) as f64);
-    let access_boost = (1.0 + ((meta.access_count as f64) + 1.0).ln() * 0.08).min(1.25);
-    let pin_boost = if meta.pinned { 1.20 } else { 1.0 };
-    lexical_relevance * recency * importance * confidence * access_boost * pin_boost
+    let mut rows = search_memory_v2(store, query, &filter, limit)?;
+    rows.retain(|r| !r.item.namespace.starts_with("session:") && !r.item.namespace.starts_with("ws:")
+        && !r.item.tags.iter().any(|tag| tag.starts_with("ws:")));
+    Ok(rows)
 }
 
 /// Search Memory v2/v3 entries using bilingual hybrid search (FTS5 BM25 + CJK 2-grams),
@@ -436,6 +198,7 @@ pub fn search_memory_v2(
     filter: &MemorySearchFilter,
     limit: usize,
 ) -> Result<Vec<MemoryRecordV2>, nola_store::StoreError> {
+    if limit == 0 { return Ok(Vec::new()); }
     let fetch_limit = limit.saturating_mul(5).clamp(25, 250);
     let ns_arr = filter.namespace.as_deref().map(|n| [n]);
     let raw = store.search_memory_scored(
@@ -447,10 +210,10 @@ pub fn search_memory_v2(
     let min_rel = filter.min_relevance.unwrap_or(0.0);
     let mut ranked: Vec<(MemoryRecordV2, f64)> = Vec::new();
     for (item, rel) in raw {
-        if rel < min_rel {
+        if rel < min_rel || !item.eligible_for_context_recall() {
             continue;
         }
-        let meta = load_memory_metadata(store, &item.id);
+        let meta = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id)?.unwrap_or_default();
         if !filter.include_superseded && !meta.is_active_at(now) {
             continue;
         }
@@ -497,71 +260,6 @@ pub fn search_memory_v2(
     });
     ranked.truncate(limit.max(1));
     Ok(ranked.into_iter().map(|(rec, _)| rec).collect())
-}
-
-/// Unified, token-budgeted, privacy-aware memory recall across multiple namespaces
-/// (including `default`, workspace, session, and `intelligence:memory`).
-/// Automatically records `access_count` / `last_accessed_ms` for recalled hits.
-pub fn recall_memories_budgeted(
-    store: &Store,
-    query: &str,
-    namespaces: &[&str],
-    max_items: usize,
-    max_tokens: usize,
-    min_relevance: f64,
-    exclude_sensitive: bool,
-) -> Result<Vec<MemoryRecordV2>, nola_store::StoreError> {
-    if query.trim().is_empty() || max_items == 0 || max_tokens == 0 {
-        return Ok(Vec::new());
-    }
-    let fetch_limit = max_items.saturating_mul(6).clamp(24, 150);
-    let raw = store.search_memory_scored(query, Some(namespaces), fetch_limit)?;
-    let now = now_ms();
-    let mut ranked: Vec<(MemoryRecordV2, f64)> = Vec::new();
-    for (item, rel) in raw {
-        if !item.eligible_for_context_recall() || rel < min_relevance {
-            continue;
-        }
-        if item.namespace == "code_memory" || item.tags.iter().any(|t| t == "code_memory") {
-            continue;
-        }
-        let meta = load_memory_metadata(store, &item.id);
-        if meta.superseded_by.is_some() {
-            continue;
-        }
-        if exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive {
-            continue;
-        }
-        if meta.confidence < 0.35 {
-            continue;
-        }
-        let score = score_memory_record(&item, &meta, rel, now);
-        ranked.push((MemoryRecordV2::from_parts(item, meta), score));
-    }
-    ranked.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| b.0.item.updated_at_ms.cmp(&a.0.item.updated_at_ms))
-    });
-
-    let mut out = Vec::new();
-    let mut used_tokens = 0usize;
-    for (mut rec, _) in ranked {
-        if out.len() >= max_items {
-            break;
-        }
-        let line_tokens =
-            estimate_text_tokens(&rec.item.title) + estimate_text_tokens(&rec.item.content) + 12;
-        if !out.is_empty() && used_tokens.saturating_add(line_tokens) > max_tokens {
-            continue;
-        }
-        used_tokens = used_tokens.saturating_add(line_tokens);
-        rec.access_count = rec.access_count.saturating_add(1);
-        rec.last_accessed_ms = Some(now);
-        let _ = store.put_module_record(KIND_MEMORY_META, &rec.item.id, &rec.metadata());
-        out.push(rec);
-    }
-    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -668,7 +366,7 @@ pub fn build_core_profile_block(
         if !item.eligible_for_context_recall() {
             continue;
         }
-        let meta = load_memory_metadata(store, &item.id);
+        let meta = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id).ok()?.unwrap_or_default();
         if !meta.is_active_at(now_ms()) {
             continue;
         }
@@ -900,7 +598,8 @@ fn consolidate_fact(
             .as_ref()
             .and_then(|m| m.valid_from_ms)
             .or(Some(created_at_ms)),
-        valid_until_ms: None,
+        editor: Value::Null,
+        valid_until_ms: existing_meta_for_update.as_ref().and_then(|m| m.valid_until_ms),
         core_profile: existing_meta_for_update
             .as_ref()
             .map(|m| m.core_profile)
@@ -1112,7 +811,7 @@ impl ToolHandler for MemorySaveTool {
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "owner": { "type": "string", "enum": ["user", "assistant", "workspace", "system"] },
                     "scope": { "type": "string", "description": "global | workspace:<id> | conversation:<id> | turn:<id> | custom:<name>" },
-                    "kind": { "type": "string", "description": "fact = stable attribute; preference = favorites, likes, dislikes or recurring personal choices, even if stated as facts; procedure = reusable steps; episode = bounded past event; decision = settled commitment. Classify the content, not the request to remember.", "enum": ["fact", "preference", "procedure", "episode", "decision"] },
+                    "kind": { "type": "string", "description": "fact = stable attribute; preference = favorites, likes, dislikes or recurring personal choices, even if stated as facts; procedure = reusable steps; episode = bounded past event; decision = settled commitment. Classify the content, not the request to remember.", "enum": ["fact", "preference", "procedure", "episode", "decision", "identity", "project", "feedback", "reference", "other"] },
                     "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
                     "importance": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
                     "sensitivity": { "type": "string", "enum": ["normal", "sensitive"] },
@@ -1207,6 +906,7 @@ impl ToolHandler for MemorySaveTool {
             entity: a.str("entity").map(str::to_string),
             valid_from_ms: Some(item.created_at_ms),
             valid_until_ms: None,
+            editor: Value::Null,
             core_profile: a.bool("core_profile", false),
         };
         match save_memory_v2(&self.suite.store, item, meta) {
@@ -1232,7 +932,7 @@ impl ToolHandler for MemorySearchTool {
                     "namespace": { "type": "string" },
                     "owner": { "type": "string", "enum": ["user", "assistant", "workspace", "system"] },
                     "scope": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["fact", "preference", "procedure", "episode", "decision"] },
+                    "kind": { "type": "string", "enum": ["fact", "preference", "procedure", "episode", "decision", "identity", "project", "feedback", "reference", "other"] },
                     "sensitivity": { "type": "string", "enum": ["normal", "sensitive"] },
                     "min_confidence": { "type": "number" },
                     "min_importance": { "type": "number" },
@@ -1267,17 +967,10 @@ impl ToolHandler for MemorySearchTool {
                 let session = format!("session:{}", ctx.session_id);
                 let items: Vec<_> = items.into_iter().filter(|record| {
                     let item = &record.item;
-                    item.eligible_for_context_recall()
-                        && (!item.namespace.starts_with("ws:") || item.namespace == ws)
+                    (!item.namespace.starts_with("ws:") || item.namespace == ws)
                         && (!item.namespace.starts_with("session:") || item.namespace == session)
-                        && record.valid_from_ms.is_none_or(|ts| ts <= now_ms())
-                        && record.valid_until_ms.is_none_or(|ts| ts > now_ms())
-                        && match &record.scope {
-                            MemoryScope::Global => true,
-                            MemoryScope::Conversation(id) => id == &ctx.session_id,
-                            MemoryScope::Workspace(id) => id == &ws,
-                            _ => false,
-                        }
+                        && !item.tags.iter().any(|tag| tag.starts_with("ws:") && tag != &ws)
+                        && record.scope.permits_recall(&ctx.session_id, &ws, &ctx.workspace_root)
                 }).take(limit).collect();
                 let count = items.len();
                 let mut result = json!({"query": query, "count": count, "items": items});

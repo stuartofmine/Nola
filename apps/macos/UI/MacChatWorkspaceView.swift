@@ -925,11 +925,6 @@ struct MacChatWorkspaceView: View {
         .task(id: model.selectedConversationID) {
             if let id = model.selectedConversationID, model.selectedConversation?.isPersisted == true {
                 await roomWorkspace.restoreConversation(id)
-                if !Task.isCancelled {
-                    if model.draft.isEmpty, let text = roomWorkspace.pendingAdmissionText {
-                        model.setDraft(text, conversationID: id)
-                    }
-                }
             }
         }
         .task(id: "\(model.selectedConversationID ?? "")/\(model.isRunning)/\(model.selectedStoredMessageCount)") {

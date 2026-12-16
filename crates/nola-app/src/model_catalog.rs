@@ -23,6 +23,198 @@ pub(crate) fn model_protocol(raw: &str) -> nola_types::ModelProtocol {
     nola_types::ModelProtocol::parse(raw).unwrap_or(nola_types::ModelProtocol::OpenAiChat)
 }
 
+pub(crate) fn normalize_execution_capabilities(raw: Option<&Value>, model_id: &str) -> Value {
+    if let Some(obj) = raw.and_then(|v| v.as_object()) {
+        let inferred = infer_model_capabilities(model_id, None);
+        let tool_calls = obj.bool_any(&["toolCalls", "tool_calls"])
+            .unwrap_or(inferred.tool_calls);
+        let image_input = obj.bool_any(&["imageInput", "image_input"])
+            .unwrap_or(inferred.image_input);
+        let reasoning = obj.bool_any(&["reasoning"])
+            .unwrap_or(inferred.reasoning);
+        let sampling_parameters = obj.bool_any(&["samplingParameters", "sampling_parameters"])
+            .unwrap_or(inferred.sampling_parameters);
+        let sampling_requires_no_reasoning = obj.bool_any(&["samplingRequiresNoReasoning", "sampling_requires_no_reasoning"])
+            .unwrap_or(false)
+            && sampling_parameters
+            && reasoning;
+        let mut out = serde_json::Map::new();
+        out.insert("toolCalls".into(), json!(tool_calls));
+        out.insert("imageInput".into(), json!(image_input));
+        out.insert("reasoning".into(), json!(reasoning));
+        out.insert("samplingParameters".into(), json!(sampling_parameters));
+        if sampling_requires_no_reasoning {
+            out.insert("samplingRequiresNoReasoning".into(), json!(true));
+        }
+        if let Some(field) = obj.str_any(&["chatOutputTokenField", "chat_output_token_field"])
+        {
+            if matches!(field, "auto" | "max_tokens" | "max_completion_tokens") {
+                out.insert("chatOutputTokenField".into(), json!(field));
+            }
+        }
+        return Value::Object(out);
+    }
+    let inferred = infer_model_capabilities(model_id, None);
+    json!({
+        "toolCalls": inferred.tool_calls,
+        "imageInput": inferred.image_input,
+        "reasoning": inferred.reasoning,
+        "samplingParameters": inferred.sampling_parameters,
+        "chatOutputTokenField": "auto"
+    })
+}
+
+/// File-declared connections keep only their assessment data in the database.
+/// Their endpoints, credentials and catalog always come from the active file.
+pub(crate) fn assessments(store: &nola_store::Store, id: &str, record: Option<&Value>) -> Value {
+    match record {
+        Some(row) => row.get("capability_assessments")
+            .or_else(|| row.pointer("/document/capability_assessments")).cloned(),
+        None => store.get_module_record::<Value>("model_assessments", id).ok().flatten(),
+    }.filter(Value::is_array).unwrap_or_else(|| json!([]))
+}
+
+pub(crate) fn set_assessment(rows: &mut Vec<Value>, model: &str, protocol: &str, field: &str, value: Value) {
+    let proto = wire_protocol(protocol);
+    let i = rows.iter().position(|a| a["model_id"] == model
+        && a["protocol"].as_str().map(wire_protocol) == Some(proto));
+    if let Some(index) = i {
+        rows[index][field] = value;
+        if rows[index]["evidence"].is_null() && rows[index]["user_override"].is_null() {
+            rows.remove(index);
+        }
+    } else if !value.is_null() {
+        let mut row = json!({"model_id":model, "protocol":protocol,"user_override":null,"evidence":null});
+        row[field] = value;
+        rows.push(row);
+    }
+}
+
+pub(crate) fn save_assessment(
+    store: &nola_store::Store, id: &str, model: &str, protocol: &str, field: &str, value: Value, ts: i64,
+    expected_revision: Option<i64>,
+) -> Result<Option<Value>, (&'static str, String)> {
+    store.with_write_tx(|tx| {
+        let mut record = tx.get_module_record::<Value>("model_connection", id)?;
+        let revision = match &record {
+            Some(c) => c.i64_any(&["revision"]),
+            None => tx.get_kv(&format!("model_conn_selections:{id}"))?.and_then(|v| v.i64_any(&["revision"])),
+        }.unwrap_or(1);
+        if expected_revision.is_some_and(|expected| expected != revision) || revision == i64::MAX {
+            return Ok(Err(("revision_conflict", json!({"scope_id":id,
+                "expected_revision":expected_revision,"actual_revision":revision}).to_string())));
+        }
+        let mut rows = match &record {
+            Some(conn) => conn.get("capability_assessments").cloned(),
+            None => tx.get_module_record::<Value>("model_assessments", id)?,
+        }.filter(|v| !v.is_null()).unwrap_or_else(|| json!([]));
+        let list = rows.as_array_mut().ok_or_else(|| nola_store::StoreError::Other("invalid model assessments".into()))?;
+        set_assessment(list, model, protocol, field, value);
+        if let Some(conn) = record.as_mut() {
+            conn["capability_assessments"] = rows;
+            conn["updated_at_ms"] = json!(ts);
+            if field == "user_override" {
+                conn["revision"] = json!(revision + 1);
+            }
+            tx.put_module_record("model_connection", id, conn)?;
+        } else {
+            tx.put_module_record("model_assessments", id, &rows)?;
+        }
+        Ok(Ok(record))
+    }).map_err(|err| ("storage_error", err.to_string()))?
+}
+
+pub(crate) struct ProfileCatalog<'a> {
+    pub entry: &'a Value,
+    execution: Value,
+    pub reasoning: Option<Value>,
+}
+
+type CatalogRows<'a> = std::collections::HashMap<(&'static str, &'a str), &'a Value>;
+
+/// Build once per connection, even when projecting hundreds of enabled profiles.
+pub(crate) struct ProfileIndex<'a> {
+    pub connection: &'a Value,
+    entries: CatalogRows<'a>,
+    assessments: CatalogRows<'a>,
+}
+
+impl<'a> ProfileIndex<'a> {
+    pub fn new(conn: &'a Value) -> Self {
+        let default = conn.pointer("/protocols/0").and_then(Value::as_str)
+            .or_else(|| conn.str_any(&["protocol"])).unwrap_or("chat_completions");
+        let index = |rows: &'a Value| {
+            let mut by_key = CatalogRows::new();
+            for row in rows.as_array().into_iter().flatten() {
+                if let Some(id) = row.str_non_empty(&["model_id", "id"]) {
+                    by_key.entry((wire_protocol(row.str_or(&["protocol"], default)), id)).or_insert(row);
+                }
+            }
+            by_key
+        };
+        Self {
+            connection: conn,
+            entries: index(&conn["catalog"]["models"]),
+            assessments: index(&conn["capability_assessments"]),
+        }
+    }
+
+    pub fn resolve(&self, model: &str, protocol: &str) -> ProfileCatalog<'a> {
+        let protocol = wire_protocol(protocol);
+        let entry = self.entries.get(&(protocol, model)).copied().unwrap_or(&Value::Null);
+        let assessment = self.assessments.get(&(protocol, model)).copied();
+        let raw = assessment.and_then(|v| v.get("user_override"))
+            .filter(|v| v.is_object()).or_else(|| entry.get("execution_capabilities"));
+        let execution = normalize_execution_capabilities(raw, model);
+        let reasoning = (execution["reasoning"] == true).then(|| {
+            let mut efforts: Vec<_> = entry.arr_any(&["reasoning_levels"]).into_iter().flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| matches!(*s, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"))
+                .collect();
+            if efforts.is_empty() {
+                efforts = vec!["none", "low", "medium", "high"];
+            }
+            json!({"control":"effort","efforts":efforts,"responses":matches!(protocol,"responses" | "siwc_responses")})
+        });
+        ProfileCatalog { entry, execution, reasoning }
+    }
+}
+
+impl ProfileCatalog<'_> {
+    pub fn apply(&self, source: &mut serde_json::Map<String, Value>) {
+        source.insert("executionCapabilities".into(), self.execution.clone());
+        if let Some(control) = &self.reasoning {
+            source.insert("reasoning".into(), control.clone());
+        } else {
+            source.remove("reasoning");
+        }
+        if let Some(summary) = self.entry.bool_any(&["summary_supported"]) {
+            source.insert("reasoningSummarySupported".into(), json!(summary));
+        }
+    }
+
+    pub fn parameters(&self, existing: Option<&str>) -> String {
+        let mut params = match existing.filter(|s| !s.trim().is_empty()) {
+            Some(raw) => match serde_json::from_str::<Value>(raw) {
+                Ok(Value::Object(map)) => map,
+                _ => return raw.to_owned(),
+            },
+            None => serde_json::Map::new(),
+        };
+        for (key, field, alias) in [
+            ("maxContextLength", "context_window", "context_window"),
+            ("maxOutputTokens", "output_limit", "max_output_tokens"),
+        ] {
+            if !params.contains_key(alias) && !params.contains_key(key) {
+                if let Some(value) = self.entry.u64_any(&[field]) {
+                    params.insert(key.into(), json!(value));
+                }
+            }
+        }
+        Value::Object(params).to_string()
+    }
+}
+
 /// Infer default model capabilities when not explicitly declared.
 /// Multimodal `image_input` is NOT gated on a preset model-name allowlist: undeclared
 /// models default to `image_input: true` (matching `tool_calls: true`), explicit
@@ -68,9 +260,7 @@ pub fn infer_model_capabilities(
         || base_name.starts_with("gemini-4");
 
     ModelCapabilities {
-        tool_calls: true,
-        image_input: true,
-        native_pdf_input: false,
+
         reasoning,
         // Optional sampling controls require an explicit capability declaration.
         sampling_parameters: false,
@@ -81,6 +271,7 @@ pub fn infer_model_capabilities(
             Vec::new()
         },
         supports_reasoning_summary: reasoning,
+        ..Default::default()
     }
 }
 
@@ -457,68 +648,7 @@ pub fn discover_provider_models_catalog(
         return Err("invalid remote endpoint URL".into());
     }
     let base = validated["normalized"].as_str().unwrap_or(endpoint).trim_end_matches('/');
-    let models_url = if wire_protocol == "anthropic" && !base.ends_with("/v1") {
-        format!("{base}/v1/models")
-    } else {
-        format!("{base}/models")
-    };
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("failed to build discovery HTTP client: {e}"))?;
-
-    let mut req = client.get(&models_url);
-    if wire_protocol == "anthropic" {
-        req = req.header("anthropic-version", "2023-06-01");
-        if !api_key.is_empty() {
-            req = req.header("x-api-key", api_key);
-        }
-    } else if !api_key.is_empty() {
-        req = req.header("Authorization", format!("Bearer {api_key}"));
-    }
-
-    let resp = req
-        .send()
-        .map_err(|e| format!("model catalog request failed: {e}"))?;
-    let status = resp.status();
-    let body = resp
-        .bytes()
-        .map_err(|e| format!("failed to read catalog response: {e}"))?;
-    if body.len() > 8 * 1024 * 1024 {
-        return Err(format!("model catalog response exceeded 8 MiB ({} bytes)", body.len()));
-    }
-    if !status.is_success() {
-        let msg = nola_llm::extract_provider_error_message(&String::from_utf8_lossy(&body));
-        return Err(format!("HTTP {}: {}", status.as_u16(), msg));
-    }
-
-    let mut models = parse_provider_models_catalog(&body, wire_protocol)?;
-    if wire_protocol != "anthropic" && !models.is_empty() {
-        let root_base = base.strip_suffix("/v1").unwrap_or(base);
-        let props_url = format!("{root_base}/props");
-        let props_client = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(3))
-            .timeout(std::time::Duration::from_secs(3))
-            .redirect(reqwest::redirect::Policy::none())
-            .build();
-        if let Ok(pc) = props_client {
-            let mut preq = pc.get(&props_url);
-            if !api_key.is_empty() {
-                preq = preq.header("Authorization", format!("Bearer {api_key}"));
-            }
-            if let Ok(presp) = preq.send() {
-                if presp.status().is_success() {
-                    if let Ok(pbytes) = presp.bytes() {
-                        if pbytes.len() <= 2 * 1024 * 1024 {
-                            enrich_catalog_with_props(&mut models, &pbytes);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let (_, mut models) = crate::model_control::discovery::fetch(base, wire_protocol, api_key)?;
     enrich_catalog_with_known_metadata(&mut models, endpoint, true);
     Ok(models)
 }
@@ -1092,9 +1222,11 @@ pub fn ingest_provider_models_json(endpoint: &str, wire_protocol: &str, raw_json
     let Ok(entries) = parse_provider_models_catalog(raw_json, wire_protocol) else {
         return;
     };
-    if entries.is_empty() {
-        return;
-    }
+    ingest_catalog(endpoint, &entries);
+}
+
+pub(crate) fn ingest_catalog(endpoint: &str, entries: &[Value]) {
+    if entries.is_empty() { return; }
     let provider_prefix = infer_provider_from_endpoint(endpoint);
     let mut guard = metadata_cache().write().unwrap_or_else(|e| e.into_inner());
     for entry in entries {
@@ -1304,4 +1436,59 @@ pub fn classify_provider_error_with_context_json(
         "recommended_context_window": recommended_context_window,
         "default_context_window_tokens": nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS,
     })
+}
+
+pub(crate) fn perform_text_generation_probe(
+    client: nola_llm::LlmClient,
+    conn_id: &str,
+    base_url: &str,
+    proto_str: &str,
+    model_id: &str,
+    api_key: &str,
+) -> Result<(), nola_llm::LlmError> {
+    const PROBE_OUTPUT_TOKENS: usize = 16;
+    use nola_types::{ModelProtocol, ModelRouteConfig};
+    let protocol = match ModelProtocol::parse(proto_str) {
+        Some(ModelProtocol::AntigravityAcp) => return Err(nola_llm::LlmError::Wire("invalid HTTP protocol".into())),
+        Some(p) => p,
+        None if proto_str == "gemini_generate_content" => ModelProtocol::Gemini,
+        None => return Err(nola_llm::LlmError::Wire("invalid HTTP protocol".into())),
+    };
+    let route = ModelRouteConfig {
+        connection_id: conn_id.to_string(),
+        endpoint: base_url.to_string(),
+        protocol,
+        api_key: api_key.to_string(),
+        model: model_id.to_string(),
+        context_window: 32_768,
+        compact_threshold_tokens: None,
+        max_output_tokens: Some(PROBE_OUTPUT_TOKENS),
+        temperature: None,
+        top_p: None,
+        top_k: None,
+        reasoning_effort: None,
+        prompt_cache_key: None,
+        capabilities: nola_types::ModelCapabilities::default(),
+    };
+    let client = client.with_max_retries(0).with_max_timeout_retries(0);
+    let req = nola_types::StructuredModelRequest {
+        frozen_system_prefix: vec![nola_types::FrozenSystemBlock {
+            id: "probe".to_string(),
+            text: "Reply with OK.".to_string(),
+        }],
+        prefix_stable_tools: Vec::new(),
+        history: vec![nola_types::HistoryMessage::User {
+            content: "ping".to_string(),
+            media: Vec::new(),
+        }],
+        ephemeral_tail_reminders: Vec::new(),
+        max_output_tokens: PROBE_OUTPUT_TOKENS,
+        json_schema: None,
+    };
+    let mut noop = |_delta: nola_types::ModelStreamDelta| {};
+    let response = client.complete(&route, &req, false, &mut noop)?;
+    if response.content.trim().is_empty() {
+        return Err(nola_llm::LlmError::Wire("no visible text in probe response".into()));
+    }
+    Ok(())
 }

@@ -2,31 +2,20 @@ package com.nola.llm.provider
 
 import com.nola.domain.model.documentAttachments
 import com.nola.core.NolaJson
-import android.content.Context
-import com.nola.R
 import com.nola.core.AgentCoreToolCatalog
 import com.nola.core.AgentCoreRuntimeIdentity
-import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.data.local.ConversationControlPatch
 import com.nola.data.local.ConversationRuntimeSnapshot
 import com.nola.data.remote.api.WebHostApiService
-import com.nola.data.remote.api.normalizeWebHostBaseUrl
-import com.nola.data.remote.api.rewriteLoopbackHttpUrlForWebHost
 import com.nola.data.remote.dto.AgentSettingsResponse
 import com.nola.data.remote.dto.ExecutionBackendUsageDto
 import com.nola.data.remote.sse.SseEvent
-import com.nola.domain.model.HostAgentToolEvent
-import com.nola.domain.model.HostAgentPermissionRequest
 import com.nola.domain.model.ModelInput
 import com.nola.domain.model.ModelOutput
 import com.nola.domain.model.providerMessages
 import com.nola.llm.LlmClient
-import com.nola.util.hostToolContainsSensitiveData
-import com.nola.util.httpToolUriOrNull
 import com.nola.util.redactHostToolText
-import com.nola.util.rootRelativeToolPathOrNull
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
@@ -49,22 +38,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration
 
-sealed class WebAgentStreamEvent {
-    data class Text(val content: String) : WebAgentStreamEvent()
-    data class Reasoning(val content: String) : WebAgentStreamEvent()
-    data class ToolUse(val event: HostAgentToolEvent) : WebAgentStreamEvent()
-    data class ToolResult(
-        val toolId: String,
-        val toolName: String,
-        val text: String,
-        val display: String? = null,
-        val error: Boolean = false
-    ) : WebAgentStreamEvent()
-    data class PermissionRequest(val request: HostAgentPermissionRequest) : WebAgentStreamEvent()
-    data class Done(val reason: String = "stop") : WebAgentStreamEvent()
-    data class Error(val message: String) : WebAgentStreamEvent()
-}
-
 fun interface WebAgentDeviceToolResolver {
     fun resolve(
         allowedCapabilities: Set<String>,
@@ -77,7 +50,6 @@ fun interface WebAgentDeviceToolResolver {
 @Singleton
 class WebAgentProvider @Inject constructor(
     private val webHostApi: WebHostApiService,
-    private val summaryTextSource: WebAgentSummaryTextSource
 ) : LlmClient {
     private val uiJson = NolaJson.WireWithNulls
 
@@ -95,15 +67,22 @@ class WebAgentProvider @Inject constructor(
     )
 
     var config: Config? = null
-    private var frozenSummaryIntent:JsonObject? = null
-    suspend fun freezeSummaryModel():WebAgentProvider {
-        val captured=checkNotNull(config).copy()
-        val intent=checkNotNull(fetchHostAgentSettings(captured)).freezeDefaultHostModelIntent(captured.expectedHostId)
-        return WebAgentProvider(webHostApi,summaryTextSource).apply {config=captured;frozenSummaryIntent=intent}
+    private var summaryHost: AuxiliaryHost? = null
+
+    suspend fun freezeSummaryModel(): WebAgentProvider {
+        val captured = checkNotNull(config).copy()
+        val host = AuxiliaryHost(webHostApi, captured.hostBaseUrl, captured.token,
+            captured.expectedHostId, captured.pinnedCertificateSha256)
+        host.prepare()
+        return WebAgentProvider(webHostApi).apply {
+            config = captured
+            summaryHost = host
+        }
     }
+
     internal fun frozenSummaryClient():Pair<LlmClient,String> {
         val captured=checkNotNull(config).copy()
-        return WebAgentProvider(webHostApi,summaryTextSource).apply {config=captured} to captured.toString()
+        return WebAgentProvider(webHostApi).apply {config=captured} to captured.toString()
     }
 
     suspend fun goalControl(request: JsonObject, configuration: Config): JsonObject {
@@ -207,20 +186,6 @@ class WebAgentProvider @Inject constructor(
         require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
         val result = response.getValue("result").jsonObject
         require(result["cancelled"]?.jsonPrimitive?.boolean == true && result["command_id"]?.jsonPrimitive?.content == receipt.identity.submissionId)
-    }
-
-    suspend fun listUiSurfaces(conversationId: String, configuration: Config, expectedSourceStoreEpoch: String): List<com.nola.data.local.UiSnapshot> {
-        require(expectedSourceStoreEpoch.isNotBlank())
-        val captured = configuration.copy()
-        require(captured.expectedHostId.isNotBlank())
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "surfaces", buildJsonObject {
-            put("expected_source_store_epoch", expectedSourceStoreEpoch)
-            put("expected_host_id", captured.expectedHostId); put("conversation_id", conversationId)
-        }, captured.pinnedCertificateSha256)
-        require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        val surfaces = uiJson.decodeFromString<List<com.nola.data.local.UiSnapshot>>(response.getValue("result").toString())
-        require(surfaces.size <= 8 && surfaces.all { it.identity.owner.conversation_id == conversationId && it.identity.owner.authority_id == expectedSourceStoreEpoch })
-        return surfaces
     }
 
     suspend fun readUiSurfaceChanges(identity: com.nola.data.local.UiSurfaceIdentity, baseRevision: Long?, configuration: Config): com.nola.data.local.UiSurfaceUpdate {
@@ -428,26 +393,6 @@ class WebAgentProvider @Inject constructor(
         )
     }
 
-    suspend fun freezeHostToolPlan(request: JsonObject, configuration: Config? = config): JsonObject {
-        val cfg = checkNotNull(configuration)
-        val sessionId = request["conversationId"]?.jsonPrimitive?.content ?: error("Missing conversation identity")
-        require(sessionId.isNotBlank() && request["tool_plan_ref"] == null)
-        require(request["model_intent"] == null) { "Submission model intent is already frozen" }
-        val modelSettings = if (request["execution_backend"]?.jsonPrimitive?.content == "nola") {
-            checkNotNull(fetchHostAgentSettings(cfg))
-        } else null
-        val modelIntent = frozenSummaryIntent ?: modelSettings?.freezeDefaultHostModelIntent(cfg.expectedHostId)
-        val response = webHostApi.prepareToolPlan(cfg.hostBaseUrl, cfg.token, buildJsonObject {
-            put("expected_host_id", cfg.expectedHostId); put("client_id", cfg.clientId); put("session_id", sessionId)
-        }, cfg.pinnedCertificateSha256)
-        val reference = com.nola.data.remote.api.validatedHostToolPlanReference(response, cfg.expectedHostId, cfg.clientId, sessionId)
-        if (modelSettings != null && frozenSummaryIntent == null) {
-            modelSettings.requireUnchangedHostDefault(checkNotNull(fetchHostAgentSettings(cfg)), cfg.expectedHostId)
-        }
-        return JsonObject(request + ("tool_plan_ref" to reference) +
-            (modelIntent?.let { mapOf("model_intent" to it) } ?: emptyMap()))
-    }
-
     fun prepareAgentRequest(
         input: ModelInput,
         conversationId: String? = null,
@@ -587,39 +532,17 @@ class WebAgentProvider @Inject constructor(
 
     override suspend fun generateSummary(input: ModelInput, timeout: Duration?): ModelOutput {
         val collectSummary: suspend () -> ModelOutput = {
-            val builder = StringBuilder()
-            generateSummaryStream(input).collect { builder.append(it) }
-            ModelOutput(builder.toString().trim())
+            summaryHost?.let { host ->
+                val messages = input.canonicalMessages
+                require(messages.isNotEmpty())
+                val result = host.invoke(java.util.UUID.randomUUID().toString(), "context_summary",
+                    buildJsonObject { put("messages", JsonArray(messages)) }, timeout?.inWholeMilliseconds ?: 60_000)
+                ModelOutput(result.getValue("content").jsonPrimitive.content)
+            } ?: run {
+                ModelOutput(buildString { generateSummaryStream(input).collect(::append) }.trim())
+            }
         }
         return if (timeout != null) kotlinx.coroutines.withTimeout(timeout) { collectSummary() } else collectSummary()
-    }
-
-    /** Direct Rust v2 WebHost SSE chat streaming (zero v1 journal/outbox overhead). */
-    fun streamV2Message(
-        conversationId: String,
-        content: String,
-        configuration: Config? = config,
-        attachments: JsonArray? = null,
-        modelId: String? = null,
-        reasoningEffort: String? = null,
-        permissionProfile: String? = null,
-        selectedExperts: JsonArray? = null,
-        deviceBridge: JsonObject? = null,
-    ): Flow<SseEvent> {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2StreamMessage(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            content = content,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-            attachments = attachments,
-            modelId = modelId,
-            reasoningEffort = reasoningEffort,
-            permissionProfile = permissionProfile,
-            selectedExperts = selectedExperts,
-            deviceBridge = deviceBridge,
-        )
     }
 
     suspend fun v2ChatHistory(localId: String, remoteId: String, cfg: Config, checkExists: Boolean) =
@@ -897,162 +820,6 @@ class WebAgentProvider @Inject constructor(
             userPrefs = mapOf("enable_thinking" to enableThinking.toString())
         )
         return generateSummary(input, timeout).text
-    }
-}
-
-interface WebAgentSummaryTextSource {
-    fun current(): WebAgentSummaryText
-}
-
-object LocaleWebAgentSummaryTextSource : WebAgentSummaryTextSource {
-    override fun current(): WebAgentSummaryText = WebAgentSummaryText.forLocale()
-}
-
-@Singleton
-class ResourceWebAgentSummaryTextSource @Inject constructor(
-    @ApplicationContext private val context: Context
-) : WebAgentSummaryTextSource {
-    override fun current(): WebAgentSummaryText {
-        return WebAgentSummaryText(
-            webHostNotConfigured = context.getString(R.string.chat_web_agent_summary_web_host_not_configured),
-            toolRunningFormat = context.getString(R.string.chat_web_agent_summary_tool_running_format),
-            toolResultFormat = context.getString(R.string.chat_web_agent_summary_tool_result_format),
-            sensitiveToolResultHidden = context.getString(R.string.chat_web_agent_summary_sensitive_hidden),
-            done = context.getString(R.string.chat_web_agent_summary_done),
-            permissionRequiredFallback = context.getString(R.string.chat_web_agent_summary_permission_required_fallback),
-            permissionRequiredFormat = context.getString(R.string.chat_web_agent_summary_permission_required_format),
-            errorFormat = context.getString(R.string.chat_web_agent_summary_error_format)
-        )
-    }
-}
-
-data class WebAgentSummaryText(
-    val webHostNotConfigured: String,
-    val toolRunningFormat: String,
-    val toolResultFormat: String,
-    val sensitiveToolResultHidden: String,
-    val done: String,
-    val permissionRequiredFallback: String,
-    val permissionRequiredFormat: String,
-    val errorFormat: String
-) {
-    fun toolRunningLine(toolName: String): String = formatted(toolRunningFormat, toolName)
-
-    fun toolResultLine(toolName: String, summary: String): String = formatted(toolResultFormat, toolName, summary)
-
-    fun permissionRequiredLine(toolName: String, summary: String): String =
-        formatted(permissionRequiredFormat, toolName, summary)
-
-    fun errorLine(message: String): String = formatted(errorFormat, message)
-
-    private fun formatted(format: String, vararg args: Any): String =
-        String.format(Locale.getDefault(), format, *args)
-
-    companion object {
-        fun forLocale(locale: Locale = Locale.getDefault()): WebAgentSummaryText {
-            if (locale.language.equals("zh", ignoreCase = true) &&
-                (locale.script.equals("Hant", ignoreCase = true) ||
-                    locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO"))
-            ) {
-                return forLanguage("zh-Hant")
-            }
-            return forLanguage(locale.language)
-        }
-
-        fun forLanguage(language: String?): WebAgentSummaryText {
-            return when (language?.lowercase(Locale.ROOT)) {
-                "zh-hant", "zh-tw", "zh-hk", "zh-mo" -> WebAgentSummaryText(
-                    webHostNotConfigured = "Web 主機尚未設定。",
-                    toolRunningFormat = "\n\n🔧 %s 正在執行…\n",
-                    toolResultFormat = "\n✅ %s：%s\n",
-                    sensitiveToolResultHidden = "敏感工具結果已隱藏",
-                    done = "完成",
-                    permissionRequiredFallback = "需要權限確認",
-                    permissionRequiredFormat = "\n⚠️ %s 需要權限確認：%s\n",
-                    errorFormat = "\n錯誤：%s\n"
-                )
-                "zh", "zh-hans", "zh-cn" -> WebAgentSummaryText(
-                    webHostNotConfigured = "Web 宿主机尚未配置。",
-                    toolRunningFormat = "\n\n🔧 %s 正在运行…\n",
-                    toolResultFormat = "\n✅ %s：%s\n",
-                    sensitiveToolResultHidden = "敏感工具结果已隐藏",
-                    done = "完成",
-                    permissionRequiredFallback = "需要权限确认",
-                    permissionRequiredFormat = "\n⚠️ %s 需要权限确认：%s\n",
-                    errorFormat = "\n错误：%s\n"
-                )
-                "ko" -> WebAgentSummaryText(
-                    webHostNotConfigured = "웹 호스트가 구성되지 않았습니다.",
-                    toolRunningFormat = "\n\n🔧 %s 실행 중…\n",
-                    toolResultFormat = "\n✅ %s: %s\n",
-                    sensitiveToolResultHidden = "민감한 도구 결과가 숨겨졌습니다",
-                    done = "완료",
-                    permissionRequiredFallback = "권한 확인이 필요합니다",
-                    permissionRequiredFormat = "\n⚠️ %s 권한 확인 필요: %s\n",
-                    errorFormat = "\n오류: %s\n"
-                )
-                "de" -> WebAgentSummaryText(
-                    webHostNotConfigured = "Web-Host ist nicht konfiguriert.",
-                    toolRunningFormat = "\n\n🔧 %s wird ausgeführt…\n",
-                    toolResultFormat = "\n✅ %s: %s\n",
-                    sensitiveToolResultHidden = "Sensibles Tool-Ergebnis ausgeblendet",
-                    done = "Fertig",
-                    permissionRequiredFallback = "Berechtigung erforderlich",
-                    permissionRequiredFormat = "\n⚠️ %s erfordert eine Berechtigung: %s\n",
-                    errorFormat = "\nFehler: %s\n"
-                )
-                "es" -> WebAgentSummaryText(
-                    webHostNotConfigured = "El host web no está configurado.",
-                    toolRunningFormat = "\n\n🔧 %s está en ejecución…\n",
-                    toolResultFormat = "\n✅ %s: %s\n",
-                    sensitiveToolResultHidden = "Resultado sensible de la herramienta oculto",
-                    done = "Listo",
-                    permissionRequiredFallback = "Permiso requerido",
-                    permissionRequiredFormat = "\n⚠️ %s requiere permiso: %s\n",
-                    errorFormat = "\nError: %s\n"
-                )
-                "fr" -> WebAgentSummaryText(
-                    webHostNotConfigured = "L'hôte Web n'est pas configuré.",
-                    toolRunningFormat = "\n\n🔧 %s est en cours…\n",
-                    toolResultFormat = "\n✅ %s : %s\n",
-                    sensitiveToolResultHidden = "Résultat sensible de l'outil masqué",
-                    done = "Terminé",
-                    permissionRequiredFallback = "Autorisation requise",
-                    permissionRequiredFormat = "\n⚠️ %s nécessite une autorisation : %s\n",
-                    errorFormat = "\nErreur : %s\n"
-                )
-                "ja" -> WebAgentSummaryText(
-                    webHostNotConfigured = "Web ホストが設定されていません。",
-                    toolRunningFormat = "\n\n🔧 %s を実行中…\n",
-                    toolResultFormat = "\n✅ %s: %s\n",
-                    sensitiveToolResultHidden = "機密性の高いツール結果は非表示です",
-                    done = "完了",
-                    permissionRequiredFallback = "権限確認が必要です",
-                    permissionRequiredFormat = "\n⚠️ %s には権限の確認が必要です: %s\n",
-                    errorFormat = "\nエラー: %s\n"
-                )
-                "ru" -> WebAgentSummaryText(
-                    webHostNotConfigured = "Web-хост не настроен.",
-                    toolRunningFormat = "\n\n🔧 %s выполняется…\n",
-                    toolResultFormat = "\n✅ %s: %s\n",
-                    sensitiveToolResultHidden = "Чувствительный результат инструмента скрыт",
-                    done = "Готово",
-                    permissionRequiredFallback = "Требуется разрешение",
-                    permissionRequiredFormat = "\n⚠️ %s требует разрешения: %s\n",
-                    errorFormat = "\nОшибка: %s\n"
-                )
-                else -> WebAgentSummaryText(
-                    webHostNotConfigured = "Web host is not configured.",
-                    toolRunningFormat = "\n\n🔧 %s is running…\n",
-                    toolResultFormat = "\n✅ %s: %s\n",
-                    sensitiveToolResultHidden = "Sensitive tool result hidden",
-                    done = "Done",
-                    permissionRequiredFallback = "Permission required",
-                    permissionRequiredFormat = "\n⚠️ %s requires permission: %s\n",
-                    errorFormat = "\nError: %s\n"
-                )
-            }
-        }
     }
 }
 

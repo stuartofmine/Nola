@@ -15,120 +15,70 @@ use super::{extract_sub_command, get_session_case_insensitive};
 /// so mobile and desktop users have an out-of-the-box Expert Library (and `@`
 /// mentions) on first launch. Guarded by `default_experts_seeded_v1` so any
 /// user deletion/archival is permanently respected and never resurrected.
-pub(crate) fn ensure_default_experts_seeded(store: &Store, suite: &ModulesSuite) {
-    if store
-        .get_kv("default_experts_seeded_v1")
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_bool())
-        == Some(true)
-    {
-        return;
+fn ensure_default_experts_seeded(store: &Store) -> Result<(), nola_store::StoreError> {
+    const KEY: &str = "default_experts_seeded_v1";
+    if store.get_kv(KEY)? == Some(json!(true)) {
+        return Ok(());
     }
-    let existing = suite.list_records::<Value>("expert_peer").unwrap_or_default();
-    if !existing.is_empty() {
-        let _ = store.set_kv("default_experts_seeded_v1", &json!(true));
-        return;
-    }
-    let ts = now_ms();
-    let starters = [
-        (
-            "33333333-3333-4333-8333-333333333301",
-            "11111111-1111-4111-8111-111111111101",
-            "Code Writer",
-            "Implements focused, well-tested code changes.",
-            "You are a senior software engineer. Inspect existing code before editing, make minimal well-tested changes, and verify builds and tests.",
-            json!(["read_file", "edit_file", "write_file", "grep", "bash"]),
-        ),
-        (
-            "33333333-3333-4333-8333-333333333302",
-            "11111111-1111-4111-8111-111111111102",
-            "System Architect",
-            "Designs clean module boundaries, data flows, and resilient interfaces.",
-            "You are a principal software architect. Focus on clean boundaries, minimal coupling, clear invariants, and concrete trade-off analysis.",
-            json!(["read_file", "grep", "codebase_search"]),
-        ),
-        (
-            "33333333-3333-4333-8333-333333333303",
-            "11111111-1111-4111-8111-111111111105",
-            "Researcher",
-            "Synthesizes docs, codebase facts, and external references.",
-            "You are a thorough technical researcher. Verify claims against primary sources and present structured, cited findings.",
-            json!(["read_file", "grep", "web_search", "web_fetch"]),
-        ),
-        (
-            "33333333-3333-4333-8333-333333333304",
-            "11111111-1111-4111-8111-111111111106",
-            "Technical Writer",
-            "Drafts clear documentation, specs, and release notes.",
-            "You are a technical writer. Produce concise, accurate, well-structured documentation tailored to the audience.",
-            json!(["read_file", "write_file", "edit_file"]),
-        ),
-    ];
-    for (id, template_id, name, desc, prompt, tools) in starters {
-        let record = json!({
-            "id": id,
-            "name": name,
-            "description": desc,
-            "availability": "active",
-            "revision": 1,
-            "created_at_ms": ts,
-            "updated_at_ms": ts,
-            "defaults": {
-                "roleTemplateId": template_id,
-                "systemPrompt": prompt,
-                "allowedTools": tools
+    store.with_write_tx(|tx| {
+        if tx.get_kv(KEY)? == Some(json!(true)) {
+            return Ok(());
+        }
+        if tx.list_module_record_ids("expert_peer")?.is_empty() {
+            let ts = now_ms();
+            for t in role_templates() {
+                let id = match t.str_or(&["role_id"], "") {
+                    "code_writer" => "33333333-3333-4333-8333-333333333301",
+                    "architect" => "33333333-3333-4333-8333-333333333302",
+                    "researcher" => "33333333-3333-4333-8333-333333333303",
+                    "writer" => "33333333-3333-4333-8333-333333333304",
+                    _ => continue,
+                };
+                let tools = &t["tool_pack"]["tools"];
+                let record = json!({
+                    "id": id, "role": t["role_id"], "name": t["name"]["en"],
+                    "description": t["description"]["en"], "availability": "active",
+                    "revision": 1, "created_at_ms": ts, "updated_at_ms": ts,
+                    "system_prompt": t["prompt"], "allowed_tools": tools,
+                    "defaults": {
+                        "roleTemplateId": t["id"], "systemPrompt": t["prompt"], "allowedTools": tools
+                    }
+                });
+                tx.put_module_record("expert_peer", id, &record)?;
             }
-        });
-        let _ = suite.upsert_record("expert_peer", id, &record);
-    }
-    let _ = store.set_kv("agent_directory_revision", &json!(1));
-    let _ = store.set_kv("default_experts_seeded_v1", &json!(true));
+            tx.set_kv("agent_directory_revision", &json!(1))?;
+        }
+        tx.set_kv(KEY, &json!(true))
+    })
+}
+
+pub(crate) fn directory_records(
+    store: &Store, suite: &ModulesSuite,
+) -> Result<(Vec<AgentRoom>, Vec<Value>), (&'static str, String)> {
+    ensure_default_experts_seeded(store).storage_err()?;
+    Ok((suite.list_records("agent_room").storage_err()?, suite.list_records("expert_peer").storage_err()?))
 }
 
 pub(crate) fn canonical_agent_directory_payload(
     store: &Store,
     suite: &ModulesSuite,
 ) -> Result<Value, (&'static str, String)> {
-    ensure_default_experts_seeded(store, suite);
-    let rooms: Vec<AgentRoom> = suite
-        .list_records("agent_room")
-        .storage_err()?;
-    let experts: Vec<Value> = suite
-        .list_records("expert_peer")
-        .storage_err()?;
+    let (rooms, experts) = directory_records(store, suite)?;
     let dir_rev = store
         .get_kv("agent_directory_revision")
-        .ok()
-        .flatten()
+        .storage_err()?
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
     let agents: Vec<Value> = experts
         .iter()
-        .map(|exp| {
-            let id = exp.str_or(&["id"], "")
-                .to_string();
-            let name = exp.str_or(&["name"], "Expert")
-                .to_string();
-            let revision = exp.i64_any(&["revision"]).unwrap_or(1);
-            let availability = exp.str_or(&["availability"], "active")
-                .to_string();
-            let defaults = exp
-                .get("defaults")
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let description = exp.str_or(&["description"], "")
-                .to_string();
-            json!({
-                "id": id,
-                "name": name,
-                "revision": revision,
-                "availability": availability,
-                "defaults": defaults,
-                "description": description,
-            })
-        })
+        .map(|exp| json!({
+            "id": exp.str_or(&["id"], ""),
+            "name": exp.str_or(&["name"], "Expert"),
+            "revision": exp.i64_any(&["revision"]).unwrap_or(1),
+            "availability": exp.str_or(&["availability"], "active"),
+            "defaults": exp.get("defaults").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
+            "description": exp.str_or(&["description"], ""),
+        }))
         .collect();
     Ok(json!({
         "revision": dir_rev,
@@ -140,8 +90,8 @@ pub(crate) fn canonical_agent_directory_payload(
     }))
 }
 
-fn canonical_role_template_catalog() -> Value {
-    let templates = vec![
+fn role_templates() -> Vec<Value> {
+    vec![
         json!({
             "id": "11111111-1111-4111-8111-111111111101",
             "role_id": "code_writer",
@@ -331,7 +281,10 @@ fn canonical_role_template_catalog() -> Value {
                 "instructions": "Audit trust boundaries, SSRF, command injection, path traversal, and secret handling."
             }]
         }),
-    ];
+    ]
+}
+
+fn canonical_role_template_catalog() -> Value {
     json!({
         "version": 1,
         "features": {
@@ -342,7 +295,7 @@ fn canonical_role_template_catalog() -> Value {
             "inline_expert_mentions": true,
             "external_expert_executors": true
         },
-        "templates": templates,
+        "templates": role_templates(),
         "available_tools": [
             "web_search",
             "web_fetch",
@@ -360,35 +313,40 @@ fn canonical_role_template_catalog() -> Value {
     })
 }
 
-pub(crate) fn delete_expert_and_prune_rooms(
-    store: &Store,
-    suite: &ModulesSuite,
-    id: &str,
-) -> Result<bool, String> {
-    let deleted = suite
-        .delete_record("expert_peer", id)
-        .map_err(|e| e.to_string())?;
-    let ts = now_ms();
-    if let Ok(rooms) = suite.list_records::<AgentRoom>("agent_room") {
-        for mut room in rooms {
-            let before = room.participant_expert_ids.len();
-            room.participant_expert_ids.retain(|x| x != id);
-            if room.participant_expert_ids.len() != before {
-                room.updated_at_ms = ts;
-                let _ = suite.upsert_record("agent_room", &room.id, &room);
-                let _ = bump_room_revision(store, &room.id);
-            }
+fn read_roster(tx: &nola_store::StoreTx<'_>, room: &str) -> Result<Vec<Value>, nola_store::StoreError> {
+    let roster = tx.get_kv(&format!("room_participants:{room}"))?;
+    Ok(roster.map(serde_json::from_value).transpose()?.unwrap_or_default())
+}
+
+fn write_roster(
+    tx: &nola_store::StoreTx<'_>, room: &AgentRoom, roster: Vec<Value>, revision: i64,
+) -> Result<(), nola_store::StoreError> {
+    tx.put_module_record("agent_room", &room.id, room)?;
+    tx.set_kv(&format!("room_participants:{}", room.id), &Value::Array(roster))?;
+    tx.set_kv(&format!("room_revision:{}", room.id), &json!(revision + 1))
+}
+
+pub(crate) fn delete_expert_and_prune_rooms(store: &Store, id: &str) -> Result<bool, nola_store::StoreError> {
+    store.with_write_tx(|tx| {
+        if !tx.delete_module_record("expert_peer", id)? {
+            return Ok(false);
         }
-    }
-    let next_dir_rev = store
-        .get_kv("agent_directory_revision")
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        + 1;
-    let _ = store.set_kv("agent_directory_revision", &json!(next_dir_rev));
-    Ok(deleted)
+        for rid in tx.list_module_record_ids("agent_room")? {
+            let Some(mut room) = tx.get_module_record::<AgentRoom>("agent_room", &rid)? else { continue };
+            if !room.participant_expert_ids.iter().any(|x| x == id) { continue; }
+            let mut participants = read_roster(tx, &rid)?;
+            for p in participants.iter_mut().filter(|p| p["agent_id"] == id) {
+                p["active"] = json!(false);
+            }
+            room.participant_expert_ids.retain(|x| x != id);
+            room.updated_at_ms = now_ms();
+            let rev = tx.get_kv(&format!("room_revision:{rid}"))?.and_then(|v| v.as_i64()).unwrap_or(1);
+            write_roster(tx, &room, participants, rev)?;
+        }
+        let revision = tx.get_kv("agent_directory_revision")?.and_then(|v| v.as_i64()).unwrap_or(0);
+        tx.set_kv("agent_directory_revision", &json!(revision + 1))?;
+        Ok(true)
+    })
 }
 
 fn room_revision(store: &Store, room_id: &str) -> i64 {
@@ -865,169 +823,88 @@ pub(crate) fn dispatch_agent_room_command(
             Ok(response)
         }
         "join" | "rejoin" | "deactivate" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("room_id"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'room_id'".into()))?;
-            let mut room = suite
-                .get_record::<AgentRoom>("agent_room", room_id)
-                .storage_err()?
-                .ok_or(("not_found", format!("agent_room '{room_id}' not found")))?;
-            let mut participants = load_room_participants(store, &room);
-            let ts = pick_i64(&[input, payload], &["at_ms"])
-                .unwrap_or_else(now_ms);
-            if op == "deactivate" {
-                let target_id = input
-                    .get("participant_id")
-                    .or_else(|| payload.get("participant_id"))
-                    .or_else(|| input.get("expert_id"))
-                    .or_else(|| input.get("agent_id"))
-                    .and_then(|v| v.as_str())
-                    .ok_or(("invalid_argument", "missing 'participant_id'".into()))?;
-                let expert_id = participants.iter().find(|p| p["id"] == target_id)
-                    .and_then(|p| p["agent_id"].as_str()).unwrap_or(target_id).to_owned();
-                for p in &mut participants {
-                    let pid = p.str_any(&["id"]);
-                    let aid = p.str_any(&["agent_id"]);
-                    if pid == Some(target_id) || aid == Some(target_id) {
-                        if let Some(obj) = p.as_object_mut() {
-                            obj.insert("active".into(), json!(false));
-                        }
+            let rid = pick_str(&[input, payload, args], &["room_id", "id"])
+                .ok_or(("invalid_argument", "missing room_id".into()))?;
+            let target = if op == "deactivate" {
+                pick_str(&[input, payload], &["participant_id", "expert_id", "agent_id"])
+            } else {
+                pick_str(&[input, payload], &["agent_id", "expert_id"])
+            }.ok_or(("invalid_argument", "missing participant or agent".into()))?;
+            let ts = pick_i64(&[input, payload], &["at_ms"]).unwrap_or_else(now_ms);
+            let room = store.with_write_tx(|tx| {
+                let Some(mut room) = tx.get_module_record::<AgentRoom>("agent_room", rid)? else {
+                    return Ok(Err(("not_found", format!("agent_room '{rid}' not found"))));
+                };
+                let revision = tx.get_kv(&format!("room_revision:{rid}"))?.and_then(|v| v.as_i64()).unwrap_or(1);
+                let conflict = |scope: String, expected: i64, actual: i64| ("revision_conflict", json!({
+                    "scope_id": scope, "expected_revision": expected, "actual_revision": actual
+                }).to_string());
+                if let Some(expected) = input.i64_any(&["expected_room_revision", "expected_revision"]) {
+                    if expected != revision {
+                        return Ok(Err(conflict(format!("room:{rid}"), expected, revision)));
                     }
                 }
-                if !participants.iter().any(|p| p["agent_id"] == expert_id && p["active"] == true) {
-                    room.participant_expert_ids.retain(|x| x != &expert_id);
+                let mut members = read_roster(tx, rid)?;
+                if op == "deactivate" {
+                    let Some(agent) = members.iter().find(|p| p["id"] == target || p["agent_id"] == target)
+                        .and_then(|p| p["agent_id"].as_str()).map(str::to_owned) else {
+                        return Ok(Err(("not_found", "participant not found".into())));
+                    };
+                    for p in members.iter_mut().filter(|p| p["id"] == target || p["agent_id"] == target) {
+                        p["active"] = json!(false);
+                    }
+                    if !members.iter().any(|p| p["agent_id"] == agent && p["active"] == true) {
+                        room.participant_expert_ids.retain(|id| id != &agent);
+                    }
+                } else {
+                    let Some(ex) = tx.get_module_record::<Value>("expert_peer", target)? else {
+                        return Ok(Err(("not_found", format!("expert '{target}' not found"))));
+                    };
+                    if !ex.str_or(&["availability"], "active").eq_ignore_ascii_case("active") {
+                        return Ok(Err(("invalid_state", format!("expert '{target}' unavailable"))));
+                    }
+                    let rev = ex.i64_any(&["revision"]).unwrap_or(1);
+                    if let Some(expected) = input.i64_any(&["expected_agent_revision", "agent_revision"]) {
+                        if expected != rev {
+                            return Ok(Err(conflict(format!("agent:{target}"), expected, rev)));
+                        }
+                    }
+                    if op == "join" && members.iter().any(|p| p["agent_id"] == target && p["active"] == true) {
+                        return Ok(Ok(room));
+                    }
+                    if op == "rejoin" {
+                        let key = format!("room_historical_participants:{rid}");
+                        let mut history: Vec<Value> = tx.get_kv(&key)?.map(serde_json::from_value).transpose()?.unwrap_or_default();
+                        members.retain_mut(|p| {
+                            if p["agent_id"] != target { return true; }
+                            p["active"] = json!(false);
+                            history.insert(0, p.take());
+                            false
+                        });
+                        tx.set_kv(&key, &Value::Array(history))?;
+                    }
+                    let pid = new_id();
+                    let cid = new_id();
+                    let name = ex.str_or(&["name"], "Expert");
+                    tx.upsert_session(&Session {
+                        id: cid.clone(), title: name.into(), workspace_root: room.workspace_root.clone(),
+                        model_connection: None, model_id: None, created_at_ms: ts, updated_at_ms: ts,
+                    })?;
+                    let settings = json!({"agentRoomOwner": {"room_id":rid,"participant_id":pid,"agent_id":target}});
+                    tx.set_kv(&format!("conv_settings:{cid}"), &json!(settings.to_string()))?;
+                    members.insert(0, json!({
+                        "id":pid, "agent_id":target, "agent_revision":rev, "display_name":name,
+                        "description":ex.str_or(&["description"], ""),
+                        "context_conversation_id":cid, "active":true
+                    }));
+                    if !room.participant_expert_ids.iter().any(|id| id == target) {
+                        room.participant_expert_ids.push(target.into());
+                    }
                 }
                 room.updated_at_ms = ts;
-                suite
-                    .upsert_record("agent_room", &room.id, &room)
-                    .storage_err()?;
-                let _ = store.set_kv(
-                    &format!("room_participants:{}", room.id),
-                    &Value::Array(participants),
-                );
-                let _ = bump_room_revision(store, &room.id);
-                return Ok(canonical_room_snapshot(store, &room));
-            }
-            let expert_id = pick_str(&[input, payload], &["agent_id", "expert_id"])
-                .ok_or(("invalid_argument", "missing 'agent_id'".into()))?;
-            let expert_rec = suite
-                .get_record::<Value>("expert_peer", expert_id)
-                .storage_err()?;
-            let (display_name, description, agent_rev) = if let Some(ref ex) = expert_rec {
-                let avail = ex.str_or(&["availability"], "active");
-                if avail.eq_ignore_ascii_case("archived") {
-                    return Err((
-                        "invalid_state",
-                        format!("expert '{expert_id}' is archived and cannot join"),
-                    ));
-                }
-                let actual_rev = ex.i64_any(&["revision"]).unwrap_or(1);
-                if let Some(exp_rev) = input.i64_any(&["expected_agent_revision", "agent_revision"])
-                {
-                    if exp_rev != actual_rev {
-                        return Err((
-                            "revision_conflict",
-                            json!({
-                                "scope_id": format!("agent:{expert_id}"),
-                                "expected_revision": exp_rev.max(0) as u64,
-                                "actual_revision": actual_rev.max(0) as u64
-                            })
-                            .to_string(),
-                        ));
-                    }
-                }
-                (
-                    ex.str_or(&["name"], "Expert")
-                        .to_string(),
-                    ex.str_or(&["description"], "")
-                        .to_string(),
-                    actual_rev,
-                )
-            } else {
-                (
-                    input.str_or(&["display_name"], "Expert")
-                        .to_string(),
-                    input.str_or(&["description"], "")
-                        .to_string(),
-                    input.i64_any(&["agent_revision", "expected_agent_revision"])
-                        .unwrap_or(1),
-                )
-            };
-            if op == "rejoin" {
-                let hist_key = format!("room_historical_participants:{}", room.id);
-                let mut historical: Vec<Value> = store
-                    .get_kv(&hist_key)
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default();
-                let mut kept = Vec::new();
-                for mut p in participants {
-                    if p.str_any(&["agent_id"]) == Some(expert_id) {
-                        if let Some(obj) = p.as_object_mut() {
-                            obj.insert("active".into(), json!(false));
-                        }
-                        historical.insert(0, p);
-                    } else {
-                        kept.push(p);
-                    }
-                }
-                participants = kept;
-                let _ = store.set_kv(&hist_key, &Value::Array(historical));
-            }
-            let participant_id = new_id();
-            let context_conv_id = new_id();
-            let ctx_session = Session {
-                id: context_conv_id.clone(),
-                title: display_name.clone(),
-                workspace_root: room.workspace_root.clone(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: ts,
-                updated_at_ms: ts,
-            };
-            store
-                .upsert_session(&ctx_session)
-                .storage_err()?;
-            let owner_settings = json!({
-                "agentRoomOwner": {
-                    "room_id": room.id,
-                    "participant_id": participant_id,
-                    "agent_id": expert_id
-                }
-            });
-            let _ = store.set_kv(
-                &format!("conv_settings:{context_conv_id}"),
-                &json!(owner_settings.to_string()),
-            );
-            participants.insert(
-                0,
-                json!({
-                    "id": participant_id,
-                    "agent_id": expert_id,
-                    "agent_revision": agent_rev,
-                    "display_name": display_name,
-                    "description": description,
-                    "context_conversation_id": context_conv_id,
-                    "active": true
-                }),
-            );
-            if !room.participant_expert_ids.iter().any(|x| x == expert_id) {
-                room.participant_expert_ids.push(expert_id.to_string());
-            }
-            room.updated_at_ms = ts;
-            suite
-                .upsert_record("agent_room", &room.id, &room)
-                .storage_err()?;
-            let _ = store.set_kv(
-                &format!("room_participants:{}", room.id),
-                &Value::Array(participants),
-            );
-            let _ = bump_room_revision(store, &room.id);
+                write_roster(tx, &room, members, revision)?;
+                Ok(Ok(room))
+            }).storage_err()??;
             Ok(canonical_room_snapshot(store, &room))
         }
         "read" => {
@@ -1048,7 +925,7 @@ pub(crate) fn dispatch_agent_room_command(
         }
         "list_role_templates" | "role_templates" => Ok(canonical_role_template_catalog()),
         "list_experts" => {
-            ensure_default_experts_seeded(store, suite);
+            ensure_default_experts_seeded(store).storage_err()?;
             let experts: Vec<Value> = suite
                 .list_records("expert_peer")
                 .storage_err()?;
@@ -1162,89 +1039,9 @@ pub(crate) fn dispatch_agent_room_command(
                 .storage_err()?;
             Ok(json!({"ok": true, "room": room}))
         }
-        "submit" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(("invalid_argument", "missing 'room_id'".into()))?;
-            let sub_id = input.str_any(&["submission_id", "id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let ts = input.i64_any(&["at_ms"])
-                .unwrap_or_else(now_ms);
-            let text = input.str_or(&["text", "content", "message"], "");
-            let req_part_id = input.str_any(&["participant_id", "recipient_id", "expert_id"]);
-            let room_opt = suite
-                .get_record::<AgentRoom>("agent_room", room_id)
-                .ok()
-                .flatten();
-            let room_rev = room_opt
-                .as_ref()
-                .map(|r| room_revision(store, &r.id))
-                .unwrap_or(1);
-            let mut matched_pid: Option<String> = None;
-            let mut matched_ctx: Option<String> = None;
-            if let (Some(rm), Some(pid)) = (&room_opt, req_part_id) {
-                for p in load_room_participants(store, rm) {
-                    if p.bool_any(&["active"]).unwrap_or(true)
-                        && (p.str_any(&["id"]) == Some(pid)
-                            || p.str_any(&["agent_id"]) == Some(pid))
-                    {
-                        matched_pid = p.str_any(&["id"])
-                            .map(ToString::to_string);
-                        matched_ctx = p.str_any(&["context_conversation_id"])
-                            .map(ToString::to_string);
-                        break;
-                    }
-                }
-            }
-            let state = if matched_pid.is_some() {
-                "selected"
-            } else {
-                "accepted"
-            };
-            let rec = json!({
-                "revision": 1i64,
-                "input": {
-                    "room_id": room_id,
-                    "submission_id": sub_id,
-                    "expected_room_revision": input.i64_any(&["expected_room_revision"]).unwrap_or(room_rev),
-                    "text": text,
-                    "participant_id": req_part_id,
-                    "at_ms": ts,
-                    "parent_message_id": input.get("parent_message_id").cloned().unwrap_or(Value::Null),
-                    "conversation_id": input.get("conversation_id").cloned().unwrap_or(Value::Null)
-                },
-                "state": state,
-                "selected_participant_id": matched_pid,
-                "failure_code": Value::Null,
-                "execution_id": Value::Null,
-                "terminal": Value::Null,
-                "context_conversation_id": matched_ctx,
-                "id": sub_id,
-                "submission_id": sub_id,
-                "room_id": room_id
-            });
-            suite
-                .upsert_record("agent_room_submission", &sub_id, &rec)
-                .storage_err()?;
-            Ok(rec)
-        }
-        "submission" => {
-            let sub_id = input
-                .get("submission_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| args.get("submission_id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'submission_id'".into()))?;
-            let found = suite
-                .get_record::<Value>("agent_room_submission", sub_id)
-                .storage_err()?;
-            Ok(found.unwrap_or(Value::Null))
+        "submit" | "submission" | "select_recipient" | "prepare_execution" | "execution_intent"
+        | "claim_execution" | "cancel_pending" | "fail_submission" | "reconcile_execution" => {
+            room_submission(store, op, input)
         }
         "submissions" => {
             let room_id = input
@@ -1254,289 +1051,11 @@ pub(crate) fn dispatch_agent_room_command(
                 .and_then(|v| v.as_str());
             let offset = input.u64_any(&["offset"]).unwrap_or(0) as usize;
             let limit = input.u64_any(&["limit"]).unwrap_or(100) as usize;
-            let list: Vec<Value> = suite
-                .list_records::<Value>("agent_room_submission")
-                .storage_err()?
-                .into_iter()
-                .filter(|s| {
-                    room_id.is_none_or(|rid| {
-                        s.get("room_id")
-                            .or_else(|| s.pointer("/input/room_id"))
-                            .and_then(|v| v.as_str())
-                            == Some(rid)
-                    })
-                })
-                .skip(offset)
-                .take(limit)
-                .collect();
-            Ok(Value::Array(list))
-        }
-        "select_recipient" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let sub_id = input.str_any(&["submission_id"]);
-            let explicit_recipient = input.str_any(&["recipient_id", "expert_id", "agent_id", "to"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string);
-            let recipient = explicit_recipient.unwrap_or_else(|| {
-                suite
-                    .get_record::<AgentRoom>("agent_room", room_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|r| r.participant_expert_ids.into_iter().next())
-                    .unwrap_or_else(|| "assistant".into())
-            });
-            let ts = now_ms();
-            if !room_id.is_empty() {
-                let _ = store.set_kv(
-                    &format!("room_selected_recipient:{room_id}"),
-                    &json!({"room_id": room_id, "recipient_id": recipient, "updated_at_ms": ts}),
-                );
-            }
-            if let Some(sid) = sub_id {
-                if let Ok(Some(mut sub)) = suite.get_record::<Value>("agent_room_submission", sid) {
-                    if let Some(obj) = sub.as_object_mut() {
-                        obj.insert("recipient_id".into(), json!(recipient));
-                        obj.insert("updated_at_ms".into(), json!(ts));
-                    }
-                    let _ = suite.upsert_record("agent_room_submission", sid, &sub);
-                }
-            }
-            Ok(json!({
-                "ok": true,
-                "room_id": room_id,
-                "submission_id": sub_id,
-                "recipient_id": recipient
-            }))
-        }
-        "prepare_execution" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let sub_id = input.str_any(&["submission_id", "id"])
-                .map(ToString::to_string);
-            let exec_id = new_id();
-            let ts = now_ms();
-            let intent = json!({
-                "execution_id": exec_id,
-                "room_id": room_id,
-                "submission_id": sub_id,
-                "recipient_id": input.get("recipient_id").or_else(|| input.get("expert_id")).cloned().unwrap_or(Value::Null),
-                "phase": "prepared",
-                "prepared_at_ms": ts
-            });
-            if !room_id.is_empty() {
-                let _ = store.set_kv(&format!("room_exec_intent:{room_id}"), &intent);
-            }
-            if let Some(ref sid) = sub_id {
-                if let Ok(Some(mut sub)) = suite.get_record::<Value>("agent_room_submission", sid) {
-                    if let Some(obj) = sub.as_object_mut() {
-                        obj.insert("status".into(), json!("prepared"));
-                        obj.insert("execution_id".into(), json!(exec_id));
-                        obj.insert("updated_at_ms".into(), json!(ts));
-                    }
-                    let _ = suite.upsert_record("agent_room_submission", sid, &sub);
-                }
-            }
-            Ok(json!({
-                "ok": true,
-                "ready": true,
-                "execution_id": exec_id,
-                "intent": intent
-            }))
-        }
-        "claim_execution" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let sub_id = input.str_any(&["submission_id", "id"])
-                .map(ToString::to_string);
-            let exec_id = input.str_any(&["execution_id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let ts = now_ms();
-            let mut claimed_sub = Value::Null;
-            if let Some(ref sid) = sub_id {
-                if let Ok(Some(mut sub)) = suite.get_record::<Value>("agent_room_submission", sid) {
-                    if let Some(obj) = sub.as_object_mut() {
-                        obj.insert("status".into(), json!("claimed"));
-                        obj.insert("execution_id".into(), json!(exec_id));
-                        obj.insert("claimed_at_ms".into(), json!(ts));
-                        obj.insert("updated_at_ms".into(), json!(ts));
-                    }
-                    let _ = suite.upsert_record("agent_room_submission", sid, &sub);
-                    claimed_sub = sub;
-                }
-            }
-            let intent = json!({
-                "execution_id": exec_id,
-                "room_id": room_id,
-                "submission_id": sub_id,
-                "phase": "claimed",
-                "claimed_at_ms": ts
-            });
-            if !room_id.is_empty() {
-                let _ = store.set_kv(&format!("room_exec_intent:{room_id}"), &intent);
-            }
-            Ok(json!({
-                "ok": true,
-                "claimed": true,
-                "execution_id": exec_id,
-                "intent": intent,
-                "submission": claimed_sub
-            }))
-        }
-        "execution_intent" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let found = if !room_id.is_empty() {
-                store
-                    .get_kv(&format!("room_exec_intent:{room_id}"))
-                    .ok()
-                    .flatten()
-                    .filter(|v| !v.is_null())
-            } else {
-                None
-            };
-            Ok(json!({
-                "room_id": room_id,
-                "found": found.is_some(),
-                "intent": found.unwrap_or(Value::Null)
-            }))
-        }
-        "cancel_pending" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str());
-            let target_sub = input.str_any(&["submission_id"]);
-            let ts = now_ms();
-            let mut cancelled_count = 0usize;
-            for mut sub in suite
-                .list_records::<Value>("agent_room_submission")
-                .unwrap_or_default()
-            {
-                let matches_room = room_id
-                    .is_none_or(|rid| sub.str_any(&["room_id"]) == Some(rid));
-                let matches_sub = target_sub.is_none_or(|sid| {
-                    sub.str_any(&["submission_id", "id"])
-                        == Some(sid)
-                });
-                let is_pending = matches!(
-                    sub.str_any(&["status", "state"]),
-                    Some("pending" | "prepared" | "claimed" | "accepted" | "selected")
-                );
-                if matches_room && matches_sub && is_pending {
-                    if let Some(sid) = sub.str_any(&["submission_id", "id"])
-                        .map(ToString::to_string)
-                    {
-                        if let Some(obj) = sub.as_object_mut() {
-                            obj.insert("status".into(), json!("cancelled"));
-                            obj.insert("state".into(), json!("cancelled"));
-                            obj.insert("cancelled_at_ms".into(), json!(ts));
-                            obj.insert("updated_at_ms".into(), json!(ts));
-                        }
-                        let _ = suite.upsert_record("agent_room_submission", &sid, &sub);
-                        cancelled_count += 1;
-                    }
-                }
-            }
-            if let Some(rid) = room_id {
-                let _ = store.set_kv(&format!("room_exec_intent:{rid}"), &Value::Null);
-            }
-            Ok(json!({
-                "ok": true,
-                "room_id": room_id,
-                "cancelled_count": cancelled_count
-            }))
-        }
-        "reconcile_execution" => {
-            let sub_id = input.req_str(&["submission_id", "id"], "invalid_argument", "missing 'submission_id'")?;
-            let status = input.str_or(&["status", "outcome"], "completed");
-            let ts = now_ms();
-            let mut sub = suite
-                .get_record::<Value>("agent_room_submission", sub_id)
-                .storage_err()?
-                .unwrap_or_else(|| json!({"id": sub_id, "submission_id": sub_id}));
-            let room_id = sub.str_any(&["room_id"])
-                .or_else(|| input.str_any(&["room_id"]))
-                .map(ToString::to_string);
-            if let Some(obj) = sub.as_object_mut() {
-                obj.insert("status".into(), json!(status));
-                if let Some(out) = input.get("output").or_else(|| input.get("result")) {
-                    obj.insert("output".into(), out.clone());
-                }
-                if let Some(err) = input.get("error") {
-                    obj.insert("error".into(), err.clone());
-                }
-                obj.insert("reconciled_at_ms".into(), json!(ts));
-                obj.insert("updated_at_ms".into(), json!(ts));
-            }
-            suite
-                .upsert_record("agent_room_submission", sub_id, &sub)
-                .storage_err()?;
-            if let Some(ref rid) = room_id {
-                if matches!(status, "completed" | "failed" | "cancelled") {
-                    let _ = store.set_kv(&format!("room_exec_intent:{rid}"), &Value::Null);
-                }
-            }
-            Ok(json!({
-                "ok": true,
-                "reconciled": true,
-                "submission_id": sub_id,
-                "submission": sub
-            }))
-        }
-        "fail_submission" => {
-            let sub_id = input.req_str(&["submission_id", "id"], "invalid_argument", "missing 'submission_id'")?;
-            let error_msg = input
-                .get("error")
-                .or_else(|| input.get("message"))
-                .or_else(|| input.get("reason"))
-                .cloned()
-                .unwrap_or_else(|| json!("submission failed"));
-            let ts = now_ms();
-            let mut sub = suite
-                .get_record::<Value>("agent_room_submission", sub_id)
-                .storage_err()?
-                .unwrap_or_else(|| json!({"id": sub_id, "submission_id": sub_id}));
-            let room_id = sub.str_any(&["room_id"])
-                .or_else(|| input.str_any(&["room_id"]))
-                .map(ToString::to_string);
-            if let Some(obj) = sub.as_object_mut() {
-                obj.insert("status".into(), json!("failed"));
-                obj.insert("error".into(), error_msg);
-                obj.insert("failed_at_ms".into(), json!(ts));
-                obj.insert("updated_at_ms".into(), json!(ts));
-            }
-            suite
-                .upsert_record("agent_room_submission", sub_id, &sub)
-                .storage_err()?;
-            if let Some(ref rid) = room_id {
-                let _ = store.set_kv(&format!("room_exec_intent:{rid}"), &Value::Null);
-            }
-            Ok(json!({
-                "ok": true,
-                "failed": true,
-                "submission_id": sub_id,
-                "submission": sub
-            }))
+            let records: Vec<Value> = match room_id {
+                Some(id) => store.list_module_records_matching(SUBMISSION, "$.room_id", &[id]),
+                None => store.list_module_records(SUBMISSION),
+            }.storage_err()?;
+            Ok(Value::Array(records.into_iter().skip(offset).take(limit).collect()))
         }
         "delete_room" => {
             let id = pick_str(&[input, payload], &["id", "room_id", "roomId"])
@@ -1551,8 +1070,7 @@ pub(crate) fn dispatch_agent_room_command(
             let id = pick_str(&[input, payload], &["id", "expert_id", "agent_id"])
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let deleted = delete_expert_and_prune_rooms(store, suite, id)
-                .map_err(|e| ("storage_error", e))?;
+            let deleted = delete_expert_and_prune_rooms(store, id).storage_err()?;
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         "parent" => {
@@ -2120,28 +1638,194 @@ pub(super) fn dispatch_expert_template_command(
 pub(super) fn dispatch_reconcile_room_routing(
     suite: &ModulesSuite,
     args: &Value,
-) -> Result<Value, (&'static str, String)> {
+) -> RoomResult {
     let input = args.get("input").unwrap_or(args);
-    let sub_id = input.req_str(&["submission_id", "id"], "invalid_argument", "missing 'submission_id'")?;
-    let Some(mut sub) = suite
-        .get_record::<Value>("agent_room_submission", sub_id)
-        .storage_err()?
-    else {
-        return Ok(Value::Null);
-    };
-    let ts = input.i64_any(&["at_ms"])
-        .unwrap_or_else(now_ms);
-    if let Some(obj) = sub.as_object_mut() {
-        if let Some(sh) = input.str_any(&["source_host_id"])
-            .filter(|s| !s.trim().is_empty())
-        {
-            obj.insert("source_host_id".into(), json!(sh));
-        }
-        obj.insert("updated_at_ms".into(), json!(ts));
-        obj.insert("reconciled_at_ms".into(), json!(ts));
+    let sub = room_submission(&suite.store, "submission", input)?;
+    if sub["state"] != "accepted" {
+        return Ok(sub);
     }
-    suite
-        .upsert_record("agent_room_submission", sub_id, &sub)
-        .storage_err()?;
-    Ok(sub)
+    let owner = json!({"kind":"room", "room_id":sub["room_id"]});
+    let operation = sub.str_or(&["id"], "").to_ascii_lowercase();
+    let source = input.str_non_empty(&["source_host_id"]);
+    let key = match source {
+        Some(host) => format!("aux_source:{}:{host}:{operation}", super::compaction_aux::aux_owner_key(&owner)),
+        None => format!("aux_op:{operation}"),
+    };
+    let Some(receipt) = suite.store.get_kv(&key).storage_err()? else { return Ok(Value::Null) };
+    let op = &receipt["operation"];
+    let attempt = &receipt["attempt"];
+    if op["id"] != operation || op["scenario"] != "room_routing"
+        || (source.is_none() && op["owner"] != owner)
+        || attempt["id"] != format!("{operation}:physical")
+        || attempt["state"] != "succeeded" {
+        return Ok(Value::Null);
+    }
+    room_submission(&suite.store, "select_recipient", &json!({
+        "room_id": sub["room_id"], "submission_id": sub["id"], "expected_revision": sub["revision"],
+        "participant_id": attempt["output"]["participant_id"]
+    }))
+}
+
+const SUBMISSION: &str = "agent_room_submission";
+type RoomResult = Result<Value, (&'static str, String)>;
+
+fn room_submission(store: &Store, op: &str, input: &Value) -> RoomResult {
+    let room = input.req_str(&["room_id"], "invalid_argument", "missing room_id")?;
+    let id = input.req_str(&["submission_id"], "invalid_argument", "missing submission_id")?;
+    // A prepared execution belongs to one immutable submission, never to a whole room.
+    let key = format!("room_submission_intent:{id}");
+    if matches!(op, "submission" | "execution_intent") {
+        let found = store.get_module_record::<Value>(SUBMISSION, id).storage_err()?;
+        let Some(sub) = found.filter(|s| s["input"]["room_id"] == room) else {
+            return Ok(Value::Null);
+        };
+        return if op == "submission" {
+            Ok(sub)
+        } else {
+            Ok(store.get_kv(&key).storage_err()?.unwrap_or(Value::Null))
+        };
+    }
+    store.with_write_tx(|tx| {
+        let mut sub = tx.get_module_record::<Value>(SUBMISSION, id)?.unwrap_or(Value::Null);
+        let previous = sub["revision"].as_i64().unwrap_or(0);
+        let mut intent = tx.get_kv(&key)?.unwrap_or(Value::Null);
+        let prepared = !intent.is_null();
+        let outcome = change_submission(tx, op, input, room, id, &mut sub, &mut intent);
+        if outcome.is_ok() && sub["revision"].as_i64().unwrap_or(0) > previous {
+            tx.put_module_record(SUBMISSION, id, &sub)?;
+            if !prepared && !intent.is_null() {
+                tx.set_kv(&key, &intent)?;
+            }
+        }
+        Ok(outcome)
+    }).storage_err()?
+}
+
+fn change_submission(
+    tx: &nola_store::StoreTx<'_>,
+    op: &str,
+    input: &Value,
+    room: &str,
+    id: &str,
+    sub: &mut Value,
+    intent: &mut Value,
+) -> RoomResult {
+    let missing = || ("not_found", "room submission not found".to_owned());
+    let conflict = || ("revision_conflict", "room submission changed".to_owned());
+    let invalid = || ("invalid_argument", "invalid room submission".to_owned());
+    let revision = sub["revision"].as_i64().unwrap_or(0);
+    let state = sub["state"].as_str().unwrap_or("");
+    let member = |target: &str| -> RoomResult {
+        let roster = tx.get_kv(&format!("room_participants:{room}")).storage_err()?;
+        roster.and_then(|v| v.as_array()?.iter().find(|p| {
+            p["id"] == target && p["active"] == true && p.str_non_empty(&["context_conversation_id"]).is_some()
+        }).cloned()).ok_or_else(conflict)
+    };
+    if op == "submit" {
+        let owner = input.str_non_empty(&["conversation_id"]);
+        let parent = input.str_non_empty(&["parent_message_id"]);
+        if owner.is_some() != parent.is_some() || input.str_non_empty(&["text"]).is_none() {
+            return Err(invalid());
+        }
+        let participant = input.str_non_empty(&["participant_id"]);
+        let expected = input["expected_room_revision"].as_i64().ok_or_else(invalid)?;
+        let request = json!({
+            "room_id": room, "submission_id": id, "expected_room_revision": expected,
+            "text": input["text"], "participant_id": participant,
+            "at_ms": input["at_ms"].as_i64().ok_or_else(invalid)?,
+            "conversation_id": owner, "parent_message_id": parent
+        });
+        if !sub.is_null() {
+            return if sub["input"] == request { Ok(sub.clone()) } else { Err(conflict()) };
+        }
+        let record = tx.get_module_record::<AgentRoom>("agent_room", room).storage_err()?.ok_or_else(missing)?;
+        let current = tx.get_kv(&format!("room_revision:{room}")).storage_err()?
+            .and_then(|v| v.as_i64()).unwrap_or(1);
+        if expected != current || owner.is_some_and(|c| c != record.session_id) {
+            return Err(conflict());
+        }
+        let selected = participant.map(member).transpose()?.unwrap_or(Value::Null);
+        *sub = json!({
+            "id":id, "room_id":room, "submission_id":id, "input":request, "revision":1,
+            "state":if participant.is_some() { "selected" } else { "accepted" },
+            "selected_participant_id":participant, "context_conversation_id":selected["context_conversation_id"],
+            "failure_code":null, "execution_id":null, "terminal":null
+        });
+        return Ok(sub.clone());
+    }
+    if sub["input"]["room_id"] != room || sub["input"]["submission_id"] != id {
+        return Err(missing());
+    }
+    let claim = |receipt: &Value, permitted: bool| json!({"submission":receipt,"dispatch_permitted":permitted});
+    if op == "claim_execution" && state != "selected" {
+        return Ok(claim(sub, false));
+    }
+    if op == "reconcile_execution" {
+        if state != "executing" { return Ok(sub.clone()); }
+        let run = sub.str_non_empty(&["execution_id"]).ok_or_else(invalid)?;
+        let terminal = tx.get_kv(&format!("run_terminal:{run}")).storage_err()?;
+        let Some(seal) = terminal.filter(|s| s["status"] == "sealed" && s["run_id"] == run
+            && s["conversation_id"] == sub["context_conversation_id"]) else {
+            return Ok(sub.clone());
+        };
+        let value = &seal["result"]["value"];
+        sub["state"] = match value["kind"].as_str() {
+            Some("answered") => json!("completed"),
+            Some("failed" | "cancelled" | "blocked" | "incomplete") => value["kind"].clone(),
+            _ => return Ok(sub.clone()),
+        };
+        sub["terminal"] = seal["result"].clone();
+    } else {
+        if input["expected_revision"].as_i64() != Some(revision) { return Err(conflict()); }
+        match (op, state) {
+            ("select_recipient", "accepted") => {
+                let current = tx.get_kv(&format!("room_revision:{room}")).storage_err()?
+                    .and_then(|v| v.as_i64()).unwrap_or(1);
+                if sub["input"]["expected_room_revision"] != current { return Err(conflict()); }
+                let participant = member(input.str_non_empty(&["participant_id"]).ok_or_else(invalid)?)?;
+                sub["selected_participant_id"] = participant["id"].clone();
+                sub["context_conversation_id"] = participant["context_conversation_id"].clone();
+                sub["state"] = json!("selected");
+            }
+            ("prepare_execution", "selected") => {
+                let next = &input["intent"];
+                let run = next.str_non_empty(&["execution_id"]).ok_or_else(invalid)?;
+                let envelope = &next["envelope"];
+                let valid = match envelope["kind"].as_str() {
+                    Some("native") => envelope["text"] == sub["input"]["text"]
+                        && envelope.str_non_empty(&["platform"]).is_some()
+                        && envelope.str_non_empty(&["model_profile_id"]).is_some()
+                        && envelope["model_profile_revision"].is_i64()
+                        && envelope["conversation_configuration_revision"].is_i64(),
+                    Some("remote_host") => envelope["identity"]["submission_id"] == run
+                        && envelope["identity"]["conversation_id"] == sub["context_conversation_id"]
+                        && envelope.str_non_empty(&["request_digest"]).is_some(),
+                    _ => false,
+                };
+                if !valid { return Err(invalid()); }
+                if !intent.is_null() {
+                    return if intent == next { Ok(sub.clone()) } else { Err(conflict()) };
+                }
+                *intent = next.clone();
+                sub["execution_id"] = json!(run);
+            }
+            ("claim_execution", "selected") => {
+                let participant = member(sub.str_non_empty(&["selected_participant_id"]).ok_or_else(invalid)?)?;
+                if intent.is_null() || intent["execution_id"] != sub["execution_id"]
+                    || participant["context_conversation_id"] != sub["context_conversation_id"] {
+                    return Err(conflict());
+                }
+                sub["state"] = json!("executing");
+            }
+            ("cancel_pending", "selected" | "accepted") => sub["state"] = json!("cancelled"),
+            ("fail_submission", "accepted" | "selected" | "executing") => {
+                sub["state"] = json!("failed");
+                sub["failure_code"] = json!(input.str_or(&["code"], "execution_unavailable"));
+            }
+            _ => return Err(conflict()),
+        }
+    }
+    sub["revision"] = json!(revision + 1);
+    sub["updated_at_ms"] = json!(now_ms());
+    Ok(if op == "claim_execution" { claim(sub, true) } else { sub.clone() })
 }

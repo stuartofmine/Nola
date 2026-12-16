@@ -671,14 +671,14 @@ public actor DeviceAgentCoordinator {
         committedResponse: @escaping @Sendable (AgentCoreJSONValue) async throws -> Void
     ) async throws {
         guard childOnly, activeStreamID == nil,
-              let envelope = request.objectValue,
+              let envelope = request.objectFields,
               envelope.string("turn_id") == runID,
               envelope.string("session_id") == coreSessionID,
               childPermissionOwner?.childConversationID == conversationID,
               childPermissionOwner?.runID == runID,
               childPermissionOwner?.coreSessionID == coreSessionID,
               let effectID = envelope.string("effect_id"),
-              let payload = envelope["payload"]?.objectValue,
+              let payload = envelope["payload"]?.objectFields,
               let kind = payload.string("type"), childResponseSinks[effectID] == nil else {
             throw DeviceAgentCoordinatorError.invalidTransition
         }
@@ -1090,7 +1090,7 @@ public actor DeviceAgentCoordinator {
     ) throws -> [AgentCoreJSONValue] {
         var newTokens: Set<String> = []
         let deliveries = try requests.filter { request in
-            guard let lease = request.objectValue?["delivery"]?.objectValue?.string("lease_token"),
+            guard let lease = request.objectFields?["delivery"]?.objectFields?.string("lease_token"),
                   !lease.isEmpty else { throw DeviceAgentCoordinatorError.invalidTransition }
             return !seen.contains(lease) && newTokens.insert(lease).inserted
         }
@@ -1379,7 +1379,7 @@ public actor DeviceAgentCoordinator {
     }
 
     private func cancelTaskResponse(_ request: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        guard let effectID = request.objectValue?.string("effect_id") else { throw DeviceAgentCoordinatorError.invalidTransition }
+        guard let effectID = request.objectFields?.string("effect_id") else { throw DeviceAgentCoordinatorError.invalidTransition }
         return try canonicalApplication.taskCancellationResponse(request: request,
             delivery: responseDeliveries[effectID], nowMs: Int64(Date().timeIntervalSince1970 * 1_000))
     }
@@ -1390,7 +1390,7 @@ public actor DeviceAgentCoordinator {
                 throw DeviceAgentCoordinatorError.invalidToolPlan
             }
         }
-        let observedEffectID = request.objectValue?.string("effect_id")
+        let observedEffectID = request.objectFields?.string("effect_id")
         var enteredExecutor = false
         defer {
             // This invocation's own preflight returned without entering the
@@ -1398,9 +1398,9 @@ public actor DeviceAgentCoordinator {
             // local evidence; cancellation drains only after driver return.
             if !enteredExecutor, let observedEffectID { locallyQuiescentEffects.insert(observedEffectID) }
         }
-        if let envelope = request.objectValue, let payload = envelope["payload"]?.objectValue,
+        if let envelope = request.objectFields, let payload = envelope["payload"]?.objectFields,
            ["delegate_expert", "expert_exchange"].contains(payload.string("capability_id") ?? ""),
-           payload.string("capability_id") == "expert_exchange" || payload["input"]?.objectValue?["action"] != nil {
+           payload.string("capability_id") == "expert_exchange" || payload["input"]?.objectFields?["action"] != nil {
             if childOnly {
                 // Recovery only: no new leaf advertises the alias. Core checks
                 // the original started effect and existing frozen Task before promotion.
@@ -1428,7 +1428,7 @@ public actor DeviceAgentCoordinator {
                 var preparedTask: AgentCoreJSONValue?
                 if bound.arguments["action"] == .string("request") {
                     let preparation = try await localTaskHost.prepareExpert(boundRequest, contextID: canonicalApplication.conversationID, runID: runID)
-                    guard let fields = preparation.objectValue, let prepared = fields["prepared"], let promoted = fields["response"] else {
+                    guard let fields = preparation.objectFields, let prepared = fields["prepared"], let promoted = fields["response"] else {
                         throw DeviceAgentCoordinatorError.invalidTransition
                     }
                     preparedTask = prepared; response = promoted
@@ -1451,7 +1451,7 @@ public actor DeviceAgentCoordinator {
                     callID: payload.string("call_id") ?? "", error: error))
             }
         }
-        if let payload = request.objectValue?["payload"]?.objectValue,
+        if let payload = request.objectFields?["payload"]?.objectFields,
            let tool = payload.string("capability_id"), ["read_task", "wait_task"].contains(tool) {
             guard !childOnly, let localTaskHost else {
                 throw DeviceAgentCoordinatorError.unsupportedHostRequest(tool)
@@ -1482,7 +1482,7 @@ public actor DeviceAgentCoordinator {
             }
             enteredExecutor = true
             let prepared = try await localTaskHost.prepare(request)
-            guard let value = prepared.objectValue, let task = value["prepared"],
+            guard let value = prepared.objectFields, let task = value["prepared"],
                   let promotion = value["response"], promotion != .null else {
                 throw IOSApplicationRuntimeError.rejected("Delegation response requires exact source reconciliation")
             }
@@ -1509,7 +1509,7 @@ public actor DeviceAgentCoordinator {
             locallyQuiescentEffects.insert(effectID)
             return try await submitHostResponse(request, payload: payload)
         }
-        if let envelope = request.objectValue, let payload = envelope["payload"]?.objectValue,
+        if let envelope = request.objectFields, let payload = envelope["payload"]?.objectFields,
            let tool = payload.string("capability_id"), let session = envelope.string("session_id"),
            let host = envelope.string("host_id"), let store = canonicalApplication.embeddedStore {
             let owner: [String: AgentCoreJSONValue] = ["host_id": .string(host), "session_id": .string(session)]
@@ -1517,7 +1517,7 @@ public actor DeviceAgentCoordinator {
             let policy = try toolPlan.originalIntent.map {try JSONDecoder().decode(AgentCoreJSONValue.self,from: JSONEncoder().encode($0))} ?? .null
             var prepare = owner; prepare["type"] = .string("prepare"); prepare["policy"] = policy
             let catalog = try store.mobileMcpHost(.object(prepare))
-            if catalog.objectValue?["capabilities"]?.objectValue?[tool] != nil {
+            if catalog.objectFields?["capabilities"]?.objectFields?[tool] != nil {
                 try executionPermit?.checkAdmission()
                 var current = envelope
                 if let effect = envelope.string("effect_id"), let delivery = responseDeliveries[effect] { current["delivery"] = delivery }
@@ -1529,7 +1529,7 @@ public actor DeviceAgentCoordinator {
                 let result = try await withTaskCancellationHandler(operation: {
                     try await Task.detached { try store.mobileMcpHost(execution) }.value
                 }, onCancel: { _ = try? store.mobileMcpHost(cancellation) })
-                let state = result.objectValue?["output"]?.objectValue?["execution"]?.objectValue?["state"]
+                let state = result.objectFields?["output"]?.objectFields?["execution"]?.objectFields?["state"]
                 if state == .string("completed") || state == .string("not_started"), let effect = envelope.string("effect_id") {
                     unconfirmedPhysicalEffects.remove(effect); locallyQuiescentEffects.insert(effect)
                 }
@@ -1540,7 +1540,7 @@ public actor DeviceAgentCoordinator {
         let refreshed = try await refreshActiveToolPlan()
         guard let generation, lifecycleID == generation else { throw CancellationError() }
         toolPlan = refreshed
-        guard let permissionProfile = request.objectValue?["payload"]?.objectValue?.string("permission_profile"),
+        guard let permissionProfile = request.objectFields?["payload"]?.objectFields?.string("permission_profile"),
               IOSPermissionMode(rawValue: permissionProfile) != nil else {
             throw DeviceAgentCoordinatorError.invalidTransition
         }
@@ -1560,7 +1560,7 @@ public actor DeviceAgentCoordinator {
                 payload: .object([
                     "type": .string("tool_completed"),
                     "call_id": .string(
-                        request.objectValue?["payload"]?.objectValue?.string("call_id") ?? ""
+                        request.objectFields?["payload"]?.objectFields?.string("call_id") ?? ""
                     ),
                     "output": Self.toolResult(.object(["error": .string("Tool is not available in the active iOS plan.")]), state: "not_started"),
                     "outcome": .string("failed"),
@@ -1786,24 +1786,24 @@ public actor DeviceAgentCoordinator {
     }
 
     private func corePermissionPresentation(_ request: AgentCoreJSONValue) throws -> IOSAgentPermissionRequest? {
-        guard let envelope = request.objectValue,
-              let payload = envelope["payload"]?.objectValue,
+        guard let envelope = request.objectFields,
+              let payload = envelope["payload"]?.objectFields,
               let permissionID = payload.string("permission_request_id") else { return nil }
         var inspected = envelope
         if !childOnly, let effectID = envelope.string("effect_id"), let renewed = responseDeliveries[effectID] {
             inspected["delivery"] = renewed
         }
         let result = try canonicalApplication.inspectMobilePermissionRequest(.object(inspected))
-        guard let proof = result.objectValue,
+        guard let proof = result.objectFields,
               proof["conversation_id"] == .string(canonicalApplication.conversationID),
               proof["run_id"] == .string(canonicalApplication.runID),
               proof["core_session_id"] == envelope["session_id"],
               proof["effect_id"] == envelope["effect_id"],
               proof["request_id"] == .string(permissionID), proof["payload"] == envelope["payload"],
-              proof["capability"]?.objectValue != nil, proof["permission_domain"] != nil else {
+              proof["capability"]?.objectFields != nil, proof["permission_domain"] != nil else {
             throw DeviceAgentCoordinatorError.invalidPermissionEvent
         }
-        let origin = proof["capability"]?.objectValue?["input_normalization"]?.objectValue?["origin"]?.objectValue?["kind"]
+        let origin = proof["capability"]?.objectFields?["input_normalization"]?.objectFields?["origin"]?.objectFields?["kind"]
         guard proof["permission_domain"] == .null || origin == .string("mcp") else { return nil }
         guard let capability = payload.string("capability_id"),
               case .bool(let allow)? = payload["allow_conversation"],
@@ -1886,7 +1886,7 @@ public actor DeviceAgentCoordinator {
         continuation: StreamContinuation) async throws {
         guard let requestID = projection.string("request_id"), pendingPermissions[requestID] == nil,
               let envelope = pendingPermissionEnvelopes[requestID],
-              let payload = envelope.objectValue?["payload"]?.objectValue else { return }
+              let payload = envelope.objectFields?["payload"]?.objectFields else { return }
         try await registerPermissionRequest(payload)
     }
 
@@ -2155,7 +2155,7 @@ public actor DeviceAgentCoordinator {
         let hostId = config.hostId ?? toolPlan.expectedIdentity.hostId ?? "ios-device"
         var capabilities = builtInHostCapabilities()
         let uiContract = try canonicalApplication.uiCapabilityContract()
-        guard let fields = uiContract.objectValue,
+        guard let fields = uiContract.objectFields,
               let uiDescriptor = fields["descriptor"] else {
             throw DeviceAgentCoordinatorError.invalidTransition
         }
@@ -2169,11 +2169,11 @@ public actor DeviceAgentCoordinator {
             let mcp = try store.mobileMcpHost(.object(["type": .string("prepare"),
                 "host_id": .string(hostId), "session_id": .string(sessionId),
                 "policy": try toolPlan.originalIntent.map {try JSONDecoder().decode(AgentCoreJSONValue.self,from: JSONEncoder().encode($0))} ?? .null]))
-            if case .object(let additions)? = mcp.objectValue?["capabilities"] {
+            if case .object(let additions)? = mcp.objectFields?["capabilities"] {
                 for (id, value) in additions { capabilities[id] = value }
             }
-            if case .array(let tools)? = mcp.objectValue?["tools"] { mcpTools = tools }
-            if case .array(let rules)? = mcp.objectValue?["permission_rules"] { mcpRules = rules }
+            if case .array(let tools)? = mcp.objectFields?["tools"] { mcpTools = tools }
+            if case .array(let rules)? = mcp.objectFields?["permission_rules"] { mcpRules = rules }
         }
         var runtimeConfig: [String: AgentCoreJSONValue] = [
             "session_id": sessionId.map(AgentCoreJSONValue.string) ?? .null,
@@ -2821,43 +2821,5 @@ nonisolated enum IOSCancellationAdmissionContract {
         !value.isEmpty && value.utf8.count <= 1024
             && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
             && !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-    }
-}
-
-private extension AgentCoreJSONValue {
-    nonisolated var objectValue: [String: AgentCoreJSONValue]? {
-        guard case .object(let value) = self else { return nil }
-        return value
-    }
-}
-
-private extension Dictionary where Key == String, Value == AgentCoreJSONValue {
-    nonisolated func string(_ key: String) -> String? {
-        guard case .string(let value)? = self[key] else { return nil }
-        return value
-    }
-
-    nonisolated func bool(_ key: String) -> Bool? {
-        guard case .bool(let value)? = self[key] else { return nil }
-        return value
-    }
-
-    nonisolated func int(_ key: String) -> Int? {
-        switch self[key] {
-        case .number(let value): return Int(exactly: value)
-        case .signedInteger(let value): return Int(exactly: value)
-        case .unsignedInteger(let value): return Int(exactly: value)
-        default: return nil
-        }
-    }
-
-    nonisolated func array(_ key: String) -> [AgentCoreJSONValue]? {
-        guard case .array(let value)? = self[key] else { return nil }
-        return value
-    }
-
-    nonisolated func object(_ key: String) -> [String: AgentCoreJSONValue]? {
-        guard case .object(let value)? = self[key] else { return nil }
-        return value
     }
 }

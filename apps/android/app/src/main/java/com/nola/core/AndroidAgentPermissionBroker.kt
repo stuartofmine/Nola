@@ -25,6 +25,7 @@ data class AndroidAgentPermissionRequest(
     val allowsInstruction: Boolean = true,
     val originKind: String? = null,
     val targetPreview: String? = null,
+    val questionOptions: List<String>? = null,
 )
 
 sealed interface AndroidAgentPermissionAction {

@@ -517,7 +517,7 @@ nonisolated final class MacMLXOpenAIService: @unchecked Sendable {
             guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) else { return nil }
             return String(data: data, encoding: .utf8)
         }
-        let hostID = "mac:\(MacCoreResourceAccess.localPrincipal())"
+        let hostID = "mac:\(AgentCoreResourceAccess.localPrincipal().id)"
         let now = Int64(Date().timeIntervalSince1970 * 1_000)
         guard let applicationPort = lock.withLock({ activeApplicationPort }) else { return }
         runtimePersistenceQueue.async {

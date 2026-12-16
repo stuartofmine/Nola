@@ -9,7 +9,6 @@
     import {
         activityPath,
         activitySourcePath,
-        resolveActivitySection,
         activitySummaryText,
         type ActivityCursor,
         type ActivityEntry,
@@ -31,9 +30,9 @@
     let retryMore = $state(false);
     let searchInput: HTMLInputElement;
     const filtered = $derived(Boolean(activeTab !== 'all' || query.trim()));
-    const attentionEntries = $derived(entries.filter(e => resolveActivitySection(e) === 'attention'));
-    const runningEntries = $derived(entries.filter(e => resolveActivitySection(e) === 'running'));
-    const outcomeEntries = $derived(entries.filter(e => resolveActivitySection(e) === 'outcome'));
+    const attentionEntries = $derived(entries.filter(e => e.section === 'attention'));
+    const runningEntries = $derived(entries.filter(e => e.section === 'running'));
+    const outcomeEntries = $derived(entries.filter(e => e.section === 'outcome'));
     let attentionCount = $state(0);
     function clearFilters() {
         activeTab = 'all'; query = '';
@@ -46,7 +45,7 @@
     let pendingRefresh: ReturnType<typeof setTimeout> | undefined;
     let snapshotQuery: string | undefined;
     let requestedQuery: string | undefined;
-    const queryKey = () => activityQueryKey(source, needsResponse, query);
+    const queryKey = () => JSON.stringify([$locale, activityQueryKey(source, needsResponse, query)]);
     const time = (ms: number) => new Date(ms).toLocaleString($locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     async function load(more = false) {
         const key = queryKey();
@@ -58,12 +57,12 @@
         if (snapshotQuery !== key) { cursor = null; }
         try {
             const response = await api<ActivityPage>('/api/activity', {method: 'POST', signal: request.signal,
-                body: JSON.stringify({source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40})});
+                body: JSON.stringify({locale: $locale, source: source || null, needs_response: needsResponse, query: query.trim(), cursor: more ? cursor : null, limit: 40})});
             if (!disposed && !request.signal.aborted && queryKey() === key) {
                 const nextEntries = more ? Array.from(new Map([...entries, ...response.entries].map(entry => [entry.run_id, entry])).values()) : response.entries;
                 entries = nextEntries;
                 if ((activeTab === 'all' || activeTab === 'attention') && !query.trim()) {
-                    attentionCount = nextEntries.filter(e => resolveActivitySection(e) === 'attention').length;
+                    attentionCount = nextEntries.filter(e => e.section === 'attention').length;
                 }
                 cursor = response.next_cursor; snapshotQuery = key;
             }
@@ -71,7 +70,7 @@
         finally { if (!disposed && !request.signal.aborted && requestedQuery === key) loading = false; }
     }
     $effect(() => {
-        const key = activityQueryKey(source, needsResponse, query);
+        const key = queryKey();
         untrack(() => {
             if (snapshotQuery !== key) { cursor = null; }
             error = ''; loading = true;
@@ -87,7 +86,7 @@
         if (disposed || request.signal.aborted) return;
         if (dialog && !dialog.open) dialog.showModal();
         try {
-            const value = await api<ActivityDetail | null>('/api/activity/detail', {method: 'POST', signal: request.signal, body: JSON.stringify(owner)});
+            const value = await api<ActivityDetail | null>('/api/activity/detail', {method: 'POST', signal: request.signal, body: JSON.stringify({...owner, locale: $locale})});
             if (!disposed && !request.signal.aborted) {
                 if (value && !sameActivityOwner(owner, value.entry)) throw new Error('Activity owner mismatch');
                 detail = value; if (!value) detailError = 'activity.runUnavailable';
@@ -149,7 +148,7 @@
                 <h2 class="act-section-head"><span class="act-dot {dotClass}"></span>{t($locale, titleKey)}</h2>
                 <div class="act-cards">
                     {#each list as entry (entry.run_id)}
-                        {@const sec = resolveActivitySection(entry)}
+                        {@const sec = entry.section}
                         {@const isFailed = entry.status === 'failed' || entry.status === 'error'}
                         {@const summary = activitySummaryText(entry)}
                         <article class="act-glass-card" class:is-attention={sec === 'attention' && !isFailed} class:is-failed={isFailed}>
@@ -173,9 +172,7 @@
                                     class:is-primary={sec === 'attention'}
                                     onclick={(e) => quickOpen(entry, e)}
                                 >
-                                    {#if isFailed}
-                                        {t($locale, entry.conversation_id ? 'activity.openSource' : 'activity.action.open')}
-                                    {:else if sec === 'attention'}
+                                    {#if sec === 'attention' && entry.conversation_id}
                                         {t($locale, 'activity.openSource')}
                                     {:else if sec === 'running'}
                                         {t($locale, 'activity.action.viewProgress')}

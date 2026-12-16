@@ -272,22 +272,18 @@ nonisolated struct IOSRunObservation: Decodable, Sendable {
 
 /// A maintenance receipt from the authoritative Host, never a local archive.
 nonisolated struct IOSRemoteContextCompactionReceipt: Decodable, Sendable {
-    struct Context: Decodable, Sendable {
-        let used_tokens: UInt64
-        let context_window_tokens: UInt64
-        let usage_percent: Double
-        let replaced_item_count: UInt64
-        let remaining_item_count: UInt64
-    }
     let conversation_id: String
     let compacted: Bool
     let checkpoint_revision: UInt64
-    let committed_at_ms: Int64
-    let context: Context
+    let committed_at_ms: Int64?
+    let tokens_before: UInt64
+    let tokens_after: UInt64
 
     func validate(conversationID: String) throws {
-        guard conversation_id == conversationID, checkpoint_revision > 0, committed_at_ms > 0,
-              compacted == (context.replaced_item_count > 0) else {
+        let valid = compacted
+            ? checkpoint_revision > 0 && (committed_at_ms ?? 0) > 0 && tokens_after < tokens_before
+            : committed_at_ms == nil && tokens_after == tokens_before
+        guard conversation_id == conversationID, valid else {
             throw IOSApplicationRuntimeError.rejected("Host context maintenance receipt changed owner or checkpoint")
         }
     }

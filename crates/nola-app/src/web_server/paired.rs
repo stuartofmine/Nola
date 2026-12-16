@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use nola_engine::{AgentEvent, ConversationRuntime, SubagentManager};
 use nola_modules::ModulesSuite;
 use nola_store::{EventPage, Store};
-use nola_tools::ToolRegistry;
+use std::collections::VecDeque;
 use nola_types::{new_id, now_ms, sha256_hex};
 use serde_json::{json, Value};
 
@@ -1105,59 +1105,82 @@ pub(super) fn collect_conversation_resources(store: &Store, conv_id: &str) -> Ve
     collect_conversation_resources_inner(store, conv_id, false)
 }
 
-pub(super) fn build_paired_tool_plan(
-    suite: &Arc<ModulesSuite>,
-    host_id: &str,
-    body: &Value,
-    manifest_id: String,
-) -> Value {
-    let mut reg = ToolRegistry::with_builtin_tools();
-    suite.register_tools(&mut reg);
-    let specs = reg.all_specs();
-    let issued_at_ms = now_ms();
-    let expires_at_ms = issued_at_ms.saturating_add(300_000);
-    let client_id = body.val_any(&["client_id", "clientId"])
-        .or_else(|| body.pointer("/reference/client_id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("nola-client");
-    let session_id = body.val_any(&["session_id", "sessionId", "conversation_id"])
-        .or_else(|| body.pointer("/reference/session_id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("default-session");
-    let tools: Vec<Value> = specs
-        .iter()
-        .map(|s| {
+pub(super) fn tool_catalog(suite: &Arc<ModulesSuite>, paired: bool) -> Vec<Value> {
+    suite.tool_registry().all_specs().into_iter().map(|spec| {
+        let schema = spec.schema;
+        if paired {
             json!({
-                "tool_id": s.schema.name,
-                "route": "agent_host",
-                "schema": {
-                    "type": "function",
-                    "function": {
-                        "name": s.schema.name,
-                        "description": s.schema.description,
-                        "parameters": s.schema.parameters
-                    }
-                }
+                "tool_id": schema.name, "route": "agent_host",
+                "schema": {"type": "function", "function": schema}
             })
-        })
-        .collect();
-    let catalog_bytes = serde_json::to_vec(&tools).unwrap_or_default();
-    let catalog_revision = sha256_hex(&catalog_bytes);
-    json!({
-        "schema_version": 1,
-        "reference": {
-            "manifest_id": manifest_id,
-            "host_id": host_id,
-            "client_id": client_id,
-            "session_id": session_id,
-            "catalog_revision": catalog_revision
-        },
-        "issued_at_ms": issued_at_ms,
-        "expires_at_ms": expires_at_ms,
-        "tools": tools
-    })
+        } else {
+            json!({
+                "name": schema.name, "description": schema.description, "parameters": schema.parameters,
+                "tier": spec.tier, "domain": spec.domain, "read_only": spec.read_only
+            })
+        }
+    }).collect()
+}
+
+struct CachedPlan {
+    manifest: String,
+    client: String,
+    session: String,
+    paired: bool,
+    expires: i64,
+    value: Value,
+}
+
+#[derive(Default)]
+pub(super) struct ToolPlans(Mutex<VecDeque<CachedPlan>>);
+
+impl ToolPlans {
+    pub(super) fn resolve(&self, suite: &Arc<ModulesSuite>, host: &str, body: &Value, read: bool) -> Value {
+        const TTL_SECONDS: i64 = 300;
+        let paired = has_expected_host_id(body);
+        let field = |keys: &[&str]| {
+            body.str_any(keys).or_else(|| body.get("reference")?.str_any(keys))
+                .filter(|s| !s.trim().is_empty())
+        };
+        let client = field(&["client_id", "clientId"]).unwrap_or("nola-client");
+        let session = field(&["session_id", "sessionId", "conversation_id"]).unwrap_or("default-session");
+        if let Some(id) = field(&["manifest_id", "manifestId"]).filter(|_| read) {
+            let plans = self.0.lock().unwrap();
+            if let Some(plan) = plans.iter().find(|p| p.manifest == id && p.paired == paired
+                && p.client == client && p.session == session && p.expires > now_ms())
+            {
+                return plan.value.clone();
+            }
+        }
+
+        // A cache miss creates a new identity. Never relabel a different catalog with a caller's ID.
+        let tools = tool_catalog(suite, paired);
+        let manifest = new_id();
+        let issued = now_ms();
+        let expires = issued.saturating_add(TTL_SECONDS * 1000);
+        let value = if paired {
+            let revision = sha256_hex(&serde_json::to_vec(&tools).expect("JSON tool schemas"));
+            json!({
+                "schema_version": 1,
+                "reference": {
+                    "manifest_id": manifest, "host_id": host, "client_id": client,
+                    "session_id": session, "catalog_revision": revision
+                },
+                "issued_at_ms": issued, "expires_at_ms": expires, "tools": tools
+            })
+        } else {
+            json!({"manifest_id": manifest, "catalog_revision": 1, "ttl_seconds": TTL_SECONDS, "tools": tools})
+        };
+        let mut plans = self.0.lock().unwrap();
+        plans.retain(|p| p.expires > issued);
+        if plans.len() >= 128 {
+            plans.pop_front();
+        }
+        plans.push_back(CachedPlan {
+            manifest, client: client.into(), session: session.into(), paired, expires, value: value.clone(),
+        });
+        value
+    }
 }
 
 pub(super) fn parse_permission_resolution(body: &Value) -> Option<(bool, &'static str)> {

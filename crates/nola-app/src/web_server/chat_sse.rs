@@ -17,14 +17,13 @@ use nola_mcp::McpManager;
 use nola_modules::a2ui::{
     list_conversation_surfaces, register_scoped_tools_with_turn as register_a2ui_tools,
 };
-use nola_modules::{effective_mcp_servers, ModulesSuite};
+use nola_modules::ModulesSuite;
 use nola_store::Store;
 use nola_tools::{
-    BrowserManager, PtyManager, SandboxMode, ShellExecutionPipeline, ToolContext, ToolHandler,
-    ToolRegistry,
+    BrowserManager, PtyManager, SandboxMode, ShellExecutionPipeline, ToolContext,
 };
 use nola_types::{
-    new_id, now_ms, FrozenSystemBlock, HostCapabilities, PermissionProfile,
+    new_id, now_ms, HostCapabilities, PermissionProfile,
 };
 use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, StatusCode};
@@ -67,69 +66,6 @@ impl Drop for TurnSlotGuard {
     }
 }
 
-static IN_FLIGHT_MCP_DISCOVERY: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
-    std::sync::OnceLock::new();
-
-fn mcp_discovery_in_flight() -> &'static Mutex<std::collections::HashSet<String>> {
-    IN_FLIGHT_MCP_DISCOVERY.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
-}
-
-struct McpDiscoveryInFlightGuard {
-    server_id: String,
-}
-
-impl Drop for McpDiscoveryInFlightGuard {
-    fn drop(&mut self) {
-        let mut in_flight = mcp_discovery_in_flight()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        in_flight.remove(&self.server_id);
-    }
-}
-
-pub(super) fn discover_mcp_tools_with_runner<T, F>(
-    server_id: &str,
-    timeout: std::time::Duration,
-    runner: F,
-) -> Option<T>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Option<T> + Send + 'static,
-{
-    {
-        let mut in_flight = mcp_discovery_in_flight()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if !in_flight.insert(server_id.to_string()) {
-            return None;
-        }
-    }
-    let guard = McpDiscoveryInFlightGuard {
-        server_id: server_id.to_string(),
-    };
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _guard = guard;
-        let _ = tx.send(runner());
-    });
-    rx.recv_timeout(timeout).ok().flatten()
-}
-
-#[allow(clippy::too_many_arguments)]
-/// Discover MCP tools for one server without letting a slow/unreachable server stall the turn:
-/// discovery runs on a deduplicated helper thread per server ID and is abandoned after `timeout`.
-fn discover_mcp_tools_bounded(
-    manager: &Arc<McpManager>,
-    srv: &nola_types::McpServerConfig,
-    timeout: std::time::Duration,
-) -> Option<Vec<Arc<dyn ToolHandler>>> {
-    let manager = Arc::clone(manager);
-    let srv_owned = srv.clone();
-    discover_mcp_tools_with_runner(&srv.id, timeout, move || {
-        manager.discover_tools(&srv_owned).ok()
-    })
-}
-
 fn session_accepts_turn_result(
     store: &Store,
     id: &str,
@@ -158,16 +94,8 @@ fn session_accepts_turn_result(
 /// Identify an explicitly selected subscription profile before the generic
 /// runtime can fall back to a different credential or billing method.
 fn chatgpt_plan_selection(sess: Option<&nola_types::Session>, body: &Value) -> Option<(String, String)> {
-    let intent = body.val_any(&["model_intent","modelIntent"]);
-    let explicit = body.str_any(&["selectedModelSource","modelSource","model_source"]);
-    let source = explicit.or_else(|| intent.and_then(|v| v.str_non_empty(&["source","connection_id","model_source"])))
-        .or_else(|| sess.and_then(|s| s.model_connection.as_deref())).unwrap_or("");
-    let model = body.str_non_empty(&["modelId","selectedModelId","model_id"])
-        .or_else(|| intent.and_then(|v| v.as_str().or_else(|| v.str_non_empty(&["profile_id","model_id","modelId"]))))
-        .or_else(|| {
-            if explicit.is_some_and(str::is_empty) { None }
-            else { sess.and_then(|s| s.model_id.as_deref()) }
-        }).unwrap_or("");
+    let (source, model) = crate::model_control::routing::conversation_selection(sess, body);
+    let (source, model) = (source.unwrap_or_default(), model.unwrap_or_default());
     if super::chatgpt_plan::is_plan_reference(model) {
         let (profile_source, _) = model.split_once('/').unwrap_or((model, ""));
         return Some((profile_source.to_owned(), model.to_owned()));
@@ -404,7 +332,7 @@ pub(super) fn handle_sse_chat_turn(
 
     let plan_selection = chatgpt_plan_selection(sess.as_ref(), &body);
     let using_plan = !is_external_turn && plan_selection.is_some();
-    if !using_plan {
+    if !using_plan && !is_external_turn {
         if let Err(e) = apply_conversation_model_selection(&store, &mut cfg, sess.as_ref(), &body) {
             drop(cancel_guard);
             let _ = respond_api_json(
@@ -468,7 +396,7 @@ pub(super) fn handle_sse_chat_turn(
     // Remote clients never grant file access by supplying a path.
     let turn_attachments = TurnAttachments::prepare(Vec::new(), &attachments, route.capabilities.native_pdf_input, false);
 
-    let fallback_routes = if using_plan { Vec::new() } else { crate::config::resolve_fallback_routes(&cfg) };
+    let fallback_routes = if using_plan || is_external_turn { None } else { crate::config::fallback_resolver(&cfg) };
     let caller: Arc<dyn ModelCaller> = match crate::config::http_model_caller(300) {
         Ok(c) => Arc::new(c.with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route).with_fallbacks(fallback_routes.clone())),
         Err(e) => {
@@ -1047,7 +975,7 @@ pub(super) fn handle_sse_chat_turn(
                             "delay_ms": notice.delay_ms,
                             "attempt": notice.attempt,
                             "max_retries": notice.max_retries,
-                            "message": notice.display_message()
+                            "message": notice.display_message(tool_locale)
                         });
                         if let Ok(guard) = tx_retry.lock() {
                             let _ = guard.send(encode_sse_frame(&frame, crypto_retry.as_deref()));
@@ -1100,32 +1028,16 @@ pub(super) fn handle_sse_chat_turn(
 
         // Run MCP discovery + tool registry assembly inside the worker thread so HTTP 200 SSE
         // headers flush immediately without stalling on slow/unreachable MCP servers.
-        let mut registry = ToolRegistry::with_builtin_tools();
-        suite.register_tools(&mut registry);
+        let mut registry = suite.tool_registry();
         let active_toolsets = crate::runtime_state::load_conversation_control_state(
             &store,
             &conv_id_c,
         )
         .active_toolset_ids;
         crate::orchestrator::tools::register_orchestration_tools(&mut registry, store.clone());
-        let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
-        for srv in effective_mcp_servers(&store, &suite.workspace_root).unwrap_or_default() {
-            if cancel.load(Ordering::SeqCst) {
-                break;
-            }
-            if srv.enabled {
-                if let Some(tools) = discover_mcp_tools_bounded(
-                    &mcp_manager,
-                    &srv,
-                    std::time::Duration::from_secs(3),
-                ) {
-                    for tool in tools {
-                        discovered_mcp_tools.push(Arc::clone(&tool));
-                        registry.register(tool);
-                    }
-                }
-            }
-        }
+        let discovered_mcp_tools = crate::tool_catalog::register_mcp(
+            &suite, &mut registry, &mcp_manager, Some(&cancel),
+        );
         // Override A2UI tools with conversation + store-epoch scoped authority and turn identity!
         let ui_authority_id = crate::web_api::ensure_source_store_epoch(&store);
         register_a2ui_tools(
@@ -1219,10 +1131,7 @@ pub(super) fn handle_sse_chat_turn(
         ));
 
         if !requested_experts.is_empty() {
-            frozen_blocks.push(FrozenSystemBlock {
-                id: "requested_experts".into(),
-                text: format!("The user selected these experts for this turn (ID and display name): {}. Delegate the requested work to each via delegate_expert, then answer the user using their results.", json!(requested_experts)),
-            });
+            frozen_blocks.push(crate::turn_context::delegation_block(json!(requested_experts)));
         }
 
         let run_cfg = AgentRunConfig {

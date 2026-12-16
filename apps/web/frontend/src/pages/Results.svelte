@@ -13,6 +13,7 @@
     import { activityErrorKey } from '../lib/activityErrors';
     import { activeResult, successfulResult, attentionResult, filterResults, resultLink, resultTime, resultStatus, resultFormat, sourceResults, executionConversationLink } from '../lib/results';
     import type { ResultSummary, ResultDetail } from '../lib/results';
+    import { stripMarkdownPreview } from '../lib/markdown';
     import Markdown from '../components/Markdown.svelte';
     let results = $state<ResultSummary[]>([]);
     let loaded = $state(false);
@@ -22,25 +23,16 @@
     let filter = $state('all');
     let selected = $state('');
     let detail = $state<ResultDetail>();
-    const summary = $derived(detail?.llmSummaryText?.trim() || '');
-    const preview = $derived(detail?.previewText?.trim() || '');
-    function cleanPreviewText(raw: string): string {
-        return raw
-            .replace(/```[\w-]*\n?/g, ' ')
-            .replace(/\|(?:\s*:?-{3,}:?\s*\|)+/g, ' ')
-            .replace(/\|/g, ' ')
-            .replace(/\$\$([\s\S]*?)\$\$/g, ' ')
-            .replace(/\$([^$\n]+)\$/g, '$1')
-            .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-            .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-            .replace(/`([^`]+)`/g, '$1')
-            .replace(/[*_~#]+/g, '')
-            .replace(/\s+/g, ' ')
-            .trim();
+    const permissionError = $derived(detail?.failureCode === 'approval_required' ? t($locale, 'automation.permissionRequired') : '');
+    const summary = $derived(permissionError || detail?.llmSummaryText?.trim() || '');
+    const preview = $derived(permissionError || detail?.previewText?.trim() || '');
+    function resultPreview(result: ResultSummary): string {
+        if (result.failureCode === 'approval_required') return t($locale, 'automation.permissionRequired');
+        return result.sourceFormat === 'script' ? result.previewText : stripMarkdownPreview(result.previewText);
     }
     const separatePreview = $derived(!!preview && !!summary && !summary.startsWith(preview));
     const conclusion = $derived(separatePreview ? preview : summary || preview);
-    const failure = $derived(detail?.failureReason?.trim() || '');
+    const failure = $derived(permissionError || detail?.failureReason?.trim() || '');
     let detailError = $state('');
     let detailLoading = $state(false);
     let dialog: HTMLDialogElement;
@@ -114,7 +106,7 @@
     {#if loaded}
         <p class="muted">{t($locale, 'activity.result_counts', { total: scopedResults.length, success: successCount, attention: attentionCount })}</p>
         {#if active.length}<section class="result-section"><h2>{t($locale, 'activity.active')} · {active.length}</h2>{#each active as result (result.resultId)}
-            <button type="button" class="card result" onclick={() => showDetail(result.resultId)}><span class="row between"><strong>{result.sourceName || result.sourceId}</strong><span>{resultStatus(result.status, $locale)}</span></span><span class="muted">{cleanPreviewText(result.previewText) || t($locale, 'activity.waiting')}</span></button>
+            <button type="button" class="card result" onclick={() => showDetail(result.resultId)}><span class="row between"><strong>{result.sourceName || result.sourceId}</strong><span>{resultStatus(result.status, $locale)}</span></span><span class="muted">{resultPreview(result) || t($locale, 'activity.waiting')}</span></button>
         {/each}</section>{/if}
         <section class="result-section" aria-busy={loading}>
             <h2>{t($locale, 'activity.history')}</h2>
@@ -122,7 +114,7 @@
             {#each history as result (result.resultId)}
                 <button type="button" class="card result" onclick={() => showDetail(result.resultId)}>
                     <span class="row between"><strong>{result.sourceName || result.sourceId}</strong><span class:error={attentionResult(result)}>{resultStatus(result.status, $locale)}</span></span>
-                    {#if result.previewText}<span class="preview muted">{cleanPreviewText(result.previewText)}</span>{/if}
+                    {#if result.previewText}<span class="preview muted">{resultPreview(result)}</span>{/if}
                     <small>{resultFormat(result.sourceFormat, $locale)} · {t($locale, 'activity.scheduled', { time: resultTime(result.scheduledAt, $locale) })} · {t($locale, 'activity.recorded', { time: resultTime(result.createdAt, $locale) })}{result.expired ? ` · ${t($locale, 'activity.expired')}` : ''}</small>
                 </button>
             {:else}<div class="card results-empty"><h2>{scopedResults.length ? t($locale, 'activity.no_matches') : t($locale, 'activity.no_results')}</h2><p class="muted">{active.length ? t($locale, 'activity.after_complete') : t($locale, 'activity.manage_hint')}</p>
@@ -131,17 +123,21 @@
         </section>
     {/if}
 </div>
+{#snippet resultContent(text: string)}
+    {#if detail?.sourceFormat === 'script'}<pre>{text}</pre>{:else}<Markdown source={text} />{/if}
+{/snippet}
+
 <dialog use:ownDialog use:dialogBackdropDismiss={() => close()} bind:this={dialog} oncancel={close} aria-labelledby="result-detail-title">
     <div class="result-section" aria-busy={detailLoading}>
         <header class="detail-heading"><h2 id="result-detail-title">{detail?.sourceName || t($locale, 'activity.detail')}</h2><button type="button" onclick={() => close()} aria-label={t($locale, 'activity.close_detail')}>{t($locale, 'activity.close')}</button></header>
         {#if detailLoading}<p role="status">{t($locale, 'activity.loading_detail')}</p>{/if}
         {#if detailError}<p class="error" role="alert">{t($locale, detailError)} <button type="button" onclick={() => showDetail(selected)}>{t($locale, 'activity.retry')}</button></p>{/if}
         {#if detail}
-            {#if failure}<section><h2 class="error">{t($locale, 'activity.failure')}</h2><Markdown source={failure} /></section>{/if}
+            {#if failure}<section><h2 class="error">{t($locale, 'activity.failure')}</h2>{@render resultContent(failure)}</section>{/if}
             {#if conclusion && conclusion !== failure}
-                <section><h2>{t($locale, 'activity.conclusion')}</h2><Markdown source={conclusion} /></section>
+                <section><h2>{t($locale, 'activity.conclusion')}</h2>{@render resultContent(conclusion)}</section>
             {/if}
-            {#if separatePreview && summary !== failure}<section><h2>{t($locale, 'activity.summary')}</h2><Markdown source={summary} /></section>{/if}
+            {#if separatePreview && summary !== failure}<section><h2>{t($locale, 'activity.summary')}</h2>{@render resultContent(summary)}</section>{/if}
             <dl>
                 <dt>{t($locale, 'activity.status')}</dt><dd>{resultStatus(detail.status, $locale)}{detail.expired ? ` · ${t($locale, 'activity.expired')}` : ''}</dd>
                 {#if detail.sourceFormat}<dt>{t($locale, 'activity.task_type')}</dt><dd>{resultFormat(detail.sourceFormat, $locale)}</dd>{/if}

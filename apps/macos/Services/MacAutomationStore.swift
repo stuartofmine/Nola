@@ -349,14 +349,7 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     var effectiveRunWhenDataChanges: Bool { runWhenDataChanges ?? false }
 
     static func isValidCronExpression(_ expression: String) -> Bool {
-        let fields = expression
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-        guard fields.count == 5 else { return false }
-        let allowed = CharacterSet(charactersIn: "0123456789*/,-")
-        return fields.allSatisfy { field in
-            !field.isEmpty && field.unicodeScalars.allSatisfy { allowed.contains($0) }
-        }
+        AppleAutomationSchedule.validCron(expression)
     }
 
     var dataDependencyDescription: String? {
@@ -364,7 +357,6 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
         return names.isEmpty ? nil : names.joined(separator: " + ")
     }
 
-    var label: String { "com.gaojc.Nola.automation.\(id.uuidString.lowercased())" }
 
     var scheduleDescription: String {
         let time = String(format: "%02d:%02d", hour, minute)
@@ -398,52 +390,11 @@ nonisolated struct MacAutomation: Identifiable, Codable, Hashable, Sendable {
     }
 
     var nextRun: Date? {
-        computeNextRun()
-    }
-
-    func computeNextRun(using port: MacApplicationPort = .shared) -> Date? {
-        if frequency == .manual { return nil }
-        let now = Date()
-        let trimmedCron = cron?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var inputFields: [String: MacCanonicalJSONValue] = [
-            "automation_id": .string(id.uuidString),
-            "timezone": .string(TimeZone.current.identifier),
-            "frequency": .string(frequency.rawValue),
-            "time": .string(String(format: "%02d:%02d", hour, minute)),
-            "weekday": .signedInteger(Int64((weekday + 6) % 7 + 1)),
-            "once_at_ms": .null,
-            "after_ms": .signedInteger(Int64(now.timeIntervalSince1970 * 1000)),
-            "through_ms": .signedInteger(Int64(now.addingTimeInterval(35 * 86400).timeIntervalSince1970 * 1000)),
-            "limit": .signedInteger(1)
-        ]
-        if let trimmedCron, !trimmedCron.isEmpty {
-            inputFields["cron"] = .string(trimmedCron)
-        }
-        let input: MacCanonicalJSONValue = .object(inputFields)
-        if let value = try? port.executeAgentRoomEnvelope(.object(["type": .string("query_automation_occurrences"), "input": input])) {
-            struct Page: Decodable { struct Item: Decodable { let scheduled_for_ms: Int64 }; let occurrences: [Item] }
-            if let page = try? JSONDecoder().decode(Page.self, from: JSONEncoder().encode(value)), let item = page.occurrences.first {
-                return Date(timeIntervalSince1970: Double(item.scheduled_for_ms) / 1000)
-            }
-        }
-        // Fallback directly to Core's 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
-        var coreRequest: [String: Any] = [
-            "frequency": frequency.rawValue,
-            "time": String(format: "%02d:%02d", hour, minute),
-            "weekday": (weekday + 6) % 7 + 1,
-            "now_ms": Int64(now.timeIntervalSince1970 * 1000),
-            "timezone_offset_secs": TimeZone.current.secondsFromGMT(for: now),
-            "count": 1
-        ]
-        if let trimmedCron, !trimmedCron.isEmpty {
-            coreRequest["cron"] = trimmedCron
-            coreRequest["schedule"] = trimmedCron
-        }
-        let corePlan = appleCorePlanAutomation(coreRequest)
-        if let nextMs = (corePlan?["next_run_ms"] as? NSNumber)?.doubleValue {
-            return Date(timeIntervalSince1970: nextMs / 1000.0)
-        }
-        return nil
+        guard frequency != .manual else { return nil }
+        return AppleAutomationSchedule(
+            frequency: frequency.rawValue, time: String(format: "%02d:%02d", hour, minute),
+            weekday: weekday + 1, cron: cron
+        ).next(after: .now)
     }
 
     static var weekdayNames: [String] {
@@ -488,7 +439,6 @@ final class MacAutomationStore {
     func refreshNextRuns() {
         nextRunRefreshTask?.cancel()
         let snapshot = automations
-        let port = applicationPort
         guard !snapshot.isEmpty else {
             nextRunsByID = [:]
             return
@@ -497,13 +447,13 @@ final class MacAutomationStore {
             var computed: [UUID: Date] = [:]
             for automation in snapshot {
                 if Task.isCancelled { return }
-                if let next = automation.computeNextRun(using: port) {
+                if let next = automation.nextRun {
                     computed[automation.id] = next
                 }
             }
             if Task.isCancelled { return }
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.nextRunsByID = computed
                 self.sortAutomationsByCachedNextRun(&self.automations)
             }
@@ -531,8 +481,6 @@ final class MacAutomationStore {
             .contains { $0.id == skillID }
     }
 
-    private let launchAgentDirectory: URL
-    private let synchronizeSystemJobs: Bool
     private let authorizationResolver: (URL) -> Bool
     private let activityStore: MacActivityStore
     private let applicationPort: MacApplicationPort
@@ -543,13 +491,7 @@ final class MacAutomationStore {
     private let appEnvironment: MacAppEnvironment
     private let dataSourceRegistry: MacDataSourceRegistry
     private let platformDataService: MacPlatformDataService
-    // Do not resolve MacWebSourceStore.shared while constructing this singleton.
-    // MacWebSourceStore synchronizes launch agents during its own initialization,
-    // so eager resolution here can form a dispatch_once cycle during background
-    // scheduler cold starts. Production access is resolved lazily after both
-    // singletons have completed initialization; tests can still inject a store.
     private let injectedWebSourceStore: MacWebSourceStore?
-    private var dataContextObserver: NSObjectProtocol?
 
     private var webSourceStore: MacWebSourceStore {
         injectedWebSourceStore ?? MacWebSourceStore.shared
@@ -557,8 +499,6 @@ final class MacAutomationStore {
 
     init(
         baseDirectory: URL? = nil,
-        launchAgentDirectory: URL? = nil,
-        synchronizeSystemJobs: Bool = true,
         fileManager: FileManager = .default,
         appEnvironment: MacAppEnvironment = .shared,
         authorizationResolver: ((URL) -> Bool)? = nil,
@@ -599,10 +539,6 @@ final class MacAutomationStore {
         self.runtime = runtime
         self.executionEventObserver = executionEventObserver
         self.skillCatalogClient = skillCatalogClient ?? resolvedApplicationPort
-        self.launchAgentDirectory = launchAgentDirectory
-            ?? fileManager.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-        self.synchronizeSystemJobs = synchronizeSystemJobs
         self.authorizationResolver = authorizationResolver ?? { url in
             MacSecurityScopedBookmarkStore.shared.isAuthorizedWorkspace(url)
         }
@@ -617,15 +553,6 @@ final class MacAutomationStore {
                 name: name,
                 receipt: receipt
             )
-        }
-        dataContextObserver = NotificationCenter.default.addObserver(
-            forName: .nolaMacAutomationDataContextsDidChange,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refreshDataContexts()
-            }
         }
         if allowDegradedStartup {
             do {
@@ -663,9 +590,6 @@ final class MacAutomationStore {
         }
         refreshNextRuns()
         Task { @MainActor [weak self] in await self?.recoverExecutionNotifications() }
-        if synchronizeSystemJobs {
-            synchronizeLaunchAgents()
-        }
     }
 
     private init(degradedError: Error) {
@@ -681,9 +605,6 @@ final class MacAutomationStore {
         self.runtime = MacAgentHostRuntime.shared
         self.executionEventObserver = nil
         self.skillCatalogClient = resolvedApplicationPort
-        self.launchAgentDirectory = fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-        self.synchronizeSystemJobs = false
         self.authorizationResolver = { url in
             MacSecurityScopedBookmarkStore.shared.isAuthorizedWorkspace(url)
         }
@@ -759,7 +680,7 @@ final class MacAutomationStore {
             }
             sortAutomationsByCachedNextRun(&automations)
             refreshNextRuns()
-            synchronize(persisted)
+            checkWorkspaceAccess(persisted)
             errorMessage = nil
             return MacAutomationMutationVerification(committed: committed, verificationError: nil, submittedExecutionSpecDigest: submittedDigest)
         } catch {
@@ -783,7 +704,7 @@ final class MacAutomationStore {
         sortAutomationsByCachedNextRun(&candidate)
         guard persist(candidate) else { return false }
         refreshNextRuns()
-        synchronize(automation)
+        checkWorkspaceAccess(automation)
         errorMessage = nil
         return true
     }
@@ -793,7 +714,7 @@ final class MacAutomationStore {
         var candidate = automations
         candidate[index].isEnabled = enabled
         guard persist(candidate) else { return }
-        synchronize(automations[index])
+        checkWorkspaceAccess(automations[index])
     }
 
     @discardableResult
@@ -811,7 +732,7 @@ final class MacAutomationStore {
         sortAutomationsByCachedNextRun(&candidate)
         guard await persistAsync(candidate) else { return false }
         refreshNextRuns()
-        synchronize(automation)
+        checkWorkspaceAccess(automation)
         errorMessage = nil
         return true
     }
@@ -822,19 +743,13 @@ final class MacAutomationStore {
         candidate[index].isEnabled = enabled
         guard await persistAsync(candidate) else { return }
         if let updated = automations.first(where: { $0.id == automation.id }) {
-            synchronize(updated)
+            checkWorkspaceAccess(updated)
         }
     }
 
     func deleteAsync(_ automation: MacAutomation) async {
         guard await persistAsync(automations.filter { $0.id != automation.id }) else { return }
         nextRunsByID.removeValue(forKey: automation.id)
-        unload(automation)
-        Self.removeLegacyFiles([
-            externalContextURL(for: automation),
-            runnerURL(for: automation),
-            hostRequestURL(for: automation),
-        ])
     }
 
     func runNowAsync(_ automation: MacAutomation) async {
@@ -900,12 +815,6 @@ final class MacAutomationStore {
     func delete(_ automation: MacAutomation) {
         guard persist(automations.filter { $0.id != automation.id }) else { return }
         nextRunsByID.removeValue(forKey: automation.id)
-        unload(automation)
-        Self.removeLegacyFiles([
-            externalContextURL(for: automation),
-            runnerURL(for: automation),
-            hostRequestURL(for: automation),
-        ])
     }
 
     @discardableResult
@@ -919,7 +828,6 @@ final class MacAutomationStore {
     }
 
     func replaceAllThrowing(_ restored: [MacAutomation]) throws {
-        let previous = automations
         var candidate = restored
         sortAutomationsByCachedNextRun(&candidate)
         guard persist(candidate) else {
@@ -933,13 +841,6 @@ final class MacAutomationStore {
             )
         }
         refreshNextRuns()
-        for automation in previous {
-            unload(automation)
-        }
-        Self.removeLegacyFiles(previous.flatMap {
-            [externalContextURL(for: $0), runnerURL(for: $0), hostRequestURL(for: $0)]
-        })
-        synchronizeLaunchAgents()
     }
 
     func runNow(_ automation: MacAutomation) {
@@ -1519,7 +1420,7 @@ final class MacAutomationStore {
     func executionReceipt(for occurrence: MacAutomationOccurrence) throws -> MacAutomationExecutionReceipt? {
         guard let run = try automationClient.listAutomationRuns(automationID: occurrence.automationID.uuidString.lowercased(), limit: 10_000)
             .first(where: { $0.occurrenceKey == occurrence.occurrenceKey }) else { return nil }
-        return try automationClient.observeAutomationExecution(occurrenceID: run.id).receipt
+        return run.receipt
     }
 
     private func load() throws {
@@ -1742,91 +1643,10 @@ final class MacAutomationStore {
         }
     }
 
-    private static let launchctlQueue = DispatchQueue(label: "com.gaojc.Nola.automation.launchctl", qos: .utility)
-
-    private func synchronizeLaunchAgents() {
-        guard synchronizeSystemJobs else { return }
-        let targets = automations.map { (label: $0.label, plistURL: plistURL(for: $0)) }
-        Self.cleanupLegacyLaunchAgents(targets)
-    }
-
-    private func synchronize(_ automation: MacAutomation) {
-        unload(automation)
-        guard automation.isEnabled else {
-            Self.removeLegacyFiles([
-                externalContextURL(for: automation),
-                runnerURL(for: automation),
-                hostRequestURL(for: automation),
-            ])
-            return
-        }
-        guard isAuthorized(automation) else {
-            Self.removeLegacyFiles([
-                externalContextURL(for: automation),
-                runnerURL(for: automation),
-                hostRequestURL(for: automation),
-            ])
+    private func checkWorkspaceAccess(_ automation: MacAutomation) {
+        if automation.isEnabled && !isAuthorized(automation) {
             errorMessage = String(localized: "This automation no longer has access to its workspace.")
-            return
         }
-    }
-
-    private func unload(_ automation: MacAutomation) {
-        let plist = plistURL(for: automation)
-        guard synchronizeSystemJobs else {
-            Self.removeLegacyFiles([plist])
-            return
-        }
-        Self.cleanupLegacyLaunchAgents([(label: automation.label, plistURL: plist)])
-    }
-
-    private nonisolated static func removeLegacyFiles(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        launchctlQueue.async {
-            let fileManager = FileManager.default
-            for url in urls {
-                try? fileManager.removeItem(at: url)
-            }
-        }
-    }
-
-    private nonisolated static func cleanupLegacyLaunchAgents(_ targets: [(label: String, plistURL: URL)]) {
-        guard !targets.isEmpty else { return }
-        launchctlQueue.async {
-            let fileManager = FileManager.default
-            let uid = getuid()
-            for target in targets {
-                guard fileManager.fileExists(atPath: target.plistURL.path) else { continue }
-                try? runLaunchctl(["bootout", "gui/\(uid)/\(target.label)"])
-                try? fileManager.removeItem(at: target.plistURL)
-            }
-        }
-    }
-
-    private nonisolated static func runLaunchctl(_ arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = arguments
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw NSError(
-                domain: "MacAutomationStore",
-                code: Int(process.terminationStatus),
-                userInfo: [
-                    NSLocalizedDescriptionKey: String(
-                        format: String(localized: "launchctl %@ failed"),
-                        arguments.first ?? String(localized: "operation")
-                    )
-                ]
-            )
-        }
-    }
-
-    func refreshDataContexts() {
-        synchronizeLaunchAgents()
     }
 
     static func triggerDataChangeAutomations(
@@ -1943,32 +1763,9 @@ final class MacAutomationStore {
             && authorizationResolver(url)
     }
 
-    private func externalContextURL(for automation: MacAutomation) -> URL {
-        supportDirectory
-            .appendingPathComponent("Contexts", isDirectory: true)
-            .appendingPathComponent("\(automation.id.uuidString.lowercased()).md")
-    }
-
-    private func runnerURL(for automation: MacAutomation) -> URL {
-        supportDirectory
-            .appendingPathComponent("Runners", isDirectory: true)
-            .appendingPathComponent("\(automation.id.uuidString.lowercased()).sh")
-    }
-
-    private func hostRequestURL(for automation: MacAutomation) -> URL {
-        supportDirectory
-            .appendingPathComponent("Requests", isDirectory: true)
-            .appendingPathComponent("\(automation.id.uuidString.lowercased()).json")
-    }
-
     private func automationLogURL(for automation: MacAutomation) throws -> URL {
         let directory = supportDirectory.appendingPathComponent("Logs", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("\(automation.id.uuidString.lowercased()).log")
-    }
-
-    private func plistURL(for automation: MacAutomation) -> URL {
-        launchAgentDirectory
-            .appendingPathComponent("\(automation.label).plist")
     }
 }

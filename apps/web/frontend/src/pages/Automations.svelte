@@ -107,7 +107,7 @@
     async function openAuthorizeDialog(action: Automation) {
         if (disposed) return;
         authorizing = structuredClone($state.snapshot(action));
-        authCapabilities = action.approvedCapabilities?.length
+        authCapabilities = action.approvedCapabilities
             ? [...action.approvedCapabilities]
             : defaultApprovedCapabilitiesForFormat(action.format);
         authError = '';
@@ -127,6 +127,8 @@
     async function confirmAuthorization() {
         if (!authorizing || busy) return;
         const target = authorizing;
+        const script = target.format === 'script';
+        if (script && (!automationScript(target) || !authCapabilities.includes('shell'))) return;
         busy = true;
         authError = '';
         error = '';
@@ -134,11 +136,13 @@
         runConversationHref = undefined;
         try {
             const result = await api<{ success?: boolean; action?: unknown }>(
-                `/api/scheduled-actions/${encodeURIComponent(target.id)}/authorize`,
+                `/api/scheduled-actions/${encodeURIComponent(target.id)}/${script ? 'approve-script' : 'authorize'}`,
                 {
                     method: 'POST',
                     body: JSON.stringify({
                         approvedCapabilities: [...authCapabilities],
+                        confirmSafety: script,
+                        enable: true,
                         expectedRevision: target.revision,
                     }),
                 }
@@ -323,7 +327,12 @@
                 }
                 actions = parseAutomations(await api('/api/scheduled-actions'));
             }
-        } catch (cause) { if (!disposed) error = cause instanceof ApiError && cause.code === 'automation_revision_conflict' ? 'automation.approvalChanged' : 'automation.requestFailed'; }
+        } catch (cause) {
+            if (disposed) return;
+            const code = cause instanceof ApiError ? cause.code : '';
+            error = code === 'automation_revision_conflict' || code === 'revision_conflict' ? 'automation.approvalChanged'
+                : code === 'approval_required' || code === 'script_not_approved' ? 'automation.permissionRequired' : 'automation.requestFailed';
+        }
         finally { if (!disposed) busy = false; }
     }
     async function loadHostDefaultWorkspace() {
@@ -472,6 +481,7 @@
     <dialog use:ownDialog use:dialogBackdropDismiss={() => { if (!busy) void closeAuthorizeDialog(); }} bind:this={authDialog} class="automation-dialog auth-dialog" oncancel={closeAuthorizeDialog} aria-label={t($locale, 'automation.authorizeDialogTitle')}>
         {#if authorizing}
         {@const authSpec = automationExecutionSpec(authorizing)}
+        {@const script = automationScript(authorizing)}
         <form onsubmit={event => { event.preventDefault(); void confirmAuthorization(); }}>
             <h2>{t($locale, 'automation.authorizeDialogTitle')}</h2>
             <div class="editor-body auth-dialog-body">
@@ -482,7 +492,17 @@
                     </div>
                     <div>
                         <dt>{t($locale, 'automation.workspaceRoot')}</dt>
-                        <dd>{authSpec?.root || authorizing.scriptCwd || t($locale, 'automation.unspecified')}</dd>
+                        <dd>{authSpec?.root || hostDefaultWorkspace || t($locale, 'automation.unspecified')}</dd>
+                    </div>
+                    {#if script}
+                        <div><dt>{t($locale, 'automation.cwd')}</dt><dd>{script.cwd || '.'}</dd></div>
+                    {/if}
+                    {#if authorizing.url}
+                        <div><dt>{t($locale, 'automation.source')}</dt><dd>{authorizing.url}</dd></div>
+                    {/if}
+                    <div>
+                        <dt>{t($locale, script ? 'automation.script' : 'automation.prompt')}</dt>
+                        <dd class="auth-content">{authorizing.format === 'script' ? script?.script || t($locale, 'automation.scriptUnavailable') : authSpec?.prompt ?? authorizing.userPrompt}</dd>
                     </div>
                 </dl>
                 <fieldset class="authorization-fields" disabled={busy}>
@@ -501,13 +521,17 @@
                         {/each}
                     </div>
                 </fieldset>
+                {#if authorizing.format === 'script'}
+                    {#if !authCapabilities.includes('shell')}<p class="muted">{t($locale, 'automation.scriptPermission')}</p>{/if}
+                    <label class="script-consent"><input type="checkbox" required /> {t($locale, 'automation.authorizationConsent')}</label>
+                {/if}
                 <p class="muted auth-note">{t($locale, 'automation.authorizeNote')}</p>
             </div>
             <footer>
                 {#if authError}<p role="alert" class="error">{t($locale, authError)}</p>{/if}
                 <div class="buttons actions">
                     <button type="button" disabled={busy} onclick={() => closeAuthorizeDialog()}>{t($locale, 'automation.authorizeLater')}</button>
-                    <button class="primary" type="submit" disabled={busy}>{t($locale, busy ? 'models.saving' : 'automation.authorizeAndEnable')}</button>
+                    <button class="primary" type="submit" disabled={busy || (authorizing.format === 'script' && (!script || !authCapabilities.includes('shell')))}>{t($locale, busy ? 'models.saving' : 'automation.authorizeAndEnable')}</button>
                 </div>
             </footer>
         </form>
@@ -585,8 +609,11 @@
     .auth-dialog-body { display: grid; gap: 14px; }
     .auth-summary { display: grid; gap: 10px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--panel); font-size: 0.875rem; }
     .auth-summary > div { display: grid; gap: 2px; min-width: 0; }
+    .auth-content { white-space: pre-wrap; max-height: 10rem; overflow: auto; }
     .auth-summary dt { font-size: 0.75rem; color: var(--muted); }
     .auth-summary dd { margin: 0; font-weight: 500; color: var(--content); overflow-wrap: anywhere; }
+    .auth-dialog .script-consent { display: flex; gap: 8px; align-items: flex-start; line-height: 1.5; cursor: pointer; }
+    .script-consent input[type="checkbox"] { flex: none; width: 1em; height: 1em; margin: 0.25em 0 0; }
     .auth-note { margin: 0; font-size: 0.8125rem; line-height: 1.5; }
     .capability-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .capability-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: var(--panel); color: var(--muted); font-size: 11.5px; font-weight: 500; }

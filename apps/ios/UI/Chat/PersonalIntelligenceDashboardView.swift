@@ -671,7 +671,7 @@ enum PersonalCapabilityEditorItem: Identifiable {
 }
 
 private enum PersonalCapabilityDeleteTarget: Identifiable {
-    case skill(IOSCanonicalSkillEditor, String)
+    case skill(AppleCanonicalSkillEditor, String)
     case mcp(IOSCanonicalMCPServer, String)
 
     var id: String {
@@ -718,7 +718,7 @@ struct PersonalCapabilitiesLibraryView: View {
     @State private var newlyPairedPluginHost: (model: ModelInfo, identity: String)?
     @State private var openingPluginHost = false
     @State private var query = ""
-    @State private var skillEditorSnapshot: IOSCanonicalSkillEditor?
+    @State private var skillEditorSnapshot: AppleCanonicalSkillEditor?
     @State private var mcpEditorSnapshot: IOSCanonicalMCPServer?
     @State private var showSkillImporter = false
     @State private var skillImportTask: Task<Void, Never>?
@@ -752,7 +752,7 @@ struct PersonalCapabilitiesLibraryView: View {
                 if selectedKind == .plugins {
                     pluginHostList
                 } else if selectedKind == .tools {
-                    IOSCustomToolsAndToolsetsView()
+                    AppleCustomToolsAndToolsetsView()
                 } else {
                     localLibraryControls
                 }

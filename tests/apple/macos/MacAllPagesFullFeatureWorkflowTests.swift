@@ -500,8 +500,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let activityStore = MacActivityStore(baseDirectory: activityDir, applicationPort: port)
         let automationStore = try MacAutomationStore(
             baseDirectory: root.appendingPathComponent("Automations"),
-            launchAgentDirectory: root.appendingPathComponent("LaunchAgents"),
-            synchronizeSystemJobs: false,
             appEnvironment: env,
             authorizationResolver: { _ in true },
             activityStore: activityStore,
@@ -587,8 +585,8 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         let now = Date()
         for auto in [dailyAuto, weeklyAuto, hourlyAuto] {
             let nextRun = try XCTUnwrap(
-                auto.computeNextRun(using: port),
-                "computeNextRun(using:) returned nil for \(auto.frequency.rawValue)"
+                auto.nextRun,
+                "nextRun returned nil for \(auto.frequency.rawValue)"
             )
             XCTAssertGreaterThan(nextRun, now, "Next occurrence for \(auto.name) must be in the future")
         }
@@ -1788,8 +1786,6 @@ final class MacAllPagesFullFeatureWorkflowTests: XCTestCase {
         )
         let restoredAutomationStore = try MacAutomationStore(
             baseDirectory: restoredRoot.appendingPathComponent("Automations"),
-            launchAgentDirectory: restoredRoot.appendingPathComponent("LaunchAgents"),
-            synchronizeSystemJobs: false,
             appEnvironment: restoredEnv,
             authorizationResolver: { _ in true },
             activityStore: restoredActivityStore,

@@ -164,7 +164,6 @@ enum MacAgentOrchestrationService {
                     registry: registry
                 )
                 let automationStore = try MacAutomationStore(
-                    synchronizeSystemJobs: false,
                     appEnvironment: appEnvironment,
                     authorizationResolver: { candidate in
                         guard let workspaceURL else { return false }

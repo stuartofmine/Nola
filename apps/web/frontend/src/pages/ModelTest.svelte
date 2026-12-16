@@ -16,6 +16,8 @@
     } from '../lib/v2Chat';
     import { conversationUrl } from '../lib/chatConversations';
     import { isImeComposingKeyEvent } from '../lib/ime';
+    import ModelCapabilityProbe from '../components/ModelCapabilityProbe.svelte';
+    import type { ConnectionInventory } from '../lib/modelConnections';
     import Markdown from '../components/Markdown.svelte';
 
     const api = workspacePageApi(unscopedApi);
@@ -158,6 +160,23 @@
         }
     }
 
+    let inventory = $state<ConnectionInventory>();
+    const snapshot = $derived(inventory?.connections.find(item =>
+        item.document.connection.id === (activeRemote?.connectionId || activeRemote?.endpoint.id)));
+    const catalogModel = $derived(snapshot?.document.catalog?.models.find(item =>
+        item.model_id === activeRemote?.modelName && item.protocol === activeRemote?.endpoint.wireProtocol));
+    const accountRevision = $derived(inventory?.accounts.find(item =>
+        item.account.id === snapshot?.document.connection.account_id)?.revision ?? null);
+
+    async function refreshCapabilities() {
+        try {
+            const value = await api<ConnectionInventory>('/api/model-connections');
+            if (!disposed) inventory = value;
+        } catch {
+            if (!disposed) error = t(get(locale), 'connections.loadFailed');
+        }
+    }
+
     async function load() {
         loading = true;
         error = '';
@@ -168,6 +187,7 @@
             ]);
             if (disposed) return;
             profiles = remote.profiles ?? [];
+            if (profiles.length) void refreshCapabilities();
             localModels = local.models ?? [];
             if (!selectedLocalId) selectedLocalId = activeLocalTestModel(localModels)?.id ?? installedLocalModels[0]?.id ?? '';
             if (!selectedRemoteId) selectedRemoteId = activeApiTestModel(profiles)?.id ?? availableRemoteProfiles[0]?.id ?? '';
@@ -458,6 +478,11 @@
                     <div class="model-name muted">{t($locale, 'modelTest.notConfigured')}</div>
                 {/if}
             </div>
+            {#if target === 'cloud' && snapshot && catalogModel && activeRemote}
+                {#key activeRemote.id}
+                    <ModelCapabilityProbe {snapshot} model={catalogModel} {accountRevision} refresh={refreshCapabilities} />
+                {/key}
+            {/if}
             <label for="{componentId}-prompt">{t($locale, 'modelTest.prompt')}</label>
             <textarea
                 id="{componentId}-prompt"

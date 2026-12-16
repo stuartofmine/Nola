@@ -44,12 +44,8 @@ class ConversationArchiveWriter @Inject constructor(
             val validated = application.prepareContextCompaction(conversationId)
             val conversation = requireNotNull(conversationRepository.getConversation(conversationId))
             val messages = conversationRepository.getActiveMessages(conversationId)
-            // Recheck the complete current canonical text, conservatively including
-            // attachment text. Only the first prepared input determines archive IDs.
             val current = original.copy(existingSummary = conversation.sessionMemory,
-                messages = messages.map { message -> buildJsonObject {
-                    put("id", message.id); put("role", message.role.name); put("content", message.text)
-                } } + pending)
+                messages = projectMessages(messages) + pending)
             output = AgentCoreContextPreparation.decodeOutput(application.execute(buildJsonObject {
                 put("type", "context"); put("command", buildJsonObject {
                     put("type", "commit_maintenance"); put("input", buildJsonObject {

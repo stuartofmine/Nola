@@ -65,7 +65,11 @@ impl MemoryItem {
             return false;
         }
         match self.namespace.as_str() {
-            "intelligence:memory" => !self.id.starts_with("mem:document."),
+            "intelligence:memory" => !self.id.starts_with("mem:document.") && self.tags.first().is_none_or(|raw| {
+                serde_json::from_str::<Value>(raw).is_ok_and(|candidate| {
+                    candidate.get("status").is_none_or(|status| status == "active")
+                })
+            }),
             "intelligence:event" | "intelligence:outcome" | "code_memory" => false,
             _ => true,
         }

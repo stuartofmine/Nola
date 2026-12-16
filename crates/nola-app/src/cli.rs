@@ -20,7 +20,6 @@ use nola_engine::{
     ApprovalCallback, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
     PlanningState, SubagentManager, UserInputCallback,
 };
-use nola_mcp::McpManager;
 use nola_modules::a2ui::register_scoped_tools_with_turn as register_a2ui_tools;
 use nola_modules::local_models_plugins::{
     find_binary_on_path, install_plugin_package, active_desktop_plugin_pages, list_harness_plugins,
@@ -30,12 +29,11 @@ use nola_modules::local_models_plugins::{
 };
 use nola_modules::updater::verify_signed_feed_bytes;
 use nola_modules::{
-    effective_mcp_servers,
     check_for_update, download_update_package, list_data_source_usage, AutomationScheduler,
     ExtendedGoalRecord, ModulesSuite,
 };
 use nola_store::{Store, Vault, PROTOCOL_VERSION};
-use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
+use nola_tools::{OutputStore, SandboxMode, ToolContext, ToolRegistry};
 use nola_types::{
     new_id, now_ms, sha256_hex, GoalStatus, HostCapabilities, LocalModelRecord,
     ModelProtocol, ModelRouteConfig, PermissionProfile, PluginRecord,
@@ -46,7 +44,7 @@ use crate::config::{
     apply_config_file, bind_store_vault_path, default_db_path, default_home_dir,
     default_vault_path, discover_config_path, load_active_config,
     parse_applied_config_json, read_config_file_safe, redacted_applied_llm_config,
-    resolve_fallback_routes, resolve_model_route, save_applied_config, strip_jsonc, AppliedConfig,
+    fallback_resolver, resolve_model_route, save_applied_config, strip_jsonc, AppliedConfig,
     ConnectionConfig, DefaultModelSelection, ModelEntry, DEFAULT_CONFIG_TEMPLATE,
 };
 use crate::tui::i18n::TuiLocale;

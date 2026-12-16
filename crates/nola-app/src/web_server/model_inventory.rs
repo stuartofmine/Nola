@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Model endpoint discovery, credential inventory, and managed local model file lifecycle.
 
+use crate::model_control::remote::load_enabled_selection_set;
 use crate::json_args::{JsonValueExt};
 use std::collections::{BTreeMap, HashSet};
-use std::time::Duration;
 
 use nola_llm::is_loopback_url;
 use nola_modules::ModulesSuite;
@@ -12,596 +12,100 @@ use nola_types::now_ms;
 use serde_json::{json, Value};
 
 use crate::config::{
-    connection_has_api_key, load_active_config, resolve_vault_path_for_store, ConnectionConfig,
+    connection_has_api_key, load_active_config, resolve_vault_path_for_store,
 };
 use crate::web_api::infer_model_capabilities;
-
-use super::network_guard::{is_local_or_lan_url, validate_configured_endpoint_url};
-
-use crate::config::resolve_connection_api_key;
-use crate::model_control::remote::load_enabled_selection_set;
-
-pub(super) fn discover_endpoint_models(conn: &ConnectionConfig) -> Result<Vec<String>, String> {
-    let base = conn.endpoint.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err("endpoint URL is empty".to_string());
-    }
-    let protocol = conn.model_protocol();
-    let is_anthropic = protocol == nola_types::ModelProtocol::AnthropicMessages;
-    let is_gemini = protocol == nola_types::ModelProtocol::Gemini;
-
-    // A saved connection can point to the inference route itself.
-    let path = reqwest::Url::parse(base).map_err(|e| e.to_string())?;
-    let base = ["/chat/completions", "/responses", "/messages"]
-        .iter()
-        .find(|suffix| path.path().ends_with(**suffix))
-        .and_then(|suffix| base.strip_suffix(*suffix))
-        .unwrap_or(base);
-    let url = if base.ends_with("/models") {
-        base.to_string()
-    } else if is_anthropic {
-        if base.ends_with("/v1") || base.contains("/v1/") {
-            format!("{base}/models")
-        } else {
-            format!("{base}/v1/models")
-        }
-    } else if is_gemini {
-        if base.ends_with("/v1beta") || base.ends_with("/v1") {
-            format!("{base}/models")
-        } else {
-            format!("{base}/v1beta/models")
-        }
-    } else {
-        format!("{base}/models")
-    };
-
-    let (validated_url, pinned_addrs) = validate_configured_endpoint_url(&url)?;
-
-    let mut builder = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none());
-    if is_local_or_lan_url(&url) {
-        builder = builder.no_proxy();
-    }
-    if let Some(host) = validated_url.host_str() {
-        let clean_host = host.trim_start_matches('[').trim_end_matches(']');
-        if !pinned_addrs.is_empty() && clean_host.parse::<std::net::IpAddr>().is_err() {
-            builder = builder.resolve_to_addrs(host, &pinned_addrs);
-        }
-    }
-    let client = builder
-        .build()
-        .map_err(|e| format!("failed to build HTTP client: {e}"))?;
-
-    let mut rb = client.get(&url);
-    if let Some(key) = resolve_connection_api_key(conn) {
-        if is_anthropic {
-            rb = rb
-                .header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01");
-        } else if is_gemini {
-            rb = rb.header("x-goog-api-key", key);
-        } else {
-            rb = rb.bearer_auth(key);
-        }
-    } else if is_anthropic {
-        rb = rb.header("anthropic-version", "2023-06-01");
-    }
-
-    let resp = rb
-        .send()
-        .map_err(|e| format!("failed to reach {url}: {e}"))?;
-    let status = resp.status();
-    let body_text = resp
-        .text()
-        .map_err(|e| format!("failed to read discovery response from {url}: {e}"))?;
-    if !status.is_success() {
-        let snippet: String = body_text.trim().chars().take(240).collect();
-        return Err(if snippet.is_empty() {
-            format!("upstream returned HTTP {}", status.as_u16())
-        } else {
-            format!("upstream returned HTTP {}: {snippet}", status.as_u16())
-        });
-    }
-
-    let val: Value =
-        serde_json::from_str(&body_text).map_err(|e| format!("invalid JSON from {url}: {e}"))?;
-    let wire_proto = conn
-        .protocol
-        .as_deref()
-        .or(conn.provider.as_deref())
-        .unwrap_or("chat_completions");
-    crate::model_catalog::ingest_provider_models_json(
-        &conn.endpoint,
-        wire_proto,
-        body_text.as_bytes(),
-    );
-
-    let mut models: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    if let Some(arr) = val.arr_any(&["data"]) {
-        for item in arr {
-            if let Some(id) = item.str_non_empty(&["id", "name"])
-            {
-                let clean = id.strip_prefix("models/").unwrap_or(id).to_string();
-                if seen.insert(clean.clone()) {
-                    models.push(clean);
-                }
-            }
-        }
-    }
-    if let Some(arr) = val.arr_any(&["models"]) {
-        for item in arr {
-            if let Some(raw_name) = item.str_non_empty(&["name", "id"])
-            {
-                let clean = raw_name
-                    .strip_prefix("models/")
-                    .unwrap_or(raw_name)
-                    .to_string();
-                if seen.insert(clean.clone()) {
-                    models.push(clean);
-                }
-            }
-        }
-    }
-    Ok(models)
-}
 
 pub(super) use crate::model_control::local::{
     delete_local_model_installation, enrich_download_status_json, managed_local_models_dir,
 };
 pub(super) use crate::model_control::remote::build_endpoint_credential_response;
 
+use crate::model_control::connections::{config_connection_to_canonical_record, normalize_catalog_model_entry};
+use crate::model_control::probe::binding;
+
 pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSuite) -> Value {
     let cfg = load_active_config(store);
     let default_sel = cfg.llm.default_model.as_ref();
     let mut connections: Vec<Value> = Vec::new();
     let mut selections: Vec<Value> = Vec::new();
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    let now = now_ms();
-
-    let model_conn_records: BTreeMap<String, Value> = suite
-        .list_records::<Value>("model_connection")
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|rec| {
-            let id = rec
-                .get("id")
-                .or_else(|| rec.pointer("/connection/id"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())?
-                .to_string();
-            Some((id, rec))
-        })
-        .collect();
-
-    let vault_opt = Vault::open(resolve_vault_path_for_store(store)).ok();
-
+    let mut records: BTreeMap<String, Value> = suite.list_records::<Value>("model_connection")
+        .unwrap_or_default().into_iter().filter_map(|record| {
+            Some((record.str_non_empty(&["id"])?.to_owned(), record))
+        }).collect();
+    let vault = Vault::open(resolve_vault_path_for_store(store)).ok();
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
     for conn in &cfg.llm.connections {
-        seen_ids.insert(conn.id.clone());
-        let rec_opt = model_conn_records.get(&conn.id);
-        let wire_proto = conn.model_protocol().as_str();
-        let configured = connection_has_api_key(conn);
-        let saved_sel_enabled = load_enabled_selection_set(store, &conn.id);
-        let mut catalog_models: Vec<Value> = Vec::new();
-        let mut seen_models: HashSet<String> = HashSet::new();
-        let mut capability_assessments: Vec<Value> = Vec::new();
-        let mut seen_assess: HashSet<String> = HashSet::new();
-        for m in &conn.models {
-            seen_models.insert(m.id.clone());
-            let caps = conn.model_capabilities(&m.id, Some(m), false);
-            let mut modalities = vec!["text".to_string()];
-            if caps.image_input {
-                modalities.push("image".to_string());
-            }
-            let catalog_key = format!("{wire_proto}:{}", m.id);
-            let is_enabled = match saved_sel_enabled.as_ref() {
-                Some(set) => set.contains(&catalog_key) || set.contains(&m.id),
-                None => true,
-            };
-            let is_selected = is_enabled
-                && default_sel
-                    .map(|d| d.connection == conn.id && d.model == m.id)
-                    .unwrap_or(false);
-            selections.push(json!({
-                "connection_id": conn.id,
-                "catalog_key": catalog_key,
-                "enabled": is_enabled,
-                "selected": is_selected
-            }));
-            catalog_models.push(json!({
-                "model_id": m.id,
-                "display_name": m.id,
-                "protocol": wire_proto,
-                "context_window": m.context_window,
-                "modalities": modalities,
-                "reasoning_levels": caps.supported_reasoning_levels,
-                "summary_supported": caps.supports_reasoning_summary
-            }));
-            let override_kv = store
-                .get_kv(&format!("model_cap_override:{}:{}", conn.id, m.id))
-                .ok()
-                .flatten()
-                .filter(|v| v.is_object());
-            let probe_kv = store
-                .get_kv(&format!("model_cap_probe:{}:{}", conn.id, m.id))
-                .ok()
-                .flatten()
-                .filter(|v| v.is_object());
-            let user_override = override_kv
-                .as_ref()
-                .and_then(|v| v.get("user_override"))
-                .cloned()
-                .filter(|v| !v.is_null());
-            let evidence = probe_kv
-                .as_ref()
-                .and_then(|v| v.get("evidence"))
-                .cloned()
-                .filter(|v| !v.is_null());
-            if user_override.is_some() || evidence.is_some() {
-                let assess_proto = override_kv
-                    .as_ref()
-                    .and_then(|v| v.str_any(&["protocol"]))
-                    .or_else(|| {
-                        probe_kv
-                            .as_ref()
-                            .and_then(|v| v.str_any(&["protocol"]))
-                    })
-                    .unwrap_or(wire_proto);
-                seen_assess.insert(format!("{assess_proto}:{}", m.id));
-                capability_assessments.push(json!({
-                    "model_id": m.id,
-                    "protocol": assess_proto,
-                    "evidence": evidence.unwrap_or(Value::Null),
-                    "user_override": user_override.unwrap_or(Value::Null)
-                }));
-            }
-        }
-        // Merge any additional catalog models or assessments stored on the `model_connection` record.
-        if let Some(rec) = rec_opt {
-            if let Some(rec_models) = rec
-                .pointer("/catalog/models")
-                .or_else(|| rec.get("models"))
-                .and_then(|v| v.as_array())
-            {
-                for rm in rec_models {
-                    let Some(mid) = rm.str_any(&["model_id", "id"])
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    if !seen_models.insert(mid.to_string()) {
-                        continue;
-                    }
-                    let m_proto = rm.str_any(&["protocol"])
-                        .unwrap_or(wire_proto);
-                    let ckey = format!("{m_proto}:{mid}");
-                    let is_enabled = match saved_sel_enabled.as_ref() {
-                        Some(set) => set.contains(&ckey) || set.contains(mid),
-                        None => false,
-                    };
-                    selections.push(json!({
-                        "connection_id": conn.id,
-                        "catalog_key": ckey,
-                        "enabled": is_enabled,
-                        "selected": false
-                    }));
-                    catalog_models.push(rm.clone());
+        if !seen.insert(conn.id.as_str()) { continue; }
+        let mut rec = config_connection_to_canonical_record(store, &cfg, conn);
+        rec["source"] = json!(conn.provider.as_deref().unwrap_or("config"));
+        let configured_count = rec["catalog"]["models"].as_array().map_or(0, Vec::len);
+        if let Some(mut saved) = records.remove(&conn.id) {
+            // Never attach a catalog or a verification from a different endpoint.
+            if saved["base_url"] == conn.endpoint {
+                for field in ["display_name", "account_id", "revision", "source", "source_id", "enabled", "capability_assessments"] {
+                    if let Some(value) = saved.get_mut(field) { rec[field] = value.take(); }
                 }
-            }
-            if let Some(rec_assess) = rec
-                .get("capability_assessments")
-                .or_else(|| rec.pointer("/document/capability_assessments"))
-                .and_then(|v| v.as_array())
-            {
-                for a in rec_assess {
-                    let mid = a.str_or(&["model_id"], "");
-                    let proto = a.str_any(&["protocol"])
-                        .unwrap_or(wire_proto);
-                    if !mid.is_empty() && seen_assess.insert(format!("{proto}:{mid}")) {
-                        capability_assessments.push(a.clone());
-                    }
+                if let Some(ts) = saved.pointer("/catalog/observed_at_ms").and_then(Value::as_i64) {
+                    rec["catalog"]["observed_at_ms"] = json!(ts);
+                }
+                if let Some(extra) = saved.pointer_mut("/catalog/models").and_then(Value::as_array_mut) {
+                    rec["catalog"]["models"].as_array_mut().unwrap().append(extra);
                 }
             }
         }
-        let rec_rev = rec_opt
-            .and_then(|r| r.i64_any(&["revision"]))
-            .unwrap_or(1);
-        let rec_display = rec_opt
-            .and_then(|r| {
-                r.get("display_name")
-                    .or_else(|| r.pointer("/connection/display_name"))
-                    .and_then(|v| v.as_str())
-            })
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&conn.id);
-        let rec_source = rec_opt
-            .and_then(|r| {
-                r.get("source")
-                    .or_else(|| r.pointer("/connection/source"))
-                    .and_then(|v| v.as_str())
-            })
-            .or(conn.provider.as_deref())
-            .unwrap_or("config");
-        let rec_source_id = rec_opt
-            .and_then(|r| {
-                r.get("source_id")
-                    .or_else(|| r.pointer("/connection/source_id"))
-                    .cloned()
-            })
-            .unwrap_or(Value::Null);
-        let rec_account_id = rec_opt
-            .and_then(|r| {
-                r.get("account_id")
-                    .or_else(|| r.pointer("/connection/account_id"))
-                    .cloned()
-            })
-            .unwrap_or(Value::Null);
-        let rec_enabled = rec_opt
-            .and_then(|r| {
-                r.get("enabled")
-                    .or_else(|| r.pointer("/connection/enabled"))
-                    .and_then(|v| v.as_bool())
-            })
-            .unwrap_or(true);
-        let observed_at_ms = rec_opt
-            .and_then(|r| {
-                r.pointer("/catalog/observed_at_ms")
-                    .and_then(|v| v.as_i64())
-            })
-            .unwrap_or(now);
-
-        let mut bindings = serde_json::Map::new();
-        if configured {
-            bindings.insert(wire_proto.to_string(), json!("vault"));
-        } else if is_loopback_url(&conn.endpoint) {
-            bindings.insert(wire_proto.to_string(), json!("none"));
-        }
-        connections.push(json!({
-            "revision": rec_rev,
-            "hasApiKey": configured,
-            "probe_credential_bindings": Value::Object(bindings),
-            "document": {
-                "format_version": 1,
-                "connection": {
-                    "id": conn.id,
-                    "display_name": rec_display,
-                    "base_url": conn.endpoint,
-                    "protocols": [wire_proto],
-                    "source": rec_source,
-                    "source_id": rec_source_id,
-                    "account_id": rec_account_id,
-                    "enabled": rec_enabled
-                },
-                "catalog": {
-                    "observed_at_ms": observed_at_ms,
-                    "models": catalog_models
-                },
-                "capability_assessments": capability_assessments
-            }
-        }));
+        entries.push((rec, Some((configured_count, connection_has_api_key(conn)))));
     }
+    entries.extend(records.into_values().map(|rec| (rec, None)));
 
-    for (id, rec) in &model_conn_records {
-        if seen_ids.contains(id) {
-            continue;
-        }
-        let base_url = rec.val_any(&["base_url", "endpoint"])
-            .or_else(|| rec.pointer("/connection/base_url"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let protocols: Vec<String> = rec
-            .get("protocols")
-            .or_else(|| rec.pointer("/connection/protocols"))
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(ToString::to_string))
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| {
-                vec![rec.str_or(&["protocol"], "chat_completions")
-                    .to_string()]
-            });
-        let primary_proto = protocols
-            .first()
-            .map(String::as_str)
-            .unwrap_or("chat_completions");
-        let revision = rec.i64_any(&["revision"]).unwrap_or(1);
-        let account_id_val = rec
-            .get("account_id")
-            .or_else(|| rec.pointer("/connection/account_id"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let account_id_str = account_id_val.as_str().filter(|s| !s.trim().is_empty());
-        let source_str = rec
-            .get("source")
-            .or_else(|| rec.pointer("/connection/source"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("custom");
-        let source_id_val = rec
-            .get("source_id")
-            .or_else(|| rec.pointer("/connection/source_id"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        let display_name = rec
-            .get("display_name")
-            .or_else(|| rec.pointer("/connection/display_name"))
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(id);
-        let enabled = rec
-            .get("enabled")
-            .or_else(|| rec.pointer("/connection/enabled"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let observed_at_ms = rec
-            .pointer("/catalog/observed_at_ms")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(now);
-
-        let saved_sel_enabled = load_enabled_selection_set(store, id);
-        let mut catalog_models: Vec<Value> = Vec::new();
-        let mut capability_assessments: Vec<Value> = rec
-            .get("capability_assessments")
-            .or_else(|| rec.pointer("/document/capability_assessments"))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let mut seen_assess: HashSet<String> = capability_assessments
-            .iter()
-            .filter_map(|a| {
-                let mid = a.str_any(&["model_id"])?;
-                let p = a.str_any(&["protocol"])
-                    .unwrap_or(primary_proto);
-                Some(format!("{p}:{mid}"))
-            })
-            .collect();
-
-        if let Some(raw_models) = rec
-            .pointer("/catalog/models")
-            .or_else(|| rec.get("models"))
-            .and_then(|v| v.as_array())
-        {
-            for rm in raw_models {
-                let Some(mid) = rm.str_any(&["model_id", "id"])
-                    .or_else(|| rm.as_str())
-                    .filter(|s| !s.is_empty())
-                else {
-                    continue;
-                };
-                let m_proto = rm.str_any(&["protocol"])
-                    .unwrap_or(primary_proto);
-                let caps = infer_model_capabilities(mid, None);
-                let mut modalities = vec!["text".to_string()];
-                if caps.image_input {
-                    modalities.push("image".to_string());
-                }
-                let catalog_key = format!("{m_proto}:{mid}");
-                let is_enabled = match saved_sel_enabled.as_ref() {
-                    Some(set) => set.contains(&catalog_key) || set.contains(mid),
-                    None => true,
-                };
-                let is_selected = is_enabled
-                    && default_sel
-                        .map(|d| d.connection == *id && d.model == mid)
-                        .unwrap_or(false);
-                selections.push(json!({
-                    "connection_id": id,
-                    "catalog_key": catalog_key,
-                    "enabled": is_enabled,
-                    "selected": is_selected
-                }));
-                let normalized_model = if rm.is_object() {
-                    let mut mobj = rm.as_object().cloned().unwrap_or_default();
-                    mobj.entry("model_id".to_string())
-                        .or_insert_with(|| json!(mid));
-                    mobj.entry("display_name".to_string())
-                        .or_insert_with(|| json!(mid));
-                    mobj.entry("protocol".to_string())
-                        .or_insert_with(|| json!(m_proto));
-                    mobj.entry("context_window".to_string())
-                        .or_insert(Value::Null);
-                    mobj.entry("modalities".to_string())
-                        .or_insert_with(|| json!(modalities));
-                    mobj.entry("reasoning_levels".to_string())
-                        .or_insert_with(|| json!(caps.supported_reasoning_levels));
-                    Value::Object(mobj)
-                } else {
-                    json!({
-                        "model_id": mid,
-                        "display_name": mid,
-                        "protocol": m_proto,
-                        "context_window": Value::Null,
-                        "modalities": modalities,
-                        "reasoning_levels": caps.supported_reasoning_levels,
-                        "summary_supported": caps.supports_reasoning_summary
-                    })
-                };
-                catalog_models.push(normalized_model);
-
-                let override_kv = store
-                    .get_kv(&format!("model_cap_override:{id}:{mid}"))
-                    .ok()
-                    .flatten()
-                    .filter(|v| v.is_object());
-                let probe_kv = store
-                    .get_kv(&format!("model_cap_probe:{id}:{mid}"))
-                    .ok()
-                    .flatten()
-                    .filter(|v| v.is_object());
-                let user_override = override_kv
-                    .as_ref()
-                    .and_then(|v| v.get("user_override"))
-                    .cloned()
-                    .filter(|v| !v.is_null());
-                let evidence = probe_kv
-                    .as_ref()
-                    .and_then(|v| v.get("evidence"))
-                    .cloned()
-                    .filter(|v| !v.is_null());
-                if (user_override.is_some() || evidence.is_some())
-                    && seen_assess.insert(format!("{m_proto}:{mid}"))
-                {
-                    capability_assessments.push(json!({
-                        "model_id": mid,
-                        "protocol": m_proto,
-                        "evidence": evidence.unwrap_or(Value::Null),
-                        "user_override": user_override.unwrap_or(Value::Null)
-                    }));
-                }
+    for (rec, config) in entries {
+        let Some(id) = rec.str_non_empty(&["id"]) else { continue };
+        let endpoint = rec.str_or(&["base_url"], "");
+        let account = rec.str_non_empty(&["account_id"]);
+        let configured = config.map(|(_, has_key)| has_key)
+            .unwrap_or_else(|| vault.as_ref().and_then(|v| vault_key(v, id, account)).is_some());
+        let mut protocols: Vec<_> = rec.arr_any(&["protocols"]).into_iter().flatten()
+            .filter_map(Value::as_str).filter(|p| !p.is_empty()).collect();
+        if protocols.is_empty() { protocols.push("chat_completions"); }
+        let mut bindings = serde_json::Map::new();
+        if configured || is_loopback_url(endpoint) {
+            for &protocol in &protocols {
+                bindings.insert(protocol.to_owned(), json!(binding(store, id, endpoint, protocol, configured)));
             }
         }
-
-        let has_vault_key = vault_opt.as_ref().is_some_and(|v| {
-            v.get_secret(&crate::config::vault_secret_key(id))
-                .ok()
-                .flatten()
-                .is_some_and(|s| !s.trim().is_empty())
-                || account_id_str.is_some_and(|aid| {
-                    v.get_secret(&format!("model_account_secret:{aid}"))
-                        .ok()
-                        .flatten()
-                        .is_some_and(|s| !s.trim().is_empty())
-                        || v.get_secret(&format!("source_account_token:{aid}"))
-                            .ok()
-                            .flatten()
-                            .is_some_and(|s| !s.trim().is_empty())
-                })
-        });
-        let mut rec_bindings = serde_json::Map::new();
-        for p in &protocols {
-            if has_vault_key {
-                rec_bindings.insert(p.clone(), json!("vault"));
-            } else if is_loopback_url(base_url) {
-                rec_bindings.insert(p.clone(), json!("none"));
+        let saved = load_enabled_selection_set(store, id);
+        let mut keys = HashSet::new();
+        let mut models = Vec::new();
+        for (index, raw) in rec["catalog"].arr_any(&["models"]).into_iter().flatten().enumerate() {
+            let primary = config.is_none_or(|(count, _)| index < count);
+            let Some(mut row) = normalize_catalog_model_entry(raw, protocols[0]) else { continue };
+            let mid = row["model_id"].as_str().unwrap().to_owned();
+            let protocol = raw.str_non_empty(&["protocol"]).unwrap_or(protocols[0]);
+            let key = format!("{}:{mid}", crate::model_catalog::wire_protocol(protocol));
+            if !keys.insert(key.clone()) { continue; }
+            row["protocol"] = json!(protocol);
+            if raw.get("modalities").is_none_or(Value::is_null) || raw.get("reasoning_levels").is_none_or(Value::is_null) {
+                let caps = infer_model_capabilities(&mid, None);
+                if raw.get("modalities").is_none_or(Value::is_null) && caps.image_input { row["modalities"] = json!(["text","image"]); }
+                if raw.get("reasoning_levels").is_none_or(Value::is_null) { row["reasoning_levels"] = json!(caps.supported_reasoning_levels); }
             }
+            let enabled = saved.as_ref().map_or(primary, |set| set.contains(&key) || set.contains(&mid));
+            let selected = enabled && primary && default_sel.is_some_and(|d| d.connection == id && d.model == mid);
+            selections.push(json!({"connection_id":id, "catalog_key":key, "enabled":enabled, "selected":selected}));
+            models.push(row);
         }
+        // Only public metadata may leave the service.
         connections.push(json!({
-            "revision": revision,
-            "hasApiKey": has_vault_key,
-            "probe_credential_bindings": Value::Object(rec_bindings),
-            "document": {
-                "format_version": 1,
-                "connection": {
-                    "id": id,
-                    "display_name": display_name,
-                    "base_url": base_url,
-                    "protocols": protocols,
-                    "source": source_str,
-                    "source_id": source_id_val,
-                    "account_id": account_id_val,
-                    "enabled": enabled
-                },
-                "catalog": {
-                    "observed_at_ms": observed_at_ms,
-                    "models": catalog_models
-                },
-                "capability_assessments": capability_assessments
-            }
+            "revision":rec.i64_any(&["revision"]).unwrap_or(1), "hasApiKey":configured,
+            "probe_credential_bindings":bindings,
+            "document":{"format_version":1,"connection":{
+                "id":id, "display_name":rec.str_non_empty(&["display_name"]).unwrap_or(id),
+                "base_url":endpoint, "protocols":protocols, "source":rec.str_or(&["source"], "custom"),
+                "source_id":rec["source_id"], "account_id":account, "enabled":rec.bool_any(&["enabled"]).unwrap_or(true)
+            }, "catalog":{"observed_at_ms":rec["catalog"].i64_any(&["observed_at_ms"]).unwrap_or_else(now_ms),
+                "models":models},
+            "capability_assessments":rec["capability_assessments"].as_array().cloned().unwrap_or_default()}
         }));
     }
 
@@ -638,4 +142,10 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
         "accounts": accounts,
         "selections": selections
     })
+}
+
+pub(super) fn vault_key(vault: &Vault, id: &str, account: Option<&str>) -> Option<String> {
+    let read = |key: &str| vault.get_secret(key).ok().flatten().filter(|s| !s.trim().is_empty());
+    read(&crate::config::vault_secret_key(id)).or_else(|| account.and_then(|aid|
+        read(&format!("model_account_secret:{aid}")).or_else(|| read(&format!("source_account_token:{aid}")))))
 }

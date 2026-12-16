@@ -40,23 +40,7 @@ nonisolated struct MacCanonicalAutomationInput: Codable, Equatable, Sendable {
     let deletedAtMs: Int64?
 }
 
-nonisolated struct MacAutomationExecutionSpec: Codable, Hashable, Sendable {
-    struct ContextRef: Codable, Hashable, Sendable {
-        let kind: String
-        let id: String
-    }
-    let prompt: String
-    let executionScope: MacAutomationExecutionScope
-    let permissionProfile: String
-    let modelSelection: String
-    let contextRefs: [ContextRef]
-    let skillRefs: [String]
-    enum CodingKeys: String, CodingKey {
-        case prompt, executionScope = "execution_scope", permissionProfile = "permission_profile"
-        case modelSelection = "model_selection", contextRefs = "context_refs", skillRefs = "skill_refs"
-    }
-}
-
+typealias MacAutomationExecutionSpec = AppleAutomationExecutionSpec
 typealias MacAutomationExecutionScope = AppleAutomationExecutionScope
 
 nonisolated enum MacAutomationDefinitionSpec: Codable, Equatable, Sendable {
@@ -87,45 +71,6 @@ nonisolated enum MacAutomationDefinitionSpec: Codable, Equatable, Sendable {
 nonisolated struct MacCanonicalReconcileAutomationsInput: Codable, Equatable, Sendable {
     let inputs: [MacCanonicalAutomationInput]
     let reconciledAtMs: Int64
-}
-
-nonisolated struct MacCanonicalAutomationRun: Codable, Equatable, Sendable {
-    let id: String
-    let automationID: String
-    let definitionRevision: Int64
-    let occurrenceKey: String
-    let trigger: String
-    let status: String
-    let attempt: Int64
-    let workerID: String?
-    let leaseToken: String?
-    let leaseUntilMs: Int64?
-    let scheduledForMs: Int64
-    let startedAtMs: Int64?
-    let finishedAtMs: Int64?
-    let nextRetryAtMs: Int64?
-    let resultJSON: String?
-    let errorJSON: String?
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case id, trigger, status, attempt
-        case automationID = "automation_id"
-        case definitionRevision = "definition_revision"
-        case occurrenceKey = "occurrence_key"
-        case workerID = "worker_id"
-        case leaseToken = "lease_token"
-        case leaseUntilMs = "lease_until_ms"
-        case scheduledForMs = "scheduled_for_ms"
-        case startedAtMs = "started_at_ms"
-        case finishedAtMs = "finished_at_ms"
-        case nextRetryAtMs = "next_retry_at_ms"
-        case resultJSON = "result_json"
-        case errorJSON = "error_json"
-        case createdAtMs = "created_at_ms"
-        case updatedAtMs = "updated_at_ms"
-    }
 }
 
 /// Typed Application use cases required by automation scheduling and presentation.
@@ -178,66 +123,8 @@ typealias MacAutomationExecutionIdentity = AppleAutomationExecutionIdentity
 
 typealias MacAutomationExecutionBinding = AppleAutomationExecutionBinding
 
-nonisolated struct MacAutomationExecutionObservation: Codable, Equatable, Sendable {
-    let phase: MacAutomationExecutionPhase
-    let latestWorkerObservation: MacAutomationWorkerObservation?
-    let identity: MacAutomationExecutionIdentity
-    let binding: MacAutomationExecutionBinding?
-    let runStatus: String?
-    let terminal: MacAssistantRunTerminalSeal?
-    let receipt: MacAutomationExecutionReceipt?
-    let notificationDelivered: Bool
-    enum CodingKeys: String, CodingKey {
-        case phase, identity, binding, terminal, receipt
-        case latestWorkerObservation = "latest_worker_observation"
-        case runStatus = "run_status"
-        case notificationDelivered = "notification_delivered"
-    }
-}
-
-nonisolated enum MacAutomationExecutionPhase: String, Codable, Sendable {
-    case queued, claimed, preparing, admitted, terminal
-    case admissionPending = "admission_pending"
-    case launchFailed = "launch_failed"
-}
-
-typealias MacAutomationExecutionReceipt = AppleAutomationExecutionReceipt<MacCanonicalJSONValue>
-
-/// Worker facts never grant a business outcome.
-nonisolated enum MacAutomationWorkerObservation: Codable, Equatable, Sendable {
-    case preparing
-    case admissionRequested
-    case exited(exitCode: Int32)
-    case disconnected(detail: String)
-    case launchFailed(detail: String)
-    enum CodingKeys: String, CodingKey { case kind, exitCode = "exit_code", detail }
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decode(String.self, forKey: .kind) {
-        case "preparing": self = .preparing
-        case "admission_requested": self = .admissionRequested
-        case "exited": self = .exited(exitCode: try container.decode(Int32.self, forKey: .exitCode))
-        case "disconnected": self = .disconnected(detail: try container.decode(String.self, forKey: .detail))
-        case "launch_failed": self = .launchFailed(detail: try container.decode(String.self, forKey: .detail))
-        default: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "Unknown worker observation")
-        }
-    }
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .preparing:
-            try container.encode("preparing", forKey: .kind)
-        case .admissionRequested:
-            try container.encode("admission_requested", forKey: .kind)
-        case .exited(let code):
-            try container.encode("exited", forKey: .kind)
-            try container.encode(code, forKey: .exitCode)
-        case .disconnected(let detail):
-            try container.encode("disconnected", forKey: .kind)
-            try container.encode(detail, forKey: .detail)
-        case .launchFailed(let detail):
-            try container.encode("launch_failed", forKey: .kind)
-            try container.encode(detail, forKey: .detail)
-        }
-    }
-}
+typealias MacAutomationExecutionObservation = AppleAutomationExecutionObservation
+typealias MacAutomationWorkerObservation = AppleAutomationWorkerObservation
+typealias MacCanonicalAutomationRun = AppleCanonicalAutomationRun
+typealias MacAutomationExecutionReceipt = AppleAutomationExecutionReceipt<AppleCoreJSONValue>
+typealias MacAutomationExecutionPhase = AppleAutomationExecutionPhase

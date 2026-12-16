@@ -116,7 +116,7 @@ pub fn read_discovery(db_path: &Path) -> Result<Option<ServiceDiscovery>, StoreE
     }
     #[cfg(windows)]
     {
-        if disc.pid == 0 || !is_windows_pid_alive(disc.pid) {
+        if disc.pid == 0 || windows_pid_alive(disc.pid) != Some(true) {
             return Ok(None);
         }
     }
@@ -124,7 +124,7 @@ pub fn read_discovery(db_path: &Path) -> Result<Option<ServiceDiscovery>, StoreE
 }
 
 #[cfg(windows)]
-fn is_windows_pid_alive(pid: u32) -> bool {
+pub fn windows_pid_alive(pid: u32) -> Option<bool> {
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -132,13 +132,14 @@ fn is_windows_pid_alive(pid: u32) -> bool {
 
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return false;
+        if handle as usize == 0 {
+            let err = std::io::Error::last_os_error().raw_os_error();
+            return (err == Some(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER as i32)).then_some(false);
         }
         let mut exit_code: u32 = 0;
         let ok = GetExitCodeProcess(handle, &mut exit_code);
         let _ = CloseHandle(handle);
-        ok != 0 && exit_code == STILL_ACTIVE as u32
+        (ok != 0).then_some(exit_code == STILL_ACTIVE as u32)
     }
 }
 

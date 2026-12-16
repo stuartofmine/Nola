@@ -751,7 +751,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         for scheme in [ColorScheme.light, .dark] {
             let window = UIWindow(windowScene: scene)
-            let content = ScrollView { IOSCustomToolsAndToolsetsView().padding() }
+            let content = ScrollView { AppleCustomToolsAndToolsetsView().padding() }
                 .environment(\.colorScheme, scheme)
             window.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
             window.rootViewController = UIHostingController(rootView: content)
@@ -1126,7 +1126,7 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
         }
 
         let getPolicyData = try runLocalAgentCommand(["type": "security_policy_get"])
-        let initialPolicy = try XCTUnwrap(IOSSecurityPolicyState.decode(from: getPolicyData))
+        let initialPolicy = try XCTUnwrap(AppleSecurityPolicyState.decode(from: getPolicyData))
         let targetMode = initialPolicy.piiRedactionMode == .always ? "auto" : "always"
 
         let patchPolicyData = try runLocalAgentCommand([
@@ -1134,11 +1134,11 @@ final class IOSRealHostComplexScenarioTests: XCTestCase {
             "pii_redaction_mode": targetMode,
             "data_boundary": ["auto_recall_memory_default": false]
         ])
-        let patchedPolicy = try XCTUnwrap(IOSSecurityPolicyState.decode(from: patchPolicyData))
+        let patchedPolicy = try XCTUnwrap(AppleSecurityPolicyState.decode(from: patchPolicyData))
         XCTAssertEqual(patchedPolicy.piiRedactionMode.rawValue, targetMode)
 
         let revokeData = try runLocalAgentCommand(["type": "security_policy_revoke_rule"])
-        XCTAssertNotNil(IOSSecurityPolicyState.decode(from: revokeData))
+        XCTAssertNotNil(AppleSecurityPolicyState.decode(from: revokeData))
 
         // 3. Settings & Permissions & Data on live Host (GET / PATCH /api/security/policy roundtrip)
         let (secGetStatus, secGetObj) = try await mobileJSON(path: "security/policy")

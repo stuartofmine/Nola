@@ -1236,7 +1236,6 @@ final class MacWorkspaceModel {
     @ObservationIgnored private var pendingPermissionCreatedAt: Date?
     @ObservationIgnored private var pendingRemotePermissionTrace: MacRemotePermissionTraceIdentity?
     @ObservationIgnored private var remotePermissionEventSequence: [MacRemotePermissionStreamIdentity: UInt64] = [:]
-    @ObservationIgnored private var thinkingActivityBuffers: [UUID: String] = [:]
     @ObservationIgnored private var assistantPresentationSessions: [UUID: MacAssistantPresentationSession] = [:]
     @ObservationIgnored private let browserJournalReader = MacJournalBrowserReader()
     @ObservationIgnored private var browserJournalTasks: [String: Task<Void, Never>] = [:]
@@ -2193,7 +2192,6 @@ final class MacWorkspaceModel {
     private var contextSnapshotsByConversation: [String: ContextDisplaySnapshot] = [:]
     private var conversationCacheUsageByConversation: [String: MacConversationCacheUsage] = [:]
     private var contextBreakdownByConversation: [String: MacCanonicalConversationProjectionV1.ContextUsage.ContextBreakdown] = [:]
-    private var cacheHitRateByConversation: [String: Double] = [:]
 
     var contextUsed: Int {
         guard let selectedConversationID else { return 0 }
@@ -2364,17 +2362,7 @@ final class MacWorkspaceModel {
     }
 
     var cacheHitRateValue: Double? {
-        if let selectedConversationID, let rate = cacheHitRateByConversation[selectedConversationID], rate.isFinite, rate >= 0 {
-            let normalized = rate > 1.0 && rate <= 100.0 ? rate / 100.0 : rate
-            return min(1.0, max(0.0, normalized))
-        }
-        if let usage = promptCacheUsage,
-           let bps = usage.hit_rate_bps,
-           bps <= 10_000,
-           usage.reported_requests > 0 || (usage.read_tokens ?? 0) > 0 || bps > 0 {
-            return Double(bps) / 10_000.0
-        }
-        if let bps = selectedContextSnapshot?.cacheUsage?.hit_rate_bps, bps <= 10_000 {
+        if let bps = promptCacheUsage?.hit_rate_bps ?? selectedContextSnapshot?.cacheUsage?.hit_rate_bps, bps <= 10_000 {
             return Double(bps) / 10_000.0
         }
         if let read = cacheReadTokensSummary, let input = cacheInputTokensSummary, input > 0 {
@@ -3306,24 +3294,7 @@ final class MacWorkspaceModel {
         if let breakdown = usage.contextBreakdown {
             contextBreakdownByConversation[conversationID] = breakdown
         }
-        if let totals = usage.conversationCacheUsage {
-            conversationCacheUsageByConversation[conversationID] = totals
-        }
-        let hasReportedCacheEvidence =
-            (usage.conversationCacheUsage?.reported_requests ?? 0) > 0
-            || (usage.conversationCacheUsage?.read_tokens ?? 0) > 0
-            || (usage.cacheHitRate ?? 0) > 0
-        if hasReportedCacheEvidence {
-            if let hitRate = usage.cacheHitRate, hitRate.isFinite, hitRate >= 0 {
-                cacheHitRateByConversation[conversationID] = hitRate
-            } else if let bps = usage.conversationCacheUsage?.hit_rate_bps, bps <= 10_000 {
-                cacheHitRateByConversation[conversationID] = Double(bps) / 10_000.0
-            } else if let read = usage.conversationCacheUsage?.read_tokens,
-                      let input = usage.conversationCacheUsage?.input_tokens,
-                      input > 0 {
-                cacheHitRateByConversation[conversationID] = min(1.0, max(0.0, Double(read) / Double(input)))
-            }
-        }
+        conversationCacheUsageByConversation[conversationID] = usage.conversationCacheUsage
         applyContextSnapshot(ContextDisplaySnapshot(canonical: usage), conversationID: conversationID)
     }
 
@@ -3449,25 +3420,12 @@ final class MacWorkspaceModel {
             )
         }
         let conversationLimit = estimatedContextWindowTokens(for: conversation)
-        let response = MacContextCore.prepare(
-            messages: messages,
-            components: components,
-            contextWindowTokens: conversationLimit
+        let metrics = MacContextCore.metrics(messages: messages, components: components,
+                                             contextWindowTokens: conversationLimit)
+        let usedTokens = metrics?.totalPromptTokens ?? MacContextTokenEstimator.estimate(
+            messages: rendered, draft: "", promptTemplate: prompt, userPreferences: preferences
         )
-        let fallbackUsedTokens = MacContextTokenEstimator.estimate(
-            messages: rendered,
-            draft: "",
-            promptTemplate: prompt,
-            userPreferences: preferences
-        )
-        let usedTokens = if let response,
-                            response.metrics.totalPromptTokens > 0 || messages.isEmpty {
-            response.metrics.totalPromptTokens
-        } else {
-            fallbackUsedTokens
-        }
-        let promptTokenLimit = response?.metrics.promptTokenLimit
-            ?? max(1, conversationLimit - 4_096)
+        let promptTokenLimit = metrics?.promptTokenLimit ?? max(1, conversationLimit - 4_096)
         applyContextSnapshot(
             ContextDisplaySnapshot(
                 usedTokens: usedTokens,
@@ -3626,11 +3584,16 @@ final class MacWorkspaceModel {
         selectedConversationID != nil && loadingConversationID == selectedConversationID
     }
 
-    private func renderedMessages(conversationID: String,
+    private func overlayMessages(conversationID: String,
                                   scope: MacConversationPresentationOverlay.Scope = .latest) -> [MacChatMessage] {
-        let messages = presentationOverlays[conversationID]?.renderedMessages(
+        presentationOverlays[conversationID]?.renderedMessages(
             canonical: messagesByConversation[conversationID] ?? [], scope: scope
         ) ?? (messagesByConversation[conversationID] ?? [])
+    }
+
+    private func renderedMessages(conversationID: String,
+                                  scope: MacConversationPresentationOverlay.Scope = .latest) -> [MacChatMessage] {
+        let messages = overlayMessages(conversationID: conversationID, scope: scope)
         guard let references = journalMessageReferences[conversationID] else { return messages }
         return messages.map { message in
             var result = message
@@ -3770,21 +3733,6 @@ final class MacWorkspaceModel {
         return MacAppEnvironment.shared.sessionWorkspaceURL(
             for: selectedConversationID
         )
-    }
-
-    private func resolvedWorkspaceURL(for conversationID: String) async -> URL {
-        if selectedConversationID == conversationID, let workspaceURL {
-            return workspaceURL
-        }
-
-        let restoredURL = await bookmarkStore.restoreWorkspaceAsync(
-            conversationID: conversationID
-        )
-        if selectedConversationID == conversationID {
-            workspaceURL = restoredURL
-        }
-        return restoredURL
-            ?? MacAppEnvironment.shared.sessionWorkspaceURL(for: conversationID)
     }
 
     var workspaceDisplayName: String {
@@ -5218,13 +5166,10 @@ final class MacWorkspaceModel {
             conversations[index].preview = String(preview.prefix(120))
             conversations[index].updatedAt = .now
             let titleSource = text.isEmpty ? attachmentNames.first ?? "" : text
-            let userMessages = renderedMessages(conversationID: selectedConversationID)
-                .filter { $0.role == .user }
-                .map(\.text)
             if !isInPlaceResend, let title = MacConversationTitlePolicy.automaticTitle(
                 currentTitle: conversations[index].title,
                 conversationID: selectedConversationID,
-                userMessages: userMessages,
+                messages: overlayMessages(conversationID: selectedConversationID),
                 latestSource: titleSource
             ), (try? canonicalRepository?.adoptMessageTitle(conversationID: selectedConversationID, title: title)) == true {
                 conversations[index].title = title
@@ -6242,14 +6187,14 @@ final class MacWorkspaceModel {
     }
 
     private func applyTaskControlProjection(
-        _ projection: MacCoreTaskProjection,
+        _ projection: AgentCoreTaskProjection,
         conversationID: String,
         taskID: String
     ) {
         guard let update = projection.tasks[taskID],
               let messageID = renderedMessages(conversationID: conversationID).last(where: { message in
                   message.presentation?.renderedTaskHandles.contains { prior in
-                      prior.id == taskID && prior.ownerSessionID == update.ownerSessionID && prior.ownerTurnID == update.ownerTurnID
+                      prior.id == taskID && prior.ownerSessionId == update.ownerSessionId && prior.ownerTurnId == update.ownerTurnId
                   } == true
               })?.id else { return }
         guard mutateRenderedMessage(
@@ -8861,34 +8806,6 @@ final class MacWorkspaceModel {
         }
     }
 
-    func appendAssistantDelta(
-        _ delta: String,
-        response: inout String,
-        assembler: inout MacSemanticStreamAssembler,
-        conversationID: String,
-        messageID: UUID
-    ) {
-        guard !delta.isEmpty else { return }
-        if MacChatTranscriptReducer.isReplaceableFailurePlaceholder(response) {
-            response = ""
-            assembler = MacSemanticStreamAssembler(identitySeed: messageID.uuidString)
-            assistantPresentationSessions[messageID] = nil
-            commitAssistantContent(
-                text: "",
-                nodes: [],
-                mutableTail: nil,
-                replacingTextNodes: true,
-                markComplete: false,
-                conversationID: conversationID,
-                messageID: messageID
-            )
-        }
-        let session = presentationSession(messageID: messageID, response: response, assembler: assembler)
-        commitPresentationFrame(session.appendImmediately(delta), conversationID: conversationID, messageID: messageID)
-        response = session.visibleText
-        assembler = session.assembler
-    }
-
     private func presentationSession(messageID: UUID, response: String,
                                     assembler: MacSemanticStreamAssembler) -> MacAssistantPresentationSession {
         if let session = assistantPresentationSessions[messageID] { return session }
@@ -8903,58 +8820,6 @@ final class MacWorkspaceModel {
         commitAssistantContent(text: frame.text, nodes: frame.nodes, mutableTail: frame.mutableTail,
             replacingTextNodes: frame.replacesText, markComplete: frame.isComplete,
             conversationID: conversationID, messageID: messageID)
-    }
-
-    private func applyThinkingStreamUpdate(
-        _ update: MacThinkingStreamAccumulator.Update,
-        response: inout String,
-        assembler: inout MacSemanticStreamAssembler,
-        conversationID: String,
-        messageID: UUID
-    ) async {
-        if !update.thinking.isEmpty {
-            recordAssistantThinking(update.thinking, replacing: true, conversationID: conversationID, messageID: messageID)
-            if update.response.isEmpty {
-                updateActivity(
-                    title: String(localized: "Thinking"),
-                    detail: updateThinkingActivity(
-                        update.thinking,
-                        messageID: messageID,
-                        replacing: true
-                    ),
-                    state: .running
-                )
-            }
-        }
-        await appendAssistantDeltaPaced(
-            update.responseDelta,
-            response: &response,
-            assembler: &assembler,
-            conversationID: conversationID,
-            messageID: messageID
-        )
-    }
-
-    private func appendAssistantDeltaPaced(
-        _ delta: String,
-        response: inout String,
-        assembler: inout MacSemanticStreamAssembler,
-        conversationID: String,
-        messageID: UUID
-    ) async {
-        guard !delta.isEmpty else { return }
-        completeThinkingActivityIfNeeded()
-        let session = presentationSession(messageID: messageID, response: response, assembler: assembler)
-        if let frame = session.accept(authoritative: session.acceptedText + delta) {
-            commitPresentationFrame(frame, conversationID: conversationID, messageID: messageID)
-        }
-        await revealAssistantSegments(
-            session,
-            response: &response,
-            assembler: &assembler,
-            conversationID: conversationID,
-            messageID: messageID
-        )
     }
 
     private func drainAssistantStream(
@@ -9157,7 +9022,6 @@ final class MacWorkspaceModel {
             overlay.discardTransientMessage(messageID)
             presentationOverlays[conversationID] = overlay.isEmpty ? nil : overlay
         }
-        thinkingActivityBuffers[messageID] = nil
         runCoordinator.completeFinish(generationID: finishingGeneration)
         completedByThisCall = true
         if selectedConversationID == conversationID {
@@ -9199,7 +9063,6 @@ final class MacWorkspaceModel {
         guard generationID == activeGenerationID else { return .stale }
         if activeAssistantMessageID == messageID { activeAssistantMessageID = nil }
         assistantPresentationSessions[messageID] = nil
-        thinkingActivityBuffers[messageID] = nil
         if activeConversationID == conversationID {
             isRunning = false
             activeConversationID = nil
@@ -9266,16 +9129,6 @@ final class MacWorkspaceModel {
            latestContextSnapshotsByConversation[conversationID] == nil {
             refreshEstimatedContextSnapshot(conversationID: conversationID)
         }
-    }
-
-    private func updateThinkingActivity(
-        _ value: String,
-        messageID: UUID,
-        replacing: Bool
-    ) -> String {
-        let combined = replacing ? value : thinkingActivityBuffers[messageID, default: ""] + value
-        thinkingActivityBuffers[messageID] = String(combined.suffix(4_096))
-        return MacThinkingActivityFormatter.currentStep(from: combined)
     }
 
     func consumeTracedAgentEvent(
@@ -9700,22 +9553,9 @@ final class MacWorkspaceModel {
             if terminal.status == .failed || terminal.status == .cancelled {
                 succeeded = false
             }
-            if terminal.status == .failed {
-            }
             return
         }
-        if let coreTaskUpdate = event.coreTaskUpdate {
-            _ = coreTaskUpdate
-            return
-        }
-        if let skillRuntimeUpdate = event.coreSkillRuntimeUpdate {
-            _ = skillRuntimeUpdate
-            return
-        }
-        if let capabilityActivation = event.coreCapabilityActivation {
-            _ = capabilityActivation
-            return
-        }
+        if event.coreTaskUpdate != nil { return }
         if permissionUsesLocalRuntime, let request = event.permissionRequest {
             // Projection and authenticated Host challenge are independent
             // streams. Either arrival must reconcile their latest state; a
@@ -10642,60 +10482,6 @@ final class MacWorkspaceModel {
             return false
         }
         return refreshCanonicalContextUsage(conversationID: conversationID)
-    }
-
-    private func restoreLocalSessions() async {
-        do {
-            let sessions = try await localAgentRuntime.listSessions()
-            guard !sessions.isEmpty else { return }
-            let restored = sessions.map { session in
-                let storedTitle = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let fallbackTitle = String(
-                    format: String(localized: "Conversation %@"),
-                    String(session.id.prefix(8))
-                )
-                let preview = String.localizedStringWithFormat(
-                    String(localized: "%lld messages"),
-                    Int64(session.messageCount)
-                )
-                return MacConversation(
-                    id: session.id,
-                    title: storedTitle.isEmpty ? fallbackTitle : storedTitle,
-                    preview: preview,
-                    updatedAt: session.updatedAt,
-                    isPinned: false,
-                    isPersisted: true
-                )
-            }
-            var merged = conversations
-            for session in restored {
-                if let index = merged.firstIndex(where: { $0.id == session.id }) {
-                    merged[index].isPersisted = true
-                    merged[index].updatedAt = max(merged[index].updatedAt, session.updatedAt)
-                    if MacConversationTitlePolicy.isRuntimePlaceholder(
-                        merged[index].title,
-                        conversationID: session.id
-                    ) {
-                        merged[index].title = session.title
-                    }
-                } else {
-                    merged.append(session)
-                }
-            }
-            conversations = merged.sorted {
-                if $0.isPinned != $1.isPinned { return $0.isPinned && !$1.isPinned }
-                return $0.updatedAt > $1.updatedAt
-            }
-            for session in restored where messagesByConversation[session.id] == nil {
-                messagesByConversation[session.id] = []
-            }
-        } catch {
-            updateActivity(
-                title: String(localized: "Conversations"),
-                detail: error.localizedDescription,
-                state: .failed
-            )
-        }
     }
 
     private func scheduleArchiveSave(conversationID: String, refreshContext: Bool = true,

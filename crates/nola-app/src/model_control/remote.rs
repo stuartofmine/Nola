@@ -4,42 +4,30 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use nola_modules::ModulesSuite;
 use nola_store::{Store, Vault};
-use nola_types::{new_id, ModelCapabilities};
 use serde_json::{json, Value};
 
 use crate::config::{
     connection_has_api_key, load_active_config, resolve_vault_path_for_store, save_applied_config,
-    vault_secret_key, AppliedConfig, ConnectionConfig, DefaultModelSelection, ModelEntry,
+    vault_secret_key, ConnectionConfig, DefaultModelSelection, ModelEntry,
 };
 use crate::json_args::JsonValueExt;
 use crate::web_api::{build_model_profiles_response, infer_model_capabilities};
 
-pub fn bump_endpoint_credential_revision(store: &Store, ep_id: &str) -> i64 {
-    let key = format!("endpoint_cred_rev:{ep_id}");
-    let prev = store
-        .get_kv(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1);
-    let next = prev + 1;
-    let _ = store.set_kv(&key, &json!(next));
-    next
+pub(crate) fn credential_revision(store: &Store, ep_id: &str) -> i64 {
+    store.get_kv(&format!("endpoint_cred_rev:{ep_id}")).ok().flatten()
+        .and_then(|v| v.as_i64()).unwrap_or(1)
 }
+
+// Serialize Web catalog and credential changes, including vault mutations.
+static CATALOG_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn build_endpoint_credential_response(store: &Store, ep_id: &str) -> Option<Value> {
     let cfg = load_active_config(store);
     let conn = cfg.llm.connections.iter().find(|c| c.id == ep_id)?;
     let wire_proto = conn.model_protocol().as_str();
     let configured = connection_has_api_key(conn);
-    let rev = store
-        .get_kv(&format!("endpoint_cred_rev:{ep_id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1);
+    let rev = credential_revision(store, ep_id);
     let mut expected_revs = serde_json::Map::new();
     let profiles_resp = build_model_profiles_response(store);
     if let Some(arr) = profiles_resp.arr_any(&["profiles"]) {
@@ -88,513 +76,206 @@ pub(crate) fn split_model_key<'a>(key: &'a str, connection: &str) -> (Option<&'a
     (None, model)
 }
 
-/// Apply enabled/selected model changes to a connection in `AppliedConfig`.
-/// Shared across WebHost (`POST /api/model-connections`) and Daemon (`configure_connection_models`).
-pub fn apply_connection_model_selection(
-    cfg: &mut AppliedConfig,
-    conn_id: &str,
-    enabled_ids: &[String],
-    prune_disabled: bool,
-    selected_id: Option<&str>,
-    auto_select_single_if_unset: bool,
-) -> bool {
-    let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == conn_id) else {
-        return false;
-    };
-    let normalized_enabled: Vec<String> = enabled_ids
-        .iter()
-        .map(|key| split_model_key(key, conn_id).1.to_owned())
-        .filter(|m| !m.is_empty())
-        .collect();
-    if prune_disabled {
-        conn.models.retain(|m| normalized_enabled.contains(&m.id));
-    }
-    for model_id in &normalized_enabled {
-        if !conn.models.iter().any(|m| m.id == *model_id) {
-            conn.models.push(ModelEntry { id: model_id.clone(), ..Default::default() });
-        }
-    }
-    let effective_sel = selected_id.map(|id| split_model_key(id, conn_id).1).or_else(|| {
-        if auto_select_single_if_unset
-            && cfg.llm.default_model.is_none()
-            && normalized_enabled.len() == 1
-        {
-            Some(normalized_enabled[0].as_str())
-        } else {
-            None
-        }
-    });
-    if let Some(model_id) = effective_sel {
-        if !model_id.is_empty() && conn.models.iter().any(|m| m.id == model_id) {
-            cfg.llm.default_model = Some(DefaultModelSelection {
-                connection: conn_id.to_string(),
-                model: model_id.to_string(),
-            });
-        }
-    } else if cfg.llm.default_model.as_ref().is_some_and(|d| {
-        d.connection == conn_id && !conn.models.iter().any(|m| m.id == d.model)
-    }) {
-        cfg.llm.default_model = None;
-    }
-    true
+pub(crate) fn active_chat_profile(p: &Value) -> bool {
+    p["endpoint"]["enabled"] != false && p["enabled"] != false
+        && p["capabilities"].as_array().is_none_or(|items| items.iter().any(|item| item == "chat"))
 }
 
-/// Canonical `POST /api/model-profiles/catalog/replace` implementation.
-pub fn replace_remote_catalog(
-    store: &Store,
-    suite: &ModulesSuite,
-    body: &Value,
-) -> Result<Value, (u16, Value)> {
-    if let Some(endpoints) = body.arr_any(&["endpoints"]) {
-        let mut cfg = load_active_config(store);
-        let prev_default = cfg.llm.default_model.clone();
-        let prev_conns_full = cfg.llm.connections.clone();
-        let prev_conns: BTreeMap<_, _> = cfg
-            .llm
-            .connections
-            .iter()
-            .map(|c| {
-                (
-                    c.id.clone(),
-                    (c.api_key.clone(), c.api_key_env.clone(), c.provider.clone()),
-                )
-            })
-            .collect();
-        let existing_managed_profile_ids: HashSet<String> = store
-            .get_kv("web_model_profiles")
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| {
-                let has_conn_id = p
-                    .str_any(&["connectionId"])
-                    .is_some_and(|s| !s.trim().is_empty());
-                if has_conn_id {
-                    p.pointer("/endpoint/id")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let managed_record_ids: HashSet<String> = suite
-            .list_records::<Value>("model_connection")
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|rec| {
-                let id = rec
-                    .get("id")
-                    .or_else(|| rec.pointer("/connection/id"))
-                    .and_then(|v| v.as_str())?
-                    .to_string();
-                let src = rec
-                    .get("source")
-                    .or_else(|| rec.pointer("/connection/source"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("custom");
-                (src != "manual_legacy").then_some(id)
-            })
-            .collect();
-        let is_managed_connection = |c: &ConnectionConfig| -> bool {
-            c.id.starts_with("local:")
-                || c.provider.as_deref().is_some_and(|p| {
-                    !p.is_empty() && p != "manual_legacy" && p != "openai-compatible"
-                })
-                || managed_record_ids.contains(&c.id)
-                || existing_managed_profile_ids.contains(&c.id)
-        };
-
-        let mut new_conns = Vec::new();
-        let mut new_conn_ids: HashSet<String> = HashSet::new();
-        let mut flattened_profiles = Vec::new();
-        let mut best_default: Option<(i64, String, String)> = None;
-
-        for (ep_idx, ep) in endpoints.iter().enumerate() {
-            let ep_id = ep
-                .str_any(&["id"])
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            new_conn_ids.insert(ep_id.clone());
-            let ep_name = ep.str_any(&["name"]).unwrap_or(&ep_id).to_string();
-            let base_url = ep.str_or(&["baseURL", "url"], "").to_string();
-            let wire_proto = ep
-                .str_or(&["wireProtocol", "protocol"], "chat_completions")
-                .to_string();
-            let ep_enabled = ep.bool_any(&["enabled"]).unwrap_or(true);
-            let rust_proto = match wire_proto.as_str() {
-                "anthropic" => "anthropic",
-                "siwc_responses" => "siwc_responses",
-                "responses" | "openai_responses" => "openai_responses",
-                "gemini" | "google_gemini" => "gemini",
-                "antigravity_acp" | "antigravity" | "agy_acp" | "agy" => "antigravity_acp",
-                _ => "openai_chat",
-            };
-
-            let mut conn_models = Vec::new();
-            if let Some(models) = ep.arr_any(&["models"]) {
-                for (m_idx, m) in models.iter().enumerate() {
-                    let model_name = m.str_or(&["modelName", "modelId"], "").to_string();
-                    if model_name.is_empty() {
-                        continue;
-                    }
-                    let prof_id = m
-                        .str_any(&["id"])
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("{ep_id}:{model_name}"));
-                    let display_name = m
-                        .str_any(&["displayName"])
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&model_name)
-                        .to_string();
-                    let enabled = m.bool_any(&["enabled"]).unwrap_or(true);
-                    let priority = m.i64_any(&["priority"]).unwrap_or(50);
-                    let caps: Vec<String> = m
-                        .arr_any(&["capabilities"])
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|x| x.as_str().map(ToString::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_else(|| vec!["chat".into()]);
-                    let params = m.get("parameters").cloned().unwrap_or_else(|| json!({}));
-
-                    if ep_enabled && enabled && caps.iter().any(|c| c == "chat") {
-                        let replace = best_default
-                            .as_ref()
-                            .map(|(p, _, _)| priority > *p)
-                            .unwrap_or(true);
-                        if replace {
-                            best_default = Some((priority, ep_id.clone(), model_name.clone()));
-                        }
-                    }
-
-                    let inferred = infer_model_capabilities(&model_name, None);
-                    let persisted_caps = m
-                        .get("executionCapabilities")
-                        .and_then(|v| v.as_object())
-                        .map(|ec| {
-                            let reasoning_flag = ec
-                                .bool_any(&["reasoning"])
-                                .unwrap_or(inferred.reasoning);
-                            let supported_levels = m
-                                .pointer("/reasoning/efforts")
-                                .or_else(|| m.pointer("/reasoning/supportedLevels"))
-                                .and_then(|v| v.as_array())
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                                        .collect::<Vec<_>>()
-                                })
-                                .unwrap_or_else(|| {
-                                    if reasoning_flag {
-                                        vec!["low".into(), "medium".into(), "high".into()]
-                                    } else {
-                                        Vec::new()
-                                    }
-                                });
-                            let supports_summary = m
-                                .pointer("/reasoning/supportsSummary")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(reasoning_flag);
-                            ModelCapabilities {
-                                tool_calls: ec
-                                    .bool_any(&["toolCalls"])
-                                    .unwrap_or(inferred.tool_calls),
-                                image_input: ec
-                                    .bool_any(&["imageInput"])
-                                    .unwrap_or(inferred.image_input),
-                                native_pdf_input: ec
-                                    .bool_any(&["nativePdfInput"])
-                                    .unwrap_or(inferred.native_pdf_input),
-                                reasoning: reasoning_flag,
-                                sampling_parameters: ec
-                                    .bool_any(&["samplingParameters"])
-                                    .unwrap_or(inferred.sampling_parameters),
-                                stream_reasoning: reasoning_flag,
-                                supported_reasoning_levels: supported_levels,
-                                supports_reasoning_summary: supports_summary,
-                            }
-                        });
-                    let reasoning_effort = m
-                        .pointer("/reasoning/defaultPreference")
-                        .or_else(|| m.pointer("/reasoning/defaultEffort"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| {
-                            !s.is_empty()
-                                && !s.eq_ignore_ascii_case("auto")
-                                && !s.eq_ignore_ascii_case("default")
-                        })
-                        .map(ToString::to_string);
-                    if ep_enabled && enabled && caps.iter().any(|c| c == "chat") {
-                        conn_models.push(ModelEntry {
-                            id: model_name.clone(),
-                            context_window: params
-                                .u64_any(&["maxContextLength"])
-                                .map(|n| n as usize)
-                                .filter(|&n| n >= 512),
-                            compact_threshold_tokens: params
-                                .u64_any(&["compactThresholdTokens", "compact_threshold_tokens"])
-                                .map(|n| n as usize)
-                                .filter(|&n| n >= 1_024),
-                            max_output_tokens: params
-                                .u64_any(&["maxOutputTokens"])
-                                .map(|n| n as usize),
-                            temperature: params.get("temperature").and_then(|v| v.as_f64()),
-                            top_p: params
-                                .get("topP")
-                                .or_else(|| params.get("top_p"))
-                                .and_then(|v| v.as_f64()),
-                            top_k: params
-                                .u64_any(&["topK", "top_k"])
-                                .filter(|&n| n >= 1)
-                                .and_then(|n| u32::try_from(n).ok()),
-                            reasoning_effort,
-                            capabilities: persisted_caps,
-                        });
-                    }
-
-                    flattened_profiles.push(json!({
-                        "id": prof_id,
-                        "profile_id": prof_id,
-                        "provider": "openai-compatible",
-                        "connectionId": Value::Null,
-                        "modelId": model_name,
-                        "modelName": model_name,
-                        "model_name": model_name,
-                        "displayName": display_name,
-                        "display_name": display_name,
-                        "revision": 2,
-                        "enabled": enabled,
-                        "selected": false,
-                        "priority": priority,
-                        "order": m_idx,
-                        "capabilities": caps,
-                        "executionCapabilities": m.get("executionCapabilities").cloned().unwrap_or_else(|| json!({
-                            "toolCalls": inferred.tool_calls,
-                            "imageInput": inferred.image_input,
-                            "reasoning": inferred.reasoning,
-                            "samplingParameters": inferred.sampling_parameters,
-                            "samplingRequiresNoReasoning": false,
-                            "chatOutputTokenField": "auto"
-                        })),
-                        "executionCapabilityStatus": "tools_enabled",
-                        "reasoning": m.get("reasoning").cloned().unwrap_or_else(|| json!({
-                            "control": if inferred.reasoning { "automatic" } else { "unsupported" }
-                        })),
-                        "parameters": params,
-                        "protocol": wire_proto,
-                        "endpoint": {
-                            "id": ep_id,
-                            "name": ep_name,
-                            "url": base_url,
-                            "baseURL": base_url,
-                            "protocol": wire_proto,
-                            "wireProtocol": wire_proto,
-                            "enabled": ep_enabled,
-                            "order": ep_idx
-                        }
-                    }));
-                }
-            }
-
-            let (prev_key, prev_env, prev_provider) = prev_conns
-                .get(&ep_id)
-                .cloned()
-                .unwrap_or((None, None, None));
-            new_conns.push(ConnectionConfig {
-                id: ep_id.clone(),
-                endpoint: base_url,
-                protocol: Some(rust_proto.into()),
-                provider: prev_provider,
-                api_key: prev_key,
-                api_key_env: prev_env,
-                models: conn_models,
-            });
-            if !ep_name.trim().is_empty() && ep_name != ep_id {
-                cfg.connection_extras.entry(ep_id.clone()).or_default().name = Some(ep_name);
-            }
+fn catalog_entry(model: &Value, id: &str) -> ModelEntry {
+    let params = &model["parameters"];
+    let reasoning = &model["reasoning"];
+    let capabilities = model["executionCapabilities"].as_object().map(|flags| {
+        let mut caps = infer_model_capabilities(id, None);
+        caps.tool_calls = flags.bool_any(&["toolCalls"]).unwrap_or(caps.tool_calls);
+        caps.image_input = flags.bool_any(&["imageInput"]).unwrap_or(caps.image_input);
+        caps.native_pdf_input = flags.bool_any(&["nativePdfInput"]).unwrap_or(caps.native_pdf_input);
+        caps.sampling_parameters = flags.bool_any(&["samplingParameters"]).unwrap_or(caps.sampling_parameters);
+        caps.reasoning = flags.bool_any(&["reasoning"]).unwrap_or(caps.reasoning);
+        caps.stream_reasoning = caps.reasoning;
+        caps.supports_reasoning_summary = reasoning.bool_any(&["supportsSummary"]).unwrap_or(caps.reasoning);
+        if let Some(levels) = reasoning.arr_any(&["efforts", "supportedLevels"]) {
+            caps.supported_reasoning_levels = levels.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        } else if !caps.reasoning {
+            caps.supported_reasoning_levels.clear();
+        } else if caps.supported_reasoning_levels.is_empty() {
+            caps.supported_reasoning_levels = ["low", "medium", "high"].map(str::to_owned).to_vec();
         }
-
-        let mut preserved_ids: HashSet<String> = HashSet::new();
-        for old_conn in prev_conns_full {
-            if !new_conn_ids.contains(&old_conn.id) && is_managed_connection(&old_conn) {
-                preserved_ids.insert(old_conn.id.clone());
-                new_conn_ids.insert(old_conn.id.clone());
-                new_conns.push(old_conn);
-            }
-        }
-
-        if let Some((_, ref def_conn, ref def_model)) = best_default {
-            cfg.llm.default_model = Some(DefaultModelSelection {
-                connection: def_conn.clone(),
-                model: def_model.clone(),
-            });
-            for p in &mut flattened_profiles {
-                let ep_match =
-                    p.pointer("/endpoint/id").and_then(|v| v.as_str()) == Some(def_conn.as_str());
-                let m_match = p.str_any(&["modelName"]) == Some(def_model.as_str());
-                if ep_match && m_match {
-                    p["selected"] = json!(true);
-                }
-            }
-        } else if let Some(ref prev_def) = prev_default {
-            if preserved_ids.contains(&prev_def.connection) {
-                cfg.llm.default_model = Some(prev_def.clone());
-            } else {
-                cfg.llm.default_model = None;
-            }
-        } else {
-            cfg.llm.default_model = None;
-        }
-        cfg.llm.connections = new_conns;
-        if let Err(e) = save_applied_config(store, &cfg) {
-            return Err((400, json!({"error": e})));
-        }
-        if let Ok(vault) = Vault::open(resolve_vault_path_for_store(store)) {
-            for old_id in prev_conns.keys() {
-                if !new_conn_ids.contains(old_id) {
-                    let _ = vault.delete_secret(&vault_secret_key(old_id));
-                }
-            }
-        }
-        let _ = store.set_kv("web_model_profiles", &Value::Array(flattened_profiles));
-    } else if let Some(profiles) = body.get("profiles") {
-        let _ = store.set_kv("web_model_profiles", profiles);
+        caps
+    });
+    ModelEntry {
+        id: id.to_owned(),
+        context_window: params.u64_any(&["maxContextLength"]).filter(|&n| n >= 512).map(|n| n as usize),
+        compact_threshold_tokens: params.u64_any(&["compactThresholdTokens"]).filter(|&n| n >= 1024).map(|n| n as usize),
+        max_output_tokens: params.u64_any(&["maxOutputTokens"]).map(|n| n as usize),
+        temperature: params["temperature"].as_f64(),
+        top_p: params["topP"].as_f64(),
+        top_k: params["topK"].as_u64().filter(|&n| n > 0).and_then(|n| n.try_into().ok()),
+        reasoning_effort: reasoning.str_non_empty(&["defaultPreference", "defaultEffort"])
+            .filter(|s| !s.eq_ignore_ascii_case("auto") && !s.eq_ignore_ascii_case("default")).map(str::to_owned),
+        capabilities,
     }
-    Ok(build_model_profiles_response(store))
+}
+
+const PROFILES: &str = "web_model_profiles";
+
+/// Replace only editable endpoints. The revision map covers removals as well as edits.
+pub fn replace_remote_catalog(
+    store: &Store, body: &Value,
+) -> Result<Value, (u16, Value)> {
+    use crate::config::{prepare_applied_config, KV_APPLIED_CONFIG};
+    use crate::web_api::project_connection_model_profile;
+    let invalid = || (400, json!({"error":"invalid_catalog"}));
+    let conflict = || (409, json!({"error":"revision_conflict"}));
+    let storage = |_| (500, json!({"error":"storage_error"}));
+    let _guard = CATALOG_WRITE.lock().unwrap_or_else(|err| err.into_inner());
+    let endpoints = body["endpoints"].as_array().ok_or_else(invalid)?;
+    let expected = body["expectedRevisions"].as_object().ok_or_else(invalid)?;
+    let before = store.get_kv(KV_APPLIED_CONFIG).map_err(storage)?;
+    let cached = store.get_kv(PROFILES).map_err(storage)?;
+    let managed: HashSet<String> = store.with_write_tx(|tx| tx.list_module_record_ids("model_connection"))
+        .map_err(storage)?.into_iter().collect();
+    let current = build_model_profiles_response(store);
+    let editable = current.arr_any(&["profiles"]).into_iter().flatten()
+        .filter(|p| p["provider"] == "openai-compatible" && p["connectionId"].is_null());
+    let mut revision = 0;
+    let mut count = 0;
+    for profile in editable {
+        let id = profile["id"].as_str().ok_or_else(conflict)?;
+        if expected.get(id) != Some(&profile["revision"]) { return Err(conflict()); }
+        revision = revision.max(profile["revision"].as_i64().ok_or_else(conflict)?);
+        count += 1;
+    }
+    if count != expected.len() { return Err(conflict()); }
+    let next_revision = revision.checked_add(1).ok_or_else(conflict)?;
+    let mut cfg = load_active_config(store);
+    let (mut preserved, manual): (Vec<_>, Vec<_>) = std::mem::take(&mut cfg.llm.connections)
+        .into_iter().partition(|c| super::connections::is_managed(c, managed.contains(&c.id)));
+    let mut previous: BTreeMap<_, _> = manual.into_iter().map(|c| (c.id.clone(), c)).collect();
+    let mut profiles = Vec::new();
+    let mut profile_ids = HashSet::new();
+    let mut best = None;
+    for (ep_idx, ep) in endpoints.iter().enumerate() {
+        let id = ep.str_non_empty(&["id"]).ok_or_else(invalid)?;
+        let protocol = ep.str_non_empty(&["wireProtocol"]).and_then(nola_types::ModelProtocol::parse)
+            .ok_or_else(invalid)?;
+        let mut conn = previous.remove(id).unwrap_or_else(|| ConnectionConfig {
+            id: id.into(), endpoint: String::new(), protocol: None, provider: None,
+            api_key: None, api_key_env: None, models: Vec::new(),
+        });
+        if id.starts_with("local:") || managed.contains(id) || preserved.iter().any(|c| c.id == id) {
+            return Err(conflict());
+        }
+        conn.endpoint = ep.str_non_empty(&["baseURL"]).ok_or_else(invalid)?.into();
+        conn.protocol = Some(protocol.as_str().into());
+        conn.models.clear();
+        let name = ep.str_non_empty(&["name"]).unwrap_or(id);
+        cfg.connection_extras.entry(id.into()).or_default().name = (name != id).then(|| name.to_owned());
+        let enabled = ep.bool_any(&["enabled"]).unwrap_or(true);
+        let mut names = HashSet::new();
+        for (idx, m) in ep["models"].as_array().ok_or_else(invalid)?.iter().enumerate() {
+            let mid = m.str_non_empty(&["modelName"]).ok_or_else(invalid)?;
+            let pid = m.str_non_empty(&["id"]).ok_or_else(invalid)?;
+            if !profile_ids.insert(pid) || !names.insert(mid) { return Err(invalid()); }
+            let entry = catalog_entry(m, mid);
+            let mut p = project_connection_model_profile(&conn, ep_idx, &entry, idx, None, None, None);
+            let display = m.str_non_empty(&["displayName"]).unwrap_or(mid);
+            p["id"] = json!(pid);
+            p["profile_id"] = json!(pid);
+            p["displayName"] = json!(display);
+            p["display_name"] = json!(display);
+            p["revision"] = json!(next_revision);
+            p["endpoint"]["name"] = json!(name);
+            p["endpoint"]["enabled"] = json!(enabled);
+            for field in ["enabled", "priority", "parameters", "capabilities", "reasoning", "executionCapabilities"] {
+                if !m[field].is_null() { p[field] = m[field].clone(); }
+            }
+            if active_chat_profile(&p) {
+                let priority = p["priority"].as_i64().unwrap_or(50);
+                if best.as_ref().is_none_or(|(old, _)| priority > *old) {
+                    best = Some((priority, DefaultModelSelection { connection: id.into(), model: mid.into() }));
+                }
+                conn.models.push(entry);
+            }
+            profiles.push(p);
+        }
+        cfg.llm.connections.push(conn);
+    }
+    let removed = previous.into_keys().collect::<Vec<_>>();
+    for id in &removed { cfg.connection_extras.remove(id); }
+    let preserved_default = cfg.llm.default_model.take().filter(|d| preserved.iter().any(|c| c.id == d.connection));
+    cfg.llm.default_model = preserved_default.or_else(|| best.map(|(_, sel)| sel));
+    cfg.llm.connections.append(&mut preserved);
+    // Materialize native selections only for endpoints already managed by the picker.
+    // Snapshots read the store, so prepare them before entering the writer transaction.
+    let mut selections = Vec::new();
+    for conn in cfg.llm.connections.iter().take(endpoints.len()) {
+        let key = format!("model_conn_selections:{}", conn.id);
+        if let Some(previous) = store.get_kv(&key).map_err(storage)? {
+            let record = super::connections::config_connection_to_canonical_record(store, &cfg, conn);
+            let protocol = conn.model_protocol().as_str();
+            let keys: Vec<_> = conn.models.iter().map(|m| format!("{protocol}:{}", m.id)).collect();
+            let selected = cfg.llm.default_model.as_ref().filter(|d| d.connection == conn.id)
+                .map(|d| format!("{protocol}:{}", d.model));
+            selections.push((key, previous, record, keys, selected));
+        }
+    }
+    let config = prepare_applied_config(store, &cfg).map_err(|e| (400, json!({"error":e})))?;
+    let committed = store.with_write_tx(|tx| {
+        if tx.get_kv(KV_APPLIED_CONFIG)? != before || tx.get_kv(PROFILES)? != cached
+            || tx.list_module_record_ids("model_connection")?.into_iter().collect::<HashSet<_>>() != managed
+        { return Ok(false); }
+        for (key, previous, ..) in &selections {
+            if tx.get_kv(key)?.as_ref() != Some(previous) { return Ok(false); }
+        }
+        let now = nola_types::now_ms();
+        for (key, previous, record, keys, selected) in &selections {
+            super::profiles::synchronize(tx, record, Some(keys), selected.as_deref(), now)?;
+            tx.set_kv(key, &json!({"connection_id":record["id"],"enabled":keys,
+                "selected_model_id":selected,"updated_at_ms":now,
+                "revision":previous["revision"].as_u64().unwrap_or(1).saturating_add(1)}))?;
+        }
+        for id in &removed { super::profiles::remove_connection(tx, id, now)?; }
+        tx.set_kv(KV_APPLIED_CONFIG, &config)?;
+        tx.set_kv(PROFILES, &Value::Array(profiles))?;
+        Ok(true)
+    }).map_err(|err| match err {
+        nola_store::StoreError::Conflict(_) => (409, json!({"error":"conflict"})),
+        other => storage(other),
+    })?;
+    if !committed { return Err(conflict()); }
+    let mut response = build_model_profiles_response(store);
+    if !removed.is_empty() {
+        let vault = Vault::open(resolve_vault_path_for_store(store)).ok();
+        response["credentialCleanupPending"] = json!(removed.iter().filter(|id|
+            vault.as_ref().is_none_or(|v| v.delete_secret(&vault_secret_key(id)).is_err())).count() > 0);
+    }
+    Ok(response)
 }
 
 pub fn update_endpoint_credential(
-    store: &Store,
-    ep_id: &str,
-    action: &str,
-    api_key: Option<String>,
+    store: &Store, ep_id: &str, body: &Value,
 ) -> Result<Value, (u16, Value)> {
+    let _guard = CATALOG_WRITE.lock().unwrap_or_else(|err| err.into_inner());
+    let missing = || (404, json!({"error":"endpoint_not_found"}));
+    let current = build_endpoint_credential_response(store, ep_id).ok_or_else(missing)?;
+    if ["baseURL", "wireProtocol", "credentialRevision", "expectedRevisions"].iter()
+        .any(|key| body[*key] != current[*key])
+    {
+        return Err((409, json!({"error":"revision_conflict"})));
+    }
     let mut cfg = load_active_config(store);
-    let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) else {
-        return Err((404, json!({"ok": false, "error": "endpoint_not_found"})));
+    let conn = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id).ok_or_else(missing)?;
+    conn.api_key = match (body["action"].as_str(), body.get("secret")) {
+        (Some("clear"), None) => None,
+        (Some("replace"), Some(Value::String(key))) if !key.is_empty() && key.len() <= 8192
+            && key.bytes().all(|b| b.is_ascii_graphic()) => Some(key.clone()),
+        _ => return Err((400, json!({"error":"invalid_credential_request"}))),
     };
     conn.api_key_env = None;
-    if action == "clear" {
-        conn.api_key = None;
-    } else {
-        conn.api_key = api_key.filter(|s| !s.is_empty());
-    }
-    if let Some(extras) = cfg.connection_extras.get_mut(ep_id) {
-        extras.credential_ref = None;
-    }
-    if let Err(e) = save_applied_config(store, &cfg) {
-        return Err((500, json!({"error": e})));
-    }
-    bump_endpoint_credential_revision(store, ep_id);
-    Ok(build_endpoint_credential_response(store, ep_id)
-        .unwrap_or_else(|| json!({"ok": true, "endpointID": ep_id})))
-}
-
-pub fn clear_endpoint_credential(store: &Store, ep_id: &str) -> Value {
-    let mut cfg = load_active_config(store);
-    if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
-        conn.api_key = None;
-        conn.api_key_env = None;
-        if let Some(extras) = cfg.connection_extras.get_mut(ep_id) {
-            extras.credential_ref = None;
-        }
-        let _ = save_applied_config(store, &cfg);
-        bump_endpoint_credential_revision(store, ep_id);
-    }
-    build_endpoint_credential_response(store, ep_id).unwrap_or_else(|| {
-        json!({
-            "ok": true,
-            "endpointID": ep_id,
-            "endpointId": ep_id,
-            "baseURL": "",
-            "wireProtocol": "chat_completions",
-            "hasCredential": false,
-            "credentialRevision": 1,
-            "expectedRevisions": { ep_id: 1 },
-            "configured": false,
-            "hasApiKey": false
-        })
-    })
-}
-
-pub fn update_endpoint_configuration(store: &Store, ep_id: &str, body: &Value) -> Value {
-    let new_name = body.str_any(&["name"]).map(ToString::to_string);
-    let new_enabled = body.bool_any(&["enabled"]);
-    let new_url = body.str_any(&["baseURL", "url"]).map(ToString::to_string);
-    let new_proto = body
-        .str_any(&["wireProtocol", "protocol"])
-        .map(ToString::to_string);
-    let mut cfg = load_active_config(store);
-    if let Some(conn) = cfg.llm.connections.iter_mut().find(|c| c.id == ep_id) {
-        if let Some(ref url) = new_url {
-            conn.endpoint = url.clone();
-        }
-        if let Some(ref proto) = new_proto {
-            conn.protocol = Some(match proto.as_str() {
-                "anthropic" => "anthropic".into(),
-                "siwc_responses" => "siwc_responses".into(),
-                "responses" | "openai_responses" => "openai_responses".into(),
-                "gemini" | "google_gemini" => "gemini".into(),
-                _ => "openai_chat".into(),
-            });
-        }
-        if let Some(ref name) = new_name {
-            cfg.connection_extras
-                .entry(ep_id.to_string())
-                .or_default()
-                .name = (!name.trim().is_empty()).then(|| name.trim().to_string());
-        }
-        if new_enabled == Some(false)
-            && cfg
-                .llm
-                .default_model
-                .as_ref()
-                .is_some_and(|d| d.connection == ep_id)
-        {
-            cfg.llm.default_model = None;
-        }
-        let _ = save_applied_config(store, &cfg);
-    }
-    if let Ok(Some(Value::Array(mut profiles))) = store.get_kv("web_model_profiles") {
-        let mut changed = false;
-        for p_val in &mut profiles {
-            if p_val.pointer("/endpoint/id").and_then(|v| v.as_str()) == Some(ep_id) {
-                changed = true;
-                if let Some(ep_obj) = p_val.get_mut("endpoint").and_then(|v| v.as_object_mut()) {
-                    if let Some(ref n) = new_name {
-                        ep_obj.insert("name".into(), json!(n));
-                    }
-                    if let Some(en) = new_enabled {
-                        ep_obj.insert("enabled".into(), json!(en));
-                    }
-                    if let Some(ref url) = new_url {
-                        ep_obj.insert("baseURL".into(), json!(url));
-                        ep_obj.insert("url".into(), json!(url));
-                    }
-                    if let Some(ref proto) = new_proto {
-                        ep_obj.insert("wireProtocol".into(), json!(proto));
-                        ep_obj.insert("protocol".into(), json!(proto));
-                    }
-                }
-                if let Some(p_obj) = p_val.as_object_mut() {
-                    if let Some(ref proto) = new_proto {
-                        p_obj.insert("protocol".into(), json!(proto));
-                    }
-                    let rev = p_obj.i64_any(&["revision"]).unwrap_or(1);
-                    p_obj.insert("revision".into(), json!(rev + 1));
-                }
-            }
-        }
-        if changed {
-            let _ = store.set_kv("web_model_profiles", &Value::Array(profiles));
-        }
-    }
-    build_model_profiles_response(store)
+    if let Some(extras) = cfg.connection_extras.get_mut(ep_id) { extras.credential_ref = None; }
+    save_applied_config(store, &cfg).map_err(|_| (500, json!({"error":"storage_error"})))?;
+    let next = credential_revision(store, ep_id).saturating_add(1);
+    store.set_kv(&format!("endpoint_cred_rev:{ep_id}"), &json!(next))
+        .map_err(|_| (500, json!({"error":"storage_error"})))?;
+    build_endpoint_credential_response(store, ep_id).ok_or_else(missing)
 }

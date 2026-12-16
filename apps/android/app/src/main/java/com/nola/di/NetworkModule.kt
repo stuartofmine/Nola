@@ -4,9 +4,6 @@ import com.nola.core.NolaJson
 import com.nola.data.local.datastore.PreferenceDataStore
 import com.nola.data.remote.api.BackendApiService
 import com.nola.data.remote.api.BackendApiServiceImpl
-import com.nola.data.remote.api.WebHostApiService
-import com.nola.data.remote.api.WebHostApiServiceImpl
-import com.nola.data.remote.api.WebHostHttpClientFactory
 import com.nola.data.remote.sse.SseClient
 import dagger.Module
 import dagger.Provides
@@ -48,12 +45,4 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideBackendApi(client: HttpClient, prefs: PreferenceDataStore): BackendApiService = BackendApiServiceImpl(client, prefs)
-
-    @Provides
-    @Singleton
-    fun provideWebHostApi(
-        client: HttpClient,
-        sseClient: SseClient,
-        clientFactory: WebHostHttpClientFactory
-    ): WebHostApiService = WebHostApiServiceImpl(client, sseClient, clientFactory)
 }

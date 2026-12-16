@@ -1842,72 +1842,6 @@ struct ChatContextSheet: View {
             .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func mcpServersList(items: Binding<[UserMCPServer]>) -> some View {
-        ForEach(items) { $server in
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Button {
-                        selectedMCPServerID = selectedMCPServerID == server.id ? nil : server.id
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "point.3.connected.trianglepath.dotted")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(DesignTokens.primaryColor)
-                                .frame(width: 34, height: 34)
-                                .background(DesignTokens.primaryColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(server.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.context.mcp.default_name") : server.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(server.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.context.mcp.endpoint_required") : server.endpoint)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                            }
-                            Spacer(minLength: 8)
-                            Image(systemName: selectedMCPServerID == server.id ? "chevron.up" : "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(NolaActionButtonStyle())
-
-                    Toggle("", isOn: $server.enabled)
-                        .labelsHidden()
-                        .accessibilityLabel(String(localized: "chat.context.toggle.enabled"))
-                }
-
-                if selectedMCPServerID == server.id {
-                    Divider()
-                    TextField(String(localized: "chat.context.field.name"), text: $server.name)
-                    TextField("https://example.com/mcp", text: $server.endpoint)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                    TextField(String(localized: "chat.context.field.description_optional"), text: $server.description, axis: .vertical)
-                        .lineLimit(1...3)
-
-                    HStack {
-                        Spacer()
-                        Button(role: .destructive) {
-                            pendingMCPDeletionID = server.id
-                        } label: {
-                            Label(String(localized: "chat.context.delete"), systemImage: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            }
-            .padding(14)
-            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            }
-        }
-    }
-
     private func skillDisplayName(_ item: UserUploadedContextItem) -> String {
         item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? String(localized: "chat.context.skills.untitled")
@@ -1940,58 +1874,6 @@ struct ChatContextSheet: View {
             selectedMCPServerID = nil
         }
         pendingMCPDeletionID = nil
-    }
-
-    private func hostSkillsList(items: [UserUploadedContextItem]) -> some View {
-        Group {
-            if !items.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(String(localized: "chat.context.skills.host.header"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
-                    ForEach(items) { item in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "chat.host_skill.default_name") : item.name)
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text(item.enabled
-                                     ? String(localized: "chat.context.skills.host.enabled")
-                                     : String(localized: "chat.context.skills.host.disabled"))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundColor(item.enabled ? DesignTokens.successColor : .secondary)
-                            }
-                            if !item.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text(item.description)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            HStack {
-                                Label("\(item.content.count) \(String(localized: "chat.context.unit.characters"))", systemImage: "desktopcomputer")
-                                Spacer()
-                                Button {
-                                    let invocation = skillInvocation(for: item)
-                                    onUseSkill(invocation)
-                                } label: {
-                                    Text(String(localized: "chat.context.use"))
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        }
-                        .padding(12)
-                        .background(DesignTokens.primaryColor.opacity(0.08), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                        }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
-        }
     }
 
     private func hostDocumentsList(items: [UserUploadedContextItem]) -> some View {

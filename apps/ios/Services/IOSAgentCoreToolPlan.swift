@@ -3,8 +3,6 @@
 // - Purpose: Binds installed iOS handlers and live platform state to a Core v2 plan receipt.
 // - Security: Untrusted host events never select capability, permission, authorization, or route.
 
-import CoreLocation
-import EventKit
 import Foundation
 import UIKit
 
@@ -31,8 +29,8 @@ public extension IOSAgentHostExecutor {
         "web_search": .network,
         "web_fetch": .network,
         "list_experts": .none,
-        "skill_invoke": .none,
-        "device_skill_read_resource": .none,
+        "skill_invoke": .skillContext,
+        "device_skill_read_resource": .skillContext,
         "device_github_skill_find": .network,
         "device_github_skill_install": .network,
         // Executed by the Core-bound publisher in DeviceAgentCoordinator.
@@ -316,35 +314,15 @@ public extension AgentCoreToolCatalog {
 
     @MainActor
     static func authorizationSnapshot(isForeground: Bool) -> [String: String] {
-        var result: [String: String] = [
+        [
             AgentCoreCapability.none.rawValue: "granted",
             AgentCoreCapability.network.rawValue: "granted",
             AgentCoreCapability.filesRead.rawValue: "ask",
             AgentCoreCapability.filesWrite.rawValue: "ask",
             AgentCoreCapability.clipboard.rawValue: isForeground ? "granted" : "unavailable",
+            AgentCoreCapability.location.rawValue: isForeground ? AgentCoreToolCatalog.locationAuthorization : "unavailable",
+            AgentCoreCapability.calendar.rawValue: isForeground ? AgentCoreToolCatalog.calendarAuthorization : "unavailable",
         ]
-        switch CLLocationManager().authorizationStatus {
-        case .authorizedAlways, .authorizedWhenInUse:
-            result[AgentCoreCapability.location.rawValue] = isForeground ? "granted" : "unavailable"
-        case .notDetermined:
-            result[AgentCoreCapability.location.rawValue] = isForeground ? "ask" : "unavailable"
-        case .denied, .restricted:
-            result[AgentCoreCapability.location.rawValue] = "denied"
-        @unknown default:
-            result[AgentCoreCapability.location.rawValue] = "unavailable"
-        }
-        let calendarStatus = EKEventStore.authorizationStatus(for: .event)
-        switch calendarStatus {
-        case .fullAccess, .writeOnly, .authorized:
-            result[AgentCoreCapability.calendar.rawValue] = isForeground ? "granted" : "unavailable"
-        case .notDetermined:
-            result[AgentCoreCapability.calendar.rawValue] = isForeground ? "ask" : "unavailable"
-        case .denied, .restricted:
-            result[AgentCoreCapability.calendar.rawValue] = "denied"
-        @unknown default:
-            result[AgentCoreCapability.calendar.rawValue] = "unavailable"
-        }
-        return result
     }
 
     private static func functionName(in schema: AgentCoreJSONValue) -> String? {

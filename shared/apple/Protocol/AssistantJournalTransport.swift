@@ -9,6 +9,173 @@ nonisolated public protocol JournalJSONValue: Codable, Equatable, Sendable {
     var journalIsNull: Bool { get }
 }
 
+nonisolated public enum AppleCoreJSONValue: JournalJSONValue, Hashable {
+    /// Dynamic protocol payloads are data, not an unbounded recursive program.
+    /// Keep their nesting below Swift's cooperative-thread stack budget so a
+    /// malformed Host snapshot becomes a decoding error instead of SIGBUS.
+    static let maximumNestingDepth = 64
+
+    case object([String: AppleCoreJSONValue])
+    case array([AppleCoreJSONValue])
+    case string(String)
+    case number(Double)
+    // Preserve Core's i64/u64 values beyond binary64's exact integer range.
+    // Ordinary small integers retain the existing numeric representation.
+    case signedInteger(Int64)
+    case unsignedInteger(UInt64)
+    case bool(Bool)
+    case null
+
+    public var journalObject: [String: Self]? {
+        guard case .object(let value) = self else { return nil }
+        return value
+    }
+    public var journalArray: [Self]? {
+        guard case .array(let value) = self else { return nil }
+        return value
+    }
+    public var journalString: String? {
+        guard case .string(let value) = self else { return nil }
+        return value
+    }
+    public var journalIsNull: Bool { self == .null }
+    public var objectFields: [String: Self]? { journalObject }
+    public var stringScalar: String? { journalString }
+
+    nonisolated enum FoundationValueError: Error {
+        case unsupportedType(String)
+        case nonFiniteNumber
+        case excessiveNestingDepth(maximum: Int)
+    }
+
+    /// Converts an object that has already passed `JSONSerialization` into the
+    /// canonical application value without decoding the same JSON document a
+    /// second time. Transport envelopes use this boundary so an application
+    /// payload cannot invalidate otherwise valid protocol metadata.
+    init(foundationValue value: Any) throws {
+        self = try Self.convertFoundationValue(value, depth: 0)
+    }
+
+    /// Keep Core receipts and device tool arguments in memory across the
+    /// Foundation boundary. JSONEncoder would otherwise serialize them twice.
+    func foundationValue(depth: Int = 0) throws -> Any {
+        guard depth <= Self.maximumNestingDepth else {
+            throw FoundationValueError.excessiveNestingDepth(maximum: Self.maximumNestingDepth)
+        }
+        switch self {
+        case .object(let fields): return try fields.mapValues { try $0.foundationValue(depth: depth + 1) }
+        case .array(let items): return try items.map { try $0.foundationValue(depth: depth + 1) }
+        case .string(let value): return value
+        case .bool(let value): return value
+        case .number(let value):
+            guard value.isFinite else { throw FoundationValueError.nonFiniteNumber }
+            return value
+        case .signedInteger(let value): return value
+        case .unsignedInteger(let value): return value
+        case .null: return NSNull()
+        }
+    }
+
+    private static func convertFoundationValue(
+        _ value: Any,
+        depth: Int
+    ) throws -> Self {
+        guard depth <= maximumNestingDepth else {
+            throw FoundationValueError.excessiveNestingDepth(maximum: maximumNestingDepth)
+        }
+        switch value {
+        case is NSNull:
+            return .null
+        case let value as String:
+            return .string(value)
+        case let value as NSNumber:
+            if CFGetTypeID(value) == CFBooleanGetTypeID() {
+                return .bool(value.boolValue)
+            } else if let integer = Int64(value.stringValue) {
+                return Self.integer(integer)
+            } else if let integer = UInt64(value.stringValue) {
+                return Self.integer(integer)
+            } else {
+                guard value.doubleValue.isFinite else { throw FoundationValueError.nonFiniteNumber }
+                return .number(value.doubleValue)
+            }
+        case let value as Bool:
+            return .bool(value)
+        case let value as [Any]:
+            return .array(try value.map {
+                try convertFoundationValue($0, depth: depth + 1)
+            })
+        case let value as [String: Any]:
+            return .object(try value.mapValues {
+                try convertFoundationValue($0, depth: depth + 1)
+            })
+        default:
+            throw FoundationValueError.unsupportedType(String(reflecting: type(of: value)))
+        }
+    }
+
+    var displayString: String {
+        if case let .string(value) = self {
+            return value
+        }
+        // This text participates in presentation equality (tool arguments and
+        // results). Dictionary enumeration is not a content revision: equal
+        // canonical values must not trigger a transcript rebuild on reread.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(self),
+              let value = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return value
+    }
+
+    private static func integer(_ value: Int64) -> Self {
+        if (-9_007_199_254_740_991...9_007_199_254_740_991).contains(value) {
+            return .number(Double(value))
+        }
+        return .signedInteger(value)
+    }
+
+    private static func integer(_ value: UInt64) -> Self {
+        if value <= UInt64(Int64.max) { return integer(Int64(value)) }
+        return .unsignedInteger(value)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let codingPath = decoder.codingPath
+        guard codingPath.count <= Self.maximumNestingDepth else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: codingPath,
+                debugDescription: "Dynamic JSON exceeds the maximum nesting depth of \(Self.maximumNestingDepth)."
+            ))
+        }
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Int64.self) { self = Self.integer(value) }
+        else if let value = try? container.decode(UInt64.self) { self = Self.integer(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode([String: Self].self) { self = .object(value) }
+        else { self = .array(try container.decode([Self].self)) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .object(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .signedInteger(let value): try container.encode(value)
+        case .unsignedInteger(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
+        case .null: try container.encodeNil()
+        }
+    }
+}
+
 nonisolated struct AppleAssistantJournalIdentity: Codable, Hashable, Sendable {
     let source_store_epoch: String
     let conversation_id: String

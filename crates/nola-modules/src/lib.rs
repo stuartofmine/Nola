@@ -26,6 +26,7 @@ pub mod memory;
 pub mod notifications;
 pub mod rooms_peers;
 pub mod scheduler;
+pub mod tool_policy;
 pub mod skills;
 pub(crate) mod tool_helpers;
 pub mod updater;
@@ -65,11 +66,11 @@ pub use memory::{
     MemorySearchFilter, MemorySensitivity, MemoryWorker,
 };
 pub use notifications::{
-    clear_notifications, delete_notification, dispatch_notification, dispatch_notification_at,
-    is_blocked_passive_source, list_notifications, load_client_focus,
+    clear_notifications, delete_notification, dispatch_notification,
+    is_blocked_passive_source, list_notifications,
     load_notification_preferences, mark_notifications_read, normalize_locale,
     patch_notification_preferences, render_notification, report_client_focus,
-    save_notification_preferences, ClientFocusState, NotificationCandidate,
+    ClientFocusState, NotificationCandidate,
     NotificationDispatchDecision, NotificationKind, NotificationPreferences, NotificationRecord,
     NotificationTier, QuietHoursConfig, RenderedNotification, TierPreferences,
 };
@@ -142,6 +143,13 @@ impl ModulesSuite {
             });
         }
         self.store.delete_module_record(kind, id)
+    }
+
+    /// Common starting catalog. Callers still apply their own execution and UI restrictions.
+    pub fn tool_registry(self: &Arc<Self>) -> ToolRegistry {
+        let mut registry = ToolRegistry::with_builtin_tools();
+        self.register_tools(&mut registry);
+        registry
     }
 
     /// Register all business-module tools as `ToolTier::Deferred` on `ToolRegistry`

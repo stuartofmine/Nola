@@ -9,11 +9,10 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use crate::config::{
-    load_active_config, read_config_file_safe, save_applied_config, strip_jsonc, ConnectionConfig,
-    DefaultModelSelection, ModelEntry,
+    load_active_config, read_config_file_safe, strip_jsonc,
 };
 use crate::web_api::infer_model_capabilities;
-use nola_modules::ModulesSuite;
+use std::sync::Mutex;
 use nola_store::Store;
 use nola_types::{new_id, now_ms};
 
@@ -829,10 +828,14 @@ pub(crate) fn extract_import_candidates_from_path(
     extract_import_candidates_with_options(path_str, src, None, true, true)
 }
 
+// Bound private previews to this WebHost instance. Only the returned copy is public.
+#[derive(Default)]
+pub(crate) struct ImportPlans(Mutex<BTreeMap<String, (i64, BTreeMap<String, Value>)>>);
+
 /// Shared HTTP handler for `POST /api/model-import/plan`.
 pub(crate) fn handle_web_model_import_plan(
     store: &Store,
-    suite: &ModulesSuite,
+    plans: &ImportPlans,
     body: &Value,
     is_sensitive_path: fn(&Path) -> bool,
 ) -> (u16, Value) {
@@ -910,10 +913,10 @@ pub(crate) fn handle_web_model_import_plan(
     for c in &cfg.llm.connections {
         existing_conn_revs.insert(c.id.clone(), 1);
     }
-    for rec in suite
-        .list_records::<Value>("model_connection")
-        .unwrap_or_default()
-    {
+    let Ok(records) = store.list_module_records::<Value>("model_connection") else {
+        return (500, json!({"error":"storage_error"}));
+    };
+    for rec in records {
         if let Some(cid) = rec.str_any(&["id"]) {
             let rev = rec.i64_any(&["revision"]).unwrap_or(1);
             existing_conn_revs.insert(cid.to_string(), rev);
@@ -921,7 +924,7 @@ pub(crate) fn handle_web_model_import_plan(
     }
 
     let mut candidates: Vec<Value> = Vec::new();
-    let mut internal_secrets = serde_json::Map::new();
+    let mut pending = BTreeMap::new();
     for cand in parsed_candidates {
         let candidate_id = format!("imp-{}", cand.id);
         let has_cred = cand.api_key.is_some() || cand.api_key_env.is_some();
@@ -932,15 +935,6 @@ pub(crate) fn handle_web_model_import_plan(
         } else {
             "unavailable"
         };
-        if has_cred {
-            internal_secrets.insert(
-                candidate_id.clone(),
-                json!({
-                    "api_key": cand.api_key,
-                    "api_key_env": cand.api_key_env
-                }),
-            );
-        }
         let existing_revision = existing_conn_revs
             .get(&cand.id)
             .copied()
@@ -965,7 +959,7 @@ pub(crate) fn handle_web_model_import_plan(
                 })
             })
             .collect();
-        candidates.push(json!({
+        let mut candidate = json!({
             "candidate_id": candidate_id,
             "connection": {
                 "id": cand.id,
@@ -981,276 +975,53 @@ pub(crate) fn handle_web_model_import_plan(
             "credential_status": credential_status,
             "issue": Value::Null,
             "existing_revision": existing_revision
-        }));
+        });
+        candidates.push(candidate.clone());
+        candidate["api_key"] = json!(cand.api_key);
+        candidate["api_key_env"] = json!(cand.api_key_env);
+        if pending.insert(candidate_id, candidate).is_some() {
+            return (400, json!({"error":"import_parse_failed"}));
+        }
     }
-
-    let public_plan = json!({
-        "plan_id": plan_id,
-        "expires_at_ms": expires_at_ms,
-        "candidates": candidates
-    });
-    let stored_plan = json!({
-        "plan_id": plan_id,
-        "expires_at_ms": expires_at_ms,
-        "candidates": candidates,
-        "internal_secrets": Value::Object(internal_secrets)
-    });
-    let _ = store.set_kv(&format!("model_import_plan:{plan_id}"), &stored_plan);
-    (200, public_plan)
+    let mut cache = plans.0.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, (expires, _)| *expires > now_ms());
+    if cache.len() >= 32 { return (429, json!({"error":"rate_limited"})); }
+    cache.insert(plan_id.clone(), (expires_at_ms, pending));
+    (200, json!({"plan_id":plan_id,"expires_at_ms":expires_at_ms,"candidates":candidates}))
 }
 
-/// Shared HTTP handler for `POST /api/model-import/commit`.
 pub(crate) fn handle_web_model_import_commit(
-    store: &Store,
-    suite: &ModulesSuite,
-    body: &Value,
-    on_imported: fn(&Store),
+    store: &Store, plans: &ImportPlans, body: &Value, on_imported: fn(&Store),
 ) -> (u16, Value) {
-    let plan_id = body.str_any(&["plan_id"]).unwrap_or("");
-    let plan_key = format!("model_import_plan:{plan_id}");
-    let Some(plan_val) = store.get_kv(&plan_key).ok().flatten() else {
-        return (404, json!({"error": "import_plan_not_found"}));
+    let id = body.str_or(&["plan_id"], "");
+    let plan = plans.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+    let Some((expires, mut candidates)) = plan else {
+        return (404, json!({"error":"import_plan_not_found"}));
     };
-    if let Some(exp) = plan_val.i64_any(&["expires_at_ms"]) {
-        if now_ms() >= exp {
-            let _ = store.set_kv(&plan_key, &Value::Null);
-            return (400, json!({"error": "import_plan_expired"}));
-        }
-    }
-    let candidates = plan_val.arr_any(&["candidates"])
-        .cloned()
-        .unwrap_or_default();
-    let internal_secrets = plan_val
-        .get("internal_secrets")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let selections = body.arr_any(&["selections"])
-        .cloned()
-        .unwrap_or_default();
-    let mut cfg = load_active_config(store);
-    let mut results: Vec<Value> = Vec::new();
-    let mut any_imported = false;
-
-    for sel in selections {
-        let cid = sel.str_any(&["candidate_id"]).unwrap_or("");
-        let update_existing = sel.bool_any(&["update_existing"])
-            .unwrap_or(false);
-        let enable_models = sel.bool_any(&["enable_models"])
-            .unwrap_or(false);
-        let display_override = sel.str_any(&["display_name"])
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        let Some(cand) = candidates
-            .iter()
-            .find(|c| c.str_any(&["candidate_id"]) == Some(cid))
-        else {
-            results.push(json!({
-                "candidate_id": cid,
-                "connection_id": Value::Null,
-                "status": "skipped",
-                "error": "candidate_not_found"
-            }));
+    if now_ms() >= expires { return (400, json!({"error":"import_plan_expired"})); }
+    let mut results = Vec::new();
+    let mut imported = false;
+    for sel in body.arr_any(&["selections"]).into_iter().flatten() {
+        let cid = sel.str_or(&["candidate_id"], "");
+        let Some(mut candidate) = candidates.remove(cid) else {
+            results.push(json!({"candidate_id":cid,"connection_id":null,"status":"skipped","error":"candidate_not_found"}));
             continue;
         };
-
-        let conn_id = cand
-            .pointer("/connection/id")
-            .and_then(Value::as_str)
-            .unwrap_or(cid)
-            .to_string();
-        let display_name = display_override
-            .or_else(|| cand.pointer("/connection/display_name").and_then(Value::as_str))
-            .unwrap_or(&conn_id)
-            .to_string();
-        let base_url = cand
-            .pointer("/connection/base_url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let wire_proto = cand
-            .pointer("/connection/protocols/0")
-            .and_then(Value::as_str)
-            .unwrap_or("chat_completions")
-            .to_string();
-        let rust_proto = match wire_proto.as_str() {
-            "anthropic" => "anthropic",
-            "responses" | "openai_responses" => "openai_responses",
-            "gemini" | "google_gemini" => "gemini",
-            _ => "openai_chat",
+        let mut input = candidate["connection"].take();
+        if let Some(name) = sel.str_non_empty(&["display_name"]) { input["display_name"] = json!(name); }
+        input["provider"] = input["source"].clone();
+        input.as_object_mut().unwrap().remove("account_id");
+        let conn_id = input["id"].clone();
+        candidate["input"] = input;
+        candidate["update_existing"] = json!(sel["update_existing"] == true);
+        candidate["enable_models"] = json!(sel["enable_models"] == true);
+        let (status, error) = match crate::model_control::connections::save_import(store, &candidate) {
+            Ok(_) => { imported = true; ("imported", Value::Null) }
+            Err(("already_exists", _)) => ("skipped", json!("connection_already_exists")),
+            Err((code, _)) => ("failed", json!(code)),
         };
-        let conn_source = cand
-            .pointer("/connection/source")
-            .and_then(Value::as_str)
-            .unwrap_or("import")
-            .to_string();
-
-        let already_exists = cfg.llm.connections.iter().any(|c| c.id == conn_id)
-            || suite
-                .get_record::<Value>("model_connection", &conn_id)
-                .ok()
-                .flatten()
-                .is_some();
-        if already_exists
-            && !update_existing
-            && cand.get("existing_revision").is_some_and(|v| !v.is_null())
-        {
-            results.push(json!({
-                "candidate_id": cid,
-                "connection_id": conn_id,
-                "status": "skipped",
-                "error": "connection_already_exists"
-            }));
-            continue;
-        }
-
-        let sec_entry = internal_secrets.get(cid);
-        let imported_api_key = sec_entry
-            .and_then(|s| s.get("api_key"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-        let imported_api_key_env = sec_entry
-            .and_then(|s| s.get("api_key_env"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string);
-
-        let raw_models = cand.arr_any(&["models"])
-            .cloned()
-            .unwrap_or_default();
-        let models: Vec<ModelEntry> = raw_models
-            .iter()
-            .filter_map(|m| {
-                m.str_any(&["model_id"]).map(|id| ModelEntry {
-                    id: id.to_string(),
-                    context_window: m.u64_any(&["context_window"])
-                        .map(|n| n as usize),
-                    compact_threshold_tokens: None,
-                    max_output_tokens: None,
-                    temperature: None,
-                    top_p: None,
-                    top_k: None,
-                    reasoning_effort: None,
-                    capabilities: None,
-                })
-            })
-            .collect();
-
-        upsert_connection_config(
-            &mut cfg.llm.connections,
-            &conn_id,
-            &base_url,
-            rust_proto,
-            Some(conn_source.clone()),
-            imported_api_key,
-            imported_api_key_env,
-            &models,
-        );
-
-        let prev_rec_rev = suite
-            .get_record::<Value>("model_connection", &conn_id)
-            .ok()
-            .flatten()
-            .and_then(|r| r.i64_any(&["revision"]))
-            .unwrap_or(0);
-        let conn_record = json!({
-            "id": conn_id,
-            "display_name": display_name,
-            "base_url": base_url,
-            "endpoint": base_url,
-            "protocol": wire_proto,
-            "protocols": [wire_proto],
-            "source": conn_source,
-            "source_id": Value::Null,
-            "account_id": Value::Null,
-            "enabled": true,
-            "revision": prev_rec_rev + 1,
-            "catalog": {
-                "observed_at_ms": now_ms(),
-                "models": raw_models
-            },
-            "capability_assessments": [],
-            "updated_at_ms": now_ms()
-        });
-        let _ = suite.upsert_record("model_connection", &conn_id, &conn_record);
-
-        if enable_models {
-            let enabled_keys: Vec<String> = models
-                .iter()
-                .map(|m| format!("{wire_proto}:{}", m.id))
-                .collect();
-            let _ = store.set_kv(
-                &format!("model_conn_selections:{conn_id}"),
-                &json!({"enabled": enabled_keys}),
-            );
-            if cfg.llm.default_model.is_none() {
-                if let Some(first_m) = models.first() {
-                    cfg.llm.default_model = Some(DefaultModelSelection {
-                        connection: conn_id.clone(),
-                        model: first_m.id.clone(),
-                    });
-                }
-            }
-        }
-
-        any_imported = true;
-        results.push(json!({
-            "candidate_id": cid,
-            "connection_id": conn_id,
-            "status": "imported",
-            "error": Value::Null
-        }));
+        results.push(json!({"candidate_id":cid,"connection_id":conn_id,"status":status,"error":error}));
     }
-
-    if any_imported {
-        let _ = save_applied_config(store, &cfg);
-        on_imported(store);
-    }
-    let _ = store.set_kv(&plan_key, &Value::Null);
+    if imported { on_imported(store); }
     (200, Value::Array(results))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn upsert_connection_config(
-    connections: &mut Vec<ConnectionConfig>,
-    conn_id: &str,
-    base_url: &str,
-    protocol: &str,
-    provider: Option<String>,
-    api_key: Option<String>,
-    api_key_env: Option<String>,
-    models: &[ModelEntry],
-) {
-    if let Some(existing) = connections.iter_mut().find(|c| c.id == conn_id) {
-        if !base_url.trim().is_empty() {
-            existing.endpoint = base_url.to_string();
-        }
-        if !protocol.is_empty() {
-            existing.protocol = Some(protocol.to_string());
-        }
-        if let Some(prov) = provider {
-            existing.provider = Some(prov);
-        }
-        if let Some(k) = api_key {
-            existing.api_key = Some(k);
-        }
-        if let Some(ek) = api_key_env {
-            existing.api_key_env = Some(ek);
-        }
-        for m in models {
-            if !existing.models.iter().any(|e| e.id == m.id) {
-                existing.models.push(m.clone());
-            }
-        }
-    } else {
-        connections.push(ConnectionConfig {
-            id: conn_id.to_string(),
-            endpoint: base_url.to_string(),
-            protocol: Some(protocol.to_string()),
-            provider,
-            api_key,
-            api_key_env,
-            models: models.to_vec(),
-        });
-    }
 }

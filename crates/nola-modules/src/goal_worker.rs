@@ -15,7 +15,7 @@ use nola_engine::{
     ModelCaller,
 };
 use nola_store::Store;
-use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolRegistry};
+use nola_tools::{path_within_workspace, SandboxMode, ToolContext};
 use nola_types::{now_ms, FrozenSystemBlock, GoalStatus, HostCapabilities, ModelRouteConfig};
 
 use crate::goals_sops::{GoalCompleteTool, GoalRecord, GoalRunEvidence, KIND_GOAL};
@@ -250,8 +250,7 @@ impl GoalWorker {
             .ok_or_else(|| format!("goal '{goal_id}' is not ready to run"))?;
         let run_cancel = Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
 
-        let mut registry = ToolRegistry::with_builtin_tools();
-        suite.register_tools(&mut registry);
+        let mut registry = suite.tool_registry();
         let evidence = Arc::new(std::sync::Mutex::new(GoalRunEvidence::default()));
         registry.register(Arc::new(GoalCompleteTool::for_run(goal.clone(), Arc::clone(&evidence))));
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), caller);
@@ -275,7 +274,7 @@ impl GoalWorker {
             policy.workspace_trusted,
         );
         let run_cfg = AgentRunConfig {
-            session_id: Some(format!("goal_{}", goal.id)),
+            session_id: Some(goal.worker_session_id()),
             resume: true,
             route,
             frozen_system_blocks: vec![FrozenSystemBlock {

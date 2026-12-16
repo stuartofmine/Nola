@@ -55,7 +55,7 @@ enum MacConversationTitlePolicy {
     static func automaticTitle(
         currentTitle: String,
         conversationID: String? = nil,
-        userMessages: [String],
+        messages: @autoclosure () -> [MacChatMessage],
         latestSource: String
     ) -> String? {
         let candidate = normalizedTitle(latestSource)
@@ -66,16 +66,14 @@ enum MacConversationTitlePolicy {
         if isPlaceholder {
             return candidate
         }
-        guard userMessages.count > 1,
-              let firstMessage = userMessages.first else { return nil }
-        let firstTitle = normalizedTitle(firstMessage)
         let current = currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let priorTitles = userMessages.dropLast().map { normalizedTitle($0) }
-        guard priorTitles.contains(current),
-              isLowSignalOpening(firstTitle),
-              !isLowSignalOpening(candidate),
-              candidate.count > current.count,
-              candidate != current else { return nil }
+        guard candidate.count > current.count, !isLowSignalOpening(candidate) else { return nil }
+        let history = messages()
+        guard let first = history.firstIndex(where: { $0.role == .user }),
+              isLowSignalOpening(normalizedTitle(history[first].text)),
+              let last = history.lastIndex(where: { $0.role == .user }), first < last,
+              history[first..<last].contains(where: { $0.role == .user && normalizedTitle($0.text) == current })
+        else { return nil }
         return candidate
     }
 

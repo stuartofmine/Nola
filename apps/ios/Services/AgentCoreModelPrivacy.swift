@@ -91,6 +91,7 @@ nonisolated enum CoreRemoteLlmStreamClient {
                         nola_core_llm_stream_cancel(handle)
                         nola_core_llm_stream_free(handle)
                     }
+                    var receivedText = false
                     while true {
                         if Task.isCancelled {
                             nola_core_llm_stream_cancel(handle)
@@ -103,14 +104,15 @@ nonisolated enum CoreRemoteLlmStreamClient {
                               let kind = ev["kind"] as? String else { continue }
                         switch kind {
                         case "stream_reset":
+                            receivedText = false
                             continuation.yield(.streamReset)
                         case "idle":
                             continue
                         case "eof":
-                            continuation.finish()
-                            return
+                            throw NolaError.llm(.network(URLError(.networkConnectionLost)))
                         case "text_delta":
                             if let text = ev["text"] as? String, !text.isEmpty {
+                                receivedText = true
                                 continuation.yield(.textDelta(text))
                             }
                         case "reasoning_delta":
@@ -147,6 +149,10 @@ nonisolated enum CoreRemoteLlmStreamClient {
                                 continuation.yield(.continuation(text))
                             }
                         case "completed":
+                            // A provider can return a complete response without any SSE text deltas.
+                            if !receivedText, let text = ev["content"] as? String, !text.isEmpty {
+                                continuation.yield(.textDelta(text))
+                            }
                             let finish = ev["stop_reason"] as? String ?? "stop"
                             continuation.yield(.completed(finishReason: finish))
                             continuation.finish()
@@ -166,7 +172,8 @@ nonisolated enum CoreRemoteLlmStreamClient {
                             continue
                         }
                     }
-                    continuation.finish()
+                    try Task.checkCancellation()
+                    throw NolaError.llm(.network(URLError(.networkConnectionLost)))
                 } catch {
                     continuation.finish(throwing: error)
                 }

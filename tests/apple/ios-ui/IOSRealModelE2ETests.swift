@@ -1041,8 +1041,8 @@ final class IOSRealModelE2ETests: XCTestCase {
 
         func assistantText(containing marker: String) -> XCUIElement {
             app.otherElements.matching(identifier: "chat.assistant.bubble")
-                .descendants(matching: .staticText)
-                .matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
+                .descendants(matching: .any)
+                .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", marker, marker)).firstMatch
         }
         func waitForIdle(file: StaticString = #filePath, line: UInt = #line) {
             let ready = XCTNSPredicateExpectation(
@@ -1085,6 +1085,7 @@ final class IOSRealModelE2ETests: XCTestCase {
             conversationRows.firstMatch.tap()
         }
         XCTAssertEqual(conversationTitle.label, originalHeader)
+        var sentAfterRecovery = false
         if stop.exists {
             stop.tap()
         } else {
@@ -1092,10 +1093,16 @@ final class IOSRealModelE2ETests: XCTestCase {
             input.typeText("Reply only OK_IOS_AFTER_STOP.")
             sendButton.tap()
             let alert = app.alerts["Previous task still active"]
-            XCTAssertTrue(alert.waitForExistence(timeout: 10))
-            saveEvidenceScreenshot("ios-recovery-draft.png")
-            alert.buttons["Stop generation"].tap()
-            XCTAssertEqual(input.value as? String, "Reply only OK_IOS_AFTER_STOP.")
+            if alert.waitForExistence(timeout: 5) {
+                saveEvidenceScreenshot("ios-recovery-draft.png")
+                alert.buttons["Stop generation"].tap()
+                XCTAssertEqual(input.value as? String, "Reply only OK_IOS_AFTER_STOP.")
+            } else {
+                // Core can finalize the interrupted run before the conversation reopens.
+                XCTAssertTrue(assistantText(containing: "OK_IOS_AFTER_STOP").waitForExistence(timeout: 60))
+                waitForIdle()
+                sentAfterRecovery = true
+            }
         }
         back.tap()
         let originalRow = conversationRows.firstMatch
@@ -1107,9 +1114,11 @@ final class IOSRealModelE2ETests: XCTestCase {
         app.buttons[conversationID].tap()
         waitForIdle()
         saveEvidenceScreenshot("ios-stop-reopen.png")
-        input.tap()
-        if input.value as? String != "Reply only OK_IOS_AFTER_STOP." { input.typeText("Reply only OK_IOS_AFTER_STOP.") }
-        sendButton.tap()
+        if !sentAfterRecovery {
+            input.tap()
+            if input.value as? String != "Reply only OK_IOS_AFTER_STOP." { input.typeText("Reply only OK_IOS_AFTER_STOP.") }
+            sendButton.tap()
+        }
         XCTAssertTrue(assistantText(containing: "OK_IOS_AFTER_STOP").waitForExistence(timeout: 60))
         waitForIdle()
         XCTAssertTrue(assistantText(containing: "IOS_STOP_TEST").exists, "Stopping a recovered turn must preserve its streamed reply")

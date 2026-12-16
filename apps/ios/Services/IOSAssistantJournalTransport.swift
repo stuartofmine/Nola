@@ -47,9 +47,3 @@ typealias IOSAssistantJournalPage = AppleAssistantJournalPage<AgentCoreJSONValue
 typealias IOSAssistantJournalReadRequest = AppleAssistantJournalReadRequest<AgentCoreJSONValue>
 
 // JSON adapters retain each platform transport; protocol validation is shared.
-extension AgentCoreJSONValue: JournalJSONValue {
-    nonisolated public var journalObject: [String: Self]? { if case .object(let value) = self { return value }; return nil }
-    nonisolated public var journalArray: [Self]? { if case .array(let value) = self { return value }; return nil }
-    nonisolated public var journalString: String? { if case .string(let value) = self { return value }; return nil }
-    nonisolated public var journalIsNull: Bool { self == .null }
-}

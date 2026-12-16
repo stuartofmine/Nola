@@ -349,7 +349,8 @@ internal object AndroidCoreAgentTurnRunner {
                                 capability = "user_question",
                                 authorization = "confirm",
                                 rationale = ev.question,
-                                scope = ev.options.takeIf { it.isNotEmpty() }?.joinToString(" | "),
+                                scope = null,
+                                questionOptions = ev.options,
                                 allowsInstruction = true,
                                 originKind = "user_question",
                             )
@@ -359,22 +360,11 @@ internal object AndroidCoreAgentTurnRunner {
                             } finally {
                                 interactionBridge.remove(ev.requestId)
                             }
-                            when {
-                                decision.decision == AndroidAgentPermissionUserDecision.ProvideInstruction &&
-                                    !decision.instruction.isNullOrBlank() -> {
-                                    session.respondUserQuestion(ev.requestId, answer = decision.instruction, cancelled = false)
-                                }
-                                decision.isAllowed -> {
-                                    session.respondUserQuestion(
-                                        ev.requestId,
-                                        answer = ev.options.firstOrNull() ?: "yes",
-                                        cancelled = false,
-                                    )
-                                }
-                                else -> {
-                                    session.respondUserQuestion(ev.requestId, answer = null, cancelled = true)
-                                }
+                            val answer = decision.instruction?.takeIf {
+                                decision.decision == AndroidAgentPermissionUserDecision.ProvideInstruction && it.isNotBlank()
                             }
+                            val accepted = session.respondUserQuestion(ev.requestId, answer, cancelled = answer == null)
+                            check(accepted || cancelledFlag.get()) { permissionBroker.inactiveApprovalMessage }
                         }
                         is CoreAgentTurnEvent.TurnCompleted -> {
                             val seal = loadAndroidCanonicalTerminalSeal(

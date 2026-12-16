@@ -186,13 +186,18 @@ final class MacActivityStore {
         logURL: URL?
     ) {
         guard !entries.contains(where: { $0.automationIdentity?.notificationID == receipt.notificationID }) else { return }
+        insert(automationEntry(automation, startedAt: startedAt, receipt: receipt, logURL: logURL))
+    }
+
+    private func automationEntry(_ automation: MacAutomation, startedAt: Date,
+                                 receipt: MacAutomationExecutionReceipt, logURL: URL?) -> MacActivityEntry {
         let detail = [
             automation.scheduleDescription,
             automation.dataDependencyDescription,
         ]
             .compactMap { $0 }
             .joined(separator: " · ")
-        insert(MacActivityEntry(
+        return MacActivityEntry(
             id: UUID(),
             sourceID: nil,
             automationIdentity: .init(definitionID: automation.id, occurrenceID: receipt.binding.occurrenceID,
@@ -206,36 +211,46 @@ final class MacActivityStore {
             finishedAt: Self.date(receipt.reconciledAtMs),
             outputPreview: tailText(at: logURL),
             logPath: logURL?.path
-        ))
+        )
     }
 
     func recordAutomationLaunchFailure(_ automation: MacAutomation, run: MacCanonicalAutomationRun) {
         guard run.status == "launch_failed",
               !entries.contains(where: { $0.automationIdentity?.occurrenceID == run.id }) else { return }
-        guard let payload = run.errorJSON?.data(using: .utf8),
-              let observation = try? JSONDecoder().decode(MacAutomationWorkerObservation.self, from: payload),
-              case .launchFailed(let failureDetail) = observation else {
+        if let entry = launchFailureEntry(automation, run: run) { insert(entry) }
+    }
+
+    private func launchFailureEntry(_ automation: MacAutomation, run: MacCanonicalAutomationRun) -> MacActivityEntry? {
+        guard let failureDetail = run.launchFailure else {
             lastError = "Automation startup failure is missing its durable diagnostic fact."
-            return
+            return nil
         }
-        insert(MacActivityEntry(id: UUID(), sourceID: nil,
+        return MacActivityEntry(id: UUID(), sourceID: nil,
             automationIdentity: .init(definitionID: automation.id, occurrenceID: run.id, runID: nil, notificationID: nil),
             kind: .automation, status: .failed, title: automation.name, detail: automation.scheduleDescription,
             conversationID: nil, startedAt: Self.date(run.startedAtMs ?? run.createdAtMs),
-            finishedAt: Self.date(run.finishedAtMs ?? run.updatedAtMs), outputPreview: failureDetail, logPath: nil))
+            finishedAt: Self.date(run.finishedAtMs ?? run.updatedAtMs), outputPreview: failureDetail, logPath: nil)
     }
 
     func synchronizeAutomationLogs(_ automations: [MacAutomation]) {
         guard let automationClient else { return }
+        var seen = Set(entries.compactMap { $0.automationIdentity?.occurrenceID })
+        var newEntries: [MacActivityEntry] = []
         for automation in automations {
             do {
-                for run in try automationClient.listAutomationRuns(automationID: automation.id.uuidString.lowercased(), limit: 10_000) {
-                    if run.status == "launch_failed" { recordAutomationLaunchFailure(automation, run: run); continue }
-                    guard let receipt = try automationClient.observeAutomationExecution(occurrenceID: run.id).receipt else { continue }
-                    recordAutomationRun(automation, startedAt: Self.date(run.startedAtMs ?? run.createdAtMs), receipt: receipt, logURL: nil)
+                let runs = try automationClient.listAutomationRuns(automationID: automation.id.uuidString.lowercased(), limit: 10_000)
+                for run in runs where seen.insert(run.id).inserted {
+                    if let receipt = run.receipt {
+                        newEntries.append(automationEntry(automation, startedAt: Self.date(run.startedAtMs ?? run.createdAtMs),
+                                                          receipt: receipt, logURL: nil))
+                    } else if run.status == "launch_failed", let entry = launchFailureEntry(automation, run: run) {
+                        newEntries.append(entry)
+                    }
                 }
             } catch { lastError = error.localizedDescription }
         }
+        guard !newEntries.isEmpty else { return }
+        merge(newEntries)
     }
 
     func remove(_ entry: MacActivityEntry) {
@@ -280,11 +295,13 @@ final class MacActivityStore {
     }
 
     private func insert(_ entry: MacActivityEntry) {
-        entries.insert(entry, at: 0)
-        entries.sort { $0.finishedAt > $1.finishedAt }
-        if entries.count > maximumEntries {
-            entries.removeLast(entries.count - maximumEntries)
-        }
+        merge([entry])
+    }
+
+    private func merge(_ additions: [MacActivityEntry]) {
+        let newest = (additions + entries).sorted { $0.finishedAt > $1.finishedAt }.prefix(maximumEntries)
+        guard !newest.elementsEqual(entries, by: { $0.id == $1.id }) else { return }
+        entries = Array(newest)
         persist()
     }
 

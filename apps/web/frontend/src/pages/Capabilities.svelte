@@ -121,8 +121,9 @@
     function displayName(item: Capability) { return capabilityName(item, t($locale, 'capability.unnamed')); }
     function showError(cause: unknown, inDialog = false) {
         if (disposed) return;
-        const nextError = cause instanceof CapabilityValidationError ? cause.key : 'capability.requestFailed';
-        const nextDetail = cause instanceof CapabilityValidationError ? '' : errorMessage(cause);
+        const conflict = cause instanceof ApiError && (cause.code === 'skill_settings_conflict' || cause.code === 'mcp_settings_conflict');
+        const nextError = conflict ? 'capability.conflict' : cause instanceof CapabilityValidationError ? cause.key : 'capability.requestFailed';
+        const nextDetail = conflict || cause instanceof CapabilityValidationError ? '' : errorMessage(cause);
         if (inDialog) {
             dialogError = nextError;
             dialogErrorDetail = nextDetail;
@@ -288,33 +289,21 @@
         if (dirty && !await confirmation.ask({ title: t($locale, 'capability.discardTitle'), description: t($locale, 'capability.discardBody'), confirmLabel: t($locale, 'capability.discard'), cancelLabel: t($locale, 'capability.keepEditing'), destructive: true })) return;
         if (!disposed) { dialog.close(); original = undefined; dialogError = ''; dialogErrorDetail = ''; }
     }
-    async function persist(replacement?: Capability) {
+    async function persist(replacement?: Capability, inlineIndex?: number) {
         if (disposed || busy || !settings) return;
-        busy = true; dialogError = ''; dialogErrorDetail = ''; notice = '';
+        const inDialog = inlineIndex === undefined;
+        busy = true; error = ''; dialogError = ''; dialogErrorDetail = ''; notice = '';
         try {
-            const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { method: 'POST', body: JSON.stringify(capabilityMutation(settings, mode, selected, replacement)) }));
+            const mutation = capabilityMutation(settings, mode, inlineIndex ?? selected, replacement);
+            const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { method: 'POST', body: JSON.stringify(mutation) }));
             if (disposed) return;
             settings = result;
             executionBackends = result.execution_backends;
-            dialog.close(); original = undefined; dialogError = ''; dialogErrorDetail = ''; notice = replacement ? 'capability.saved' : 'capability.deleted';
+            if (inDialog) { dialog.close(); original = undefined; }
+            notice = replacement ? 'capability.saved' : 'capability.deleted';
         } catch (cause) {
             showError(cause instanceof CapabilityValidationError && cause.key === 'capability.loadFailed'
-                ? new CapabilityValidationError('capability.requestFailed') : cause, true);
-        } finally { busy = false; }
-    }
-    async function toggleInline(item: Capability, index: number, enabled: boolean) {
-        if (disposed || busy || !settings) return;
-        busy = true; error = ''; notice = '';
-        try {
-            const replacement = { ...item, enabled };
-            const result = capabilitySnapshot(await api<unknown>('/api/agent/settings', { method: 'POST', body: JSON.stringify(capabilityMutation(settings, mode, index, replacement)) }));
-            if (disposed) return;
-            settings = result;
-            executionBackends = result.execution_backends;
-            notice = 'capability.saved';
-        } catch (cause) {
-            showError(cause instanceof CapabilityValidationError && cause.key === 'capability.loadFailed'
-                ? new CapabilityValidationError('capability.requestFailed') : cause);
+                ? new CapabilityValidationError('capability.requestFailed') : cause, inDialog);
         } finally { busy = false; }
     }
     async function save(event: SubmitEvent) {
@@ -431,7 +420,7 @@
                             <input type="checkbox" role="switch" aria-label={displayName(item)} checked={item.enabled !== false} disabled={busy} onchange={event => {
                                 const next = event.currentTarget.checked;
                                 event.currentTarget.checked = item.enabled !== false;
-                                void toggleInline(item, index, next);
+                                void persist({ ...item, enabled: next }, index);
                             }} />
                         </label>
                     </div>

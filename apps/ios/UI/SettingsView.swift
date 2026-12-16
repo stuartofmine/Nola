@@ -525,7 +525,7 @@ struct SettingsView: View {
                 logger.log(.warn, "SettingsView", "Failed to clear memories", metadata: ["error": error.localizedDescription])
             }
             do {
-                let userSkills = try runtime.listSkills().filter { $0.source != "built_in" }
+                let userSkills = try runtime.listSkills().filter { $0.source == .user }
                 for skill in userSkills {
                     do {
                         _ = try runtime.deleteUserSkill(id: skill.id, deletedAtMs: clearedAtMs)

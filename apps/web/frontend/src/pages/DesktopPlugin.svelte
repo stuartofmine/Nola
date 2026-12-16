@@ -117,9 +117,7 @@
         error = '';
         void (async () => {
             try {
-                const doc = await api<DesktopPluginDocument>('/api/desktop-plugin-pages', {
-                    method: 'POST',
-                    body: JSON.stringify({ id: item.id, reload: nonce }),
+                const doc = await api<DesktopPluginDocument>(`/api/plugins/pages?${new URLSearchParams({ id: item.id, reload: String(nonce) })}`, {
                     signal: controller.signal,
                 });
                 if (controller.signal.aborted) return;

@@ -376,19 +376,16 @@ fn strip_continuation_reasoning(continuation: &mut Option<nola_types::ProviderCo
     }
 }
 
-fn head_tail_truncate(text: &str, max_chars: usize) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_chars || max_chars < 64 {
+pub(crate) fn head_tail_truncate(text: &str, max_chars: usize) -> Option<String> {
+    if max_chars < 64 || text.len() <= max_chars {
         return None;
     }
-    let keep_head = (max_chars * 2) / 3;
-    let keep_tail = max_chars.saturating_sub(keep_head).max(16);
-    let dropped = chars.len().saturating_sub(keep_head + keep_tail);
-    let head: String = chars[..keep_head].iter().collect();
-    let tail: String = chars[chars.len().saturating_sub(keep_tail)..].iter().collect();
-    Some(format!(
-        "{head}\n... [truncated {dropped} chars for context budget] ...\n{tail}"
-    ))
+    let count = text.chars().count();
+    let dropped = count.checked_sub(max_chars).filter(|&n| n > 0)?;
+    let keep_head = max_chars * 2 / 3;
+    let head = &text[..text.char_indices().nth(keep_head)?.0];
+    let tail = &text[text.char_indices().rev().nth(max_chars - keep_head - 1)?.0..];
+    Some(format!("{head}\n... [truncated {dropped} chars for context budget] ...\n{tail}"))
 }
 
 fn truncate_massive_messages(history: &mut [HistoryMessage], target_tokens: usize) {
@@ -663,7 +660,7 @@ fn extract_working_state_ledger(slice: &[HistoryMessage]) -> WorkingStateLedger 
                         .collect::<Vec<_>>()
                         .join(" ");
                     if idx == 0 && ledger.goal.is_none() && !flat.is_empty() {
-                        ledger.goal = Some(flat.chars().take(500).collect());
+                        ledger.goal = Some(head_tail_truncate(&flat, 500).unwrap_or(flat));
                     } else if !flat.is_empty() {
                         if is_constraint_directive(&flat) {
                             push_unique_bounded(

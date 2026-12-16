@@ -10,7 +10,6 @@
         groupToolCallsByStage,
         resolveActiveStage,
         resolveAnchorToolCall,
-        summarizeStageCounts,
     } from '../../lib/executionStages';
     import { pushToast } from '../../lib/toast';
     import type { V2ToolCall } from '../../lib/v2Chat';
@@ -35,10 +34,6 @@
     const activeLive = $derived(isLive || runningTools.length > 0);
     const activeStage = $derived(resolveActiveStage(toolCalls, stage, hasContent));
     const stageGroups = $derived(groupToolCallsByStage(toolCalls));
-    const stageCounts = $derived(summarizeStageCounts(toolCalls, 3));
-    // The runtime cursor can include model rounds, not just the displayed tool rows.
-    const totalSteps = $derived(toolCalls.length);
-
     let nowMs = $state(Date.now());
     $effect(() => {
         if (!activeLive) return;
@@ -66,12 +61,6 @@
         const preview = formatToolInlinePreview(anchor, '') || localizedToolName($locale, anchor.name);
         return preview;
     });
-
-    const completedStageClauses = $derived(
-        stageCounts.map(item =>
-            t($locale, `chatPage.execStageDone_${item.stage}`, { count: item.count }),
-        ),
-    );
 
     let selectedPayload = $state<Record<string, 'in' | 'out'>>({});
     let copiedKey = $state<string | null>(null);
@@ -108,11 +97,6 @@
             {/if}
         {:else}
             <span class="exec-title">{t($locale, 'chatPage.execProcess')}</span>
-            {#if completedStageClauses.length > 0}
-                <span class="exec-summary-clauses">· {completedStageClauses.join(' · ')}</span>
-            {:else if totalSteps > 0}
-                <span class="exec-meta">· {t($locale, 'chatPage.execSteps', { count: totalSteps })}</span>
-            {/if}
             {#if elapsedText}
                 <span class="exec-meta">· {elapsedText}</span>
             {/if}
@@ -150,7 +134,8 @@
                 <div class="tool-stage-list">
                     {#each group.calls as tc (tc.callId)}
                         {@const createConflict = tc.name === 'write_file' && tc.status === 'failed' && tc.summary?.startsWith('already_exists:')}
-                        {@const summary = createConflict ? t($locale, 'chatPage.existingFileKept') : (tc.summary ?? '').trim()}
+                        {@const skillDisabled = tc.name === 'skill_load' && tc.status === 'failed' && tc.summary?.startsWith('skill_disabled:')}
+                        {@const summary = createConflict ? t($locale, 'chatPage.existingFileKept') : skillDisabled ? t($locale, 'chatPage.skillDisabled') : (tc.summary ?? '').trim()}
                         {@const inlinePreview = formatConcreteToolTitle(tc, $locale) || formatToolInlinePreview(tc, createConflict ? '' : summary)}
                         {@const formattedArgs = formatToolArguments(tc.arguments)}
                         {@const isSubagentTool = tc.name === 'spawn_agent' || tc.name === 'delegate_expert' || tc.name === 'task_control'}
@@ -287,13 +272,6 @@
         color: var(--content);
         white-space: nowrap;
         flex: none;
-    }
-    .exec-summary-clauses {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--muted);
     }
     .exec-meta {
         font-size: 12px;

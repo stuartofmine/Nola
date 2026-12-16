@@ -3,7 +3,7 @@ import { t, type Locale } from './i18n.ts';
 export type ResultSummary = {
     conversationId?: string | null; runId?: string | null;
     resultId: string; sourceId: string; sourceName: string; sourceUrl: string; sourceFormat: string;
-    status: string; scheduledAt: string; createdAt: string; previewText: string; ackCount: number; expired: boolean;
+    failureCode?: string; status: string; scheduledAt: string; createdAt: string; previewText: string; ackCount: number; expired: boolean;
 };
 export type ResultDetail = ResultSummary & {
     fetchedAt: string; llmSummaryText: string; failureReason?: string;
@@ -15,11 +15,14 @@ export function executionConversationLink(conversationId: unknown, runId: unknow
 }
 const resultStatusAliases: Record<string, string> = {
     waiting_for_input: 'waiting_input',
+    waiting: 'waiting_input',
+    succeeded: 'success',
     completed: 'action_completed',
 };
 export function resultStatus(value: string, locale: Locale): string {
+    if (value === 'paused') return t(locale, 'chatActivity.goalPaused');
     const normalized = Object.hasOwn(resultStatusAliases, value) ? resultStatusAliases[value] : value;
-    return ['answered', 'action_completed', 'delegation_accepted', 'incomplete', 'blocked', 'cancelled', 'failed', 'running', 'waiting_input', 'queued', 'idle'].includes(normalized) ? t(locale, `activity.status.${normalized}`) : value;
+    return ['answered', 'action_completed', 'delegation_accepted', 'incomplete', 'blocked', 'cancelled', 'failed', 'running', 'waiting_input', 'queued', 'idle', 'success', 'skipped', 'partial'].includes(normalized) ? t(locale, `activity.status.${normalized}`) : value;
 }
 export function resultFormat(value: string, locale: Locale): string {
     if (value === 'agent') return t(locale, 'activity.agent');

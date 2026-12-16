@@ -258,7 +258,8 @@ export function emptyV2TokenUsage(): V2TokenUsage {
 export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
     if (!raw || typeof raw !== 'object') return null;
     const o = raw as Record<string, unknown>;
-    const input = Number(o.input_tokens ?? o.inputTokens ?? 0);
+    const cache = o.conversation_cache_usage as Record<string, unknown> | undefined;
+    const input = Number(cache?.input_tokens ?? o.input_tokens ?? o.inputTokens ?? 0);
     const output = Number(o.output_tokens ?? o.outputTokens ?? 0);
     const cacheRead = Number(o.cache_read_tokens ?? o.cacheReadTokens ?? 0);
     const cacheWrite = Number(o.cache_write_tokens ?? o.cacheWriteTokens ?? 0);
@@ -282,30 +283,6 @@ export function parseV2TokenUsage(raw: unknown): V2TokenUsage | null {
         cache_write_tokens: Math.max(0, Math.round(cacheWrite)),
         cache_hit_rate: Math.max(0, Math.min(100, explicitRate)),
         usage_reported: usageReported && (input > 0 || output > 0 || cacheRead > 0 || cacheWrite > 0 || o.usage_reported === true || o.usageReported === true),
-    };
-}
-
-export function mergeV2TokenUsage(prev: V2TokenUsage, delta: V2TokenUsage): V2TokenUsage {
-    const input = prev.input_tokens + delta.input_tokens;
-    const output = prev.output_tokens + delta.output_tokens;
-    const cacheRead = prev.cache_read_tokens + delta.cache_read_tokens;
-    const cacheWrite = prev.cache_write_tokens + delta.cache_write_tokens;
-    const cacheHitRate = input > 0 ? Math.min(100, (cacheRead / input) * 100) : 0;
-    const usageReported = Boolean(
-        prev.usage_reported ||
-            delta.usage_reported ||
-            input > 0 ||
-            output > 0 ||
-            cacheRead > 0 ||
-            cacheWrite > 0,
-    );
-    return {
-        input_tokens: input,
-        output_tokens: output,
-        cache_read_tokens: cacheRead,
-        cache_write_tokens: cacheWrite,
-        cache_hit_rate: cacheHitRate,
-        usage_reported: usageReported,
     };
 }
 
@@ -860,11 +837,6 @@ async function loadChatModels(signal?: AbortSignal) {
     };
 }
 
-export async function hasConfiguredChatModel(signal?: AbortSignal): Promise<boolean> {
-    const { remote, local } = await loadChatModels(signal);
-    return remote.length > 0 || local.length > 0;
-}
-
 export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
     const { remote, local } = await loadChatModels(signal);
     const choices: V2ModelChoice[] = [];
@@ -956,9 +928,7 @@ export async function loadV2MessagesWithUsage(
         messages?: unknown[];
         beforeOrdinal?: number;
         eventSequence?: number;
-        usage?: { context_breakdown?: unknown; usageReported?: boolean };
-        context_breakdown?: unknown;
-        contextBreakdown?: unknown;
+        usage?: { context_breakdown?: unknown };
     }>(`${conversationUrl(id)}/messages?${query}`, { signal });
     const messages = Array.isArray(res.messages)
         ? res.messages.map((raw, idx) => {
@@ -1015,12 +985,7 @@ export async function loadV2MessagesWithUsage(
           })
         : [];
     const usage = parseV2TokenUsage(res.usage) ?? emptyV2TokenUsage();
-    const contextBreakdown = parseV2ContextBreakdown(
-        res.usage?.context_breakdown ?? res.context_breakdown ?? res.contextBreakdown,
-    );
-    if (contextBreakdown && res.usage?.usageReported === false) {
-        contextBreakdown.estimated = true;
-    }
+    const contextBreakdown = parseV2ContextBreakdown(res.usage?.context_breakdown);
     const cursor = res.beforeOrdinal;
     const beforeOrdinal = typeof cursor === 'number' && Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const eventSequence = typeof res.eventSequence === 'number' && Number.isSafeInteger(res.eventSequence)
@@ -1341,8 +1306,8 @@ export async function respondV2UserInput(
     });
 }
 
-export async function compactV2Conversation(conversationId: string): Promise<{ summary: string }> {
-    return api<{ summary: string }>(`${conversationUrl(conversationId)}/compact`, {
+export async function compactV2Conversation(conversationId: string) {
+    return api<{ compacted: boolean }>(`${conversationUrl(conversationId)}/compact`, {
         method: 'POST',
         body: '{}',
     });
@@ -2929,7 +2894,6 @@ export interface V2LiveTurnSnapshot {
     stage_detail?: string | null;
     step_count?: number | null;
     stage_timeline?: V2StageTimelineEntry[];
-    context_breakdown?: V2ContextBreakdown | null;
     started_at_ms: number;
     updated_at_ms: number;
 }
@@ -2944,9 +2908,6 @@ export interface V2ConversationRuntimeSnapshot {
     pending_interactions: V2RuntimePendingInteraction[];
     control: V2ConversationControlState;
     background_tasks: V2SubagentTask[];
-    context_breakdown?: V2ContextBreakdown | null;
-    conversation_cache_usage?: V2TokenUsage | null;
-    cache_hit_rate?: number | null;
     last_error?: string | null;
     last_error_detail?: CanonicalError | null;
     updated_at_ms: number;
@@ -3127,32 +3088,6 @@ export function parseRuntimeSnapshot(
           : [];
     const background_tasks = parseTaskList(bgRaw);
     const lastErrorDetail = parseCanonicalError(raw.last_error_detail) ?? null;
-    const contextBreakdown = parseV2ContextBreakdown(
-        raw.context_breakdown ?? raw.contextBreakdown,
-    );
-    const rawCacheUsageObj =
-        (raw.conversation_cache_usage ?? raw.conversationCacheUsage) as Record<string, unknown> | null | undefined;
-    const rawUsageExplicitlyUnreported = Boolean(
-        rawCacheUsageObj &&
-            typeof rawCacheUsageObj === 'object' &&
-            (rawCacheUsageObj.usage_reported === false || rawCacheUsageObj.usageReported === false),
-    );
-    const conversationCacheUsage = parseV2TokenUsage(rawCacheUsageObj);
-    const rawCacheHitRate = raw.cache_hit_rate ?? raw.cacheHitRate;
-    const cacheHitRate =
-        rawUsageExplicitlyUnreported && !conversationCacheUsage
-            ? null
-            : typeof rawCacheHitRate === 'number' && Number.isFinite(rawCacheHitRate)
-              ? conversationCacheUsage && conversationCacheUsage.usage_reported !== false && (conversationCacheUsage.input_tokens > 0 || conversationCacheUsage.cache_read_tokens > 0)
-                  ? Math.max(0, Math.min(100, rawCacheHitRate))
-                  : rawCacheHitRate > 0
-                    ? Math.max(0, Math.min(100, rawCacheHitRate))
-                    : null
-              : conversationCacheUsage &&
-                  conversationCacheUsage.usage_reported !== false &&
-                  conversationCacheUsage.input_tokens > 0
-                ? conversationCacheUsage.cache_hit_rate
-                : null;
     return {
         schema_version: Number(raw.schema_version ?? 1),
         conversation_id: String(raw.conversation_id ?? fallbackConversationId),
@@ -3169,9 +3104,6 @@ export function parseRuntimeSnapshot(
                       const parsedStageTimeline = parseV2StageTimeline(
                           lt.stage_timeline ?? lt.stageTimeline,
                       );
-                      const parsedLtBreakdown = parseV2ContextBreakdown(
-                          lt.context_breakdown ?? lt.contextBreakdown,
-                      );
                       const rawStepCount = lt.step_count ?? lt.stepCount;
                       return {
                           ...(lt as unknown as V2LiveTurnSnapshot),
@@ -3187,7 +3119,6 @@ export function parseRuntimeSnapshot(
                                   ? Math.max(0, Math.round(rawStepCount))
                                   : null,
                           stage_timeline: parsedStageTimeline.length ? parsedStageTimeline : undefined,
-                          context_breakdown: parsedLtBreakdown ?? null,
                       };
                   })()
                 : null,
@@ -3207,9 +3138,6 @@ export function parseRuntimeSnapshot(
             updated_at_ms: Number(ctrlRaw.updated_at_ms ?? 0),
         },
         background_tasks,
-        context_breakdown: contextBreakdown,
-        conversation_cache_usage: conversationCacheUsage,
-        cache_hit_rate: cacheHitRate,
         last_error: typeof raw.last_error === 'string' ? raw.last_error : lastErrorDetail?.user_message ?? null,
         last_error_detail: lastErrorDetail,
         updated_at_ms: Number(raw.updated_at_ms ?? 0),

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nola_store::Store;
 use nola_tools::{path_within_workspace, ToolContext, ToolHandler, ToolRegistry};
 use nola_types::{
-    new_id, now_ms, sha256_hex, CapabilityDomain, LocalModelRecord, McpServerConfig, McpTransport,
+    new_id, now_ms, sha256_hex, CapabilityDomain, LocalModelRecord, McpServerConfig,
     PluginRecord, ToolExecutionResult, ToolSpec,
 };
 use serde::{Deserialize, Serialize};
@@ -4511,41 +4511,57 @@ pub fn remove_plugin_package(suite: &ModulesSuite, id: &str) -> Result<bool, nol
     suite.delete_record(KIND_PLUGIN, id)
 }
 
-fn parse_plugin_mcp_server(plugin_id: &str, raw: &Value) -> Result<McpServerConfig, String> {
-    if let Ok(mut cfg) = serde_json::from_value::<McpServerConfig>(raw.clone()) {
-        if cfg.id.trim().is_empty() {
-            cfg.id = format!("plugin:{plugin_id}:{}", cfg.name);
-        }
-        return Ok(cfg);
+/// Normalize the editor and manifest encodings once, then let the typed
+/// transport schema validate arguments, headers, environment and OAuth options.
+pub fn parse_mcp_fields(
+    mut fields: serde_json::Map<String, Value>, id: String, name: String,
+) -> Result<nola_store::db::McpRecord, String> {
+    #[derive(Deserialize)]
+    struct Entry {
+        #[serde(flatten)]
+        config: McpServerConfig,
+        #[serde(flatten)]
+        extras: serde_json::Map<String, Value>,
     }
-    let a = Args(raw);
-    let name = a
-        .str_any_trimmed(&["name", "id"])
-        .ok_or_else(|| format!("plugin '{plugin_id}' MCP entry missing name/id"))?
-        .to_string();
-    let id = a
-        .str_trimmed("id")
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("plugin:{plugin_id}:{name}"));
-    let transport = match a.str_or("transport", "").to_ascii_lowercase().as_str() {
-        "streamable_http" | "http" => McpTransport::StreamableHttp,
-        "server_sent_events" | "sse" => McpTransport::ServerSentEvents,
-        _ if a.str("url").is_some() => McpTransport::StreamableHttp,
-        _ => McpTransport::Stdio,
+    fields.insert("id".into(), json!(id));
+    fields.insert("name".into(), json!(name));
+    fields.entry("enabled").or_insert(json!(true));
+    if let Some(endpoint) = fields.remove("endpoint") {
+        fields.entry("url").or_insert(endpoint);
+    }
+    if let Some(Value::Array(argv)) = fields.get("command") {
+        let Some((command, args)) = argv.split_first() else {
+            return Err("empty MCP command".into());
+        };
+        let mut args = args.to_vec();
+        if let Some(explicit) = fields.get("args") {
+            args.extend_from_slice(explicit.as_array().ok_or("invalid MCP arguments")?);
+        }
+        fields.insert("command".into(), command.clone());
+        fields.insert("args".into(), Value::Array(args));
+    }
+    let has_command = fields.get("command").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    let transport = match fields.get("transport").and_then(Value::as_str)
+        .unwrap_or("").trim().to_ascii_lowercase().as_str() {
+        "" if has_command => "stdio",
+        "stdio" => "stdio",
+        "" | "http" | "streamable_http" | "streamable-http" => "streamable_http",
+        "sse" | "server_sent_events" | "server-sent-events" => "server_sent_events",
+        _ => return Err("unsupported MCP transport".into()),
     };
-    Ok(McpServerConfig {
-        id,
-        name,
-        transport,
-        enabled: a.bool("enabled", true),
-        command: a.str("command").map(str::to_string),
-        args: a.str_list("args"),
-        env: a.str_map("env"),
-        url: a.str("url").map(str::to_string),
-        headers: a.str_map("headers"),
-        oauth_client_id: a.str("oauth_client_id").map(str::to_string),
-        oauth_scopes: a.str_list("oauth_scopes"),
-    })
+    fields.insert("transport".into(), json!(transport));
+    let entry: Entry = serde_json::from_value(Value::Object(fields)).map_err(|_| "invalid MCP configuration")?;
+    let mut row = nola_store::db::McpRecord::new(entry.config);
+    row.extras = entry.extras;
+    Ok(row)
+}
+
+fn parse_plugin_mcp_server(plugin_id: &str, raw: &Value) -> Result<McpServerConfig, String> {
+    let a = Args(raw);
+    let name = a.str_any_trimmed(&["name", "id"])
+        .ok_or_else(|| format!("plugin '{plugin_id}' MCP entry missing name/id"))?;
+    let id = a.str_trimmed("id").map(str::to_owned).unwrap_or_else(|| format!("plugin:{plugin_id}:{name}"));
+    Ok(parse_mcp_fields(raw.as_object().ok_or("invalid MCP entry")?.clone(), id, name.to_owned())?.config)
 }
 
 fn collect_plugin_tools(manifest: &Value, id: &str, dir: &Path, summary: &mut PluginRuntimeSummary) {
@@ -4623,15 +4639,24 @@ fn active_plugin_tools(store: &Store, workspace: &Path) -> Result<Vec<InstalledP
 }
 
 pub fn effective_mcp_servers(store: &Store, workspace: &Path) -> Result<Vec<McpServerConfig>, nola_store::StoreError> {
-    let mut servers = store.list_mcp_servers()?;
-    for plugin in active_plugin_tools(store, workspace)? {
-        for server in plugin.servers {
-            if !servers.iter().any(|existing| existing.id == server.id) {
-                servers.push(server);
-            }
+    Ok(effective_mcp_records(store, workspace)?.into_iter().map(|r| r.config).collect())
+}
+
+pub fn plugin_mcp_servers(store: &Store, workspace: &Path) -> Result<impl Iterator<Item=McpServerConfig>, nola_store::StoreError> {
+    Ok(active_plugin_tools(store, workspace)?.into_iter().flat_map(|p| p.servers))
+}
+
+pub fn effective_mcp_records(store: &Store, workspace: &Path) -> Result<Vec<nola_store::db::McpRecord>, nola_store::StoreError> {
+    let mut records = store.mcp_records()?;
+    for server in plugin_mcp_servers(store, workspace)? {
+        if !records.iter().any(|r| r.config.id == server.id) {
+            let mut record = nola_store::db::McpRecord::new(server);
+            record.created_at_ms = 0;
+            record.revision = 1;
+            records.push(record);
         }
     }
-    Ok(servers)
+    Ok(records)
 }
 
 pub(crate) fn installed_skill_dirs(store: &Store, workspace: &Path) -> Vec<PathBuf> {
@@ -4792,11 +4817,8 @@ fn build_page_descriptor(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(raw_page_id);
-    let title_i18n = item
-        .get("title_i18n")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let mut title_i18n = item["title_i18n"].as_object().cloned().unwrap_or_default();
+    title_i18n.retain(|_, value| value.as_str().is_some_and(|text| !text.trim().is_empty()));
     let icon = item
         .get("icon")
         .and_then(Value::as_str)
@@ -4833,11 +4855,9 @@ fn build_page_descriptor(
         .get("keep_alive")
         .and_then(Value::as_bool)
         .unwrap_or(true);
-    let permissions: Vec<Value> = item
-        .get("permissions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_else(|| vec![json!("storage.plugin")]);
+    let permissions = item["permissions"].as_array()
+        .map(|values| values.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_else(|| vec!["storage.plugin"]);
     let package = item
         .get("package")
         .and_then(Value::as_str)
@@ -5327,14 +5347,15 @@ pub fn list_plugin_pages(store: &Store, workspace_root: &Path) -> Vec<Value> {
                     Some("local_service"),
                     dsh_cli_available,
                 ) {
-                    if !pages.iter().any(|existing| existing["id"] == desc["id"]) {
-                        pages.push(desc);
-                    }
+                    pages.push(desc);
                 }
             }
         }
     }
 
+    // Keep the first source in discovery order, including for document reads.
+    let mut seen = std::collections::BTreeSet::new();
+    pages.retain(|page| seen.insert(page["id"].as_str().unwrap_or_default().to_owned()));
     // Merge sidebar pin/order overrides from KV `plugin_sidebar_prefs`
     if let Some(prefs_map) = prefs.as_object() {
         for page in &mut pages {
@@ -5359,7 +5380,10 @@ pub fn list_plugin_pages(store: &Store, workspace_root: &Path) -> Vec<Value> {
     pages.sort_by(|a, b| {
         let oa = a["sidebar"]["order"].as_i64().unwrap_or(50);
         let ob = b["sidebar"]["order"].as_i64().unwrap_or(50);
-        oa.cmp(&ob).then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        let pinned = |page: &Value| page["sidebar"]["pinned"] == true;
+        pinned(b).cmp(&pinned(a))
+            .then_with(|| oa.cmp(&ob))
+            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
     pages
 }

@@ -25,7 +25,7 @@ nonisolated public struct PromptSegment {
     public let content: String
 }
 
-nonisolated public struct UserMCPServer: Codable, Equatable, Identifiable {
+nonisolated public struct UserMCPServer: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
     public var endpoint: String
@@ -68,7 +68,7 @@ nonisolated public struct UserMCPServer: Codable, Equatable, Identifiable {
     }
 }
 
-nonisolated public struct UserUploadedContextItem: Codable, Equatable, Identifiable {
+nonisolated public struct UserUploadedContextItem: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
     public var content: String
@@ -406,10 +406,10 @@ nonisolated public protocol ChatMemoryProfileStore: AnyObject {
 }
 
 nonisolated protocol ChatSkillEditingStore: AnyObject, Sendable {
-    func loadSkillEditor(id: UUID) throws -> IOSCanonicalSkillEditor
-    func saveSkill(_ item: UserUploadedContextItem, expected: IOSCanonicalSkillEditor?) throws -> IOSCanonicalSkillEditor
-    func setSkillEnabled(_ enabled: Bool, expected: IOSCanonicalSkillEditor) throws -> IOSCanonicalSkillEditor
-    func deleteSkill(expected: IOSCanonicalSkillEditor) throws -> Bool
+    func loadSkillEditor(id: UUID) throws -> AppleCanonicalSkillEditor
+    func saveSkill(_ item: UserUploadedContextItem, expected: AppleCanonicalSkillEditor?) throws -> AppleCanonicalSkillEditor
+    func setSkillEnabled(_ enabled: Bool, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor
+    func deleteSkill(expected: AppleCanonicalSkillEditor) throws -> Bool
 }
 
 nonisolated struct ChatCapabilityLibrarySnapshot: Sendable {
@@ -477,12 +477,12 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
             var builtInKeys: [UUID: String] = [:]
             let skills = try applicationRuntime.listSkills().compactMap { record -> UserUploadedContextItem? in
                 if let item = record.uploadedContextItem {
-                    if ["built_in", "builtin"].contains(record.source), record.instructionsRef.hasPrefix("builtin://") {
+                    if record.source == .builtIn, record.instructionsRef.hasPrefix("builtin://") {
                         builtInKeys[item.id] = String(record.instructionsRef.dropFirst("builtin://".count))
                     }
                     return item
                 }
-                if record.source == "built_in" || record.source == "builtin" {
+                if record.source == .builtIn {
                     return nil
                 }
                 throw IOSApplicationRuntimeError.rejected("Cannot decode Skill: \(record.id)")
@@ -547,7 +547,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
         }
     }
 
-    func loadSkillEditor(id: UUID) throws -> IOSCanonicalSkillEditor {
+    func loadSkillEditor(id: UUID) throws -> AppleCanonicalSkillEditor {
         try queue.sync {
             guard let snapshot = try applicationRuntime.skillEditor(id: id.uuidString.lowercased()),
                   snapshot.record.deletedAtMs == nil else {
@@ -558,7 +558,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     }
 
     @discardableResult
-    func saveSkill(_ item: UserUploadedContextItem, expected: IOSCanonicalSkillEditor?) throws -> IOSCanonicalSkillEditor {
+    func saveSkill(_ item: UserUploadedContextItem, expected: AppleCanonicalSkillEditor?) throws -> AppleCanonicalSkillEditor {
         try queue.sync {
             guard !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   !item.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -571,7 +571,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
             let proposed = item.canonicalSkill
             guard let expected else { return try applicationRuntime.createUserSkill(proposed) }
             let current = expected.record
-            let input = IOSCanonicalSkill(
+            let input = AppleCanonicalSkill(
                 id: proposed.id, source: current.source,
                 version: proposed.instructionsText == current.instructionsText ? current.version : UUID().uuidString,
                 displayName: proposed.displayName, summary: proposed.summary, category: current.category,
@@ -585,7 +585,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     }
 
     @discardableResult
-    func setSkillEnabled(_ enabled: Bool, expected: IOSCanonicalSkillEditor) throws -> IOSCanonicalSkillEditor {
+    func setSkillEnabled(_ enabled: Bool, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor {
         try queue.sync {
             try applicationRuntime.setSkillEnabled(enabled, expected: expected,
                 updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
@@ -593,7 +593,7 @@ nonisolated public final class CanonicalChatMemoryProfileStore: ChatMemoryProfil
     }
 
     @discardableResult
-    func deleteSkill(expected: IOSCanonicalSkillEditor) throws -> Bool {
+    func deleteSkill(expected: AppleCanonicalSkillEditor) throws -> Bool {
         try queue.sync {
             try applicationRuntime.deleteUserSkill(expected: expected,
                 deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000))
@@ -828,7 +828,6 @@ nonisolated public struct ConversationContextUsage {
     public let suggestionDetails: [ContextSuggestion]
     public let suggestions: [String]
     public let coreAction: String
-    public let coreArchiveMessageIDs: [UUID]
     public var cacheInputTokens: Int? = nil
     public var cachedInputTokens: Int? = nil
     public var cacheWriteInputTokens: Int? = nil
@@ -850,7 +849,7 @@ nonisolated public struct ConversationContextUsage {
             uploadedDocumentsTokens: 0, supplementalTokens: 0, activeMessageCount: 0,
             archivedMessageCount: 0, sessionMemory: "", longTermMemory: "", userPreferences: "",
             mcpServers: [], uploadedSkills: [], uploadedDocuments: [], lastCompactedAt: nil,
-            suggestionDetails: [], suggestions: [], coreAction: "none", coreArchiveMessageIDs: [])
+            suggestionDetails: [], suggestions: [], coreAction: "none")
         value.hasEstimatedBreakdown = false
         return value
     }
@@ -896,8 +895,7 @@ nonisolated public struct ConversationContextUsage {
             lastCompactedAt: lastCompactedAt,
             suggestionDetails: suggestionDetails,
             suggestions: suggestions,
-            coreAction: coreAction,
-            coreArchiveMessageIDs: coreArchiveMessageIDs
+            coreAction: coreAction
         )
         result.cacheInputTokens = cacheInputTokens
         result.cachedInputTokens = cachedInputTokens
@@ -978,44 +976,22 @@ public final class DefaultContextManager {
         }
     }
     
-    private func prepareContextWithCore(
+    private func contextInput(
         activeMessages: [ConversationMessage],
         components: [AgentCoreContextComponent],
         tools: [AgentCoreJSONValue],
-        maxTokens: Int,
-        preserveRecentMessages: Int,
+        budget: AgentCoreContextPrepareBudget,
         mode: AgentCoreContextPrepareMode,
-        existingSummary: String?,
-        summaryResult: AgentCoreContextSummaryResult? = nil
-    ) -> AgentCoreContextPrepareResponse? {
-        let messages = activeMessages.map { message in
-            AgentCoreContextPrepareMessage(
-                id: message.id.uuidString,
-                role: message.role.rawValue,
-                content: message.text,
-                ephemeral: message.meta?["ephemeral"] == "true",
-                nolaEphemeral: message.meta?["_nola_ephemeral"] == "true"
-            )
-        }
-        return AgentCoreContextEngine.contextPrepare(
-            AgentCoreContextPrepareInput(
-                messages: messages,
-                tools: tools,
-                platform: .ios,
-                components: components,
-                budget: AgentCoreContextPrepareBudget(
-                    contextWindowTokens: maxTokens,
-                    reservedOutputTokens: 4_096,
-                    keepRecentMessages: preserveRecentMessages
-                ),
-                mode: mode,
-                existingSummary: existingSummary,
-                summaryResult: summaryResult
-            )
-        )
+        existingSummary: String?
+    ) -> AgentCoreContextPrepareInput {
+        AgentCoreContextPrepareInput(messages: activeMessages.map {
+            AgentCoreContextPrepareMessage(id: $0.canonicalMessageID, role: $0.role.rawValue, content: $0.text,
+                ephemeral: $0.meta?["ephemeral"] == "true", nolaEphemeral: $0.meta?["_nola_ephemeral"] == "true")
+        }, tools: tools, platform: .ios, components: components,
+            budget: budget, mode: mode, existingSummary: existingSummary)
     }
 
-    private func archivedMessageIDs(in conversation: Conversation) -> Set<UUID> {
+    private func archivedMessageIDs(in conversation: Conversation) -> Set<String> {
         Set(conversation.compactedMemoryEntries.flatMap(\.archivedMessageIDs))
     }
 
@@ -1064,7 +1040,7 @@ public final class DefaultContextManager {
         do {
             stage = try step(["type": .string("start"), "messages": .array(source),
                 "context_window_tokens": .signedInteger(Int64(window)),
-                "output_tokens": .signedInteger(Int64(plan.input.budget.reservedOutputTokens)),
+                "output_tokens": .signedInteger(Int64(plan.output.metrics.reservedOutputTokens)),
                 "target_tokens": .signedInteger(Int64(archive.targetSummaryTokens)), "instructions": .string(instructions)])
         } catch IOSApplicationRuntimeError.rejected {
             // A pure plan can refuse an insufficient summary window. Nothing
@@ -1260,8 +1236,7 @@ public final class DefaultContextManager {
 
     private func buildOutboundPayload(
         for conversationId: UUID,
-        maxTokens: Int,
-        preserveRecentMessages: Int,
+        budget: AgentCoreContextPrepareBudget,
         additionalComponents: [AgentCoreContextComponent],
         tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> CorePreparedOutboundPayload {
@@ -1277,16 +1252,15 @@ public final class DefaultContextManager {
             access: access
         ) + additionalComponents
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = messages.filter { !archivedMessageIDs.contains($0.id) }
-        guard let prepared = prepareContextWithCore(
+        let activeMessages = messages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
+        guard let prepared = AgentCoreContextEngine.contextPrepare(contextInput(
             activeMessages: activeMessages,
             components: components,
             tools: tools,
-            maxTokens: maxTokens,
-            preserveRecentMessages: preserveRecentMessages,
+            budget: budget,
             mode: .normal,
             existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        ) else {
+        )) else {
             throw ContextOutboundPreparationError.coreUnavailable
         }
         return try CorePreparedOutboundPayload(
@@ -1298,31 +1272,31 @@ public final class DefaultContextManager {
     public func prepareOutboundPayload(
         for conversationId: UUID,
         maxTokens: Int,
+        reservedOutputTokens: Int? = nil,
         preserveRecentMessages: Int = 8,
         additionalComponents: [AgentCoreContextComponent],
         tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> CorePreparedOutboundPayload {
+        let budget = AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens,
+            reservedOutputTokens: reservedOutputTokens, keepRecentMessages: preserveRecentMessages)
         do {
             return try await buildOutboundPayload(
                 for: conversationId,
-                maxTokens: maxTokens,
-                preserveRecentMessages: preserveRecentMessages,
+                budget: budget,
                 additionalComponents: additionalComponents,
                 tools: tools, disclosesToCloud: disclosesToCloud
             )
         } catch ContextOutboundPreparationError.summaryStillRequired {
             _ = try await compactConversationCore(
                 for: conversationId,
-                maxTokens: maxTokens,
-                preserveRecentMessages: preserveRecentMessages,
+                budget: budget,
                 force: false,
                 additionalComponents: additionalComponents,
                 tools: tools, disclosesToCloud: disclosesToCloud
             )
             return try await buildOutboundPayload(
                 for: conversationId,
-                maxTokens: maxTokens,
-                preserveRecentMessages: preserveRecentMessages,
+                budget: budget,
                 additionalComponents: additionalComponents,
                 tools: tools, disclosesToCloud: disclosesToCloud
             )
@@ -1626,7 +1600,7 @@ public final class DefaultContextManager {
         }
 
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        for msg in messages where archivedMessageIDs.contains(msg.id) {
+        for msg in messages where archivedMessageIDs.contains(msg.canonicalMessageID) {
             let content = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { continue }
             let score = hasQuery ? memoryMatchScore(text: content, query: normalized, terms: terms) : 0
@@ -1679,30 +1653,28 @@ public final class DefaultContextManager {
                 lastCompactedAt: nil,
                 suggestionDetails: [],
                 suggestions: [],
-                coreAction: "ready",
-                coreArchiveMessageIDs: []
+                coreAction: "ready"
             )
         }
 
         let profile = profileStore.loadProfile()
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = messages.filter { !archivedMessageIDs.contains($0.id) }
-        let archivedMessages = messages.filter { archivedMessageIDs.contains($0.id) }
+        let activeMessages = messages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
+        let archivedMessages = messages.filter { archivedMessageIDs.contains($0.canonicalMessageID) }
         let access = try (store as? LocalConversationStore)?.conversationAccess(for: conversation.id)
         let usageComponents = try await coreComponents(
             conversation: conversation,
             profile: profile,
             access: access
         )
-        let prepared = prepareContextWithCore(
+        let prepared = AgentCoreContextEngine.contextPrepare(contextInput(
             activeMessages: activeMessages,
             components: usageComponents,
             tools: [],
-            maxTokens: maxTokens,
-            preserveRecentMessages: 8,
+            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens),
             mode: .normal,
             existingSummary: access?.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) == true ? "" : conversation.sessionMemory
-        )
+        ))
         guard let prepared else {
             throw ContextOutboundPreparationError.coreUnavailable
         }
@@ -1730,7 +1702,6 @@ public final class DefaultContextManager {
         let totalTokens = prepared.metrics.totalPromptTokens
         let tokenLimit = prepared.metrics.promptTokenLimit
         let percentage = tokenLimit > 0 ? min(100, Int((Double(totalTokens) / Double(tokenLimit)) * 100.0)) : 0
-        let coreArchiveMessageIDs = prepared.archiveRequest?.messageIds.compactMap(UUID.init(uuidString:)) ?? []
 
         let suggestionDetails = buildContextSuggestionDetails(
             percentage: percentage,
@@ -1782,8 +1753,7 @@ public final class DefaultContextManager {
             lastCompactedAt: conversation.lastCompactedAt,
             suggestionDetails: suggestionDetails,
             suggestions: suggestions,
-            coreAction: prepared.action,
-            coreArchiveMessageIDs: coreArchiveMessageIDs
+            coreAction: prepared.action
         )
     }
 
@@ -1797,8 +1767,7 @@ public final class DefaultContextManager {
     public func compactConversation(for conversationId: UUID, maxTokens: Int, preserveRecentMessages: Int = 8, force: Bool = true) async throws -> ConversationContextUsage {
         try await compactConversationCore(
             for: conversationId,
-            maxTokens: maxTokens,
-            preserveRecentMessages: preserveRecentMessages,
+            budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens, keepRecentMessages: preserveRecentMessages),
             force: force,
             additionalComponents: [],
             tools: []
@@ -1807,14 +1776,14 @@ public final class DefaultContextManager {
 
     private func compactConversationCore(
         for conversationId: UUID,
-        maxTokens: Int,
-        preserveRecentMessages: Int,
+        budget: AgentCoreContextPrepareBudget,
         force: Bool,
         additionalComponents: [AgentCoreContextComponent],
         tools: [AgentCoreJSONValue], disclosesToCloud: Bool? = nil
     ) async throws -> ConversationContextUsage {
         try Task.checkCancellation()
         guard let contextStore = store as? LocalConversationStore else { throw ContextOutboundPreparationError.coreUnavailable }
+        guard let maxTokens = budget.contextWindowTokens else { throw ContextOutboundPreparationError.cannotFit }
         let source = try contextStore.prepareContextCompaction(conversationId: conversationId)
         guard let conversation = try store.getConversation(conversationId: conversationId) else {
             return try await estimateContextUsage(for: conversationId, maxTokens: maxTokens)
@@ -1822,7 +1791,7 @@ public final class DefaultContextManager {
 
         let allMessages = try store.getMessages(conversationId: conversationId, limit: 0)
         let archivedMessageIDs = archivedMessageIDs(in: conversation)
-        let activeMessages = allMessages.filter { !archivedMessageIDs.contains($0.id) }
+        let activeMessages = allMessages.filter { !archivedMessageIDs.contains($0.canonicalMessageID) }
         let profile = profileStore.loadProfile()
         let access = try contextStore.conversationAccess(for: conversation.id)
         let components = try await coreComponents(
@@ -1831,12 +1800,9 @@ public final class DefaultContextManager {
             access: access
         ) + additionalComponents
         func maintenanceInput(_ messages: [ConversationMessage], summary: String?) -> AgentCoreContextPrepareInput {
-            AgentCoreContextPrepareInput(messages: messages.map {
-                AgentCoreContextPrepareMessage(id: $0.id.uuidString, role: $0.role.rawValue, content: $0.text,
-                    ephemeral: $0.meta?["ephemeral"] == "true", nolaEphemeral: $0.meta?["_nola_ephemeral"] == "true")
-            }, tools: tools, platform: .ios, components: components,
-                budget: AgentCoreContextPrepareBudget(contextWindowTokens: maxTokens, reservedOutputTokens: 4_096,
-                    keepRecentMessages: preserveRecentMessages), mode: force ? .forceSummary : .normal, existingSummary: summary)
+            contextInput(activeMessages: messages, components: components, tools: tools, budget: budget,
+                         mode: force ? .forceSummary : .normal,
+                         existingSummary: summary)
         }
         let plan = try contextStore.prepareContextMaintenance(source: source,
             input: maintenanceInput(activeMessages, summary: access.blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : conversation.sessionMemory))
@@ -1851,11 +1817,9 @@ public final class DefaultContextManager {
             throw ContextOutboundPreparationError.invalidCoreAction(prepared.action)
         }
 
-        let activeByID = Dictionary(uniqueKeysWithValues: activeMessages.map { ($0.id.uuidString, $0) })
-        let messagesToArchive = request.messageIds.compactMap { activeByID[$0] }
-        guard messagesToArchive.count == request.messageIds.count,
-              messagesToArchive.map({ $0.id.uuidString }) == request.messageIds,
-              Set(request.messageIds).count == request.messageIds.count else {
+        let activeIDs = Set(activeMessages.map(\.canonicalMessageID))
+        let selected = Set(request.messageIds)
+        guard !selected.isEmpty, selected.count == request.messageIds.count, selected.isSubset(of: activeIDs) else {
             throw ContextOutboundPreparationError.cannotFit
         }
 
@@ -1867,7 +1831,7 @@ public final class DefaultContextManager {
         }
         let existingArchivedIDs = self.archivedMessageIDs(in: current)
         let currentMessages = try store.getMessages(conversationId: conversationId, limit: 0)
-            .filter { !existingArchivedIDs.contains($0.id) }
+            .filter { !existingArchivedIDs.contains($0.canonicalMessageID) }
         try contextStore.commitContextMaintenance(plan: plan, validatedSource: validatedSource,
             currentInput: maintenanceInput(currentMessages, summary: try contextStore.conversationAccess(for: conversationId).blockedContextKinds.contains(AgentCoreContextComponentKind.sessionMemory.rawValue) ? "" : current.sessionMemory), summary: summary)
 

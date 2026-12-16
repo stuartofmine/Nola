@@ -35,8 +35,8 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
     var mutableTextNode: MacAssistantTextNode?
     var traceItems: [MacAssistantTrace] = []
     var sourceReferences: [MacAssistantSourceReference]?
-    var taskHandles: [MacCoreTaskHandle]?
-    var taskGuidance: [String: MacCoreTaskGuidanceQueue]?
+    var taskHandles: [AgentCoreTaskHandle]?
+    var taskGuidance: [String: AgentCoreTaskGuidanceQueue]?
     var compactionReferences: [MacAssistantCompactionReference]?
     var lastCommittedID: UUID?
     var isComplete = false
@@ -57,8 +57,8 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
         sourceReferences ?? []
     }
 
-    var renderedTaskHandles: [MacCoreTaskHandle] { taskHandles ?? [] }
-    var renderedTaskGuidance: [String: MacCoreTaskGuidanceQueue] { taskGuidance ?? [:] }
+    var renderedTaskHandles: [AgentCoreTaskHandle] { taskHandles ?? [] }
+    var renderedTaskGuidance: [String: AgentCoreTaskGuidanceQueue] { taskGuidance ?? [:] }
     var renderedCompactionReferences: [MacAssistantCompactionReference] {
         compactionReferences ?? []
     }
@@ -72,8 +72,8 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
     }
 
     mutating func replaceTaskProjection(
-        _ tasks: [MacCoreTaskHandle],
-        guidance: [String: MacCoreTaskGuidanceQueue]
+        _ tasks: [AgentCoreTaskHandle],
+        guidance: [String: AgentCoreTaskGuidanceQueue]
     ) {
         guard taskHandles != tasks || taskGuidance != guidance else { return }
         taskHandles = tasks
@@ -1411,67 +1411,6 @@ nonisolated struct MacAgentTraceReducer {
         }
     }
 
-    private static func localizedToolName(_ rawName: String?) -> String {
-        let normalized = rawName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_") ?? ""
-        switch normalized {
-        case "agent", "nola", "local_agent", "nola_agent":
-            return "Nola"
-        case "skill_context":
-            return String(localized: "Skill context")
-        case "read_file":
-            return String(localized: "Read file")
-        case "write_file", "append_file", "edit_file", "apply_patch":
-            return String(localized: "Edit file")
-        case "list_dir", "file_tree":
-            return String(localized: "Browse files")
-        case "find_files", "search_files", "search_text":
-            return String(localized: "Search files")
-        case "project_overview":
-            return String(localized: "Inspect project")
-        case "codebase_search", "codebase_text_search", "codebase_trace", "codebase_read_symbol":
-            return String(localized: "Search files")
-        case "codebase_index", "codebase_index_status", "codebase_projects", "codebase_architecture",
-             "codebase_query", "codebase_schema", "codebase_check_coverage", "codebase_changed_impact",
-             "codebase_delete_index", "codebase_adr", "codebase_ingest_traces":
-            return String(localized: "Inspect project")
-        case "web_search":
-            return String(localized: "Search the web")
-        case "web_fetch":
-            return String(localized: "Read webpage")
-        case "bash", "shell", "run_command":
-            return String(localized: "Run command")
-        case "memory_search":
-            return String(localized: "Search memory")
-        case "memory_save", "memory_write":
-            return String(localized: "Save memory")
-        case "search_calendar_events":
-            return String(localized: "Search calendar")
-        case "create_calendar_event":
-            return String(localized: "Create calendar event")
-        case "search_reminders":
-            return String(localized: "Search reminders")
-        case "create_reminder":
-            return String(localized: "Create reminder")
-        case "update_reminder":
-            return String(localized: "Update reminder")
-        case "browser", "chrome", "chrome_control":
-            return String(localized: "Control Chrome")
-        case let name where name.hasPrefix("chrome_native_") || name.hasPrefix("browser_"):
-            return String(localized: "Control Chrome")
-        case let name where name.hasPrefix("computer_"):
-            return String(localized: "Control this Mac")
-        case "nola_orchestrate":
-            return String(localized: "Create automation")
-        case "":
-            return String(localized: "Tool")
-        default:
-            return rawName ?? String(localized: "Tool")
-        }
-    }
-
     private mutating func applyTool(
         _ event: MacAgentTraceEnvelope,
         to presentation: inout MacAssistantPresentation
@@ -2778,96 +2717,15 @@ nonisolated struct MacSemanticStreamAssembler: Sendable {
 
 }
 
-nonisolated struct MacThinkingStreamAccumulator {
-    struct Update {
-        let response: String
-        let responseDelta: String
-        let thinking: String
-        let resetsResponse: Bool
-    }
-
-    private var rawText = ""
-    private var response = ""
-
-    mutating func append(_ delta: String) -> Update {
-        guard !delta.isEmpty else {
-            return parse(stableText: textDroppingPartialControlTagSuffix(rawText))
-        }
-        if delta.hasPrefix(rawText) {
-            // Some hosts send cumulative snapshots rather than token deltas.
-            rawText = delta
-        } else if delta.count >= 64, rawText.hasSuffix(delta) {
-            // Terminal snapshots can repeat the already streamed response.
-            // Ignore them instead of presenting the complete answer twice.
-        } else {
-            rawText += delta
-        }
-        return parse(stableText: textDroppingPartialControlTagSuffix(rawText))
-    }
-
-    mutating func finish() -> Update {
-        parse(stableText: rawText)
-    }
-
-    private mutating func parse(stableText: String) -> Update {
-        let parsed = ChatThinkingParser.splitThinkingBlocks(from: stableText)
-        guard parsed.response.hasPrefix(response) else {
-            // Rendering is append-only once a semantic node is visible. A
-            // transient cumulative snapshot may shrink or rewrite its suffix,
-            // but it must not tear down the committed Markdown tree.
-            return Update(
-                response: response,
-                responseDelta: "",
-                thinking: parsed.thinking,
-                resetsResponse: false
-            )
-        }
-        let delta = String(parsed.response.dropFirst(response.count))
-        response = parsed.response
-        return Update(
-            response: parsed.response,
-            responseDelta: delta,
-            thinking: parsed.thinking,
-            resetsResponse: false
-        )
-    }
-
-    private func textDroppingPartialControlTagSuffix(_ value: String) -> String {
-        let markers = ["<think>", "</think>"]
-        var longest = 0
-        for marker in markers {
-            for length in 1..<marker.count where value.hasSuffix(String(marker.prefix(length))) {
-                longest = max(longest, length)
-            }
-        }
-        guard longest > 0 else { return value }
-        return String(value.dropLast(longest))
-    }
-}
-
-nonisolated enum MacPacedStreamSegmenter {
-    fileprivate static let semanticBoundaries: Set<Character> = [
-        "。", "！", "？", "；", "：", "，",
-        ".", "!", "?", ";", ":", ",", "\n"
-    ]
-
-    static func segments(
-        _ text: String,
-        minimumLength: Int = 28,
-        maximumLength: Int = 72
-    ) -> [String] {
-        var buffer = MacPacedStreamBuffer(
-            minimumLength: minimumLength,
-            maximumLength: maximumLength
-        )
-        return buffer.append(text) + buffer.finish()
-    }
-}
-
 /// Buffers the many tiny deltas produced by SSE until a readable phrase is ready.
 /// Without cross-event state, SwiftUI coalesces token-sized mutations into a large
 /// visual jump even though the transport itself is streaming correctly.
 nonisolated struct MacPacedStreamBuffer {
+    private static let semanticBoundaries: Set<Character> = [
+        "。", "！", "？", "；", "：", "，",
+        ".", "!", "?", ";", ":", ",", "\n"
+    ]
+
     private let minimumLength: Int
     private let maximumLength: Int
     private var pending = ""
@@ -2905,7 +2763,7 @@ nonisolated struct MacPacedStreamBuffer {
             if character == "\n"
                 || bufferedCount >= maximumLength
                 || (character.isWhitespace && bufferedCount >= minimumLength)
-                || (bufferedCount >= minimumLength && MacPacedStreamSegmenter.semanticBoundaries.contains(character)) {
+                || (bufferedCount >= minimumLength && Self.semanticBoundaries.contains(character)) {
                 result.append(buffer)
                 buffer.removeAll(keepingCapacity: true)
                 bufferedCount = 0

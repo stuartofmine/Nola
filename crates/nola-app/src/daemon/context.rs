@@ -1,16 +1,202 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Conversation context, permission state, projection building, and remote model profile resolution.
 
-use crate::json_args::{JsonValueExt, StorageErrExt, pick_i64, pick_str, pick_u64};
+use crate::json_args::{pick_str, pick_u64, JsonValueExt, StorageErrExt};
 use nola_engine::load_session_usage;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
 use nola_types::{new_id, now_ms, sha256_hex, Session};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-use super::projection::{latest_projection_sequence, projection_event_scope_key};
 use super::extract_sub_command;
+use super::projection::{latest_projection_sequence, projection_event_scope_key};
+
+use crate::context_preparation::{ephemeral, prepare, Limits};
+
+type ContextResult<T> = Result<T, (&'static str, String)>;
+
+fn context_settings(store: &Store, id: &str) -> ContextResult<(Option<Value>, Value)> {
+    let raw = store.get_kv(&format!("conv_settings:{id}")).storage_err()?;
+    let settings = match &raw {
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            serde_json::from_str(text).storage_err()?
+        }
+        Some(Value::Object(_)) => raw.clone().unwrap(),
+        None | Some(Value::Null | Value::String(_)) => json!({}),
+        _ => return Err(("storage_error", "invalid conversation settings".into())),
+    };
+    if !settings.is_object() {
+        return Err(("storage_error", "invalid conversation settings".into()));
+    }
+    Ok((raw, settings))
+}
+
+fn message_id(m: &Value) -> String {
+    m.str_or(&["id"], "").to_ascii_lowercase()
+}
+
+fn archived_ids(settings: &Value) -> HashSet<String> {
+    settings
+        .arr_any(&["compactedMemoryEntries"])
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry.arr_any(&["archivedMessageIDs"]).into_iter().flatten())
+        .filter_map(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn memory_blocked(blocked: &BTreeSet<String>) -> bool {
+    blocked.contains("session_memory") || blocked.contains("memory")
+}
+
+fn apply_context_access(
+    input: &mut Value,
+    blocked: &BTreeSet<String>,
+    id: &str,
+    summary: Option<&str>,
+) {
+    let summary = summary.filter(|_| !memory_blocked(blocked));
+    input["existing_summary"] = json!(summary);
+    let mut items = match input["components"].take() {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    items.retain(|c| {
+        !blocked.contains(c.str_or(&["kind"], ""))
+            && !(c["kind"] == "session_memory" && (summary.is_some() || memory_blocked(blocked)))
+            && !blocked.contains(c.str_or(&["context_source_id"], ""))
+    });
+    if let Some(content) = summary {
+        items.push(json!({"kind":"session_memory","id":format!("conversation:{id}:session_memory"),"content":content}));
+    }
+    input["components"] = Value::Array(items);
+}
+
+fn context_fingerprint(id: &str, messages: &[Value], raw: Option<Value>) -> String {
+    let settings = raw.and_then(settings_json_string).unwrap_or_default();
+    sha256_hex(
+        json!({"conversation_id":id,"messages":messages,"settings":settings})
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+fn commit_maintenance(store: &Store, id: &str, input: &Value) -> ContextResult<Value> {
+    let conflict = || {
+        (
+            "revision_conflict",
+            "conversation changed during compaction".to_string(),
+        )
+    };
+    let summary = input
+        .str_non_empty(&["summary"])
+        .ok_or(("invalid_argument", "empty summary".into()))?;
+    let original = &input["original_input"];
+    let mut current = input["current_input"].clone();
+    let source = &input["source"];
+    let validated = &input["validated_source"];
+    let seq = store.latest_event_sequence(id).storage_err()?;
+    let (raw, mut settings) = context_settings(store, id)?;
+    let actual = crate::web_api::reconstruct_v2_messages_only(store, id);
+    let fingerprint = context_fingerprint(id, &actual, raw.clone());
+    if source["conversation_id"] != id
+        || validated["conversation_id"] != id
+        || source["context_fingerprint"] != fingerprint
+        || validated["context_fingerprint"] != fingerprint
+    {
+        return Err(conflict());
+    }
+    // Only accept an ordered subsequence of persisted messages, never client-only IDs.
+    let mut known = actual.iter().map(message_id);
+    let mut archived = archived_ids(&settings);
+    let old = original.arr_any(&["messages"]).ok_or_else(conflict)?;
+    let latest = current.arr_any(&["messages"]).ok_or_else(conflict)?;
+    let canonical = |ms: &[Value]| {
+        ms.iter()
+            .filter(|m| !ephemeral(m))
+            .map(message_id)
+            .collect::<Vec<_>>()
+    };
+    let ids = canonical(old);
+    if ids != canonical(latest)
+        || ids.iter().any(|mid| {
+            mid.is_empty() || !known.any(|candidate| candidate == *mid) || archived.contains(mid)
+        })
+    {
+        return Err(conflict());
+    }
+    let plan = prepare(original, old.clone(), false);
+    let arc = &plan["archive_request"];
+    let selected = arc.arr_any(&["message_ids"]).ok_or_else(conflict)?;
+    archived.extend(
+        selected
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_ascii_lowercase),
+    );
+    let retained: Vec<_> = latest
+        .iter()
+        .filter(|m| ephemeral(m) || !archived.contains(&message_id(m)))
+        .cloned()
+        .collect();
+    let blocked = super::conversation_access::blocked(store, id)?;
+    apply_context_access(&mut current, &blocked, id, Some(summary));
+    let mut output = prepare(&current, retained, true);
+    if output["action"] != "ready" {
+        return Ok(output);
+    }
+    let ts = input.i64_any(&["committed_at_ms"]).unwrap_or_else(now_ms);
+    let created = chrono::DateTime::from_timestamp_millis(ts)
+        .ok_or(("invalid_argument", "invalid timestamp".into()))?
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    settings["sessionMemory"] = json!(summary);
+    settings["lastCompactedAt"] = json!(created);
+    let entries = settings
+        .as_object_mut()
+        .unwrap()
+        .entry("compactedMemoryEntries")
+        .or_insert_with(|| json!([]));
+    let excerpt: String = arc
+        .arr_any(&["messages"])
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["content"].as_str())
+        .flat_map(|s| s.chars().chain(['\n']))
+        .take(512)
+        .collect();
+    entries.as_array_mut().ok_or(("storage_error","invalid archive entries".into()))?.push(json!({
+        "id":new_id(), "createdAt":created, "summary":summary, "rawExcerpt":excerpt,
+        "archivedMessageIDs":selected,"archiveID":arc["archive_id"],"archiveDigest":arc["archive_digest"],
+        "payloadDigest":plan["payload_digest"]
+    }));
+    let saved = store
+        .with_write_tx(|tx| {
+            let key = format!("conv_settings:{id}");
+            if tx.latest_event_sequence(id)? != seq
+                || tx.get_kv(&key)? != raw
+                || nola_store::conversation_access::inherited(&|k| tx.get_kv(k), id)? != blocked
+            {
+                return Ok(false);
+            }
+            tx.set_kv(&key, &Value::String(settings.to_string()))?;
+            tx.set_kv(
+                &format!("ctx_maintenance:{id}"),
+                &json!({"conversation_id":id,"committed_at_ms":ts,
+            "archive_digest":arc["archive_digest"],"payload_digest":output["payload_digest"]}),
+            )?;
+            Ok(true)
+        })
+        .storage_err()?;
+    if !saved {
+        return Err(conflict());
+    }
+    output["ok"] = json!(true);
+    output["conversation_id"] = json!(id);
+    output["committed_at_ms"] = json!(ts);
+    Ok(output)
+}
 
 pub(super) fn dispatch_context_command(
     store: &Store,
@@ -30,40 +216,37 @@ pub(super) fn dispatch_context_command(
 
     match op {
         "prepare_compaction" => {
-            let (msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
+            let msgs = crate::web_api::reconstruct_v2_messages_only(store, conv_id);
             let usage = load_session_usage(store, conv_id);
-            let settings = load_conversation_settings_str(store, conv_id).unwrap_or_default();
-            let ctx_window = nola_types::resolve_context_window(
-                input
-                    .pointer("/budget/context_window_tokens")
-                    .or_else(|| input.get("context_window_tokens"))
-                    .and_then(|v| v.as_u64())
-                    .map(|v| v as usize),
-            );
-            let budget = nola_types::ContextBudget::for_window(ctx_window, false);
-            let estimated_tokens: usize = msgs
+            let (raw, settings) = context_settings(store, conv_id)?;
+            let archived = archived_ids(&settings);
+            let limits = Limits::new(input.get("budget").unwrap_or(input));
+            let mut estimated_tokens: usize = msgs
                 .iter()
+                .filter(|m| !archived.contains(&message_id(m)))
                 .map(nola_types::estimate_continuation_item_tokens)
                 .sum();
-            let trigger_tokens = budget.auto_compact_threshold();
-            let target_tokens = budget.compact_target_tokens();
+            if !memory_blocked(&super::conversation_access::blocked(store, conv_id)?) {
+                if let Some(summary) = settings.str_non_empty(&["sessionMemory"]) {
+                    let bounded = summary.chars().take(16_000).collect::<String>();
+                    estimated_tokens += nola_types::estimate_continuation_item_tokens(
+                        &json!({"role":"system","content":bounded}),
+                    );
+                }
+            }
             let src_fp = sha256_hex(
                 json!({"conversation_id": conv_id, "messages": &msgs})
                     .to_string()
                     .as_bytes(),
             );
-            let ctx_fp = sha256_hex(
-                json!({"conversation_id": conv_id, "messages": &msgs, "settings": settings})
-                    .to_string()
-                    .as_bytes(),
-            );
+            let ctx_fp = context_fingerprint(conv_id, &msgs, raw);
             Ok(json!({
                 "conversation_id": conv_id,
-                "needed": estimated_tokens > trigger_tokens,
+                "needed": estimated_tokens >= limits.trigger,
                 "message_count": msgs.len(),
                 "estimated_tokens": estimated_tokens,
-                "trigger_tokens": trigger_tokens,
-                "target_tokens": target_tokens,
+                "trigger_tokens": limits.trigger,
+                "target_tokens": limits.target,
                 "source_fingerprint": src_fp,
                 "context_fingerprint": ctx_fp,
                 "usage": usage
@@ -74,377 +257,41 @@ pub(super) fn dispatch_context_command(
                 .get("source")
                 .or_else(|| input.get("source"))
                 .cloned()
-                .unwrap_or_else(|| json!({"conversation_id": conv_id}));
-            let prep_in = payload
-                .get("input")
-                .cloned()
-                .unwrap_or_else(|| input.clone());
-            let mut in_msgs = prep_in.arr_any(&["messages"])
-                .cloned()
-                .unwrap_or_else(|| crate::web_api::reconstruct_v2_messages(store, conv_id).0);
-            let tools = prep_in.arr_any(&["tools"])
-                .cloned()
-                .unwrap_or_default();
-            let mode = prep_in.str_or(&["mode"], "budget");
-            let keep_recent = prep_in
-                .pointer("/budget/keep_recent_messages")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(4) as usize;
-            let ctx_window = nola_types::resolve_context_window(
-                prep_in
-                    .pointer("/budget/context_window_tokens")
-                    .and_then(|v| v.as_u64())
-                    .map(|v| v as usize),
-            ) as u64;
-            let reserved_output = prep_in
-                .pointer("/budget/reserved_output_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(4_096);
-            let prompt_limit = prep_in
-                .pointer("/budget/prompt_token_limit")
-                .and_then(|v| v.as_u64())
-                .unwrap_or_else(|| ctx_window.saturating_sub(reserved_output));
-            let target_summary_tokens = prep_in
-                .pointer("/budget/target_summary_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(1_024);
-
-            // Check already archived message IDs in conv_settings:{conv_id}
-            let existing_settings = load_conversation_settings_str(store, conv_id)
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .unwrap_or_else(|| json!({}));
-            let mut already_archived: HashSet<String> = HashSet::new();
-            if let Some(entries) = existing_settings.arr_any(&["compactedMemoryEntries"])
-            {
-                for e in entries {
-                    if let Some(ids) = e.arr_any(&["archivedMessageIDs"]) {
-                        for mid in ids {
-                            if let Some(s) = mid.as_str() {
-                                already_archived.insert(s.to_string());
-                            }
-                        }
-                    }
-                }
+                .unwrap_or_else(|| json!({"conversation_id":conv_id}));
+            let settings = context_settings(store, conv_id)?.1;
+            let blocked = super::conversation_access::blocked(store, conv_id)?;
+            if !input.is_object() {
+                return Err(("invalid_argument", "invalid context input".into()));
             }
-            let unarchived: Vec<(usize, Value)> = in_msgs
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| {
-                    m.str_any(&["id"])
-                        .is_none_or(|mid| !already_archived.contains(mid))
+            let mut prep = input.clone();
+            let mut messages = prep
+                .as_object_mut()
+                .and_then(|m| m.remove("messages"))
+                .and_then(|v| match v {
+                    Value::Array(ms) => Some(ms),
+                    _ => None,
                 })
-                .map(|(i, m)| (i, m.clone()))
-                .collect();
-            // Only conversation messages belong to the archive. Insert authorized sources
-            // into the provider payload after selecting the archive candidates.
-            let (component_metrics, _) =
-                crate::ffi::insert_context_components(&mut in_msgs, prep_in.get("components"));
-            let msg_tokens: u64 = in_msgs
-                .iter()
-                .map(|m| nola_types::estimate_continuation_item_tokens(m) as u64)
-                .sum();
-            let tool_tokens: u64 = tools
-                .iter()
-                .map(|t| nola_types::estimate_json_tokens(t) as u64)
-                .sum();
-            let total_tokens = msg_tokens + tool_tokens;
-            let trigger_tokens = (prompt_limit as f64 * 0.85) as u64;
-            let target_tokens = (prompt_limit as f64 * 0.65) as u64;
-            let exceeded_budget = total_tokens > trigger_tokens;
-            let need_archive =
-                unarchived.len() > keep_recent && (mode == "force_summary" || exceeded_budget);
-            let insufficient_budget =
-                ctx_window.saturating_sub(reserved_output) < 4_096 || prompt_limit < 4_096;
-            let (action, reason, changed, archive_request) = if need_archive && insufficient_budget
-            {
-                ("cannot_fit", "insufficient_budget", false, Value::Null)
-            } else if need_archive {
-                let archive_count = unarchived.len().saturating_sub(keep_recent);
-                let slice = &unarchived[..archive_count];
-                let indices: Vec<usize> = slice.iter().map(|(i, _)| *i).collect();
-                let ids: Vec<String> = slice
-                    .iter()
-                    .enumerate()
-                    .map(|(k, (_, m))| {
-                        m.str_any(&["id"])
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("msg-{k}"))
-                    })
-                    .collect();
-                let arc_msgs: Vec<Value> = slice.iter().map(|(_, m)| m.clone()).collect();
-                let arc_digest = sha256_hex(
-                    json!({"ids": &ids, "messages": &arc_msgs})
-                        .to_string()
-                        .as_bytes(),
-                );
-                let memory_allowed =
-                    !super::conversation_access::blocked(store, conv_id)?.contains("memory");
-                let existing_summary = existing_settings
-                    .get("sessionMemory")
-                    .filter(|_| memory_allowed)
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToString::to_string);
-                (
-                    "summary_required",
-                    if mode == "force_summary" {
-                        "force_summary"
-                    } else {
-                        "exceeded_budget_threshold"
-                    },
-                    true,
-                    json!({
-                        "archive_id": new_id(),
-                        "archive_digest": arc_digest,
-                        "message_indices": indices,
-                        "message_ids": ids,
-                        "messages": arc_msgs,
-                        "existing_summary": existing_summary,
-                        "target_summary_tokens": target_summary_tokens
-                    }),
-                )
-            } else {
-                ("ready", "within_budget", false, Value::Null)
-            };
-            let payload_digest = sha256_hex(
-                json!({"messages": &in_msgs, "tools": &tools})
-                    .to_string()
-                    .as_bytes(),
+                .unwrap_or_else(|| crate::web_api::reconstruct_v2_messages_only(store, conv_id));
+            let archived = archived_ids(&settings);
+            messages.retain(|m| !archived.contains(&message_id(m)));
+            apply_context_access(
+                &mut prep,
+                &blocked,
+                conv_id,
+                settings.str_non_empty(&["sessionMemory"]),
             );
-            let archive_msg_count = archive_request.arr_any(&["message_ids"])
-                .map(|a| a.len() as u64)
-                .unwrap_or(0);
-            let output = json!({
-                "schema_version": 1,
-                "action": action,
-                "messages": in_msgs,
-                "tools": tools,
-                "payload_digest": payload_digest,
-                "changed": changed,
-                "reason": reason,
-                "metrics": {
-                    "message_tokens": msg_tokens,
-                    "tool_schema_tokens": tool_tokens,
-                    "total_prompt_tokens": total_tokens,
-                    "prompt_token_limit": prompt_limit,
-                    "reserved_output_tokens": reserved_output,
-                    "usage_percent": if prompt_limit > 0 { (total_tokens as f64 / prompt_limit as f64) * 100.0 } else { 0.0 },
-                    "before_tokens": total_tokens,
-                    "after_tokens": total_tokens,
-                    "trigger_tokens": trigger_tokens,
-                    "target_tokens": target_tokens,
-                    "archive_message_count": archive_msg_count,
-                    "transaction_count": if archive_msg_count > 0 { 1u64 } else { 0u64 }
-                },
-                "component_metrics": component_metrics,
-                "archive_request": archive_request
+            let output = prepare(&prep, messages.clone(), false);
+            prep["messages"] = Value::Array(messages);
+            let mut plan = json!({
+                "conversation_id": conv_id, "message_count": output["messages"].as_array().map_or(0, Vec::len),
+                "recommended_actions": [], "source": source,
+                "instructions": super::compaction_aux::CHECKPOINT
             });
-            Ok(json!({
-                "conversation_id": conv_id,
-                "message_count": in_msgs.len(),
-                "recommended_actions": [],
-                "source": source,
-                "input": prep_in,
-                "output": output,
-                "instructions": "Summarize the archived conversation faithfully as a bounded checkpoint."
-            }))
+            plan["input"] = prep;
+            plan["output"] = output;
+            Ok(plan)
         }
-        "commit_maintenance" => {
-            let ts = pick_i64(&[input, payload], &["committed_at_ms"])
-                .unwrap_or_else(now_ms);
-            let summary = pick_str(&[input, payload], &["summary"])
-                .unwrap_or("");
-            let arc_req = input
-                .get("archive_request")
-                .or_else(|| payload.get("archive_request"))
-                .or_else(|| payload.pointer("/plan/output/archive_request"));
-            let mut archived_ids: Vec<String> = arc_req
-                .and_then(|a| a.get("message_ids"))
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if archived_ids.is_empty() {
-                if let Some(orig) = input
-                    .get("original_input")
-                    .or_else(|| payload.get("original_input"))
-                {
-                    let orig_msgs = orig.arr_any(&["messages"]);
-                    let keep_recent = orig
-                        .pointer("/budget/keep_recent_messages")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(4) as usize;
-                    if let Some(msgs) = orig_msgs {
-                        if msgs.len() > keep_recent {
-                            let count = msgs.len().saturating_sub(keep_recent);
-                            archived_ids = msgs[..count]
-                                .iter()
-                                .filter_map(|m| {
-                                    m.str_any(&["id"])
-                                        .map(ToString::to_string)
-                                })
-                                .collect();
-                        }
-                    }
-                }
-            }
-            // Reject fabricated lineage: every archived or input message_id must exist in this conversation.
-            let mut lineage_ids: Vec<String> = archived_ids.clone();
-            for field in ["original_input", "current_input"] {
-                if let Some(msgs) = input
-                    .get(field)
-                    .or_else(|| payload.get(field))
-                    .and_then(|v| v.get("messages"))
-                    .and_then(|v| v.as_array())
-                {
-                    for m in msgs {
-                        if let Some(mid) = m.str_any(&["id"]) {
-                            lineage_ids.push(mid.to_string());
-                        }
-                    }
-                }
-            }
-            if !lineage_ids.is_empty() {
-                let (actual_msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
-                let actual_ids: HashSet<String> = actual_msgs
-                    .iter()
-                    .filter_map(|m| {
-                        m.str_any(&["id"])
-                            .map(|s| s.to_ascii_lowercase())
-                    })
-                    .collect();
-                for aid in &lineage_ids {
-                    if !actual_ids.contains(&aid.to_ascii_lowercase()) {
-                        return Err((
-                            "invalid_argument",
-                            format!("fabricated lineage: message '{aid}' does not belong to conversation '{conv_id}'"),
-                        ));
-                    }
-                }
-            }
-            // Persist sessionMemory, lastCompactedAt, compactedMemoryEntries into conv_settings:{conv_id}
-            let mut settings_map = load_conversation_settings_str(store, conv_id)
-                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            let now_iso = chrono::DateTime::from_timestamp_millis(ts)
-                .map(|d| d.to_rfc3339())
-                .unwrap_or_else(|| "2026-01-01T00:00:00Z".into());
-            if !summary.trim().is_empty() {
-                settings_map.insert("sessionMemory".into(), json!(summary));
-            }
-            settings_map.insert("lastCompactedAt".into(), json!(now_iso));
-            let mut entries = settings_map.arr_any(&["compactedMemoryEntries"])
-                .cloned()
-                .unwrap_or_default();
-            if !archived_ids.is_empty() || !summary.trim().is_empty() {
-                let raw_excerpt = input
-                    .pointer("/archive_request/messages")
-                    .or_else(|| input.pointer("/plan/output/archive_request/messages"))
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|m| m.str_any(&["content"]))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
-                let raw_excerpt: String = raw_excerpt.chars().take(512).collect();
-                let archive_id = input
-                    .pointer("/archive_request/archive_id")
-                    .or_else(|| input.pointer("/plan/output/archive_request/archive_id"))
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-                let archive_digest = input
-                    .pointer("/archive_request/archive_digest")
-                    .or_else(|| input.pointer("/plan/output/archive_request/archive_digest"))
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-                let payload_digest_val = input
-                    .pointer("/plan/output/payload_digest")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string);
-                entries.push(json!({
-                    "id": new_id(),
-                    "createdAt": now_iso,
-                    "summary": summary,
-                    "rawExcerpt": raw_excerpt,
-                    "archivedMessageIDs": archived_ids,
-                    "archiveID": archive_id,
-                    "archiveDigest": archive_digest,
-                    "payloadDigest": payload_digest_val
-                }));
-                settings_map.insert("compactedMemoryEntries".into(), Value::Array(entries));
-            }
-            let merged_str =
-                serde_json::to_string(&Value::Object(settings_map)).unwrap_or_else(|_| "{}".into());
-            let _ = store.set_kv(&format!("conv_settings:{conv_id}"), &json!(merged_str));
-
-            let rec = json!({
-                "conversation_id": conv_id,
-                "committed_at_ms": ts,
-                "details": input
-            });
-            store
-                .set_kv(&format!("ctx_maintenance:{conv_id}"), &rec)
-                .storage_err()?;
-
-            let (mut msgs, _) = crate::web_api::reconstruct_v2_messages(store, conv_id);
-            let current = input
-                .get("current_input")
-                .or_else(|| payload.get("current_input"));
-            let (component_metrics, _) = crate::ffi::insert_context_components(
-                &mut msgs,
-                current.and_then(|c| c.get("components")),
-            );
-            let tools = current
-                .and_then(|c| c["tools"].as_array())
-                .cloned()
-                .unwrap_or_default();
-            let tool_tokens: u64 = tools
-                .iter()
-                .map(|t| nola_types::estimate_json_tokens(t) as u64)
-                .sum();
-            let msg_tokens: u64 = msgs
-                .iter()
-                .map(|m| nola_types::estimate_continuation_item_tokens(m) as u64)
-                .sum();
-            let payload_digest = sha256_hex(
-                json!({"messages": &msgs, "summary": summary})
-                    .to_string()
-                    .as_bytes(),
-            );
-            Ok(json!({
-                "ok": true,
-                "conversation_id": conv_id,
-                "committed_at_ms": ts,
-                "schema_version": 1,
-                "action": "ready",
-                "messages": msgs,
-                "tools": tools,
-                "payload_digest": payload_digest,
-                "changed": true,
-                "reason": "maintenance_committed",
-                "metrics": {
-                    "message_tokens": msg_tokens,
-                    "tool_schema_tokens": tool_tokens,
-                    "total_prompt_tokens": msg_tokens + tool_tokens,
-                    "prompt_token_limit": 112_000u64,
-                    "reserved_output_tokens": 4_096u64,
-                    "usage_percent": (msg_tokens as f64 / 112_000.0) * 100.0,
-                    "before_tokens": msg_tokens,
-                    "after_tokens": msg_tokens,
-                    "trigger_tokens": 95_200u64,
-                    "target_tokens": 72_800u64,
-                    "archive_message_count": 0u64,
-                    "transaction_count": 1u64
-                },
-                "component_metrics": component_metrics
-            }))
-        }
+        "commit_maintenance" => commit_maintenance(store, conv_id, input),
         "replace_summary" => {
             let summary = input.str_or(&["summary", "text"], "");
             let ts = now_ms();
@@ -580,26 +427,12 @@ fn estimate_json_tokens(val: &Value) -> u64 {
 pub(crate) fn compute_cache_usage_metrics(
     usage: &nola_types::TokenUsage,
     input_excludes_cache: bool,
+    stats: &nola_engine::loop_runner::SessionAccounting,
 ) -> (Option<f64>, Value) {
-    let excludes_cache = input_excludes_cache
-        || usage.cache_write_tokens > 0
-        || usage.cache_read_tokens > usage.input_tokens;
-    let denom = if excludes_cache {
-        usage
-            .input_tokens
-            .saturating_add(usage.cache_read_tokens)
-            .saturating_add(usage.cache_write_tokens)
-    } else {
-        usage.input_tokens
-    };
-    let hit_rate_bps: Option<u16> = if denom > 0 && (usage.usage_reported || usage.cache_read_tokens > 0) {
-        Some(((usage.cache_read_tokens.saturating_mul(10_000)) / denom).min(10_000) as u16)
-    } else {
-        None
-    };
+    let denom = usage.prompt_tokens(input_excludes_cache);
+    let hit_rate_bps = usage.cache_hit_rate_bps_normalized(input_excludes_cache);
     let hit_rate: Option<f64> = hit_rate_bps.map(|bps| (bps as f64) / 10_000.0);
     let hit_rate_percent: Option<f64> = hit_rate.map(|r| (r * 100.0).min(100.0));
-    let reported_requests = if usage.usage_reported { 1u64 } else { 0u64 };
     let payload = json!({
         "input_tokens": denom,
         "read_tokens": usage.cache_read_tokens,
@@ -609,8 +442,8 @@ pub(crate) fn compute_cache_usage_metrics(
         "hit_rate": hit_rate,
         "hit_rate_percent": hit_rate_percent,
         "hit_rate_bps": hit_rate_bps,
-        "reported_requests": reported_requests,
-        "unreported_requests": 0u64,
+        "reported_requests": stats.reported,
+        "unreported_requests": stats.unreported,
     });
     (hit_rate_percent, payload)
 }
@@ -626,7 +459,6 @@ pub(crate) fn estimate_history_tokens(rows: &[Value]) -> u64 {
 }
 
 pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64, history_tokens: impl FnOnce() -> u64) -> Value {
-    let usage = load_session_usage(store, conv_id);
     let mut cfg = crate::config::load_active_config(store);
     if let Ok(Some(sess)) = store.get_session(conv_id) {
         if let (Some(conn), Some(model)) = (sess.model_connection, sess.model_id) {
@@ -639,112 +471,49 @@ pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64,
         }
     }
     let route = crate::config::resolve_model_route(&cfg).ok();
-    let configured_window = route
-        .as_ref()
-        .map(|r| nola_types::resolve_context_window((r.context_window >= 512).then_some(r.context_window)))
-        .unwrap_or(nola_types::DEFAULT_CONTEXT_WINDOW_TOKENS);
-    let session_state = store
-        .get_kv(&format!("session_state:{conv_id}"))
-        .ok()
-        .flatten();
-    // Honor dynamically halved effective_context_window if persisted for this conversation & model
-    let effective_window = session_state
-        .as_ref()
-        .and_then(|state| {
-            let saved_win = state.u64_any(&["effective_context_window"])
-                .map(|v| v as usize)?;
-            if saved_win < nola_types::MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS || saved_win >= configured_window {
-                return None;
-            }
-            let saved_model = state.str_any(&["effective_context_model"]);
-            let matches_model = match (saved_model, route.as_ref()) {
-                (Some(sm), Some(r)) => sm == r.model,
-                _ => true,
-            };
-            matches_model.then_some(saved_win)
-        })
-        .unwrap_or(configured_window);
-    let budget = nola_types::ContextBudget::for_window(
-        effective_window,
-        route.as_ref().is_some_and(|r| r.capabilities.reasoning),
-    )
-    .with_explicit_output_limit(route.as_ref().and_then(|r| r.max_output_tokens))
-    .with_auto_compact_percent(store.get_auto_compact_percent())
-    .with_explicit_compact_threshold(route.as_ref().and_then(|r| r.compact_threshold_tokens));
+    let state = store.get_kv(&format!("session_state:{conv_id}")).ok().flatten().unwrap_or(Value::Null);
+    let usage: nola_types::TokenUsage = serde_json::from_value(state["usage"].clone()).unwrap_or_default();
+    let budget = nola_engine::loop_runner::session_budget(
+        store, route.as_ref(), state["effective_context_window"].as_u64().map(|w| w as usize),
+        state["effective_context_model"].as_str(),
+    );
     let context_window_tokens = (budget.context_window_tokens as u64).max(1);
     let prompt_token_limit = (budget.prompt_token_limit() as u64).max(1);
     let auto_compact_threshold = budget.auto_compact_threshold() as u64;
     let output_reserved_tokens = budget.reserved_output_tokens as u64;
 
-    let token_calibration = session_state
-        .as_ref()
-        .and_then(|s| s.get("token_calibration").and_then(Value::as_f64))
-        .unwrap_or(1.0)
-        .clamp(1.0, 2.5);
-    let settings_tokens = load_conversation_settings_str(store, conv_id)
-        .map(|s| (s.len() as u64).div_ceil(4))
-        .unwrap_or(0);
-    let system_tokens = 1_200u64.saturating_add(settings_tokens);
-    let active_tool_count = session_state
-        .as_ref()
-        .and_then(|s| s.get("activated_tools").and_then(Value::as_array))
-        .map(|a| a.len())
-        .unwrap_or(12)
-        .max(12) as u64;
-    let tools_tokens = active_tool_count.saturating_mul(220);
-    let memory_tokens = store
-        .get_kv(&format!("conv_memory:{conv_id}"))
-        .ok()
-        .flatten()
-        .map(|v| estimate_json_tokens(&v))
-        .unwrap_or(0);
-    let raw_history_tokens = session_state
-        .as_ref()
-        .and_then(|s| s.get("history").and_then(Value::as_array))
-        .filter(|arr| !arr.is_empty())
-        .map(|arr| {
-            let sum: u64 = arr.iter().map(estimate_json_tokens).sum();
-            ((sum as f64) * token_calibration).round() as u64
-        })
-        .unwrap_or_else(|| {
-            let sum = history_tokens();
-            ((sum as f64) * token_calibration).round() as u64
-        });
-
-    let baseline_tokens = system_tokens
-        .saturating_add(tools_tokens)
-        .saturating_add(memory_tokens);
-    let estimated_active_prompt = baseline_tokens.saturating_add(raw_history_tokens);
-    let (used_tokens, history_tokens) = if usage.input_tokens == 0 {
-        if raw_history_tokens > 0 {
-            (estimated_active_prompt.min(context_window_tokens), raw_history_tokens)
-        } else {
-            (0, 0)
-        }
-    } else if usage.input_tokens <= prompt_token_limit {
-        let adjusted_history = if raw_history_tokens == 0 {
-            usage.input_tokens.saturating_sub(baseline_tokens)
-        } else {
-            raw_history_tokens
-        };
-        (usage.input_tokens, adjusted_history)
-    } else {
-        // Multi-step cumulative `usage.input_tokens` exceeds the prompt window:
-        // project active window fill from the current persisted context structure.
-        let active = estimated_active_prompt.min(context_window_tokens);
-        (active, raw_history_tokens)
-    };
+    // Cumulative usage is for billing and cache statistics only. Each model call
+    // resends its prefix, including intermediate calls within the same turn.
+    let stats: nola_engine::loop_runner::SessionAccounting =
+        serde_json::from_value(state["accounting"].clone()).unwrap_or_default();
+    let last = stats.last.as_ref().filter(|last| route.as_ref().is_some_and(|r| r.model == last.model));
+    let measured = last.and_then(|last| last.input).filter(|&input| input <= context_window_tokens);
+    let counts = last.map(|last| last.components).unwrap_or_else(|| {
+        let history = state["history"].as_array().map_or_else(history_tokens, |h| estimate_history_tokens(h));
+        nola_types::RequestTokens { history: history as usize, ..Default::default() }
+    });
+    let calibration = state["token_calibration"].as_f64().unwrap_or(1.0).clamp(1.0, 2.5);
+    let used_tokens = measured.unwrap_or_else(||
+        ((counts.total() as f64 * calibration).round() as u64).min(context_window_tokens));
+    // The provider measures the total only. Allocate it by request component
+    // weights, assigning rounding residue to history.
+    let share = |n: usize| (n as u128 * used_tokens as u128 / counts.total().max(1) as u128) as u64;
+    let system_tokens = share(counts.system);
+    let tools_tokens = share(counts.tools);
+    let memory_tokens = share(counts.memory);
+    let history_tokens = used_tokens - system_tokens - tools_tokens - memory_tokens;
     let remaining_tokens = context_window_tokens
         .saturating_sub(used_tokens.saturating_add(output_reserved_tokens));
     let usage_percent = ((used_tokens as f64 / context_window_tokens as f64) * 100.0).min(100.0);
-    let estimated = !usage.usage_reported;
+    let estimated = measured.is_none();
 
     let input_excludes_cache = route
         .as_ref()
         .is_some_and(|r| r.protocol == nola_types::ModelProtocol::AnthropicMessages);
     let (cache_hit_rate, conversation_cache_usage) =
-        compute_cache_usage_metrics(&usage, input_excludes_cache);
+        compute_cache_usage_metrics(&usage, input_excludes_cache, &stats);
     let context_breakdown = json!({
+        "estimated": true,
         "system_tokens": system_tokens,
         "tools_tokens": tools_tokens,
         "memory_tokens": memory_tokens,
@@ -791,8 +560,9 @@ pub(super) fn build_conversation_projection_response(
 
 pub(super) fn conversation_window_response(
     store: &Store, sess: &Session, limit: Option<usize>, before_ordinal: Option<i64>,
+    projected: bool,
 ) -> Value {
-    projection_response(store, sess, 0, limit, before_ordinal, true, true)
+    projection_response(store, sess, 0, limit, before_ordinal, projected, true)
 }
 
 fn projection_response(
@@ -851,7 +621,7 @@ fn projection_response(
         estimated_tokens.unwrap_or_else(|| estimate_history_tokens(&raw_messages))
     });
     if !window_only {
-        conv["tokenUsage"] = crate::web_api::session_usage_with_context(store, &sess.id, &context_usage);
+        conv["tokenUsage"] = crate::web_api::session_usage_with_context(&context_usage);
         conv["message_count"] = json!(raw_messages.len());
     }
     let mut placeholder = None;
@@ -1064,6 +834,17 @@ fn projection_response(
 
     if (start..end).contains(&raw_len) {
         canonical_messages.extend(placeholder);
+    }
+    // Admission needs the exact last canonical row and the configuration it
+    // belongs to, without an additional UI projection or raw event history.
+    if window_only && !strict_projection_v1 {
+        return json!({
+            "id": sess.id, "title": sess.title, "revision": revision,
+            "configuration_revision": configuration_revision, "settings_json": settings_json,
+            "created_at_ms": sess.created_at_ms, "updated_at_ms": sess.updated_at_ms,
+            "messages": canonical_messages, "total_message_count": total_message_count,
+            "before_ordinal": next_before_ordinal, "has_more": has_more
+        });
     }
     let committed_message_ids: Vec<String> = canonical_messages
         .iter()

@@ -1508,30 +1508,19 @@ pub(crate) fn build_external_agent_args(
     let mut args: Vec<String> = Vec::new();
     match agent {
         ExternalAgentId::Codex => {
-            if let Some(sid) = clean_session {
-                args.extend(["exec", "resume", "--json", "--skip-git-repo-check"].map(String::from));
-                if let Some(m) = clean_model {
-                    args.push("--model".into());
-                    args.push(m.into());
-                }
-                if let Some(eff) = clean_effort {
-                    args.push("-c".into());
-                    args.push(format!("model_reasoning_effort=\"{eff}\""));
-                }
-                args.push(sid.into());
-                args.push(prompt.into());
-            } else {
-                args.extend(["exec", "--json", "--skip-git-repo-check"].map(String::from));
-                if let Some(m) = clean_model {
-                    args.push("--model".into());
-                    args.push(m.into());
-                }
-                if let Some(eff) = clean_effort {
-                    args.push("-c".into());
-                    args.push(format!("model_reasoning_effort=\"{eff}\""));
-                }
-                args.push(prompt.into());
+            args.push("exec".into());
+            if clean_session.is_some() {
+                args.push("resume".into());
             }
+            args.extend(["--json", "--skip-git-repo-check"].map(String::from));
+            if let Some(model) = clean_model {
+                args.extend(["--model".into(), model.into()]);
+            }
+            if let Some(effort) = clean_effort {
+                args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+            }
+            args.extend(clean_session.map(String::from));
+            args.push(prompt.into());
         }
         ExternalAgentId::ClaudeCode => {
             args.extend(["-p", "--output-format", "stream-json", "--verbose"].map(String::from));

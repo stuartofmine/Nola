@@ -133,7 +133,6 @@
         if (!policy) return;
         await applyPatch({
             connection_trust_tiers: {
-                ...policy.connection_trust_tiers,
                 [connectionId]: tier,
             },
         });

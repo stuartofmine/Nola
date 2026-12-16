@@ -3,7 +3,7 @@ import { ModelValidationError, type ModelValidationIssue } from './modelValidati
 import { reasoningDraft, reasoningValidationError } from './modelProfiles.ts';
 
 export type EndpointDraft = { name: string; baseURL: string; wireProtocol: string; enabled: boolean };
-export type EndpointSnapshot = { id: string; draft: EndpointDraft; profiles: RemoteProfile[]; expectedRevisions: Record<string, number> };
+export type EndpointSnapshot = { id: string; draft: EndpointDraft; profiles: RemoteProfile[] };
 
 export function validEndpointURL(value: string): boolean {
     try {
@@ -23,7 +23,6 @@ export function endpointSnapshot(profiles: RemoteProfile[], id: string): Endpoin
         id,
         draft: { name: endpoint.name ?? '', baseURL: endpoint.baseURL ?? '', wireProtocol: endpoint.wireProtocol || 'chat_completions', enabled: endpoint.enabled !== false },
         profiles: members.map(profile => ({ ...profile, endpoint: { ...profile.endpoint }, parameters: { ...profile.parameters }, reasoning: profile.reasoning ? reasoningDraft(profile.reasoning) : null })),
-        expectedRevisions: Object.fromEntries(members.map(profile => [profile.id, profile.revision])),
     };
 }
 
@@ -39,12 +38,6 @@ export function endpointValidationError(snapshot: EndpointSnapshot, draft: Endpo
         if (error) return { code: 'modelValidation.endpointReasoning', params: { model: model.displayName || model.modelName }, cause: error };
     }
     return null;
-}
-
-export function endpointRequest(snapshot: EndpointSnapshot, draft: EndpointDraft) {
-    const error = endpointValidationError(snapshot, draft);
-    if (error) throw new ModelValidationError(error);
-    return { expectedRevisions: { ...snapshot.expectedRevisions }, name: draft.name.trim(), baseURL: draft.baseURL.trim(), wireProtocol: draft.wireProtocol, enabled: draft.enabled };
 }
 
 export function endpointDirty(snapshot: EndpointSnapshot, draft: EndpointDraft) {

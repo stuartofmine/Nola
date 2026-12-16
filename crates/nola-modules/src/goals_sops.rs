@@ -49,6 +49,10 @@ pub struct GoalRecord {
 }
 
 impl GoalRecord {
+    pub fn worker_session_id(&self) -> String {
+        format!("goal_{}", self.id)
+    }
+
     pub fn is_needs_user(&self) -> bool {
         self.status == GoalStatus::Paused && self.needs_user_question.is_some()
     }

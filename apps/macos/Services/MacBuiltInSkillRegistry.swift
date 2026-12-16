@@ -431,7 +431,7 @@ nonisolated enum MacBuiltInSkillRegistry {
 
     static func materializedInstructionURL(
         for id: MacBuiltInSkillID,
-        record: MacCanonicalSkill,
+        record: AppleCanonicalSkill,
         cacheRootURL: URL = builtInSkillsCacheRootURL,
         resourceRootURL: URL? = MacBuiltInSkillRegistry.resourceRootURL
     ) throws -> URL {
@@ -455,7 +455,7 @@ nonisolated enum MacBuiltInSkillRegistry {
 
     static func extensionItems(
         store: any MacSkillCatalogApplicationClient = MacApplicationPort.shared,
-        skills: [MacCanonicalSkill]? = nil
+        skills: [AppleCanonicalSkill]? = nil
     ) throws -> [MacExtensionItem] {
         let catalog = try skills ?? store.listSkills()
         let records = Dictionary(uniqueKeysWithValues: catalog
@@ -547,7 +547,7 @@ nonisolated enum MacBuiltInSkillRegistry {
 
     static func activeDescriptors(
         store: any MacSkillCatalogApplicationClient = MacApplicationPort.shared,
-        skills: [MacCanonicalSkill]? = nil
+        skills: [AppleCanonicalSkill]? = nil
     ) throws -> [MacBuiltInSkillDescriptor] {
         try extensionItems(store: store, skills: skills).compactMap { item in
             guard item.isEnabled,
@@ -651,7 +651,7 @@ nonisolated enum MacBuiltInSkillRegistry {
         overridesRootURL: URL = builtInSkillOverridesRootURL,
         store: any MacSkillCatalogApplicationClient = MacApplicationPort.shared,
         resourceRootURL: URL? = MacBuiltInSkillRegistry.resourceRootURL
-    ) throws -> [String: MacCanonicalSkill] {
+    ) throws -> [String: AppleCanonicalSkill] {
         _ = try hiddenSkillIDs(store: store)
         let packages = descriptors(overridesRootURL: overridesRootURL, resourceRootURL: resourceRootURL)
         let present = Set(packages.map(\.id))
@@ -723,7 +723,7 @@ nonisolated enum MacBuiltInSkillRegistry {
     /// remain Application-owned and do not make an unchanged package stale.
     private static func catalog(
         _ inputs: [MacCanonicalSkillInput],
-        matches records: [MacCanonicalSkill]
+        matches records: [AppleCanonicalSkill]
     ) -> Bool {
         guard inputs.count == records.count else { return false }
         let recordsByID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })

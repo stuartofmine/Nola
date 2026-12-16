@@ -2,25 +2,6 @@
 // Exact scheduled occurrence transport; process observation is not task completion.
 import Foundation
 
-nonisolated struct IOSAutomationExecutionCommand: Encodable {
-    let type: String
-    var occurrenceID: String? = nil
-    var afterOccurrenceID: String? = nil
-    var limit: Int? = nil
-    var reconciledAtMs: Int64? = nil
-    var notificationID: String? = nil
-    var deliveredAtMs: Int64? = nil
-    var lease: IOSAutomationExecutionLease? = nil
-    var observation: IOSAutomationWorkerObservation? = nil
-    var observedAtMs: Int64? = nil
-    enum CodingKeys: String, CodingKey {
-        case type, limit, lease, observation
-        case occurrenceID = "occurrence_id", afterOccurrenceID = "after_occurrence_id"
-        case reconciledAtMs = "reconciled_at_ms", notificationID = "notification_id"
-        case deliveredAtMs = "delivered_at_ms", observedAtMs = "observed_at_ms"
-    }
-}
-
 nonisolated struct IOSUserTaskSpec: Codable, Equatable, Sendable {
     struct Recurrence: Codable, Equatable, Sendable {
         let frequency: String
@@ -87,51 +68,7 @@ nonisolated struct IOSUserTaskSpec: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct IOSAutomationExecutionSpec: Codable, Equatable, Sendable {
-    struct ContextRef: Codable, Equatable, Sendable {
-        let kind: String
-        let id: String
-    }
-    let prompt: String
-    let executionScope: IOSAutomationExecutionScope
-    let permissionProfile: String
-    let modelSelection: String
-    let contextRefs: [ContextRef]
-    let skillRefs: [String]
-    let format: String?
-    let cron: String?
-    let notifyChannelId: String?
-
-    init(
-        prompt: String,
-        executionScope: IOSAutomationExecutionScope,
-        permissionProfile: String,
-        modelSelection: String,
-        contextRefs: [ContextRef],
-        skillRefs: [String],
-        format: String? = nil,
-        cron: String? = nil,
-        notifyChannelId: String? = nil
-    ) {
-        self.prompt = prompt
-        self.executionScope = executionScope
-        self.permissionProfile = permissionProfile
-        self.modelSelection = modelSelection
-        self.contextRefs = contextRefs
-        self.skillRefs = skillRefs
-        self.format = format
-        self.cron = cron
-        self.notifyChannelId = notifyChannelId
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case prompt, format, cron, executionScope = "execution_scope", permissionProfile = "permission_profile"
-        case modelSelection = "model_selection", contextRefs = "context_refs", skillRefs = "skill_refs"
-        case notifyChannelId = "notify_channel_id"
-    }
-}
-
-
+typealias IOSAutomationExecutionSpec = AppleAutomationExecutionSpec
 typealias IOSAutomationExecutionScope = AppleAutomationExecutionScope
 
 
@@ -170,52 +107,10 @@ nonisolated enum IOSAutomationDefinitionSpec: Codable, Equatable, Sendable {
     }
 }
 
-
 typealias IOSAutomationExecutionLease = AppleAutomationExecutionLease
-
-
 typealias IOSAutomationExecutionIdentity = AppleAutomationExecutionIdentity
-
-
 typealias IOSAutomationExecutionBinding = AppleAutomationExecutionBinding
-
-
-nonisolated struct IOSAutomationExecutionObservation: Codable, Equatable, Sendable {
-    let identity: IOSAutomationExecutionIdentity
-    let binding: IOSAutomationExecutionBinding?
-    let runStatus: String?
-    let terminal: IOSAssistantRunTerminalSeal?
-    let receipt: IOSAutomationExecutionReceipt?
-    let notificationDelivered: Bool
-    enum CodingKeys: String, CodingKey {
-        case identity, binding, terminal, receipt
-        case runStatus = "run_status"
-        case notificationDelivered = "notification_delivered"
-    }
-}
-
-
-typealias IOSAutomationExecutionReceipt = AppleAutomationExecutionReceipt<AgentCoreJSONValue>
-
-/// Worker facts never grant a business outcome.
-
-nonisolated enum IOSAutomationWorkerObservation: Encodable, Sendable {
-    case exited(exitCode: Int32)
-    case disconnected(detail: String)
-    case launchFailed(detail: String)
-    enum CodingKeys: String, CodingKey { case kind, exitCode = "exit_code", detail }
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .exited(let code):
-            try container.encode("exited", forKey: .kind)
-            try container.encode(code, forKey: .exitCode)
-        case .disconnected(let detail):
-            try container.encode("disconnected", forKey: .kind)
-            try container.encode(detail, forKey: .detail)
-        case .launchFailed(let detail):
-            try container.encode("launch_failed", forKey: .kind)
-            try container.encode(detail, forKey: .detail)
-        }
-    }
-}
+typealias IOSAutomationExecutionObservation = AppleAutomationExecutionObservation
+typealias IOSAutomationWorkerObservation = AppleAutomationWorkerObservation
+typealias IOSCanonicalAutomationRun = AppleCanonicalAutomationRun
+typealias IOSAutomationExecutionReceipt = AppleAutomationExecutionReceipt<AppleCoreJSONValue>

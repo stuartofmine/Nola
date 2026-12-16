@@ -213,19 +213,19 @@ public final class IOSAgentPermissionBroker {
         case .location:
             return await decision(request, granted: await locationRequester.requestWhenInUse())
         case .calendar:
-            return await decision(request, granted: (try? await dataSourcePermissions.requestCalendarPermission()) == true)
+            return await decision(request, granted: (try? await dataSourcePermissions.requestReadPermission(for: .calendars)) == true)
         case .reminders:
-            return await decision(request, granted: (try? await dataSourcePermissions.requestRemindersPermission()) == true)
+            return await decision(request, granted: (try? await dataSourcePermissions.requestReadPermission(for: .reminders)) == true)
         case .contacts:
-            return await decision(request, granted: (try? await dataSourcePermissions.requestContactsPermission()) == true)
+            return await decision(request, granted: (try? await dataSourcePermissions.requestReadPermission(for: .contacts)) == true)
         case .health:
-            return await decision(request, granted: (try? await dataSourcePermissions.requestHealthPermission()) == true)
+            return await decision(request, granted: (try? await dataSourcePermissions.requestReadPermission(for: .health)) == true)
         case .notifications:
             let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])) == true
             return await decision(request, granted: granted)
         case .clipboard:
             return allowOnce(request)
-        case .filesRead, .filesWrite, .network, .process, .computer, .none:
+        case .filesRead, .filesWrite, .network, .process, .computer, .skillContext, .none:
             return .unavailable(requestId: request.requestId, reason: "This capability has no iOS system-permission broker.")
         }
     }

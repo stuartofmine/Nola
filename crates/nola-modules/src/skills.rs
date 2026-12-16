@@ -3,16 +3,15 @@
 //! persistent enable/disable state (`kv` `skill_disabled:{name}`), GitHub skill package
 //! preparation, and tail-safe `skill_load` tool.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use nola_store::{Store, DEFAULT_MAX_EVENTS_PER_SCOPE};
+use nola_store::{Store, StoreError, StoreTx, DEFAULT_MAX_EVENTS_PER_SCOPE};
 use nola_tools::{path_within_workspace, ToolContext, ToolHandler, ToolRegistry};
-use nola_types::{
-    new_id, now_ms, CapabilityDomain, SkillDescriptor, ToolExecutionResult, ToolSpec,
-};
+use nola_types::{new_id, now_ms, CapabilityDomain, SkillDescriptor, ToolExecutionResult, ToolSpec};
 use serde_json::{json, Value};
 
 use crate::tool_helpers::{deferred_spec, err_tool, ok_json, unsupported_action, Args};
@@ -26,23 +25,30 @@ pub fn skill_disabled_kv_key(name: &str) -> String {
     format!("skill_disabled:{}", name.trim().to_ascii_lowercase())
 }
 
-/// Check whether a skill is enabled in the store (defaults to `true`).
-pub fn is_skill_enabled(store: &Store, name: &str) -> bool {
-    let key = skill_disabled_kv_key(name);
-    match store.get_kv(&key).ok().flatten() {
-        Some(Value::Bool(disabled)) => !disabled,
-        _ => true,
+pub const SETTINGS_REVISION: &str = "skill_settings_revision";
+
+pub fn write_skill(tx: &StoreTx<'_>, record: &Value) -> Result<(), StoreError> {
+    let id = record["id"].as_str().ok_or_else(|| StoreError::Other("invalid_skill_identity".into()))?;
+    tx.put_module_record("skill", id, record)?;
+    let disabled = json!(record["enabled"] == false || !record["deleted_at_ms"].is_null());
+    let name = builtin_key(record).or(record["display_name"].as_str()).unwrap_or(id);
+    tx.set_kv(&skill_disabled_kv_key(name), &disabled)?;
+    if name != id {
+        tx.set_kv(&skill_disabled_kv_key(id), &disabled)?;
     }
+    Ok(())
 }
 
-/// Persist a skill's enabled/disabled toggle under `kv` key `skill_disabled:{name}`.
-pub fn set_skill_enabled(
-    store: &Store,
-    name: &str,
-    enabled: bool,
-) -> Result<(), nola_store::StoreError> {
-    let key = skill_disabled_kv_key(name);
-    store.set_kv(&key, &Value::Bool(!enabled))
+pub fn advance_skill_revision(tx: &StoreTx<'_>) -> Result<(), StoreError> {
+    let rev = tx.get_kv(SETTINGS_REVISION)?.and_then(|n| n.as_u64()).unwrap_or(1);
+    tx.set_kv(
+        SETTINGS_REVISION,
+        &json!(rev.checked_add(1).ok_or_else(|| StoreError::Other("revision_conflict".into()))?),
+    )
+}
+
+fn builtin_key(record: &Value) -> Option<&str> {
+    record["instructions_ref"].as_str().filter(|_| record["source"] == "built_in")?.strip_prefix("builtin://")
 }
 
 pub fn builtin_skills() -> Vec<SkillDescriptor> {
@@ -93,18 +99,60 @@ fn read_skill_manifest(skill_file: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(&raw).ok()
 }
 
-pub fn discover_skills(workspace_root: &Path, user_home: Option<&Path>) -> Vec<SkillDescriptor> {
-    discover_skills_with_store(None, workspace_root, user_home)
+// Tombstones and installed overrides reserve both their id and name.
+// Virtual built-ins must be addressable before their first persistent edit.
+pub fn skill_records(store: &Store) -> Result<Vec<Value>, StoreError> {
+    let all_persisted: Vec<Value> = store.list_module_records("skill")?;
+    let mut known_keys = HashSet::new();
+    for rec in &all_persisted {
+        if let Some(id) = rec["id"].as_str() {
+            known_keys.insert(id.trim().to_ascii_lowercase());
+        }
+        if let Some(name) = rec["display_name"].as_str().or(rec["name"].as_str()) {
+            known_keys.insert(name.trim().to_ascii_lowercase());
+        }
+    }
+    let mut combined = all_persisted;
+    for (idx, builtin) in builtin_skills().into_iter().enumerate() {
+        let stable_id = format!("22222222-2222-4222-8222-2222222222{:02}", idx + 1);
+        let name_key = builtin.name.trim().to_ascii_lowercase();
+        if known_keys.contains(&stable_id) || known_keys.contains(&name_key) {
+            continue;
+        }
+        let category = match name_key.as_str() {
+            "code-review" | "debugging" | "tdd" => "workspace",
+            "deep-research" => "research",
+            "writing-polish" | "meeting-summary" => "communication",
+            _ => "general",
+        };
+        combined.push(json!({
+            "id": stable_id,
+            "source": "built_in",
+            "display_name": builtin.name,
+            "summary": builtin.description,
+            "category": category,
+            "instructions_ref": builtin.path,
+            "instructions_text": builtin.body,
+            "required_tools": [],
+            "default_mode": "inline",
+            "version": "1.0.0",
+            "enabled": !store.get_kv(&skill_disabled_kv_key(&builtin.name))?.is_some_and(|v| v == true),
+            "revision": 1
+        }));
+    }
+    Ok(combined)
 }
 
-pub fn discover_skills_with_store(store: Option<&Store>, workspace_root: &Path, user_home: Option<&Path>) -> Vec<SkillDescriptor> {
+pub fn skill_catalog(store: &Store) -> Result<Vec<Value>, StoreError> {
+    Ok(skill_records(store)?.into_iter().filter(|r| r["deleted_at_ms"].is_null()).collect())
+}
+
+fn filesystem_skills(store: &Store, workspace_root: &Path, user_home: Option<&Path>) -> Vec<SkillDescriptor> {
     let mut roots = vec![workspace_root.join(".nola/skills")];
     if let Some(home) = user_home {
         roots.push(home.join(".nola/skills"));
     }
-    if let Some(store) = store {
-        roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root));
-    }
+    roots.extend(crate::local_models_plugins::installed_skill_dirs(store, workspace_root));
     let mut out = Vec::new();
     for root in roots {
         let Ok(entries) = fs::read_dir(&root) else {
@@ -120,23 +168,20 @@ pub fn discover_skills_with_store(store: Option<&Store>, workspace_root: &Path, 
                 continue;
             };
             if !fs::symlink_metadata(&skill_file).is_ok_and(|m| m.is_file())
-                || !path_within_workspace(&root, &skill_file) {
+                || !path_within_workspace(&root, &skill_file)
+            {
                 continue;
             }
             if let Ok(raw) = fs::read_to_string(&skill_file) {
                 if let Some(mut desc) = parse_skill_md(&skill_file, &raw) {
                     if let Some(manifest) = read_skill_manifest(&skill_file) {
-                        if let Some(m_name) = manifest
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.trim().is_empty())
+                        if let Some(m_name) =
+                            manifest.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())
                         {
                             desc.name = m_name.to_string();
                         }
                         if desc.description.is_empty() {
-                            if let Some(m_desc) =
-                                manifest.get("description").and_then(|v| v.as_str())
-                            {
+                            if let Some(m_desc) = manifest.get("description").and_then(|v| v.as_str()) {
                                 desc.description = m_desc.to_string();
                             }
                         }
@@ -148,157 +193,236 @@ pub fn discover_skills_with_store(store: Option<&Store>, workspace_root: &Path, 
             }
         }
     }
-    for builtin in builtin_skills() {
-        if !out.iter().any(|s| s.name == builtin.name) {
-            out.push(builtin);
-        }
-    }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
-/// Store user-authored entries and edits independently of the live filesystem catalog.
-pub fn skill_settings_edits(
-    base: &[SkillDescriptor],
-    entries: &[Value],
-    baseline: &[Value],
-    previous: &[Value],
-) -> Result<Vec<Value>, &'static str> {
-    let mut edits = Vec::new();
-    let mut ids = std::collections::HashSet::new();
-    let mut names = std::collections::HashSet::new();
-    for entry in entries {
-        let name = entry["name"]
-            .as_str()
-            .or(entry["id"].as_str())
-            .unwrap_or("")
-            .trim();
-        let id = entry["id"].as_str().unwrap_or(name).trim();
-        if name.is_empty()
-            || id.is_empty()
-            || !ids.insert(id)
-            || !names.insert(name.to_ascii_lowercase())
-        {
-            return Err("invalid_skill_identity");
-        }
-        let original = base.iter().find(|s| s.name == id);
-        if original.is_none()
-            && matches!(
-                entry["source"].as_str(),
-                Some("discovered" | "built_in" | "builtin")
-            )
-        {
-            continue;
-        }
-        let mut edit =
-            json!({"id":id, "source":if original.is_some() {"override"} else {"custom"}});
-        for (key, value, default) in [
-            ("name", Some(name), original.map(|s| s.name.as_str())),
-            (
-                "description",
-                entry["description"].as_str(),
-                original.map(|s| s.description.as_str()),
-            ),
-            (
-                "content",
-                entry["content"].as_str().or(entry["body"].as_str()),
-                original.map(|s| s.body.as_str()),
-            ),
-        ] {
-            if value.is_some() && value != default {
-                edit[key] = json!(value);
-            }
-        }
-        if original.is_none() || edit.as_object().is_some_and(|m| m.len() > 2) {
-            edits.push(edit);
-        }
-    }
-    for original in base {
-        if !ids.contains(original.name.as_str())
-            && !original.path.starts_with("builtin://")
-            && (baseline.iter().any(|row| row["id"] == original.name)
-                || previous
-                    .iter()
-                    .any(|row| row["id"] == original.name && row["source"] == "hidden"))
-        {
-            edits.push(json!({"id": original.name, "source":"hidden"}));
-        }
-    }
-    Ok(edits)
+/// Workspace packages retain their actual paths. Catalog records never supply a
+/// filesystem path, even if the author sets a path-like instructions reference.
+fn catalog_id(record: &Value) -> &str {
+    builtin_key(record).unwrap_or_else(|| record["id"].as_str().unwrap_or_default())
 }
 
-/// Shared catalog consumed by skill_load and settings. Filesystem paths and manifests
-/// always come from discovery; user-authored instructions have no backing directory.
 pub fn discover_skills_detailed(
-    store: Option<&Store>,
+    store: &Store,
     workspace_root: &Path,
     user_home: Option<&Path>,
 ) -> Vec<Value> {
-    let settings = store.and_then(|s| s.get_kv("agent_settings").ok().flatten());
-    let edits = settings
-        .as_ref()
-        .and_then(|s| s["skills"].as_array())
-        .into_iter()
-        .flatten();
     let mut catalog = std::collections::BTreeMap::new();
-    for skill in discover_skills_with_store(store, workspace_root, user_home) {
-        let built_in = skill.path.starts_with("builtin://");
-        let path = Path::new(&skill.path);
-        let base_directory = (!built_in).then(|| path.parent()).flatten();
-        let manifest = (!built_in).then(|| read_skill_manifest(path)).flatten();
+    let Ok(records) = skill_catalog(store) else {
+        return Vec::new();
+    };
+    for record in records {
+        let id = catalog_id(&record);
+        let builtin = record["source"] == "built_in";
         let item = json!({
-            "id":skill.name, "name":skill.name, "description":skill.description, "body":skill.body,
-            "path":skill.path, "base_directory":base_directory, "manifest":manifest,
-            "source":if built_in {"builtin"} else {"discovered"}
+            "id":id, "name":record["display_name"], "description":record["summary"],
+            "body":record["instructions_text"],"enabled":record["enabled"],
+            "source": if builtin {"builtin"} else {"custom"},
+            "path":builtin_key(&record).map(|key| format!("builtin://{key}")),
+            "base_directory":null, "manifest":null
+        });
+        catalog.insert(id.to_owned(), item);
+    }
+    let Ok(settings) = store.get_kv("agent_settings") else {
+        return Vec::new();
+    };
+    let settings = settings.unwrap_or_default();
+    let overrides: HashMap<_, _> = settings["skills"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some((entry["id"].as_str()?, entry)))
+        .collect();
+    for skill in filesystem_skills(store, workspace_root, user_home) {
+        let edit = overrides.get(skill.name.as_str()).copied().unwrap_or(&Value::Null);
+        if edit["source"] == "hidden" {
+            continue;
+        }
+        let name = edit["name"].as_str().unwrap_or(&skill.name);
+        let path = Path::new(&skill.path);
+        let enabled =
+            matches!(store.get_kv(&skill_disabled_kv_key(name)), Ok(None | Some(Value::Bool(false))));
+        let item = json!({
+            "id":skill.name, "name":name, "description":edit["description"].as_str().unwrap_or(&skill.description),
+            "body":edit["content"].as_str().unwrap_or(&skill.body), "path":skill.path,
+            "base_directory":path.parent(), "manifest":read_skill_manifest(path),
+            "source":"discovered","enabled":enabled
         });
         catalog.insert(skill.name, item);
     }
-    for entry in edits {
-        let Some(id) = entry["id"].as_str().or(entry["name"].as_str()) else {
-            continue;
-        };
-        match entry["source"].as_str() {
-            Some("hidden") => {
-                catalog.remove(id);
-            }
-            Some("override") => {
-                if let Some(item) = catalog.get_mut(id) {
-                    for (key, target) in [
-                        ("name", "name"),
-                        ("description", "description"),
-                        ("content", "body"),
+    catalog.into_values().collect()
+}
+
+/// Web edits are prepared without holding SQLite's write lock. Only file
+/// overlays belong in agent_settings. All other edits update the same records
+/// as native editors, under the same revision fence.
+pub struct SkillChanges {
+    revision: u64,
+    records: Vec<Value>,
+    overlays: Vec<Value>,
+    switches: Vec<(String, bool)>,
+}
+
+impl SkillChanges {
+    pub fn prepare(suite: &ModulesSuite, body: &Value) -> Result<Self, &'static str> {
+        let store = &suite.store;
+        let revision = store
+            .get_kv(SETTINGS_REVISION)
+            .map_err(|_| "storage_error")?
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1);
+        let baseline = body["skill_baseline"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if baseline.iter().any(|row| row["revision"].as_u64().is_some_and(|v| v != revision)) {
+            return Err("skill_settings_conflict");
+        }
+        let mut records: HashMap<_, _> = skill_catalog(store)
+            .map_err(|_| "storage_error")?
+            .into_iter()
+            .map(|row| (catalog_id(&row).to_owned(), row))
+            .collect();
+        let files: HashMap<_, _> =
+            filesystem_skills(store, &suite.workspace_root, suite.user_home.as_deref())
+                .into_iter()
+                .map(|s| (s.name.clone(), s))
+                .collect();
+        let settings = store.get_kv("agent_settings").map_err(|_| "storage_error")?.unwrap_or_default();
+        let mut overlays: std::collections::BTreeMap<String, Value> = settings["skills"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some((e["id"].as_str()?.to_owned(), e.clone())))
+            .collect();
+        let disabled = body["disabled_skills"].as_array().map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect::<HashSet<_>>()
+        });
+        let mut result = Self { revision, records: vec![], overlays: vec![], switches: vec![] };
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        if let Some(rows) = body.get("skills") {
+            for row in rows.as_array().ok_or("invalid_skills")? {
+                let name = row["name"].as_str().or(row["id"].as_str()).unwrap_or_default().trim();
+                let id = row["id"].as_str().unwrap_or(name).trim();
+                if name.is_empty()
+                    || id.is_empty()
+                    || !ids.insert(id)
+                    || !names.insert(name.to_ascii_lowercase())
+                {
+                    return Err("invalid_skill_identity");
+                }
+                let enabled = disabled.as_ref().map_or_else(
+                    || row["enabled"].as_bool().unwrap_or(true),
+                    |set| !set.contains(&name.to_ascii_lowercase()),
+                );
+                let description = row["description"].as_str();
+                let content = row["content"].as_str().or(row["body"].as_str());
+                if let Some(file) = files.get(id) {
+                    if row["source"] != "discovered" {
+                        return Err("skill_settings_conflict");
+                    }
+                    let mut edit = json!({"id":id,"source":"override"});
+                    for (field, value, default) in [
+                        ("name", Some(name), &file.name),
+                        ("description", description, &file.description),
+                        ("content", content, &file.body),
                     ] {
-                        if let Some(value) = entry[key].as_str() {
-                            item[target] = json!(value);
+                        if let Some(v) = value.filter(|v| *v != default.as_str()) {
+                            edit[field] = json!(v);
                         }
                     }
+                    overlays.remove(id);
+                    if edit.as_object().is_some_and(|m| m.len() > 2) {
+                        overlays.insert(id.to_owned(), edit);
+                    }
+                    result.switches.push((name.to_owned(), enabled));
+                    continue;
+                }
+                if row["source"] == "discovered" {
+                    return Err("skill_settings_conflict");
+                }
+                let mut record = match records.remove(id) {
+                    Some(r) => r,
+                    None => {
+                        if baseline.iter().any(|r| r["id"] == id)
+                            || store
+                                .get_module_record::<Value>("skill", id)
+                                .map_err(|_| "storage_error")?
+                                .is_some()
+                        {
+                            return Err("skill_settings_conflict");
+                        }
+                        json!({"id":id,"source":"user","version":"1.0.0","created_at_ms":now_ms(),
+                            "instructions_ref":format!("nola://skills/{id}"),"category":"user","required_tools":[]})
+                    }
+                };
+                if record["display_name"] != name
+                    || record["enabled"] != enabled
+                    || description.is_some_and(|v| record["summary"] != v)
+                    || content.is_some_and(|v| record["instructions_text"] != v)
+                {
+                    record["display_name"] = json!(name);
+                    record["enabled"] = json!(enabled);
+                    if let Some(v) = description {
+                        record["summary"] = json!(v);
+                    }
+                    if let Some(v) = content {
+                        if record["instructions_text"] != v {
+                            record["version"] = json!(new_id());
+                        }
+                        record["instructions_text"] = json!(v);
+                    }
+                    result.records.push(record);
                 }
             }
-            // Older saved settings can contain a materialized disk or built-in catalog.
-            Some("built_in" | "builtin" | "discovered") => {}
-            _ if !catalog.contains_key(id) => {
-                catalog.insert(
-                    id.to_owned(),
-                    json!({
-                        "id":id,"name":entry["name"].as_str().unwrap_or(id), "source":"custom",
-                        "description":entry["description"].as_str().unwrap_or(""),
-                        "body":entry["content"].as_str().or(entry["body"].as_str()).unwrap_or(""),
-                        "path":null,"manifest":null,"base_directory":null
-                    }),
-                );
+            for id in baseline.iter().filter_map(|r| r["id"].as_str()).filter(|id| !ids.contains(id)) {
+                if files.contains_key(id) {
+                    overlays.insert(id.to_owned(), json!({"id":id,"source":"hidden"}));
+                } else if let Some(mut row) = records.remove(id) {
+                    row["deleted_at_ms"] = json!(now_ms());
+                    row["enabled"] = json!(false);
+                    result.records.push(row);
+                }
             }
-            _ => {}
         }
+        if let Some(disabled) = disabled {
+            for file in files.keys().filter(|id| !ids.contains(id.as_str())) {
+                result.switches.push((file.clone(), !disabled.contains(&file.to_ascii_lowercase())));
+            }
+            for mut record in records.into_values() {
+                let enabled = !disabled
+                    .contains(&record["display_name"].as_str().unwrap_or_default().to_ascii_lowercase());
+                if record["enabled"] != enabled {
+                    record["enabled"] = json!(enabled);
+                    result.records.push(record);
+                }
+            }
+        }
+        result.overlays = overlays.into_values().collect();
+        Ok(result)
     }
-    catalog
-        .into_values()
-        .map(|mut item| {
-            item["enabled"] = json!(
-                store.is_none_or(|s| is_skill_enabled(s, item["name"].as_str().unwrap_or("")))
-            );
-            item
-        })
-        .collect()
+
+    pub fn apply(self, tx: &StoreTx<'_>, settings: &mut Value) -> Result<bool, StoreError> {
+        if tx.get_kv(SETTINGS_REVISION)?.and_then(|v| v.as_u64()).unwrap_or(1) != self.revision {
+            return Ok(false);
+        }
+        for mut record in self.records {
+            let revision = record["revision"].as_u64().unwrap_or(0);
+            record["revision"] = json!(revision
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Other("revision_conflict".into()))?);
+            record["updated_at_ms"] = json!(now_ms());
+            write_skill(tx, &record)?;
+        }
+        for (name, enabled) in self.switches {
+            tx.set_kv(&skill_disabled_kv_key(&name), &json!(!enabled))?;
+        }
+        settings["skills"] = Value::Array(self.overlays);
+        advance_skill_revision(tx)?;
+        Ok(true)
+    }
 }
 
 fn is_valid_github_segment(s: &str) -> bool {
@@ -655,7 +779,7 @@ pub fn install_github_skill(
     let (dest, dest_dir, manifest_loaded, installed_files) =
         download_github_skill_files(&skills_dir, safe_name, raw_url)?;
     let catalog = discover_skills_detailed(
-        Some(&suite.store),
+        &suite.store,
         &suite.workspace_root,
         suite.user_home.as_deref(),
     );
@@ -912,7 +1036,7 @@ impl ToolHandler for GithubSkillTool {
                 match fetch_and_install_skill(&root, &safe_name, &raw_url, fetch) {
                     Ok((dest, dest_dir, manifest_loaded, installed_files)) => {
                         let catalog = discover_skills_detailed(
-                            Some(&self.suite.store), &self.suite.workspace_root, self.suite.user_home.as_deref(),
+                            &self.suite.store, &self.suite.workspace_root, self.suite.user_home.as_deref(),
                         );
                         let load_name = catalog
                             .iter()
@@ -946,7 +1070,7 @@ struct SkillLoadTool {
 
 impl ToolHandler for SkillLoadTool {
     fn spec(&self) -> ToolSpec {
-        deferred_spec(
+        crate::tool_helpers::tool_spec(
             "skill_load",
             "List skills or load instructions by name. Call skill_load alone in its tool batch, then use the returned instructions before making other tool calls.",
             json!({
@@ -955,6 +1079,7 @@ impl ToolHandler for SkillLoadTool {
                     "name": { "type": "string", "description": "Exact skill ID, unique display name, or unique installation directory. Omit to list skills and IDs." }
                 }
             }),
+            nola_types::ToolTier::Core,
             CapabilityDomain::System,
             true,
         )
@@ -962,7 +1087,7 @@ impl ToolHandler for SkillLoadTool {
 
     fn execute(&self, _ctx: &ToolContext, args: Value) -> ToolExecutionResult {
         let detailed = discover_skills_detailed(
-            Some(&self.suite.store),
+            &self.suite.store,
             &self.suite.workspace_root,
             self.suite.user_home.as_deref(),
         );

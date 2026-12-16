@@ -101,7 +101,7 @@ struct MacExpertChildHistoryView: View {
                 let value = MacExpertChildHistoryReader(parentID: parent, childID: child, databaseURL: database) { before in
                     try await Task.detached {
                         try MacAgentRoomService(runtime: MacApplicationPort.pooled(databaseURL: database))
-                            .childHistory(parentID: parent, childID: child, before: before)
+                            .childHistory(conversationID: parent, childID: child, beforeOrdinal: before)
                     }.value
                 }
                 reader = value

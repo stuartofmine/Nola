@@ -32,11 +32,11 @@ use nola_engine::runtime::ApprovalResolution;
 use nola_llm::{CallParams, LlmError};
 use nola_modules::ModulesSuite;
 use nola_store::Store;
-use nola_tools::{ToolContext, ToolHandler, ToolRegistry};
+use nola_tools::{ToolContext, ToolHandler};
 use nola_types::{
     new_id, now_ms, tool_presentation_meta, CanonicalError, CapabilityDomain, FrozenSystemBlock,
-    GenerationParams, HistoryMessage, HostCapabilities, MediaAttachment, ModelCapabilities,
-    ModelProtocol, ModelRouteConfig, ModelStopReason, ModelStreamDelta, ModelToolCall,
+    GenerationParams, HistoryMessage, HostCapabilities, MediaAttachment, ModelRouteConfig,
+    ModelStopReason, ModelStreamDelta, ModelToolCall,
     NormalizedModelResponse, PermissionProfile, StructuredModelRequest, TokenUsage,
     ToolExecutionResult, ToolSpec, ToolTier,
 };
@@ -660,6 +660,12 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
                     .filter(|s| !s.trim().is_empty())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("block_{idx}"));
+                if id == "nola.main-expert-selection" {
+                    let selection: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                    let selected = selection.arr_any(&["selected_experts"]).map(Vec::as_slice).unwrap_or_default();
+                    frozen_system_blocks.extend(crate::turn_context::expert_blocks(store, selected.iter(), "", false)?);
+                    continue;
+                }
                 frozen_system_blocks.push(FrozenSystemBlock {
                     id,
                     text: text.to_string(),
@@ -686,10 +692,7 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
     }
 
     let (is_local_host_model, route) = parse_route_config(store, obj.get("route"))?;
-    let generation = obj
-        .get("generation")
-        .and_then(|v| serde_json::from_value::<GenerationParams>(v.clone()).ok())
-        .unwrap_or_default();
+    let generation = crate::core_llm_bridge::parse_generation(obj)?;
 
     let mut device_tools = Vec::new();
     if let Some(tools) = obj.arr_any(&["device_tools"]) {
@@ -876,80 +879,17 @@ fn parse_route_config(
         return Err("missing non-empty 'route.endpoint' for remote route".into());
     }
 
-    let protocol_str = obj.str_or(&["protocol", "wire_protocol"], "openai_chat");
-    let protocol = ModelProtocol::parse(protocol_str)
-        .ok_or_else(|| format!("unsupported wire protocol '{protocol_str}'"))?;
-
-    let explicit_caps: Option<ModelCapabilities> = obj
-        .get("capabilities")
-        .or_else(|| obj.get("execution_capabilities"))
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-    let mut capabilities = explicit_caps.clone().unwrap_or_default();
-    let temperature = obj.get("temperature").and_then(|v| v.as_f64());
-    let top_p = obj
-        .get("top_p")
-        .or_else(|| obj.get("topP"))
-        .and_then(|v| v.as_f64());
-    let top_k = obj.u64_any(&["top_k", "topK"])
-        .filter(|&n| n >= 1)
-        .and_then(|n| u32::try_from(n).ok());
-    capabilities.sampling_parameters = crate::model_catalog::resolve_sampling_parameters_capability(
-        explicit_caps.as_ref(),
+    let mut route = crate::core_llm_bridge::native_route(
+        obj,
         if is_local_host { "" } else { endpoint },
         &model,
-        temperature.is_some() || top_p.is_some() || top_k.is_some(),
-        !is_local_host,
-    );
-
-    let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-        obj.u64_any(&["context_window"])
-            .map(|n| n as usize),
-        if is_local_host { "" } else { endpoint },
-        &model,
-        !is_local_host,
-    );
-    let route = ModelRouteConfig {
-        connection_id: obj.str_any(&["connection_id"])
-            .unwrap_or(if is_local_host {
-                "local_host"
-            } else {
-                "core_agent_turn"
-            })
-            .to_string(),
-        protocol,
-        endpoint: if is_local_host {
-            "local://on-device".into()
-        } else {
-            endpoint.to_string()
-        },
-        api_key: obj.str_or(&["api_key"], "")
-            .to_string(),
-        model,
-        context_window: resolved_ctx,
-        compact_threshold_tokens: obj.u64_any(&["compact_threshold_tokens", "compactThresholdTokens", "auto_compact_threshold_tokens"])
-            .map(|n| n as usize)
-            .filter(|&n| n >= 1_024),
-        max_output_tokens: obj.u64_any(&["max_output_tokens", "max_completion_tokens"])
-            .map(|n| n as usize)
-            .filter(|&n| n > 0),
-        temperature,
-        top_p,
-        top_k,
-        reasoning_effort: obj.str_non_empty(&["reasoning_effort"])
-            .map(ToString::to_string),
-        prompt_cache_key: obj.str_non_empty(&["prompt_cache_key"])
-            .map(ToString::to_string)
-            .or_else(|| {
-                let conn = obj.str_non_empty(&["connection_id"]).unwrap_or(if is_local_host {
-                    "local_host"
-                } else {
-                    "core"
-                });
-                Some(format!("nola-v2-{conn}"))
-            }),
-        capabilities,
-    };
-
+        if is_local_host { "local_host" } else { "core_agent_turn" },
+    )?;
+    route.prompt_cache_key.get_or_insert_with(|| {
+        let id = obj.str_non_empty(&["connection_id"])
+            .unwrap_or(if is_local_host { "local_host" } else { "core" });
+        format!("nola-v2-{id}")
+    });
     Ok((is_local_host, route))
 }
 
@@ -994,8 +934,7 @@ fn run_agent_turn_worker(
         }
     };
 
-    let mut reg = ToolRegistry::with_builtin_tools();
-    suite.register_tools(&mut reg);
+    let mut reg = suite.tool_registry();
     crate::orchestrator::tools::register_orchestration_tools(&mut reg, store.clone());
 
     let planning_state = Arc::new(PlanningState::default());
@@ -1271,19 +1210,7 @@ fn run_agent_turn_worker(
                 return Err(nola_store::StoreError::Other("conversation_deleted".into()));
             }
             if tx.get_session(&req.conversation_id)?.is_none() {
-                let title = req
-                    .attachment_caption
-                    .as_ref()
-                    .map(|(text, _)| text.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| (!req.prompt.trim().is_empty()).then_some(req.prompt.as_str()))
-                    .or_else(|| {
-                        req.attachments
-                            .first()
-                            .and_then(|a| a.str_non_empty(&["name", "filename"]))
-                    })
-                    .unwrap_or("Attachment");
-                let title: String = title.chars().take(48).collect();
+                let title = nola_engine::conversation_title::message_title(&event).unwrap_or_default();
                 tx.upsert_session(&nola_types::Session {
                     id: req.conversation_id.clone(),
                     title,

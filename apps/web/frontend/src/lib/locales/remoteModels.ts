@@ -3,6 +3,17 @@ import type { Locale } from '../i18n';
 const languages: readonly Locale[] = ['zh-Hans', 'en', 'de', 'es', 'fr', 'ja', 'ru', 'zh-Hant', 'ko'];
 type Translations = readonly [string, string, string, string, string, string, string, string, string];
 const entries: Record<string, Translations> = {
+    'remote.catalog_conflict': [
+        '模型列表已在其他地方更新。你的修改尚未保存。请先记下修改，再重新加载并应用。',
+        'The model list changed elsewhere. Your edits are unsaved. Note your changes, then reload and reapply them.',
+        'Die Modellliste wurde anderweitig geändert. Ihre Änderungen sind nicht gespeichert. Notieren Sie sie, laden Sie die Liste neu und übernehmen Sie die Änderungen erneut.',
+        'La lista de modelos cambió en otro lugar. Tus cambios no se guardaron. Anótalos, vuelve a cargar la lista y aplícalos de nuevo.',
+        'La liste des modèles a été modifiée ailleurs. Vos changements ne sont pas enregistrés. Notez-les, rechargez la liste et réappliquez-les.',
+        '別の場所でモデル一覧が更新されました。変更は未保存です。変更内容を控えてから再読み込みし、再度適用してください。',
+        'Список моделей изменён в другом месте. Ваши правки не сохранены. Запишите их, обновите список и внесите правки снова.',
+        '模型列表已在其他地方更新。你的修改尚未儲存。請先記下修改，再重新載入並套用。',
+        '다른 곳에서 모델 목록을 변경했습니다. 수정 사항이 저장되지 않았습니다. 변경 내용을 기록한 후 목록을 새로 고침하고 다시 적용하세요.',
+    ],
     'remote.execution_confirm_required': ['请确认模型执行能力', 'Confirm model execution capabilities', 'Modellfähigkeiten bestätigen', 'Confirme las capacidades del modelo', 'Confirmez les capacités du modèle', 'モデルの実行機能を確認してください', 'Подтвердите возможности модели', '請確認模型執行能力', '모델 실행 기능 확인'],
     'remote.execution_text_only': ['仅对话 · 工具未启用', 'Chat only · Tools off', 'Nur Chat · Werkzeuge aus', 'Solo conversación · Herramientas desactivadas', 'Conversation uniquement · Outils désactivés', '会話のみ · ツール無効', 'Только диалог · Инструменты выключены', '僅對話 · 工具已關閉', '대화 전용 · 도구 꺼짐'],
     'remote.execution_unchecked_hint': ['未勾选的能力表示明确不支持；允许用途不会启用工具。', 'Unchecked capabilities mean unsupported. Allowed uses do not enable tools.', 'Nicht ausgewählte Fähigkeiten gelten als nicht unterstützt. Erlaubte Verwendungen aktivieren keine Werkzeuge.', 'Las capacidades no marcadas no son compatibles. Los usos permitidos no activan herramientas.', 'Les capacités non cochées ne sont pas prises en charge. Les usages autorisés n’activent pas les outils.', '未選択の機能は非対応です。許可した用途だけではツールは有効になりません。', 'Неотмеченные возможности не поддерживаются. Разрешённые задачи не включают инструменты.', '未勾選的能力表示明確不支援；允許用途不會啟用工具。', '선택하지 않은 기능은 지원되지 않는 것으로 간주됩니다. 허용된 용도만으로는 도구가 활성화되지 않습니다.'],

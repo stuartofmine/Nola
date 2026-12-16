@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Native model profiles. Web endpoint drafts have a different owner and schema.
+use super::connections::{build_connection_snapshot, configured_connection_record, normalize_chatgpt_connection_name, normalize_wire_protocol};
+use crate::json_args::{pick_i64, pick_str_non_empty, JsonValueExt, StorageErrExt};
+use crate::model_catalog::{ProfileIndex, wire_protocol};
+use nola_store::{Store, StoreTx, StoreError};
+use nola_types::{new_id, now_ms};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+type Outcome<T> = Result<T, (&'static str, String)>;
+
+fn invalid(message: &str) -> (&'static str, String) {
+    ("invalid_argument", message.into())
+}
+
+fn live(row: &Value) -> bool {
+    row["deleted_at_ms"].is_null()
+}
+
+fn normalize_names(value: &mut Value, fields: &[&str]) -> bool {
+    let mut changed = false;
+    for field in fields {
+        if let Some(raw) = value[*field].as_str() {
+            let name = normalize_chatgpt_connection_name(raw);
+            if name != raw {
+                value[*field] = json!(name);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn project(row: &mut Value, connections: &HashMap<&str, ProfileIndex<'_>>) {
+    let fields = ["display_name", "displayName", "connection_name", "connectionName"];
+    normalize_names(row, &fields);
+    let mut source = source(row);
+    if !source.is_object() { return; }
+    let mut changed = normalize_names(&mut source, &fields);
+    if let Some(endpoint) = source.get_mut("endpoint") {
+        changed |= normalize_names(endpoint, &["name"]);
+    }
+    if let Some(index) = source.str_non_empty(&["connectionID"]).and_then(|id| connections.get(id)) {
+        let conn = index.connection;
+        let catalog = index.resolve(row.str_or(&["model_name"], ""), source.str_or(&["wireProtocol"], "chat_completions"));
+        let updated = row.i64_any(&["updated_at_ms"]).unwrap_or(0);
+        let newer = conn.i64_any(&["updated_at_ms"]).unwrap_or(0) > updated
+            || conn["catalog"].i64_any(&["observed_at_ms"]).unwrap_or(0) > updated;
+        if !catalog.entry.is_null() && (newer || (catalog.reasoning.is_some() && source["reasoning"].is_null())) {
+            catalog.apply(source.as_object_mut().unwrap());
+            row["parameters_json"] = json!(catalog.parameters(row["parameters_json"].as_str()));
+            changed = true;
+        }
+    }
+    if changed { row["source_json"] = json!(source.to_string()); }
+}
+
+fn connections(records: &[Value]) -> HashMap<&str, ProfileIndex<'_>> {
+    records.iter().filter_map(|c| Some((c.str_non_empty(&["id"])?, ProfileIndex::new(c)))).collect()
+}
+
+pub(crate) fn get(store: &Store, id: &str) -> Outcome<Value> {
+    let Some(mut row) = store.get_module_record::<Value>("model", id).storage_err()?.filter(live)
+        else { return Ok(Value::Null) };
+    let conn = match source(&row).str_non_empty(&["connectionID"]) {
+        Some(key) => store.get_module_record::<Value>("model_connection", key).storage_err()?,
+        None => None,
+    };
+    project(&mut row, &connections(conn.as_slice()));
+    Ok(row)
+}
+
+pub(crate) fn list(store: &Store, allow_web: bool) -> Outcome<Value> {
+    let mut items = store.list_module_records::<Value>("model").storage_err()?;
+    if allow_web && items.is_empty() {
+        items = crate::web_api::build_model_profiles_response(store)["profiles"].as_array_mut()
+            .map(std::mem::take).unwrap_or_default();
+    } else if !items.is_empty() {
+        items.retain(live);
+        let records = store.list_module_records::<Value>("model_connection").storage_err()?;
+        let index = connections(&records);
+        for row in &mut items { project(row, &index); }
+    }
+    Ok(json!({"kind":"model","items":items,"profiles":items}))
+}
+
+fn source(row: &Value) -> Value {
+    row["source_json"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null)
+}
+
+fn revision(row: &Value) -> u64 {
+    row["revision"].as_u64().unwrap_or(0)
+}
+
+fn check_revision(id: &str, row: &Value, expected: &Value) -> Outcome<()> {
+    let actual = revision(row);
+    if expected.as_u64() != Some(actual) {
+        return Err(("revision_conflict", json!({"scope_id":format!("model_profile:{id}"),
+            "expected_revision":expected,"actual_revision":actual}).to_string()));
+    }
+    Ok(())
+}
+
+fn stamp(row: &mut Value, id: &str, previous: u64, ts: i64) -> Outcome<()> {
+    let next = previous.checked_add(1).ok_or(("revision_conflict", "model revision exhausted".into()))?;
+    row["id"] = json!(id);
+    row["revision"] = json!(next);
+    row["updated_at_ms"] = json!(ts);
+    Ok(())
+}
+
+fn parameters(input: &Value, payload: &Value) -> Outcome<(Value, String)> {
+    let raw = input.get("parameters_json").or_else(|| payload.get("parameters_json"))
+        .or_else(|| input.get("parameters"));
+    let params = match raw {
+        Some(Value::String(text)) => serde_json::from_str(text).map_err(|_| invalid("invalid parameters_json"))?,
+        Some(value) => value.clone(),
+        None => {
+            let mut values = json!({});
+            for field in ["temperature", "top_p", "topP", "top_k", "topK", "max_output_tokens",
+                "maxOutputTokens", "context_window", "maxContextLength", "compact_threshold_tokens",
+                "compactThresholdTokens", "reasoning_effort"] {
+                if let Some(value) = input.get(field) { values[field] = value.clone(); }
+            }
+            values
+        }
+    };
+    if !params.is_object() { return Err(invalid("parameters must be an object")); }
+    let text = raw.and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| params.to_string());
+    Ok((params, text))
+}
+
+#[derive(Default)]
+struct Changes {
+    writes: Vec<Value>,
+    removals: Vec<String>,
+}
+
+impl Changes {
+    fn replace(&mut self, tx: &StoreTx<'_>, payload: &Value, ts: i64) -> Outcome<Value> {
+        let rows = payload["profiles"].as_array().ok_or_else(|| invalid("missing profiles"))?;
+        let expected = payload["expected_revisions"].as_object().ok_or_else(|| invalid("missing expected_revisions"))?;
+        let matches = |row: &Value| ["provider", "runtime"].iter().all(|key|
+            payload.str_non_empty(&[*key]).is_some_and(|scope| row[*key] == scope));
+        if payload.str_non_empty(&["provider"]).is_none() || payload.str_non_empty(&["runtime"]).is_none() {
+            return Err(invalid("missing profile scope"));
+        }
+        let mut existing = HashMap::new();
+        for row in tx.list_module_records::<Value>("model").storage_err()? {
+            let id = row.str_non_empty(&["id"]).ok_or_else(|| invalid("missing stored profile id"))?;
+            if live(&row) && matches(&row) {
+                check_revision(id, &row, expected.get(id).unwrap_or(&Value::Null))?;
+            }
+            existing.insert(id.to_owned(), row);
+        }
+        for (id, rev) in expected {
+            let old = existing.get(id).filter(|r| live(r) && matches(r)).unwrap_or(&Value::Null);
+            check_revision(id, old, rev)?;
+        }
+        let mut saved = Vec::with_capacity(rows.len());
+        let mut seen = HashSet::new();
+        for row in rows {
+            let id = row.str_non_empty(&["id"]).ok_or_else(|| invalid("missing profile id"))?;
+            if !seen.insert(id) || !matches(row) || !live(row) { return Err(invalid("invalid profile or scope")); }
+            let old = existing.remove(id).unwrap_or(Value::Null);
+            if !old.is_null() && (!live(&old) || !matches(&old)) {
+                return Err(("conflict", format!("profile '{id}' already belongs to another scope or was deleted")));
+            }
+            parameters(row, row)?;
+            if !old.is_null() && ["display_name", "model_name", "source_json", "parameters_json", "selected", "enabled"]
+                .iter().all(|field| old[*field] == row[*field])
+            {
+                saved.push(old);
+                continue;
+            }
+            let mut next = row.clone();
+            next["created_at_ms"] = json!(pick_i64(&[&old, row], &["created_at_ms"]).unwrap_or(ts));
+            stamp(&mut next, id, revision(&old), ts)?;
+            self.writes.push(next.clone());
+            saved.push(next);
+        }
+        self.removals.extend(existing.into_iter().filter(|(_, row)| live(row) && matches(row)).map(|(id, _)| id));
+        Ok(json!({"ok":true,"count":saved.len(),"profiles":saved}))
+    }
+
+    fn prepare(&mut self, tx: &StoreTx<'_>, op: &str, payload: &Value, args: &Value) -> Outcome<Value> {
+        let input = payload.get("input").unwrap_or(payload);
+        let ts = pick_i64(&[input, payload], &["updated_at_ms"]).unwrap_or_else(now_ms);
+        if op == "replace_profiles" { return self.replace(tx, payload, ts); }
+        let record = input.val_any(&["profile", "record"]).unwrap_or(input);
+        let upsert = op == "upsert_profile";
+        let delete = matches!(op, "delete" | "delete_profile");
+        let reset = op == "reset_parameters";
+        let multiple = reset && payload.get("profile_ids").or_else(|| input.get("profile_ids")).is_some();
+        let ids = if multiple {
+            let values = input.get("profile_ids").unwrap_or(&payload["profile_ids"]).as_array()
+                .ok_or_else(|| invalid("invalid profile_ids"))?;
+            let mut seen = HashSet::new();
+            values.iter().map(|v| v.as_str().filter(|s| !s.trim().is_empty() && seen.insert(*s))
+                .map(str::to_owned).ok_or_else(|| invalid("empty or duplicate profile id"))).collect::<Outcome<Vec<_>>>()?
+        } else {
+            let id = pick_str_non_empty(&[record, input, payload, args], &["id", "profile_id"]);
+            if id.is_none() && !upsert { return Err(invalid("missing id")); }
+            vec![id.map(str::to_owned).unwrap_or_else(new_id)]
+        };
+        let expected = args.get("__envelope_expected_revision")
+            .or_else(|| payload.get("expected_revision")).or_else(|| input.get("expected_revision"));
+        let params = (!delete).then(|| parameters(record, payload)).transpose()?;
+        for id in &ids {
+            let old = tx.get_module_record::<Value>("model", id).storage_err()?.unwrap_or(Value::Null);
+            if !multiple {
+                if let Some(rev) = expected { check_revision(id, &old, rev)?; }
+            }
+            if delete && (old.is_null() || !live(&old)) { return Ok(json!(false)); }
+            if !live(&old) { return Err(("conflict", format!("model profile '{id}' was deleted"))); }
+            if reset && old.is_null() { return Err(("not_found", format!("model profile '{id}' not found"))); }
+            if upsert && old["provider"].as_str().is_some_and(|p| record["provider"] != p) {
+                return Err(("conflict", format!("cannot change provider of '{id}'")));
+            }
+            let mut row = if upsert || old.is_null() { record.clone() } else { old.clone() };
+            let obj = row.as_object_mut().ok_or_else(|| invalid("invalid profile"))?;
+            if delete {
+                obj.insert("deleted_at_ms".into(), json!(payload["deleted_at_ms"].as_i64().unwrap_or(ts)));
+                obj.insert("selected".into(), json!(false));
+                obj.insert("enabled".into(), json!(false));
+            } else {
+                obj.insert("created_at_ms".into(), json!(pick_i64(&[&old, record], &["created_at_ms"]).unwrap_or(ts)));
+                obj.entry("display_name").or_insert(json!(id));
+                obj.entry("model_name").or_insert(json!(id));
+                obj.entry("provider").or_insert(json!("local"));
+                obj.entry("runtime").or_insert(json!("mlx"));
+                obj.entry("source_json").or_insert(json!("{}"));
+                obj.entry("selected").or_insert(json!(false));
+                obj.entry("enabled").or_insert(json!(true));
+                if let Some((value, text)) = &params {
+                    obj.insert("parameters".into(), value.clone());
+                    obj.insert("parameters_json".into(), json!(text));
+                }
+            }
+            stamp(&mut row, id, revision(&old), ts)?;
+            if upsert && row["selected"] == true {
+                for mut other in tx.list_module_records::<Value>("model").storage_err()? {
+                    if !live(&other) || other["selected"] != true || other["id"] == *id { continue; }
+                    let oid = other["id"].as_str().ok_or_else(|| invalid("missing profile id"))?.to_owned();
+                    other["selected"] = json!(false);
+                    let previous = revision(&other);
+                    stamp(&mut other, &oid, previous, ts)?;
+                    self.writes.push(other);
+                }
+            }
+            self.writes.push(row);
+        }
+        if multiple { return Ok(json!({"ok":true,"profile_ids":ids,"profiles":self.writes})); }
+        if delete { return Ok(json!(true)); }
+        let row = self.writes.last().ok_or_else(|| invalid("missing profile"))?;
+        Ok(json!({"ok":true,"id":row["id"],"revision":row["revision"],"__committed_revision":row["revision"],
+            "parameters_json":row["parameters_json"],"profile":row}))
+    }
+}
+
+/// Validate ownership and revisions under the SQLite writer lock. No writes are
+/// issued on domain rejection, and a storage failure rolls the entire batch back.
+pub(crate) fn mutate(store: &Store, op: &str, payload: &Value, args: &Value) -> Outcome<Value> {
+    store.with_write_tx(|tx| {
+        let mut changes = Changes::default();
+        let result = changes.prepare(tx, op, payload, args);
+        if result.is_ok() {
+            for id in changes.removals { tx.delete_module_record("model", &id)?; }
+            for row in changes.writes {
+                let id = row.str_non_empty(&["id"]).ok_or_else(|| StoreError::Other("missing profile id".into()))?;
+                tx.put_module_record("model", id, &row)?;
+            }
+        }
+        Ok(result)
+    }).storage_err()?
+}
+
+fn model_key<'a>(raw: &'a str, id: &str, default: &str) -> (&'static str, &'a str) {
+    let (proto, model) = super::remote::split_model_key(raw, id);
+    (wire_protocol(proto.unwrap_or(default)), model)
+}
+
+fn write_changed(tx: &StoreTx<'_>, row: &mut Value, ts: i64) -> Result<(), StoreError> {
+    let next = revision(row).checked_add(1).ok_or_else(|| StoreError::Other("model revision exhausted".into()))?;
+    row["revision"] = json!(next);
+    row["updated_at_ms"] = json!(ts);
+    let id = row.str_non_empty(&["id"]).ok_or_else(|| StoreError::Other("missing model profile id".into()))?;
+    tx.put_module_record("model", id, row)
+}
+
+pub(super) fn remove_connection(tx: &StoreTx<'_>, id: &str, ts: i64) -> Result<usize, StoreError> {
+    tx.delete_kv(&format!("model_conn_selections:{id}"))?;
+    tx.delete_kv(&format!("model_catalog_refreshed:{id}"))?;
+    tx.delete_module_record("model_assessments", id)?;
+    let mut count = 0;
+    for mut row in tx.list_module_records::<Value>("model")?.into_iter().filter(live) {
+        if source(&row)["connectionID"] == id {
+            disable(tx, &mut row, ts)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn disable(tx: &StoreTx<'_>, row: &mut Value, ts: i64) -> Result<(), StoreError> {
+    row["enabled"] = json!(false);
+    row["selected"] = json!(false);
+    row["deleted_at_ms"] = json!(ts);
+    write_changed(tx, row, ts)
+}
+
+/// None refreshes already enabled profiles without changing membership or order.
+pub(crate) fn synchronize(
+    tx: &StoreTx<'_>, conn: &Value, enabled: Option<&[String]>, selected: Option<&str>, ts: i64,
+) -> Result<(), StoreError> {
+    let id = conn.str_non_empty(&["id"]).ok_or_else(|| StoreError::Other("missing connection id".into()))?;
+    let default = conn["protocols"][0].as_str().unwrap_or("chat_completions");
+    let account = conn.str_non_empty(&["account_id"]);
+    let credential = match account {
+        Some(key) => tx.get_module_record::<Value>("model_account", key)?
+            .and_then(|a| a.str_non_empty(&["credential_ref"]).map(str::to_owned)),
+        None => None,
+    };
+    let mut existing = HashMap::new();
+    let mut occupied = HashSet::new();
+    let mut keys = Vec::new();
+    for row in tx.list_module_records::<Value>("model")? {
+        if let Some(pid) = row["id"].as_str() { occupied.insert(pid.to_owned()); }
+        let src = source(&row);
+        if src["connectionID"] != id { continue; }
+        let protocol = wire_protocol(src.str_or(&["wireProtocol"], default));
+        let key = src.str_non_empty(&["catalogKey"]).map(str::to_owned)
+            .unwrap_or_else(|| format!("{protocol}:{}", row.str_or(&["model_name"], "")));
+        if enabled.is_none() && live(&row) && row["enabled"] == true {
+            keys.push((src["modelOrder"].as_u64().unwrap_or(u64::MAX), key.clone()));
+        }
+        existing.insert(key, row);
+    }
+    keys.sort_by_key(|(order, _)| *order);
+    let active: Vec<_> = keys.into_iter().map(|(_, key)| key).collect();
+    let selected = selected.map(|s| model_key(s, id, default));
+    let catalog = ProfileIndex::new(conn);
+    let mut seen = HashSet::new();
+    for raw in enabled.unwrap_or(&active) {
+        let (protocol, model) = model_key(raw, id, default);
+        if model.is_empty() || !seen.insert((protocol, model)) { continue; }
+        let key = format!("{protocol}:{model}");
+        let mut row = existing.remove(&key).unwrap_or(Value::Null);
+        let is_selected = selected.map_or(live(&row) && row["selected"] == true, |s| s == (protocol, model));
+        let info = catalog.resolve(model, protocol);
+        let mut src = json!({
+            "schemaVersion":1, "connectionID":id, "catalogKey":key, "endpointID":id,
+            "endpointName":conn.str_non_empty(&["display_name"]).unwrap_or(id),
+            "baseURL":conn.str_or(&["base_url","endpoint"], ""),
+            "endpointEnabled":conn.bool_any(&["enabled"]).unwrap_or(true),
+            "endpointOrder":0, "modelEnabled":true, "modelOrder":seen.len()-1,
+            "priority":if is_selected {100} else {50}, "capabilities":["chat","retrieval","issue_repair"],
+            "wireProtocol":protocol
+        });
+        let fields = src.as_object_mut().unwrap();
+        for (field, value) in [("accountID", account), ("credentialAccount", credential.as_deref())] {
+            if let Some(v) = value { fields.insert(field.into(), json!(v)); }
+        }
+        info.apply(fields);
+        if let Value::Object(previous) = source(&row) {
+            for (field, value) in previous {
+                if !matches!(field.as_str(), "accountID" | "credentialAccount" | "reasoning" | "reasoningSummarySupported") {
+                    fields.entry(field).or_insert(value);
+                }
+            }
+        }
+        let params = info.parameters(row["parameters_json"].as_str());
+        let name = info.entry.str_non_empty(&["display_name"]).unwrap_or(model);
+        if row.is_null() {
+            let pid = format!("conn:{id}:{key}");
+            if occupied.contains(&pid) {
+                return Err(StoreError::Conflict("model profile id already in use".into()));
+            }
+            row = json!({"id":pid,"created_at_ms":ts,"model_name":model,"runtime":"remote",
+                "provider":if protocol=="siwc_responses" {"nola-chatgpt"} else {"openai-compatible"}});
+        }
+        let encoded = src.to_string();
+        if live(&row) && row["display_name"] == name && row["enabled"] == true
+            && row["selected"] == is_selected && row["parameters_json"] == params && row["source_json"] == encoded
+        { continue; }
+        row["source_json"] = json!(encoded);
+        row["parameters_json"] = json!(params);
+        row["display_name"] = json!(name);
+        row["selected"] = json!(is_selected);
+        row["enabled"] = json!(true);
+        row["deleted_at_ms"] = Value::Null;
+        write_changed(tx, &mut row, ts)?;
+    }
+    if enabled.is_some() {
+        for mut row in existing.into_values().filter(live) {
+            disable(tx, &mut row, ts)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn refresh(store: &Store, conn: &Value, ts: i64) -> Outcome<()> {
+    store.with_write_tx(|tx| synchronize(tx, conn, None, None, ts)).storage_err()
+}
+
+pub(crate) fn configure(store: &Store, payload: &Value, args: &Value, auto_select: bool) -> Outcome<Value> {
+    use crate::config::{KV_APPLIED_CONFIG, load_active_config, prepare_applied_config};
+    let input = payload.get("input").unwrap_or(payload);
+    let id = pick_str_non_empty(&[input, args], &["connection_id","connectionId"])
+        .ok_or_else(|| invalid("missing connection_id"))?;
+    let ts = pick_i64(&[input, payload], &["updated_at_ms"]).unwrap_or_else(now_ms);
+    let key = format!("model_conn_selections:{id}");
+    let version = super::connections::ConnectionVersion::read(store, id, payload, args)?;
+    let previous = &version.selection;
+    let mut cfg = load_active_config(store);
+    let mut conn = version.stored.clone().or_else(|| super::connections::configured_connection_record(store, &cfg, id))
+        .ok_or_else(|| ("not_found", format!("model connection '{id}' not found")))?;
+    let default = conn["protocols"][0].as_str().unwrap_or("chat_completions");
+    let supplied = input.val_any(&["enabled_model_ids","models"]);
+    let fallback = previous.as_ref().and_then(|v| v.get("enabled"));
+    let enabled: Vec<String> = match supplied.or(fallback) {
+        Some(values) => values.as_array().ok_or_else(|| invalid("invalid enabled_model_ids"))?.iter()
+            .map(|v| v.as_str().filter(|s| !model_key(s,id,default).1.trim().is_empty())
+                .map(str::to_owned).ok_or_else(|| invalid("invalid model key"))).collect::<Outcome<_>>()?,
+        None => cfg.llm.connections.iter().find(|c| c.id == id).ok_or_else(|| invalid("missing enabled_model_ids"))?
+            .models.iter().map(|m| m.id.clone()).collect(),
+    };
+    let requested = input.str_non_empty(&["selected_model_id"]);
+    let find = |s: &str| enabled.iter().find(|k| model_key(k,id,default) == model_key(s,id,default));
+    if requested.is_some_and(|s| find(s).is_none()) { return Err(invalid("selected model is not enabled")); }
+    let mut inactive = Vec::new();
+    let configured = if let Some(route) = cfg.llm.connections.iter_mut().find(|c| c.id == id) {
+        let names: HashSet<_> = enabled.iter().map(|s| model_key(s, id, default).1).collect();
+        let mut models = std::mem::take(&mut route.models);
+        if let Some(rows) = previous.as_ref().and_then(|v| v["inactive_models"].as_array()) {
+            for row in rows {
+                models.push(serde_json::from_value(row.clone()).storage_err()?);
+            }
+        }
+        let mut seen = HashSet::new();
+        for model in models {
+            if !seen.insert(model.id.clone()) { continue; }
+            if names.contains(model.id.as_str()) { route.models.push(model); }
+            else { inactive.push(model); }
+        }
+        for raw in &enabled {
+            let model = model_key(raw, id, default).1;
+            if seen.insert(model.to_owned()) {
+                route.models.push(crate::config::ModelEntry { id:model.into(), ..Default::default() });
+            }
+        }
+        let current = &mut cfg.llm.default_model;
+        if current.as_ref().is_some_and(|d| d.connection == id && !names.contains(d.model.as_str())) {
+            *current = None;
+        }
+        if let Some(model) = requested.or_else(|| (auto_select && current.is_none() && enabled.len() == 1)
+            .then(|| enabled[0].as_str())) {
+            *current = Some(crate::config::DefaultModelSelection {
+                connection: id.into(), model: model_key(model, id, default).1.into(),
+            });
+        }
+        true
+    } else { false };
+    let selected = requested.and_then(find).or_else(|| cfg.llm.default_model.as_ref()
+        .filter(|d| d.connection == id).and_then(|d| find(&d.model)))
+        .or_else(|| previous.as_ref()?.str_non_empty(&["selected_model_id"]).and_then(find)).cloned();
+    let unchanged = previous.as_ref().is_some_and(|v| v["enabled"] == json!(enabled) && v["selected_model_id"] == json!(selected));
+    let config = configured.then(|| prepare_applied_config(store, &cfg)).transpose().storage_err()?;
+    let selection = json!({"connection_id":id,"enabled":enabled,"selected_model_id":selected,"updated_at_ms":ts});
+    let committed = store.with_write_tx(|tx| {
+        if !version.unchanged(tx, id)? { return Ok(false); }
+        synchronize(tx, &conn, Some(&enabled), selected.as_deref(), ts)?;
+        if let Some(config) = &config {
+            if version.config.as_ref() != Some(config) { tx.set_kv(KV_APPLIED_CONFIG, config)?; }
+        }
+        if !unchanged {
+            let next = revision(&conn).checked_add(1).ok_or_else(|| StoreError::Other("connection revision exhausted".into()))?;
+            if version.stored.is_some() {
+                conn["revision"] = json!(next);
+                conn["updated_at_ms"] = json!(ts);
+                tx.put_module_record("model_connection", id, &conn)?;
+            }
+            let mut saved = selection.clone();
+            saved["revision"] = json!(next);
+            if !inactive.is_empty() { saved["inactive_models"] = json!(inactive); }
+            tx.set_kv(&key, &saved)?;
+            // Invalidate any Web draft opened before this native selection.
+            if let Some(Value::Array(mut rows)) = tx.get_kv("web_model_profiles")? {
+                let mut changed = false;
+                for p in rows.iter_mut().filter(|p| p["endpoint"]["id"] == id) {
+                    p["revision"] = json!(revision(p).saturating_add(1));
+                    changed = true;
+                }
+                if changed { tx.set_kv("web_model_profiles", &Value::Array(rows))?; }
+            }
+        }
+        Ok(true)
+    }).map_err(super::connections::write_error)?;
+    if !committed { return Err(("revision_conflict", format!("connection '{id}' changed"))); }
+    Ok(json!({"ok":true,"connection_id":id,"enabled_model_ids":enabled,"selected_model_id":selected,"selection":selection}))
+}
+
+pub(crate) fn set_connection_capability_override(
+    store: &Store,
+    payload: &Value,
+    args: &Value,
+) -> Result<Value, (&'static str, String)> {
+    let input = payload.get("input").unwrap_or(payload);
+    let conn_id = input
+        .get("connection_id")
+        .or_else(|| input.get("connectionId"))
+        .or_else(|| args.get("connection_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(("invalid_argument", "missing 'connection_id'".into()))?;
+    let model_id = input
+        .get("model_id")
+        .or_else(|| input.get("modelId"))
+        .or_else(|| args.get("model_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(("invalid_argument", "missing 'model_id'".into()))?;
+    let protocol = normalize_wire_protocol(
+        input.str_or(&["protocol"], "chat_completions"),
+    );
+    let caps = input
+        .get("capabilities")
+        .or_else(|| input.get("override"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let ts = input.i64_any(&["updated_at_ms"])
+        .unwrap_or_else(now_ms);
+    if !caps.is_null() && !caps.is_object() {
+        return Err(("invalid_argument", "capabilities must be an object or null".into()));
+    }
+    let stored = if caps.is_null() { Value::Null } else {
+        json!({"connection_id":conn_id, "model_id":model_id, "protocol":protocol,
+            "user_override":caps, "updated_at_ms":ts})
+    };
+    let updated = crate::model_catalog::save_assessment(
+        store, conn_id, model_id, &protocol, "user_override", caps, ts,
+        args.i64_any(&["__envelope_expected_revision"]).or_else(|| input.i64_any(&["expected_revision"])),
+    )?;
+    if let Some(conn_rec) = updated.or_else(|| {
+        configured_connection_record(store, &crate::config::load_active_config(store), conn_id)
+    }) {
+        // Re-sync active model profiles for this connection so overrides take effect immediately.
+        refresh(store, &conn_rec, ts)?;
+        let mut snap = build_connection_snapshot(&conn_rec);
+        if let Some(obj) = snap.as_object_mut() {
+            obj.insert("connection_id".into(), json!(conn_id));
+            obj.insert("model_id".into(), json!(model_id));
+            obj.insert("protocol".into(), json!(protocol));
+            obj.insert("override".into(), stored);
+        }
+        return Ok(snap);
+    }
+    Ok(json!({
+        "ok": true,
+        "connection_id": conn_id,
+        "model_id": model_id,
+        "protocol": protocol,
+        "override": stored
+    }))
+}

@@ -634,9 +634,6 @@ public final class ChatManager: ObservableObject {
     @Published public var enableRetrieval: Bool = false
     /// True while the client requested retrieval and we're waiting for the first token
     @Published public var retrievalInProgress: Bool = false
-    /// Backup of last deleted conversation for possible undo (keeps Conversation metadata and messages)
-    @Published public var lastDeletedConversationBackup: (conversation: Conversation, messages: [ConversationMessage], deletedAt: Date)?
-    
     var inPlaceExpertWorkspaces: [UUID: IOSRoomSubmissionWorkspace] = [:]
     var editedResendJobs: [UUID: Task<Void, Never>] = [:]
     func editedResendTask(for conversationID: UUID) -> Task<Void, Never>? {
@@ -1059,24 +1056,6 @@ public final class ChatManager: ObservableObject {
         }
     }
 
-    func isDefaultConversationTitle(_ title: String?) -> Bool {
-        let normalized = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return normalized.isEmpty
-            || normalized == L10n.chatConversationDefaultTitle
-            || normalized == L10n.chatConversationRecoveredTitle
-            || IOSConversationTitlePresentationPolicy.defaultPlaceholderTitles.contains(normalized)
-    }
-
-    func firstQueryTitle(from message: String) -> String? {
-        let title = ChatTextPolicy.normalizedConversationTitle(from: message)
-        return title.isEmpty ? nil : title
-    }
-
-    var isRunningUnitTests: Bool {
-        NSClassFromString("XCTestCase") != nil || NSClassFromString("XCTest.XCTestCase") != nil
-    }
-
-
     var cancellationInFlight = false
 
     /// Persist the exact native interrupt before a UI epoch change can detach
@@ -1357,7 +1336,6 @@ public final class ChatManager: ObservableObject {
             }
             await self.recoverEmbeddedChildTasks()
             await self.restoreActiveLocalRunIfNeeded()
-            await self.syncConversationsFromBackend()
         }
     }
 
@@ -1392,34 +1370,13 @@ public final class ChatManager: ObservableObject {
         editedResendJobs.removeAll()
     }
 
-    /// Clear a conversation and keep a backup for possible undo within a short window.
-    /// If conversationId is nil, will clear currentConversationId if any.
     public func clearConversation(_ conversationId: UUID? = nil) async throws {
         guard let store = container.conversationStore else {
-            // no persistent store; just clear in-memory id
-            await MainActor.run {
-                self.currentConversationId = nil
-                self.lastDeletedConversationBackup = nil
-            }
+            currentConversationId = nil
             return
         }
-
-        let cid = conversationId ?? currentConversationId
-        guard let convId = cid else {
-            return
-        }
-
+        guard let convId = conversationId ?? currentConversationId else { return }
         do {
-            // Fetch conversation and messages for backup
-            if let conv = try store.getConversation(conversationId: convId) {
-                let msgs = try store.getMessages(conversationId: convId, limit: 0)
-                // store backup
-                await MainActor.run {
-                    self.lastDeletedConversationBackup = (conversation: conv, messages: msgs, deletedAt: Date())
-                }
-            }
-
-            // perform deletion
             try store.deleteConversation(conversationId: convId)
             // Only retire the session after canonical deletion succeeds. An
             // active Run rejected by Store keeps its execution and observers.
@@ -1428,16 +1385,8 @@ public final class ChatManager: ObservableObject {
             if let execution = conversationExecutions.removeValue(forKey: convId) {
                 execution.retireForConversationDeletion()
             }
-            Task.detached { [weak self] in
-                await self?.deleteRemoteConversationIfNeeded(conversationId: convId)
-            }
-            await MainActor.run {
-                self.hostPinnedSHA256Cache.removeValue(forKey: convId)
-                if self.currentConversationId == convId {
-                    self.currentConversationId = nil
-                }
-            }
-
+            hostPinnedSHA256Cache.removeValue(forKey: convId)
+            if currentConversationId == convId { currentConversationId = nil }
             logger.log(.info, "ChatManager", "Cleared conversation", metadata: ["conversationId": convId.uuidString])
         } catch {
             logger.log(.error, "ChatManager", "Failed to clear conversation", metadata: ["error": error.localizedDescription])
@@ -1445,91 +1394,6 @@ public final class ChatManager: ObservableObject {
         }
     }
 
-    /// Undo the last clear if within 5 minutes. Restores conversation metadata and messages (with a new conversation id).
-    public func undoClearConversation() async throws {
-        guard let store = container.conversationStore else { throw ChatManagerError.failedToCreateConversation("no store") }
-        guard let backup = lastDeletedConversationBackup else { throw ChatManagerError.failedToCreateConversation("no backup available") }
-
-        // limit undo window to 5 minutes
-        if Date().timeIntervalSince(backup.deletedAt) > 300 {
-            // expire backup
-            await MainActor.run { self.lastDeletedConversationBackup = nil }
-            throw ChatManagerError.failedToCreateConversation("undo window expired")
-        }
-
-        // create new conversation preserving title/language/persistence flag
-        let conv = try store.createConversation(title: backup.conversation.title, language: backup.conversation.language)
-        let restoredConversation = Conversation(
-            id: conv.id,
-            title: backup.conversation.title,
-            createdAt: conv.createdAt,
-            lastActiveAt: backup.conversation.lastActiveAt,
-            language: backup.conversation.language,
-            sessionMemory: backup.conversation.sessionMemory,
-            lastCompactedAt: backup.conversation.lastCompactedAt,
-            selectedPromptTemplateID: backup.conversation.selectedPromptTemplateID,
-            dataSourceOverrides: backup.conversation.dataSourceOverrides,
-            selectedModelInfo: backup.conversation.selectedModelInfo,
-            persistenceEnabled: backup.conversation.persistenceEnabled
-        )
-        try store.upsertConversation(restoredConversation)
-
-        // Restore finalized history through the explicit import contract.
-        try store.importMessages(
-            conversationId: conv.id,
-            messages: backup.messages.map { original in
-                ConversationMessage(
-                    conversationId: conv.id,
-                    role: original.role,
-                    text: original.text,
-                    createdAt: original.createdAt,
-                    meta: original.meta
-                )
-            },
-            source: .backupRestore
-        )
-
-        await MainActor.run {
-            self.currentConversationId = conv.id
-            self.lastDeletedConversationBackup = nil
-        }
-
-        logger.log(.info, "ChatManager", "Undo clear conversation succeeded", metadata: ["restoredConversationId": conv.id.uuidString])
-    }
-
-    // MARK: - Local-only sync stubs
-
-    public func syncNow() {}
-
-    func syncConversationsFromBackend() async {}
-
-    func createRemoteConversationIfNeeded(conversation: Conversation) async { _ = conversation }
-
-    func appendRemoteMessageIfNeeded(_ message: ConversationMessage) async { _ = message }
-
-    func updateRemoteConversationTitleIfNeeded(conversationId: UUID, title: String) async {
-        _ = (conversationId, title)
-    }
-
-    func deleteRemoteConversationIfNeeded(conversationId: UUID) async { _ = conversationId }
-
-    func canAttemptRemoteChatSync(conversationId: UUID? = nil) -> Bool {
-        _ = conversationId
-        return false
-    }
-
-    func parseISODate(_ raw: String?) -> Date? {
-        guard let raw, !raw.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: raw) {
-            return d
-        }
-        let fallback = ISO8601DateFormatter()
-        fallback.formatOptions = [.withInternetDateTime]
-        return fallback.date(from: raw)
-    }
-    
     public func getStateDescription() -> String {
         if retrievalInProgress {
             return L10n.chatRetrievalInProgress

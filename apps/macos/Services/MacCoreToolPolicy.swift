@@ -12,254 +12,13 @@ import Foundation
 import NolaCore
 #endif
 
-nonisolated indirect enum MacCoreJSONValue: Codable, Equatable, Sendable {
-    case string(String)
-    case number(Double)
-    case bool(Bool)
-    case object([String: MacCoreJSONValue])
-    case array([MacCoreJSONValue])
-    case null
-
-    init(from decoder: Decoder) throws {
-        let value = try decoder.singleValueContainer()
-        if value.decodeNil() { self = .null }
-        else if let item = try? value.decode(Bool.self) { self = .bool(item) }
-        else if let item = try? value.decode(Double.self) { self = .number(item) }
-        else if let item = try? value.decode(String.self) { self = .string(item) }
-        else if let item = try? value.decode([String: MacCoreJSONValue].self) { self = .object(item) }
-        else { self = .array(try value.decode([MacCoreJSONValue].self)) }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var value = encoder.singleValueContainer()
-        switch self {
-        case .string(let item): try value.encode(item)
-        case .number(let item): try value.encode(item)
-        case .bool(let item): try value.encode(item)
-        case .object(let item): try value.encode(item)
-        case .array(let item): try value.encode(item)
-        case .null: try value.encodeNil()
-        }
-    }
-}
-
-nonisolated struct MacCoreToolIdentity: Codable, Equatable, Sendable {
-    let hostId: String
-    let clientId: String
-    let sessionId: String
-
-    enum CodingKeys: String, CodingKey {
-        case hostId = "host_id"
-        case clientId = "client_id"
-        case sessionId = "session_id"
-    }
-}
-
-nonisolated struct MacCoreToolManifestEntry: Codable, Equatable, Sendable {
-    let toolId: String
-    let handlerId: String
-    let schema: MacCoreJSONValue
-    let route = "agent_host"
-    let available: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case toolId = "tool_id"
-        case handlerId = "handler_id"
-        case schema, route, available
-    }
-}
-
-nonisolated struct MacCoreToolRuntimeManifest: Codable, Equatable, Sendable {
-    let manifestId: String
-    let manifestVersion: Int64
-    let issuedAtMs: Int64
-    let expiresAtMs: Int64
-    let hostId: String
-    let clientId: String
-    let sessionId: String
-    let routes: [String]
-    let capabilities: [String]
-    let authorizations: [String: String]
-    let resultEgressReceipts: [MacCoreRuntimeResultEgressReceipt] = []
-    let tools: [MacCoreToolManifestEntry]
-
-    enum CodingKeys: String, CodingKey {
-        case manifestId = "manifest_id"
-        case manifestVersion = "manifest_version"
-        case issuedAtMs = "issued_at_ms"
-        case expiresAtMs = "expires_at_ms"
-        case hostId = "host_id"
-        case clientId = "client_id"
-        case sessionId = "session_id"
-        case routes, capabilities, authorizations, tools
-        case resultEgressReceipts = "result_egress_receipts"
-    }
-}
-
-nonisolated struct MacCoreRuntimeResultEgressReceipt: Codable, Equatable, Sendable {
-    let toolId: String
-    let route: String
-    let manifestId: String
-    let hostId: String
-    let clientId: String
-    let sessionId: String
-    let issuedAtMs: Int64
-    let expiresAtMs: Int64
-    let allowResultEgress: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case toolId = "tool_id"
-        case route
-        case manifestId = "manifest_id"
-        case hostId = "host_id"
-        case clientId = "client_id"
-        case sessionId = "session_id"
-        case issuedAtMs = "issued_at_ms"
-        case expiresAtMs = "expires_at_ms"
-        case allowResultEgress = "allow_result_egress"
-    }
-}
-
-nonisolated struct MacCoreToolPolicySelection: Codable, Equatable, Sendable {
-    let mode: String
-    let allowedTools: [String]
-    let deniedTools: [String]
-
-    init(
-        mode: String = "agent",
-        allowedTools: [String] = [],
-        deniedTools: [String] = []
-    ) {
-        self.mode = mode
-        self.allowedTools = allowedTools
-        self.deniedTools = deniedTools
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case mode
-        case allowedTools = "allow_tools"
-        case deniedTools = "deny_tools"
-    }
-}
-
-nonisolated struct MacCoreToolUserPolicy: Codable, Equatable, Sendable {
-    let allowedTools: [String] = []
-    let deniedTools: [String] = []
-    let allowedCapabilities: [String] = []
-    let deniedCapabilities: [String] = []
-    let maxRisk = "high"
-    let allowResultEgressRoutes: [String] = []
-
-    enum CodingKeys: String, CodingKey {
-        case allowedTools = "allow_tools"
-        case deniedTools = "deny_tools"
-        case allowedCapabilities = "allow_capabilities"
-        case deniedCapabilities = "deny_capabilities"
-        case maxRisk = "max_risk"
-        case allowResultEgressRoutes = "allow_result_egress_routes"
-    }
-}
-
-nonisolated struct MacCoreScopedGrant: Codable, Equatable, Sendable {
-    let capability: String
-    let route = "agent_host"
-    let scope: String
-    let expiresAtMs: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case capability, route, scope
-        case expiresAtMs = "expires_at_ms"
-    }
-}
-
-nonisolated struct MacCoreToolPolicyInput: Codable, Equatable, Sendable {
-    let schemaVersion = 1
-    let platform = "macos"
-    let nowMs: Int64
-    let expectedIdentity: MacCoreToolIdentity
-    let runtime: MacCoreToolRuntimeManifest
-    let conversation: MacCoreToolPolicySelection
-    let userPolicy: MacCoreToolUserPolicy
-    let scopedGrants: [MacCoreScopedGrant]
-    let resultEgressGrants: [MacCoreResultEgressGrant] = []
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case platform
-        case nowMs = "now_ms"
-        case expectedIdentity = "expected_identity"
-        case runtime, conversation
-        case userPolicy = "user_policy"
-        case scopedGrants = "scoped_grants"
-        case resultEgressGrants = "result_egress_grants"
-    }
-}
-
-nonisolated struct MacCoreResultEgressGrant: Codable, Equatable, Sendable {
-    let toolId: String
-    let route: String
-    let manifestId: String
-    let hostId: String
-    let clientId: String
-    let sessionId: String
-    let expiresAtMs: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case toolId = "tool_id"
-        case route
-        case manifestId = "manifest_id"
-        case hostId = "host_id"
-        case clientId = "client_id"
-        case sessionId = "session_id"
-        case expiresAtMs = "expires_at_ms"
-    }
-}
-
-nonisolated struct MacCoreResolvedTool: Codable, Equatable, Sendable {
-    let toolId: String
-    let name: String
-    let enabled: Bool
-    let route: String
-    let capability: String
-    let permission: String
-    let authorization: String
-    let risk: String
-    let requiresResultEgress: Bool
-    let reason: String
-    let schema: MacCoreJSONValue
-
-    enum CodingKeys: String, CodingKey {
-        case toolId = "tool_id"
-        case name, enabled, route, capability, permission, authorization, risk, reason, schema
-        case requiresResultEgress = "requires_result_egress"
-    }
-}
-
-nonisolated struct MacCoreToolPolicyOutput: Codable, Equatable, Sendable {
-    let schemaVersion: Int
-    let platform: String
-    let policyDigest: String
-    let manifestDigest: String
-    let manifestValidUntilMs: Int64
-    let enabledTools: [MacCoreResolvedTool]
-    let disabledTools: [MacCoreResolvedTool]
-
-    enum CodingKeys: String, CodingKey {
-        case schemaVersion = "schema_version"
-        case platform
-        case policyDigest = "policy_digest"
-        case manifestDigest = "manifest_digest"
-        case manifestValidUntilMs = "manifest_valid_until_ms"
-        case enabledTools = "enabled_tools"
-        case disabledTools = "disabled_tools"
-    }
-}
+typealias MacCoreJSONValue = AppleCoreScalarJSON
 
 nonisolated struct MacCoreToolPlanReceipt: Equatable, Sendable {
-    let output: MacCoreToolPolicyOutput
-    let identity: MacCoreToolIdentity
+    let output: AgentCoreToolPolicyOutput
+    let identity: AgentCoreExpectedIdentity
     let sourceManifestId: String
-    let policyInput: MacCoreToolPolicyInput
+    let policyInput: AgentCoreToolPolicyInput
 
     func allowsMCP(_ descriptor: Data?, toolID: String) -> Bool {
         guard let descriptor,
@@ -274,32 +33,6 @@ nonisolated struct MacCoreToolPlanReceipt: Equatable, Sendable {
         #endif
     }
 
-    func resolvedPermissionTool(
-        toolId: String,
-        hostId: String,
-        clientId: String,
-        sessionId: String,
-        policyDigest: String? = nil,
-        manifestDigest: String? = nil,
-        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
-    ) -> MacCoreResolvedTool? {
-        // A static permission domain of "none" does not waive runtime resource
-        // approval (for example, reading other conversations). Authenticate the
-        // pending Core challenge; Core still owns its resource/operation grant.
-        guard nowMs < output.manifestValidUntilMs,
-              identity.hostId == hostId,
-              identity.clientId == clientId,
-              identity.sessionId == sessionId,
-              policyDigest == nil || policyDigest == output.policyDigest,
-              manifestDigest == nil || manifestDigest == output.manifestDigest,
-              let tool = output.enabledTools.first(where: { $0.toolId == toolId && $0.enabled }),
-              tool.route == "agent_host",
-              tool.authorization != "denied",
-              tool.authorization != "unavailable",
-              tool.permission != "unsupported" else { return nil }
-        return tool
-    }
-
     func matchesPermissionChallenge(
         toolId: String,
         hostId: String,
@@ -309,7 +42,8 @@ nonisolated struct MacCoreToolPlanReceipt: Equatable, Sendable {
         manifestDigest: String?,
         mcpDescriptorData: Data? = nil
     ) -> Bool {
-        identity.hostId == hostId
+        Int64(Date().timeIntervalSince1970 * 1_000) < output.manifestValidUntilMs
+            && identity.hostId == hostId
             && identity.clientId == clientId
             && identity.sessionId == sessionId
             && policyDigest == output.policyDigest
@@ -432,7 +166,7 @@ nonisolated enum MacCoreToolPolicy {
                 String(localized: "The local agent host is not executable.")
             )
         }
-        let identity = MacCoreToolIdentity(hostId: "local", clientId: "mac", sessionId: sessionId)
+        let identity = AgentCoreExpectedIdentity(hostId: "local", clientId: "mac", sessionId: sessionId)
         let fileGrantExpiry = nowMs + 300_000
         let tools = Set(
             localFileAndProcessTools
@@ -460,7 +194,7 @@ nonisolated enum MacCoreToolPolicy {
             authorizations: localAuthorizations,
             toolIds: tools,
             scopedGrants: [
-                .init(capability: "files_read", scope: projectURL.standardizedFileURL.path, expiresAtMs: fileGrantExpiry),
+                .init(capability: "files_read", route: "agent_host", scope: projectURL.standardizedFileURL.path, expiresAtMs: fileGrantExpiry),
             ]
         )
     }
@@ -485,41 +219,18 @@ nonisolated enum MacCoreToolPolicy {
         ]
     }
 
-    static func decodeOutput(_ data: Data) -> MacCoreToolPolicyOutput? {
-        try? JSONDecoder().decode(MacCoreToolPolicyOutput.self, from: data)
-    }
-
-    /// Sends an already-encoded frozen v2 payload through the production ABI.
-    /// This keeps the Mac golden test independent from a duplicate Swift fixture.
-    static func resolveOutputJSON(_ data: Data) throws -> MacCoreToolPolicyOutput {
-#if canImport(NolaCore)
-        let version = nola_core_tool_policy_abi_version()
-        guard version == 1 else { throw MacCoreToolPolicyError.incompatibleABI(version) }
-        let pointer = data.withUnsafeBytes { bytes in
-            nola_core_tool_policy_resolve(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
-        }
-        guard let pointer else { throw MacCoreToolPolicyError.invalidResponse }
-        defer { nola_core_free_c_string(pointer) }
-        guard let raw = String(validatingUTF8: pointer),
-              let output = decodeOutput(Data(raw.utf8)),
-              output.schemaVersion == 1 else { throw MacCoreToolPolicyError.invalidResponse }
-        return output
-#else
-        throw MacCoreToolPolicyError.unavailable
-#endif
-    }
-
     private static func resolve(
-        identity: MacCoreToolIdentity,
+        identity: AgentCoreExpectedIdentity,
         manifestId: String,
         manifestVersion: Int64,
         nowMs: Int64,
         capabilities: [String],
         authorizations: [String: String],
         toolIds: [String],
-        scopedGrants: [MacCoreScopedGrant]
+        scopedGrants: [AgentCoreScopedGrant]
     ) throws -> MacCoreToolPlanReceipt {
-        let input = MacCoreToolPolicyInput(
+        let input = AgentCoreToolPolicyInput(
+            platform: "macos",
             nowMs: nowMs,
             expectedIdentity: identity,
             runtime: .init(
@@ -534,14 +245,23 @@ nonisolated enum MacCoreToolPolicy {
                 capabilities: capabilities,
                 authorizations: authorizations,
                 tools: toolIds.map {
-                    .init(toolId: $0, handlerId: $0, schema: toolSchema(id: $0), available: true)
+                    .init(toolId: $0, handlerId: $0, schema: toolSchema(id: $0), route: "agent_host")
                 }
             ),
             conversation: .init(),
             userPolicy: .init(),
             scopedGrants: scopedGrants
         )
-        let output = try resolveOutputJSON(JSONEncoder().encode(input))
+        let output: AgentCoreToolPolicyOutput
+        do {
+            output = try AgentCoreToolPolicyResolver.resolveToolPolicy(input)
+        } catch AgentCoreToolPolicyError.unavailable {
+            throw MacCoreToolPolicyError.unavailable
+        } catch AgentCoreToolPolicyError.incompatibleABI(let version) {
+            throw MacCoreToolPolicyError.incompatibleABI(version)
+        } catch {
+            throw MacCoreToolPolicyError.invalidResponse
+        }
         return .init(output: output, identity: identity, sourceManifestId: manifestId, policyInput: input)
     }
 

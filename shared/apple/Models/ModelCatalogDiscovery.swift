@@ -70,32 +70,6 @@ nonisolated func appleCoreExecuteWebTool(tool: String, arguments: [String: Any])
     #endif
 }
 
-/// Shared Apple bridge to Core-owned HTTP/provider error classification (`nola_core_classify_error_json`).
-nonisolated func appleCoreClassifyProviderError(
-    statusCode: Int?,
-    body: String,
-    code: String? = nil,
-    currentContextWindow: Int? = nil
-) -> [String: Any]? {
-    #if canImport(NolaCore)
-    var payload: [String: Any] = ["body": body]
-    if let statusCode { payload["status_code"] = statusCode }
-    if let code, !code.isEmpty { payload["code"] = code }
-    if let currentContextWindow, currentContextWindow >= 512 {
-        payload["current_context_window"] = currentContextWindow
-    }
-    guard let reqData = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
-    let ptr = reqData.withUnsafeBytes { buf in
-        nola_core_classify_error_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
-    }
-    guard let ptr else { return nil }
-    defer { nola_core_free_c_string(ptr) }
-    return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
-    #else
-    return nil
-    #endif
-}
-
 /// Authoritative Core default context window when a model does not declare one (256K tokens).
 nonisolated let appleCoreDefaultContextWindowTokens: Int = 262_144
 
@@ -184,92 +158,6 @@ nonisolated func appleCorePlanAutomation(_ request: [String: Any]) -> [String: A
     #else
     return nil
     #endif
-}
-
-/// Shared Apple bridge to Core-owned authenticated Paired/Remote Host HTTP JSON requests (`nola_core_remote_host_request_json`).
-nonisolated func appleCoreRemoteHostRequest(_ request: [String: Any]) -> [String: Any]? {
-    #if canImport(NolaCore)
-    guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
-    let ptr = reqData.withUnsafeBytes { buf in
-        nola_core_remote_host_request_json(buf.bindMemory(to: UInt8.self).baseAddress, buf.count)
-    }
-    guard let ptr else { return nil }
-    defer { nola_core_free_c_string(ptr) }
-    return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
-    #else
-    return nil
-    #endif
-}
-
-/// Shared Apple handle wrapping Core's Paired/Remote Host SSE stream (`nola_core_remote_host_stream_*`).
-nonisolated final class AppleCoreRemoteHostStream: @unchecked Sendable {
-    #if canImport(NolaCore)
-    private var handle: OpaquePointer?
-    #endif
-    private let lock = NSLock()
-
-    static var isAvailable: Bool {
-        #if canImport(NolaCore)
-        return nola_core_remote_host_abi_version() == 1
-        #else
-        return false
-        #endif
-    }
-
-    init?(request: [String: Any]) {
-        #if canImport(NolaCore)
-        guard let reqData = try? JSONSerialization.data(withJSONObject: request) else { return nil }
-        var errPtr: UnsafeMutablePointer<CChar>? = nil
-        let raw = reqData.withUnsafeBytes { buf in
-            nola_core_remote_host_stream_start(buf.bindMemory(to: UInt8.self).baseAddress, buf.count, &errPtr)
-        }
-        if let errPtr { nola_core_free_c_string(errPtr) }
-        guard let raw else { return nil }
-        self.handle = raw
-        #else
-        return nil
-        #endif
-    }
-
-    func poll(waitMs: UInt32 = 200) -> [String: Any]? {
-        #if canImport(NolaCore)
-        lock.lock()
-        let current = handle
-        lock.unlock()
-        guard let current else { return ["kind": "eof"] }
-        guard let ptr = nola_core_remote_host_stream_poll(current, waitMs) else { return nil }
-        defer { nola_core_free_c_string(ptr) }
-        return (try? JSONSerialization.jsonObject(with: Data(bytes: ptr, count: strlen(ptr)))) as? [String: Any]
-        #else
-        return ["kind": "eof"]
-        #endif
-    }
-
-    func cancel() {
-        #if canImport(NolaCore)
-        lock.lock()
-        let current = handle
-        lock.unlock()
-        if let current { nola_core_remote_host_stream_cancel(current) }
-        #endif
-    }
-
-    func close() {
-        #if canImport(NolaCore)
-        lock.lock()
-        let current = handle
-        handle = nil
-        lock.unlock()
-        if let current {
-            nola_core_remote_host_stream_cancel(current)
-            nola_core_remote_host_stream_free(current)
-        }
-        #endif
-    }
-
-    deinit {
-        close()
-    }
 }
 
 /// Shared Apple handle wrapping Core's unified `AgentEngine` multi-step turn pump (`nola_core_agent_turn_*`).

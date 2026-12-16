@@ -165,12 +165,12 @@ extension ChatManager {
         let admission = AsyncThrowingStream<UUID, Error>.makeStream()
         execution.beginSubmissionAttempt()
         execution.prepareAgentTrace(conversationId: owner, canonicalAssistantMessageID: prepared.run_id + ":assistant")
-        var admittedViaCallback = false
-        execution.submissionCommitted = {
-            admittedViaCallback = true
+        // A finished stream ignores later yields, including the completion fallback.
+        let admit: @Sendable () -> Void = {
             admission.continuation.yield(owner)
             admission.continuation.finish()
         }
+        execution.submissionCommitted = admit
         editedResendJobs[owner] = Task { @MainActor [self, execution] in
             defer {
                 execution.submissionCommitted = nil; execution.roomCanonicalIdentity = nil
@@ -187,10 +187,7 @@ extension ChatManager {
                     },
                     expertMentions: input.expert_mentions
                 )
-                if !admittedViaCallback {
-                    admission.continuation.yield(owner)
-                    admission.continuation.finish()
-                }
+                admit()
             } catch { execution.recordSubmissionFailure(error); admission.continuation.finish(throwing: error) }
         }
         for try await admitted in admission.stream {

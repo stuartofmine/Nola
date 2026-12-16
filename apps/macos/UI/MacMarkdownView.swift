@@ -3,7 +3,6 @@
 // - Purpose: Renders completed assistant Markdown with native typography and desktop code blocks.
 
 import AppKit
-import BeautifulMermaid
 import SwiftUI
 import SwiftMath
 
@@ -676,54 +675,7 @@ enum MacInlineMarkdownCache {
     }
 }
 
-/// Caches immutable top-level Markdown partitions by source revision. Stable
-/// assistant nodes are revisited whenever a later sibling streams, and parsing
-/// every old code fence on each parent update makes long transcripts scale
-/// with total rendered history. Mutable streaming sources bypass this cache so
-/// their growing prefixes cannot evict useful completed blocks.
-@MainActor
-enum MacMarkdownBlockCache {
-    private final class Entry {
-        let blocks: [MacMarkdownBlock]
-        init(_ blocks: [MacMarkdownBlock]) { self.blocks = blocks }
-    }
-
-    private static let entries: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
-        cache.countLimit = 128
-        cache.totalCostLimit = 4 * 1_024 * 1_024
-        return cache
-    }()
-
-    static func parse(
-        _ source: String,
-        cacheable: Bool,
-        parser: @MainActor (String) -> [MacMarkdownBlock] = MacMarkdownParser.parse
-    ) -> [MacMarkdownBlock] {
-        let bytes = source.utf8.count
-        let key: NSString? = cacheable && bytes <= 128 * 1_024
-            ? source as NSString
-            : nil
-        if let key, let entry = entries.object(forKey: key) {
-            return entry.blocks
-        }
-        let blocks = parser(source)
-        if let key {
-            entries.setObject(Entry(blocks), forKey: key, cost: max(1, bytes * 2))
-        }
-        return blocks
-    }
-
-    static func removeAll() {
-        entries.removeAllObjects()
-    }
-}
-
-/// Caches the second parsing pass used to turn an immutable Markdown partition
-/// into headings, lists, tables and paragraphs. `MacMarkdownBlockCache` avoids
-/// rediscovering top-level code fences, but SwiftUI can still reevaluate every
-/// completed document view when a later message changes. Keeping this cache
-/// separate bounds both workloads and lets mutable streaming text opt out.
+/// Cache completed text partitions only. Streaming text bypasses this cache.
 @MainActor
 enum MacMarkdownTextBlockCache {
     private final class Entry {
@@ -1375,99 +1327,7 @@ private struct MacMathBlockView: View {
     }
 }
 
-enum MacMarkdownBlock: Equatable {
-    case markdown(String)
-    case code(language: String, source: String)
-    case mermaid(String)
-}
-
 enum MacMarkdownParser {
-    static func parse(_ source: String) -> [MacMarkdownBlock] {
-        var blocks: [MacMarkdownBlock] = []
-        var markdownLines: [String] = []
-        var codeLines: [String] = []
-        var language = ""
-        var fenceMarker: Character = "`"
-        var fenceCount = 3
-        var inCode = false
-
-        func flushMarkdown() {
-            let value = markdownLines.joined(separator: "\n").trimmingCharacters(in: .newlines)
-            if !value.isEmpty { blocks.append(.markdown(value)) }
-            markdownLines.removeAll(keepingCapacity: true)
-        }
-
-        func flushCode() {
-            let value = codeLines.joined(separator: "\n")
-            if language.lowercased() == "mermaid" {
-                blocks.append(.mermaid(value))
-            } else {
-                blocks.append(.code(language: language, source: value))
-            }
-            codeLines.removeAll(keepingCapacity: true)
-            language = ""
-        }
-
-        let normalizedSource = source
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-
-        for line in normalizedSource.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
-            if inCode {
-                if isClosingFence(line, marker: fenceMarker, minimumCount: fenceCount) {
-                    flushCode()
-                    inCode = false
-                } else {
-                    codeLines.append(line)
-                }
-            } else if let opening = openingFence(line) {
-                flushMarkdown()
-                language = opening.language
-                fenceMarker = opening.marker
-                fenceCount = opening.count
-                inCode = true
-            } else {
-                markdownLines.append(line)
-            }
-        }
-
-        if inCode {
-            flushCode()
-        } else {
-            flushMarkdown()
-        }
-        return blocks.isEmpty ? [.markdown(source)] : blocks
-    }
-
-    private static func openingFence(
-        _ line: String
-    ) -> (marker: Character, count: Int, language: String)? {
-        let indentation = line.prefix { $0 == " " }
-        guard indentation.count <= 3 else { return nil }
-        let content = line.dropFirst(indentation.count)
-        guard let marker = content.first, marker == "`" || marker == "~" else { return nil }
-        let run = content.prefix { $0 == marker }
-        guard run.count >= 3 else { return nil }
-        return (
-            marker,
-            run.count,
-            content.dropFirst(run.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-    }
-
-    private static func isClosingFence(
-        _ line: String,
-        marker: Character,
-        minimumCount: Int
-    ) -> Bool {
-        let indentation = line.prefix { $0 == " " }
-        guard indentation.count <= 3 else { return false }
-        let content = line.dropFirst(indentation.count)
-        let run = content.prefix { $0 == marker }
-        guard run.count >= minimumCount else { return false }
-        return content.dropFirst(run.count).allSatisfy(\.isWhitespace)
-    }
-
     static func preservingSoftBreaks(in source: String) -> String {
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard lines.count > 1 else { return source }
@@ -1616,14 +1476,6 @@ private struct MacTableBlockView<GridContent: View>: View {
 struct MacMermaidBlockView: View {
     let source: String
     var isStreaming = false
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var parseError: Error?
-    @State private var diagramBounds: CGRect = .zero
-    @State private var measuredSource: String?
-    @State private var zoom: CGFloat = 1.0
-    @State private var copied = false
-    @State private var isExpanded = false
-
     private var preparing: some View {
         Label { Text("Preparing diagram…", tableName: "Chat") } icon: {
             Image(systemName: "point.3.connected.trianglepath.dotted")
@@ -1633,214 +1485,14 @@ struct MacMermaidBlockView: View {
         .accessibilityIdentifier("chat.diagram.preparing")
     }
 
-    private func copySource() {
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(source, forType: .string) {
-            copied = true
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(1.5))
-                copied = false
-            }
-        }
-    }
-
     var body: some View {
-        Group {
-            if isStreaming {
-                preparing
-            } else if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                MacCodeBlockView(language: "mermaid", source: source)
-            } else if AppleMermaidV11Support.isAvailable {
-                AppleMermaidV11DiagramView(source: source)
-            } else if Self.shouldFallBackToCode(source: source, measuredSource: measuredSource, diagramBounds: diagramBounds) {
-                MacCodeBlockView(language: "mermaid", source: source)
-            } else if parseError == nil || measuredSource != source {
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        Label("Mermaid", systemImage: "point.3.connected.trianglepath.dotted")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        if !diagramBounds.isEmpty && measuredSource == source {
-                            Button {
-                                zoom = max(0.6, zoom - 0.15)
-                            } label: {
-                                Image(systemName: "minus")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                            .foregroundStyle(.secondary)
-
-                            Button("\(Int((zoom * 100).rounded()))%") {
-                                zoom = 1.0
-                            }
-                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                            .buttonStyle(MacActionButtonStyle())
-                            .foregroundStyle(.secondary)
-
-                            Button {
-                                zoom = min(2.0, zoom + 0.15)
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                            .foregroundStyle(.secondary)
-
-                            Button {
-                                isExpanded = true
-                            } label: {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 10.5, weight: .medium))
-                            }
-                            .buttonStyle(MacActionButtonStyle())
-                            .foregroundStyle(.secondary)
-                            .help(String(localized: "Expand"))
-                        }
-
-                        Button {
-                            copySource()
-                        } label: {
-                            Label(
-                                copied ? String(localized: "Copied") : String(localized: "Copy"),
-                                systemImage: copied ? "checkmark" : "doc.on.doc"
-                            )
-                            .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 3)
-                    .frame(minHeight: 32)
-                    .background(Color.primary.opacity(0.038))
-
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(height: 0.5)
-
-                    ScrollView(scaledHeight + 28 > 560 ? [.horizontal, .vertical] : .horizontal, showsIndicators: true) {
-                        MacStableMermaidDiagram(
-                            source: source,
-                            theme: mermaidTheme,
-                            parseError: $parseError,
-                            diagramBounds: $diagramBounds,
-                            measuredSource: $measuredSource
-                        )
-                        .frame(width: diagramSize.width, height: diagramSize.height)
-                        .scaleEffect(zoom, anchor: .topLeading)
-                        .frame(width: diagramSize.width * zoom, height: diagramSize.height * zoom, alignment: .topLeading)
-                        .padding(16)
-                        .opacity(diagramBounds.isEmpty || measuredSource != source ? 0 : 1)
-                    }
-                    .frame(height: containerHeight)
-                    .overlay { if diagramBounds.isEmpty || measuredSource != source { preparing } }
-                }
-            } else {
-                MacCodeBlockView(language: "mermaid", source: source)
-            }
+        if isStreaming {
+            preparing
+        } else if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            MacCodeBlockView(language: "mermaid", source: source)
+        } else {
+            AppleMermaidV11DiagramView(source: source)
         }
-        .background(
-            Color.primary.opacity(0.025),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onChange(of: source) { _, _ in
-            parseError = nil
-            diagramBounds = .zero
-            zoom = 1.0
-        }
-        .sheet(isPresented: $isExpanded) {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Label("Mermaid", systemImage: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    Button {
-                        copySource()
-                    } label: {
-                        Label(
-                            copied ? String(localized: "Copied") : String(localized: "Copy"),
-                            systemImage: copied ? "checkmark" : "doc.on.doc"
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                    }
-                    .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
-
-                    Button(String(localized: "Close")) {
-                        isExpanded = false
-                    }
-                    .buttonStyle(MarkdownToolbarButtonStyle())
-                    .keyboardShortcut(.cancelAction)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.035))
-
-                Divider()
-
-                ScrollView([.horizontal, .vertical], showsIndicators: true) {
-                    MacStableMermaidDiagram(
-                        source: source,
-                        theme: mermaidTheme,
-                        parseError: .constant(nil),
-                        diagramBounds: .constant(diagramBounds),
-                        measuredSource: .constant(source)
-                    )
-                    .frame(width: max(680, diagramSize.width * 1.15), height: max(420, diagramSize.height * 1.15))
-                    .padding(24)
-                }
-            }
-            .frame(minWidth: 820, idealWidth: 1040, minHeight: 540, idealHeight: 720)
-        }
-        .transaction { $0.animation = nil }
-    }
-
-    /// A measured diagram with empty bounds never produces output; show the raw source
-    /// instead of an endless "Preparing diagram…" placeholder.
-    static func shouldFallBackToCode(source: String, measuredSource: String?, diagramBounds: CGRect) -> Bool {
-        measuredSource == source && diagramBounds.isEmpty
-    }
-
-    private var mermaidTheme: DiagramTheme {
-        let theme = colorScheme == .dark
-            ? DiagramTheme(
-                background: BMColor(hex: "#0b0f17"),
-                foreground: BMColor(hex: "#f1f5f9"),
-                line: BMColor(hex: "#38bdf8"),
-                accent: BMColor(hex: "#38bdf8"),
-                muted: BMColor(hex: "#64748b")
-            )
-            : DiagramTheme(
-                background: BMColor(hex: "#fafcff"),
-                foreground: BMColor(hex: "#0f172a"),
-                line: BMColor(hex: "#0284c7"),
-                accent: BMColor(hex: "#0284c7"),
-                muted: BMColor(hex: "#64748b")
-            )
-        return theme.withTransparent(true)
-    }
-
-    private var diagramSize: CGSize {
-        guard diagramBounds.width > 0, diagramBounds.height > 0 else {
-            return CGSize(width: 360, height: 190)
-        }
-        return CGSize(
-            width: max(360, ceil(diagramBounds.width)),
-            height: max(190, ceil(diagramBounds.height))
-        )
-    }
-
-    private var scaledHeight: CGFloat {
-        diagramSize.height * zoom
-    }
-
-    private var containerHeight: CGFloat {
-        min(560, max(190, scaledHeight + 32))
     }
 }
 
@@ -1986,44 +1638,5 @@ private struct MacCodeBlockView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
         }
-    }
-}
-
-
-/// Publish only the current native render's measurements. The package wrapper
-/// queues uncorrelated callbacks that can reset a newer diagram's geometry.
-private struct MacStableMermaidDiagram: NSViewRepresentable {
-    let source: String
-    let theme: DiagramTheme
-    @Binding var parseError: Error?
-    @Binding var diagramBounds: CGRect
-    @Binding var measuredSource: String?
-
-    final class Coordinator {
-        var generation = 0
-        var publishedGeneration = -1
-    }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> MermaidView { MermaidView() }
-    func updateNSView(_ view: MermaidView, context: Context) {
-        var changed = false
-        if view.theme != theme { view.theme = theme; changed = true }
-        if view.source != source { view.source = source; changed = true }
-        if changed { context.coordinator.generation += 1 }
-        let generation = context.coordinator.generation
-        guard context.coordinator.publishedGeneration != generation else { return }
-        context.coordinator.publishedGeneration = generation
-        let coordinator = context.coordinator
-        let bounds = view.diagramBounds
-        let error = view.parseError
-        DispatchQueue.main.async {
-            guard coordinator.generation == generation else { return }
-            parseError = error
-            if !bounds.isEmpty, diagramBounds != bounds { diagramBounds = bounds }
-            measuredSource = source
-        }
-    }
-    static func dismantleNSView(_ view: MermaidView, coordinator: Coordinator) {
-        coordinator.generation += 1
     }
 }

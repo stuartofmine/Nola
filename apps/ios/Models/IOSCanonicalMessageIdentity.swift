@@ -97,27 +97,4 @@ nonisolated struct IOSCanonicalAgentTurnIdentity: Equatable, Sendable {
     }
 }
 
-nonisolated enum IOSCanonicalMessageIdentity {
-    static func stableUUID(for canonicalID: String) -> UUID {
-        let bytes = Array(canonicalID.utf8)
-        let first = fnv1a64(bytes, basis: 0xcbf29ce484222325)
-        let second = fnv1a64(bytes.reversed(), basis: 0x84222325cbf29ce4)
-        var output = withUnsafeBytes(of: first.bigEndian, Array.init)
-            + withUnsafeBytes(of: second.bigEndian, Array.init)
-        output[6] = (output[6] & 0x0f) | 0x50
-        output[8] = (output[8] & 0x3f) | 0x80
-        return UUID(uuid: (
-            output[0], output[1], output[2], output[3],
-            output[4], output[5], output[6], output[7],
-            output[8], output[9], output[10], output[11],
-            output[12], output[13], output[14], output[15]
-        ))
-    }
-
-    private static func fnv1a64<S: Sequence>(_ bytes: S, basis: UInt64) -> UInt64
-    where S.Element == UInt8 {
-        bytes.reduce(basis) { hash, byte in
-            (hash ^ UInt64(byte)) &* 0x100000001b3
-        }
-    }
-}
+typealias IOSCanonicalMessageIdentity = AppleCanonicalMessageIdentity
