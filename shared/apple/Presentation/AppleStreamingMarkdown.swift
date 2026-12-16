@@ -172,6 +172,19 @@ nonisolated struct AppleStreamingMarkdownRenderBlock: Identifiable, Equatable, S
 }
 
 enum AppleStreamingMarkdownPartitioner {
+    // Keep loose lists together. A detached indented child can become a
+    // top-level bullet or a four-space code block in the CommonMark parser.
+    private static func startsList(_ line: String, partial: Bool) -> Bool {
+        var rest = line[...]
+        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
+        guard digits.count <= 9 else { return false }
+        rest = rest.dropFirst(digits.count)
+        guard let marker = rest.first else { return partial && !digits.isEmpty }
+        guard (digits.isEmpty ? "-+*" : ".)").contains(marker) else { return false }
+        rest = rest.dropFirst()
+        return rest.isEmpty || rest.first == " " || rest.first == "\t"
+    }
+
     static func partition(
         _ markdown: String,
         settleTail: Bool
@@ -186,16 +199,28 @@ enum AppleStreamingMarkdownPartitioner {
         var current = ""
         var fenceMarker: Character?
         var fenceLength = 0
+        var containsList = false
+        var pendingListBreak = false
 
         for index in lines.indices {
             let line = lines[index]
             let hasFollowingLine = index < lines.index(before: lines.endIndex)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if fenceMarker == nil, !trimmed.isEmpty {
+                let listMarker = startsList(trimmed, partial: !hasFollowingLine)
+                if pendingListBreak, !listMarker, line.first != " ", line.first != "\t" {
+                    completed.append(current)
+                    current = ""
+                    containsList = false
+                }
+                pendingListBreak = false
+                containsList = containsList || listMarker
+            }
             current += line
             if hasFollowingLine {
                 current += "\n"
             }
 
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
             let marker = trimmed.first.flatMap { $0 == "`" || $0 == "~" ? $0 : nil }
             let markerLength = marker.map { marker in trimmed.prefix(while: { $0 == marker }).count } ?? 0
             if markerLength >= 3 {
@@ -213,10 +238,12 @@ enum AppleStreamingMarkdownPartitioner {
             // trailing newline as a final empty element. That is not a blank
             // line yet: committing here would detach a table header or list
             // prefix from rows arriving in the next Core delta.
-            if fenceMarker == nil,
-               trimmed.isEmpty,
-               hasFollowingLine,
-               !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard fenceMarker == nil, trimmed.isEmpty, hasFollowingLine else { continue }
+            if containsList {
+                // The next delta may be just indentation. Wait until the next
+                // nonblank line establishes whether this list has ended.
+                pendingListBreak = true
+            } else if !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 completed.append(current)
                 current = ""
             }

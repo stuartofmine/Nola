@@ -37,6 +37,8 @@ Windows 工作流由 `publish_public.sh` 从指定开发提交的 `scripts/relea
 
 CLI 归档应从空暂存目录组装，只复制发行用资源。检查 `tar -tzf` 清单，排除用户生成的 agent_artifacts、日志、数据库和系统杂项文件。带托管浏览器的 CLI ZIP 使用单独的 `package_cli.py` 打包。
 
+覆盖安装验收时，先打开旧版 Nola，再运行新版安装包。macOS 的 `preinstall` 会向安装目录内的主程序和辅助进程发送 SIGTERM，等待 5 秒后强制终止仍在运行的进程。若仍无法退出，安装会中止。安装成功后 `postinstall` 为当前用户启动新版。Windows 的 NSIS 安装器通过 Restart Manager 自动关闭目标程序，权限不足时保留 Tauri 的错误提示。两端都应确认其他目录的副本和独立 CLI 未被关闭。安装会中断正在进行的任务。
+
 ### 3. macOS 安装包签名和公证
 
 发布机钥匙串应持有同一 Apple 团队的 Developer ID Application 和 Developer ID Installer 身份及各自私钥。首次配置公证凭据时执行下列命令，输入 Apple 开发者账户邮箱及 App 专用密码。后续发布复用此配置。

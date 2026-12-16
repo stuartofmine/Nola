@@ -458,7 +458,8 @@ struct MacMarkdownView: View {
 
     var body: some View {
         let inputSnapshot = AppleMarkdownRenderSnapshot(content: markdown, isStreaming: isStreaming)
-        VStack(alignment: .leading, spacing: MacMarkdownTypography.blockSpacing) {
+        // Stream partitions become a single selectable run when the reply settles.
+        VStack(alignment: .leading, spacing: MacMarkdownTypography.lineSpacing) {
             if !presentation.snapshot.isStreaming {
                 MacMarkdownDocumentView(source: presentation.snapshot.content, cacheable: true,
                     repairsIncompleteInlineSyntax: false, animatesAppends: false,
@@ -654,7 +655,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         var paragraphs: [String] = []
         func flush() {
             guard !paragraphs.isEmpty else { return }
-            result.append(.paragraph(paragraphs.joined(separator: "\n\n")))
+            result.append(.paragraph(paragraphs.joined(separator: "\n")))
             paragraphs.removeAll(keepingCapacity: true)
         }
         for block in blocks {

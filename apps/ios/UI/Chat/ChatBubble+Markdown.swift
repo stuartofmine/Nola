@@ -124,6 +124,12 @@ final class ChatMarkdownBlockCache: @unchecked Sendable {
 }
 
 struct ChatMarkdownView: View {
+    @ScaledMetric(relativeTo: .body) private var listIndent: CGFloat = 20
+
+    private func inset(for depth: Int) -> CGFloat {
+        min(88, CGFloat(depth) * listIndent)
+    }
+
     let content: String
     var isMutableTail = false
 
@@ -135,7 +141,7 @@ struct ChatMarkdownView: View {
         var firstID = ""
         func flush() {
             guard !paragraphs.isEmpty else { return }
-            result.append(ChatMarkdownRenderedBlock(id: firstID, block: .paragraph(paragraphs.joined(separator: "\n\n"))))
+            result.append(ChatMarkdownRenderedBlock(id: firstID, block: .paragraph(paragraphs.joined(separator: "\n"))))
             paragraphs.removeAll(keepingCapacity: true)
         }
         for item in parsed {
@@ -181,6 +187,7 @@ struct ChatMarkdownView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(items.indices, id: \.self) { index in
                     ChatMarkdownListItemView(item: items[index])
+                        .padding(.leading, inset(for: items[index].depth))
                 }
             }
             .accessibilityIdentifier("chat.assistant.markdown.unordered-list")
@@ -197,6 +204,7 @@ struct ChatMarkdownView: View {
                             .foregroundColor(.primary)
                             .lineSpacing(UIFontMetrics(forTextStyle: .body).scaledValue(for: 5))
                     }
+                    .padding(.leading, inset(for: items[index].depth))
                 }
             }
             .accessibilityIdentifier("chat.assistant.markdown.ordered-list")
@@ -353,6 +361,7 @@ private struct ChatMarkdownInlineText: View {
 }
 
 struct ChatMarkdownListItem {
+    var depth = 0
     let text: String
     let taskState: TaskState?
 
@@ -543,6 +552,7 @@ private extension ChatMarkdownBlock {
 }
 
 struct OrderedItem {
+    var depth = 0
     let number: Int
     let text: String
 }
@@ -556,6 +566,21 @@ enum ChatMarkdownBlockParser {
         var paragraphLines: [String] = []
         var unorderedItems: [ChatMarkdownListItem] = []
         var orderedItems: [OrderedItem] = []
+        // Blank lines can separate siblings. Track marker columns independently
+        // of the rendered groups, including changes between numbers and bullets.
+        var listColumns: [Int] = []
+        func listDepth(_ line: String) -> Int {
+            var column = 0
+            for character in line.prefix(while: { $0 == " " || $0 == "\t" }) {
+                column += character == "\t" ? 4 - column % 4 : 1
+            }
+            while let previous = listColumns.last, previous > column {
+                listColumns.removeLast()
+            }
+            if listColumns.last != column { listColumns.append(column) }
+            return listColumns.count - 1
+        }
+
         var quoteLines: [String] = []
         var codeLines: [String] = []
         var tableHeader: [String]? = nil
@@ -595,14 +620,14 @@ enum ChatMarkdownBlockParser {
             guard let header = tableHeader else { return }
             let columnCount = header.count
             let normalizedRows = tableRows.map { normalizeTableRow($0, columnCount: columnCount) }
-            let normalizedAlignments = normalizeTableAlignments(tableAlignments, columnCount: columnCount)
-            blocks.append(.table(ChatMarkdownTableData(headers: header, alignments: normalizedAlignments, rows: normalizedRows)))
+            blocks.append(.table(ChatMarkdownTableData(headers: header, alignments: tableAlignments, rows: normalizedRows)))
             tableHeader = nil
             tableAlignments.removeAll()
             tableRows.removeAll()
         }
 
-        func flushTextBlocks() {
+        func flushTextBlocks(keepListDepth: Bool = false) {
+            if !keepListDepth { listColumns.removeAll(keepingCapacity: true) }
             flushTable()
             flushParagraph()
             flushUnorderedList()
@@ -683,14 +708,15 @@ enum ChatMarkdownBlockParser {
             }
 
             if trimmed.isEmpty {
-                flushTextBlocks()
+                flushTextBlocks(keepListDepth: true)
                 continue
             }
 
             if let headerCells = tableCells(in: line) {
                 let nextIndex = index + 1
                 if nextIndex < lines.count,
-                   let alignments = tableSeparatorAlignments(lines[nextIndex].trimmingCharacters(in: .whitespaces)) {
+                   let alignments = tableSeparatorAlignments(lines[nextIndex].trimmingCharacters(in: .whitespaces)),
+                   alignments.count == headerCells.count {
                     flushTextBlocks()
                     tableHeader = headerCells
                     tableAlignments = alignments
@@ -712,7 +738,8 @@ enum ChatMarkdownBlockParser {
                 continue
             }
 
-            if let item = unorderedItem(in: line) {
+            if var item = unorderedItem(in: line) {
+                item.depth = listDepth(line)
                 flushParagraph()
                 flushOrderedList()
                 flushQuote()
@@ -720,13 +747,16 @@ enum ChatMarkdownBlockParser {
                 continue
             }
 
-            if let item = orderedItem(in: line) {
+            if var item = orderedItem(in: line) {
+                item.depth = listDepth(line)
                 flushParagraph()
                 flushUnorderedList()
                 flushQuote()
                 orderedItems.append(item)
                 continue
             }
+
+            listColumns.removeAll(keepingCapacity: true)
 
             if let quote = quoteText(in: line) {
                 flushParagraph()
@@ -802,9 +832,11 @@ enum ChatMarkdownBlockParser {
     }
 
     private static func openingFenceMarker(in trimmedLine: String) -> String? {
-        if trimmedLine.hasPrefix("```") { return "```" }
-        if trimmedLine.hasPrefix("~~~") { return "~~~" }
-        return nil
+        guard let first = trimmedLine.first, first == "`" || first == "~" else { return nil }
+        let marker = trimmedLine.prefix { $0 == first }
+        guard marker.count >= 3 else { return nil }
+        if first == "`", trimmedLine.dropFirst(marker.count).contains("`") { return nil }
+        return String(marker)
     }
 
     private static func fenceLanguage(in trimmedLine: String, marker: String) -> String? {
@@ -856,7 +888,7 @@ enum ChatMarkdownBlockParser {
 
     private static func isClosingFence(_ trimmedLine: String, marker: String?) -> Bool {
         guard let marker else { return false }
-        return trimmedLine.hasPrefix(marker)
+        return trimmedLine.hasPrefix(marker) && trimmedLine.dropFirst(marker.count).allSatisfy { $0 == marker.first }
     }
 
     private static func isHorizontalRule(_ trimmedLine: String) -> Bool {
@@ -871,10 +903,8 @@ enum ChatMarkdownBlockParser {
         guard trimmed.contains("|") else { return nil }
 
         let withoutLeadingPipe = trimmed.hasPrefix("|") ? String(trimmed.dropFirst()) : trimmed
-        let withoutEdgePipes = withoutLeadingPipe.hasSuffix("|")
-            ? String(withoutLeadingPipe.dropLast())
-            : withoutLeadingPipe
-        let cells = splitTableCells(withoutEdgePipes)
+        var cells = splitTableCells(withoutLeadingPipe)
+        if withoutLeadingPipe.hasSuffix("|"), cells.last == "" { cells.removeLast() }
         guard cells.count >= 2 else { return nil }
         return cells
     }
@@ -884,8 +914,8 @@ enum ChatMarkdownBlockParser {
         var alignments: [ChatMarkdownTableAlignment] = []
         for cell in cells {
             let token = cell.trimmingCharacters(in: .whitespaces)
-            guard token.count >= 3, token.contains("-") else { return nil }
-            guard token.allSatisfy({ $0 == "-" || $0 == ":" }) else { return nil }
+            let dashes = token.dropFirst(token.hasPrefix(":") ? 1 : 0).dropLast(token.hasSuffix(":") ? 1 : 0)
+            guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
             if token.hasPrefix(":"), token.hasSuffix(":") {
                 alignments.append(.center)
             } else if token.hasSuffix(":") {
@@ -907,6 +937,7 @@ enum ChatMarkdownBlockParser {
         var escaping = false
         for character in row {
             if escaping {
+                if character != "|" { current.append("\\") }
                 current.append(character)
                 escaping = false
             } else if character == "\\" {
@@ -927,15 +958,6 @@ enum ChatMarkdownBlockParser {
         AppleMarkdownTableSerializer.normalizedRow(cells, columnCount: columnCount)
     }
 
-    private static func normalizeTableAlignments(_ alignments: [ChatMarkdownTableAlignment], columnCount: Int) -> [ChatMarkdownTableAlignment] {
-        if alignments.count == columnCount {
-            return alignments
-        }
-        if alignments.count > columnCount {
-            return Array(alignments.prefix(columnCount))
-        }
-        return alignments + Array(repeating: .leading, count: columnCount - alignments.count)
-    }
 }
 
 

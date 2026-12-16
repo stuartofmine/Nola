@@ -2539,6 +2539,19 @@ struct MacSettingsView: View {
         switch category {
         case .general:
             Section { AppleAppearancePicker() }
+            Section(macSettingsText("mac.data_sources.kind.database", "Database")) {
+                let url = MacApplicationPort.shared.databaseURL
+                HStack {
+                    Text(verbatim: url.path)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(macSettingsText("mac.extensions.action.reveal", "Reveal in Finder")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                }
+            }
             Section(macSettingsText("mac.settings.section.startup", "Startup")) {
                 Toggle(macSettingsText("mac.settings.launch_at_login", "Launch Nola at login"), isOn: $launchAtLogin)
                     .toggleStyle(.macSwitch)

@@ -94,8 +94,8 @@ nonisolated enum MacMarkdownTextParser {
         case is ThematicBreak:
             return [.divider]
         case let table as Markdown.Table:
-            return [.table(headers: table.head.cells.map { source.inline($0) },
-                           rows: table.body.rows.map { $0.cells.map { source.inline($0) } })]
+            return [.table(headers: table.head.cells.map { source.tableCell($0) },
+                           rows: table.body.rows.map { $0.cells.map { source.tableCell($0) } })]
         default:
             // HTML is inert text, never executable content in a native answer.
             return [.paragraph(source.raw(node.range))]
@@ -171,6 +171,14 @@ nonisolated enum MacMarkdownTextParser {
             let lower = lineOffsets[lowerLine] + min(lines[lowerLine].count, max(0, range.lowerBound.column - 1))
             let upper = lineOffsets[upperLine] + min(lines[upperLine].count, max(0, range.upperBound.column - 1))
             return lower <= upper ? lower..<upper : nil
+        }
+
+        func tableCell(_ cell: any Markup) -> String {
+            // GFM resolves escaped pipes before computing inline offsets.
+            // Only the cell itself still spans the original source bytes.
+            let text = raw(cell.range)
+            guard text.contains("\\|") else { return inline(cell) }
+            return text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\\|", with: "|")
         }
 
         func inline(_ node: any Markup) -> String {

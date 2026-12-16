@@ -6,11 +6,13 @@ import SwiftUI
 
 struct MacSidebarNavigationButtonStyle: ButtonStyle {
     let isSelected: Bool
+    var fillsRow = false
 
     func makeBody(configuration: Configuration) -> some View {
         MacSidebarNavigationButtonBody(
             label: configuration.label,
             isSelected: isSelected,
+            fillsRow: fillsRow,
             isPressed: configuration.isPressed
         )
     }
@@ -19,20 +21,27 @@ struct MacSidebarNavigationButtonStyle: ButtonStyle {
 struct MacSidebarNavigationButtonBody<Label: View>: View {
     let label: Label
     let isSelected: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
+    let fillsRow: Bool
     let isPressed: Bool
     @State private var isHovering = false
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
+        let shape = fillsRow ? AnyShape(Rectangle()) : AnyShape(Capsule(style: .continuous))
+        let interaction = isPressed ? MacDesignColor.pressed : isHovering ? MacDesignColor.hover : Color.clear
         label
             .frame(minWidth: MacDesignTokens.Control.iconButton, minHeight: MacDesignTokens.Control.iconButton)
-            .background(
-                isEnabled && !isSelected ? (isPressed ? MacDesignColor.pressed : isHovering ? MacDesignColor.hover : .clear) : .clear,
-                in: Capsule(style: .continuous)
-            )
-            .macSelectionHighlight(isSelected: isSelected, useCapsule: true)
+            .background(isEnabled && !isSelected ? interaction : .clear, in: shape)
+            .background {
+                if fillsRow {
+                    Rectangle().fill(isSelected ? (contrast == .increased ? Color.primary.opacity(0.14) : MacDesignColor.selected) : .clear)
+                } else {
+                    Color.clear.macSelectionHighlight(isSelected: isSelected, useCapsule: true)
+                }
+            }
             .opacity(isEnabled ? 1 : 0.45)
-            .contentShape(Capsule(style: .continuous))
+            .contentShape(shape)
             .onHover { isHovering = isEnabled && $0 }
             .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
             .animation(MacDesignTokens.Motion.responsive, value: isSelected)
@@ -107,7 +116,7 @@ struct MacConversationRow: View {
         .padding(.vertical, 8)
         .frame(minHeight: 44)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Capsule(style: .continuous))
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(MacConversationTitlePolicy.displayTitle(
             conversation.title,

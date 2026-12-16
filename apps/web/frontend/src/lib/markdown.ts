@@ -352,6 +352,8 @@ function inline(tokens: Token[], depth = 0): InlineNode[] {
     return tokens.flatMap((token): InlineNode[] => {
         if (depth > 48) return [{ kind: 'text', text: token.raw }];
         switch (token.type) {
+            // Marked nests the checkbox in a paragraph for loose lists. The list renders it.
+            case 'checkbox': return [];
             case 'strong': case 'em': case 'del':
                 return [{ kind: token.type, children: inline((token as Tokens.Strong).tokens, depth + 1) }];
             case 'codespan': return [{ kind: 'code', text: (token as Tokens.Codespan).text }];
@@ -393,7 +395,7 @@ function blocks(tokens: Token[], depth = 0): MarkdownBlock[] {
     return tokens.flatMap((token): MarkdownBlock[] => {
         if (depth > 48) return [{ kind: 'paragraph', children: [{ kind: 'text', text: token.raw }] }];
         switch (token.type) {
-            case 'space': case 'def': return [];
+            case 'space': case 'def': case 'checkbox': return [];
             case 'hr': return [{ kind: 'hr' }];
             case 'paragraph': case 'text': return [{ kind: 'paragraph', children: inline((token as Tokens.Paragraph).tokens ?? [token]) }];
             case 'heading': {

@@ -2618,7 +2618,8 @@ private struct MacJournalTextPreview: View {
         return VStack(alignment: .leading, spacing: 8) {
             if let artifacts = state.artifacts {
                 MacJournalArtifactList(reference: reference, artifacts: artifacts)
-            } else if presentation == .markdown, let projection = state.markdownProjection {
+            } else if presentation == .markdown, let projection = state.markdownProjection,
+                      !projection.presentation.isComplete {
                 MacAssistantPresentationView(
                     nodes: projection.presentation.renderedTextNodes,
                     animateNewNodes: projection.hasStreamed,
@@ -2627,6 +2628,9 @@ private struct MacJournalTextPreview: View {
                     mutableNodeID: projection.presentation.mutableTextNode?.id
                 )
             } else if presentation == .markdown {
+                // The semantic assembler consumes separators between blocks.
+                // Parse the journal source at rest so a following paragraph
+                // cannot be joined to the last item of a nested list.
                 MacMarkdownView(
                     markdown: state.text,
                     isStreaming: !isFinal,

@@ -401,7 +401,7 @@ struct MacConversationSidebar: View {
                         loadParticipantNames: loadParticipantNames
                     )
                 }
-                .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected))
+                .buttonStyle(MacSidebarNavigationButtonStyle(isSelected: isSelected, fillsRow: true))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .accessibilityIdentifier("workspace.conversation." + conversation.id)
                 .frame(maxWidth: .infinity, alignment: .leading)

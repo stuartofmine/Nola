@@ -86,6 +86,7 @@ import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.ext.latex.JLatexAsyncDrawableSpan
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
+import io.noties.markwon.ext.tasklist.TaskListPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tables.TableTheme
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
@@ -98,6 +99,7 @@ import kotlin.math.roundToInt
  * Renders markdown text using Compose. Supports:
  * - Headings (# → ######) with sizing/weight
  * - Bold (**text** or __text__), italic (*text* or _text_), strikethrough (~~text~~)
+ * - Task lists with checked and unchecked items
  * - Inline code (`text`)
  * - Fenced code blocks (```...```) with copy button
  * - Unordered lists (- or * items)
@@ -234,6 +236,9 @@ private sealed class MarkdownSegment {
     data class Svg(val source: String) : MarkdownSegment()
 }
 
+private fun String.closesFence(marker: String): Boolean =
+    startsWith(marker) && all { it == marker.first() }
+
 private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
     val lines = markdown.split('\n')
     val segments = mutableListOf<MarkdownSegment>()
@@ -260,8 +265,14 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
 
     for (line in lines) {
         val trimmed = line.trim()
+        // Keep diagram examples inside an ordinary code fence literal.
+        if (fenceMarker.isNotEmpty() && activeFenceKind == null) {
+            markdownBuffer.add(line)
+            if (trimmed.closesFence(fenceMarker)) fenceMarker = ""
+            continue
+        }
         if (activeFenceKind != null) {
-            if (trimmed.startsWith(fenceMarker)) {
+            if (trimmed.closesFence(fenceMarker)) {
                 flushDiagram()
                 activeFenceKind = null
                 fenceMarker = ""
@@ -272,10 +283,10 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
             continue
         }
 
-        val marker = when {
-            trimmed.startsWith("```") -> "```"
-            trimmed.startsWith("~~~") -> "~~~"
-            else -> ""
+        val marker = if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            trimmed.takeWhile { it == trimmed.first() }
+        } else {
+            ""
         }
         val language = if (marker.isNotEmpty()) {
             trimmed.removePrefix(marker).trim().split(Regex("\\s+")).firstOrNull().orEmpty()
@@ -289,6 +300,7 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
             fenceOpeningLine = line
             diagramBuffer.clear()
         } else {
+            fenceMarker = marker
             markdownBuffer.add(line)
         }
     }
@@ -973,6 +985,7 @@ private object MarkwonCache {
             })
             .usePlugin(TablePlugin.create(tableTheme))
             .usePlugin(StrikethroughPlugin.create())
+            .usePlugin(TaskListPlugin.create(context))
             .usePlugin(MarkwonInlineParserPlugin.create())
             .usePlugin(JLatexMathPlugin.create(key.bodyTextSizePx) { builder ->
                 builder.theme().textColor(key.textColor)
@@ -1861,7 +1874,7 @@ private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
             val lang = line.removePrefix(fence).trim()
             val codeLines = mutableListOf<String>()
             i++
-            while (i < lines.size && !lines[i].trimStart().startsWith(fence)) {
+            while (i < lines.size && !lines[i].trim().closesFence(fence)) {
                 codeLines.add(lines[i])
                 i++
             }

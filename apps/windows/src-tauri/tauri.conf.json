@@ -24,6 +24,6 @@
       "../../web/app/static/favicon.png": "web/app/static/favicon.png",
       "../../web/app/static/nola-icon.png": "web/app/static/nola-icon.png"
     },
-    "windows": { "nsis": { "installMode": "currentUser" } }
+    "windows": { "nsis": { "installMode": "currentUser", "installerHooks": "installer-hooks.nsh" } }
   }
 }

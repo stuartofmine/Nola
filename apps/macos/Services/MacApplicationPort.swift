@@ -1844,11 +1844,25 @@ nonisolated final class MacApplicationPort:
         ]))))
     }
 
+    // Core also returns Web/CLI tasks, which have no Mac execution spec.
+    private struct AutomationRow: Decodable {
+        let definition: MacCanonicalAutomation?
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Keys.self)
+            let format = try fields.decodeIfPresent(String.self, forKey: .format)
+            definition = format == "nola.mac.automation.v1" ? try MacCanonicalAutomation(from: decoder) : nil
+        }
+
+        private enum Keys: String, CodingKey { case format = "schedule_format" }
+    }
+
     func listAutomations() throws -> [MacCanonicalAutomation] {
-        try executeList(
+        let rows: [AutomationRow] = try executeList(
             AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
             wrapperKeys: ["automations", "definitions", "items", "records"]
         )
+        return rows.compactMap(\.definition)
     }
 
     func recordDataSourceValidationSuccess(id: String, validationToken: String, contract: MacDataSourceContract, recordedAtMs: Int64) throws -> MacCanonicalDataSource {

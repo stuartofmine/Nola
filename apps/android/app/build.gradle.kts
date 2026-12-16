@@ -107,7 +107,7 @@ android {
         applicationId = "com.nola"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
+        versionCode = 16
         versionName = "0.1.0"
         val updateDistribution = providers.gradleProperty("nolaDistribution").getOrElse("direct")
         require(updateDistribution in listOf("direct", "store")) { "nolaDistribution must be direct or store" }
@@ -283,6 +283,7 @@ dependencies {
     implementation(libs.markwon.ext.tables)
     implementation(libs.markwon.ext.latex)
     implementation(libs.markwon.ext.strikethrough)
+    implementation(libs.markwon.ext.tasklist)
     implementation(libs.markwon.inline.parser)
 
     // Local PDF text extraction for chat attachments
