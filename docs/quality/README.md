@@ -14,6 +14,20 @@
 
 `Doc/当前任务/` 和 `Doc/历史任务/` 不随仓库分发。公开页面提到的“本地工作记录”只表示记录保留在维护者机器，不能作为读者可打开的证据链接；不得为了补链接重新上传原始日志、数据库或任务历史。可复现源码、正式契约与脱敏汇总才进入公开目录。
 
+## 当前工作树的检查入口
+
+当前 Rust 根工作区由 8 个 crate 组成；不要照搬历史记录里的 `nola_cli`、`nola_application` 等旧 package 名。根目录源码构建和基础检查使用：
+
+```sh
+cargo check --locked --workspace --all-targets
+npm --prefix apps/web/frontend ci
+npm --prefix apps/web/frontend run build
+```
+
+Python 源码布局检查需要 Python 3.11 或更新版本（使用 `tomllib`）；Web 前端和运行时本地化目录检查要求 Node.js 24。完整真实环境验收入口是 `./scripts/run_real_e2e_suite.sh`，要求 macOS、Xcode、Android 工具链与对应模拟器。它运行六个阶段，不等价于下方较早记录中已退役的单场景 runner；编译通过也不代表这些设备旅程通过。
+
+本页和 `VALIDATION_SCOPE.md` 中带日期的结果是各自日期下实际执行的证据。历史命令或源文件路径若已迁移，会在相应条目标明；不要将历史结果视为当前 checkout 已复跑。
+
 ## 长任务与工具验收
 
 从仓库根目录构建 `cargo build --locked -p nola-app --bin nola`。以下命令使用临时工作区和数据库。真实模型用例使用已配置的 API 密钥，产生实际调用费用。

@@ -4,13 +4,13 @@
 
 简体中文 · [English](CURRENT_IMPLEMENTATION_MAP.en.md)
 
-核对：2026-12-07。本页记录当前工作树的 8-crate 统一 Rust 工作区、部署形态与源码入口。模块是职责边界，多个模块可共用统一二进制 `nola` 与统一 FFI 静态库 `nola-app`。
+核对：2026-12-17。本页记录当前工作树的 8-crate 统一 Rust 工作区、部署形态与源码入口。模块是职责边界，多个模块可共用统一二进制 `nola` 与统一 FFI 库 `nola-app`。
 
 ## 1. 统一 8-Crate 工作区职责映射
 
 | Crate | 核心职责 | 关键源码入口 |
 | --- | --- | --- |
-| `nola-types` | 共享领域模型、消息、`ReplyAttribution`、工具规范、预算、严格权限档位（`cautious` \| `allow_all`）、模型协议与能力类型 | [lib.rs](../../../crates/nola-types/src/lib.rs) · [model.rs](../../../crates/nola-types/src/model.rs) |
+| `nola-types` | 共享领域模型、消息、`ReplyAttribution`、工具规范、预算、严格权限档位（`workspace_auto` \| `cautious` \| `allow_all`）、模型协议与能力类型 | [lib.rs](../../../crates/nola-types/src/lib.rs) · [model.rs](../../../crates/nola-types/src/model.rs) |
 | `nola-store` | SQLite WAL + FTS5 统一存储（`user_version = 2`）、加密 Vault、服务锁与事务端口 | [db.rs](../../../crates/nola-store/src/db.rs) · [vault.rs](../../../crates/nola-store/src/vault.rs) |
 | `nola-llm` | 多厂商 LLM 客户端（OpenAI Chat/Responses、Anthropic、Gemini、Sign in with ChatGPT、SSE、隐私脱敏）与 OS 原生 TLS（macOS/Windows） | [lib.rs](../../../crates/nola-llm/src/lib.rs) · [siwc.rs](../../../crates/nola-llm/src/siwc.rs) |
 | `nola-tools` | 统一工具运行时（文件读写/补丁、OS 沙箱 Shell/PTY、ripgrep/glob、LSP、文档解析、SSRF 安全网页抓取/搜索、CDP 浏览器、桌面自动化、QuickJS Code Mode） | [lib.rs](../../../crates/nola-tools/src/lib.rs) |
@@ -29,7 +29,7 @@
 | 04-存储与索引 | [nola-store/db.rs](../../../crates/nola-store/src/db.rs) · [vault.rs](../../../crates/nola-store/src/vault.rs) | `user_version = 2` 基线；拒绝静默改写或删除未知/旧版 v1 数据库。 |
 | 05-执行与恢复 | [cli/run_turn.rs](../../../crates/nola-app/src/cli/run_turn.rs) · [web_server/chat_sse.rs](../../../crates/nola-app/src/web_server/chat_sse.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) | Nola 模型轮次走 `AgentEngine`；外部代理（`codex` / `claude_code` / `antigravity` / `opencode`）走独立 CLI 流式执行器，不回落或混入 Nola 对话模型。 |
 | 06-工具与证据 | [nola-tools/lib.rs](../../../crates/nola-tools/src/lib.rs) · [nola-types/tool.rs](../../../crates/nola-types/src/tool.rs) | 读写拒绝非普通文件（FIFO/socket/设备节点）并防符号链接逃逸；Shell 取消立即终止整个进程组。 |
-| 07-权限与平台 | [policy.rs](../../../crates/nola-engine/src/policy.rs) · [real_runtime_e2e.rs](../../../crates/nola-app/tests/real_runtime_e2e.rs) | 仅支持 `cautious` \| `allow_all`；会话级授权严格限定 `(conversation_id, tool_name, target_key)`；严禁按自然语言关键词推断授权。 |
+| 07-权限与平台 | [policy.rs](../../../crates/nola-engine/src/policy.rs) · [real_runtime_e2e.rs](../../../crates/nola-app/tests/real_runtime_e2e.rs) | 支持 `workspace_auto` \| `cautious` \| `allow_all`；会话级授权严格限定 `(conversation_id, tool_name, target_key)`；严禁按自然语言关键词推断授权。 |
 | 08-模型配置与调用 | [config.rs](../../../crates/nola-app/src/config.rs) · [cli/model_siwc.rs](../../../crates/nola-app/src/cli/model_siwc.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) | 支持提供商目录能力发现、SIWC OAuth PKCE 令牌交换/刷新，以及外部代理 `usage_quota` 只读探测与 60s 缓存。 |
 | 09-上下文与压缩 | [compaction.rs](../../../crates/nola-engine/src/compaction.rs) · [nola-llm/client.rs](../../../crates/nola-llm/src/client.rs) | Hook 输出与压缩重试有界截断，`OutputLimit` 优雅精简重试不破坏工具调用配对。 |
 | 10-Goal任务与子代理 | [goals_sops.rs](../../../crates/nola-modules/src/goals_sops.rs) · [rooms_peers.rs](../../../crates/nola-modules/src/rooms_peers.rs) · [subagents.rs](../../../crates/nola-engine/src/subagents.rs) | 专家回复与外部代理回复通过 `ReplyAttribution` 持久化区分（`nola` / `expert` / `external_agent` / `expert_via_external`）。 |

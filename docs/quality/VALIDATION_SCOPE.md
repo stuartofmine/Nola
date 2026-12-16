@@ -27,7 +27,7 @@
 | 桌面壳 | `windows-host-restart` 核对 Host 重启后恢复的草稿和附件。`windows-model-relaunch` 让模型从隔离工作区读取随机标记，核对工具调用、文件原文与回答。冷启动后逐字核对界面与持久回复，并检查只有一个已封存运行。两项平台回执都需要 Windows 执行器。跨平台 Chromium 渲染测试单独记录。 |
 | 消息接入与发布 | `messaging-host-channel-proxy` 经过公开源码中的 Rust Host 和隔离 HTTP 接入服务。发布测试从指定 Git 提交导出，验证未提交内容不进入快照，并校验发行包首页实际引用的脚本和样式。macOS ARM64 ZIP 解压后，已用包内启动脚本通过 14 条路由的浏览器矩阵。 |
 
-运行 `python3 scripts/run_real_system_tests.py --scenario cli-web-integrated-runtime` 可以复验 Web Host 链路。最终 Release 用例完成 27 次模型请求，验证复制会话和压缩后的追问都能找回原消息中的随机标记。手动压缩替换 11 项、保留 2 项，两项都是历史记录数。CLI 的自动压缩另用 16 个顺序文件节点、冷启动追问和 28 次模型请求验收。此次没有重跑数百步测试。手机真机、Windows 安装器与系统托盘、外部托管消息服务仍需在对应环境验收。
+此处记录的 `scripts/run_real_system_tests.py --scenario cli-web-integrated-runtime` 是当时的验收入口；该脚本已不在当前工作树，不能按旧命令复跑。当前仓库的真实环境入口是 [`scripts/run_real_e2e_suite.sh`](../../scripts/run_real_e2e_suite.sh)，执行六个不同阶段；它不等价于历史上的 `cli-web-integrated-runtime` 场景。以下模型请求数和结果仅是当时记录，不代表当前套件已重新执行。最终 Release 用例完成 27 次模型请求，验证复制会话和压缩后的追问都能找回原消息中的随机标记。手动压缩替换 11 项、保留 2 项，两项都是历史记录数。CLI 的自动压缩另用 16 个顺序文件节点、冷启动追问和 28 次模型请求验收。此次没有重跑数百步测试。手机真机、Windows 安装器与系统托盘、外部托管消息服务仍需在对应环境验收。
 
 ## 单一主 Agent 与专家 Task（2026-11-13）
 
@@ -173,7 +173,7 @@ Mac、iOS、Android、Web 及复用 Web 的 Windows 客户端统一为：保留�
 | 发布 UI 弹出权限 | 策略函数测试未覆盖真实调度路径 | 默认谨慎配置下实际调度一次且没有权限请求；用户明确 Ask/Deny 仍阻止执行；不可用或未开放工具不能执行 |
 | 表单完整交互 | 发布成功不代表输入与提交成功 | 输入、一次提交、重复点击、过期 revision、失败提示与恢复、重新打开会话分别验收，不能仅凭 Ready 回执通过 |
 
-已有新增回归位置：`core/nola-agent-engine/src/agent/runtime/ui_publication_tests.rs`（真实调度器）、`tests/apple/macos/MacPublicPartSemanticParityTests.swift`（消息视图）、`apps/web/frontend/src/lib/chatMessagePresentation.test.ts`（服务端组件输出）。这些测试仍不代表 Android/iOS 设备上的完整表单输入和提交流程。
+当时新增回归记录的位置为 `core/nola-agent-engine/src/agent/runtime/ui_publication_tests.rs`、`tests/apple/macos/MacPublicPartSemanticParityTests.swift` 和 `apps/web/frontend/src/lib/chatMessagePresentation.test.ts`。这些路径属于历史工作树，不是当前 8-crate 工作区的测试入口；保留它们仅为说明 2026-11-10 验收记录，不应据此推断当前文件仍存在或可运行。该历史验证也不代表 Android/iOS 设备上的完整表单输入和提交流程。
 
 新增回归还做了反向验证：临时撤掉纯发布的默认确认修复，调度测试因实际进入 `AwaitingPermission` 而失败；临时恢复当前卡片下的重复历史入口，Web 展示测试也失败。恢复修复后重新运行通过。Web 检查覆盖七种语言的 ready、pending、read_only、deleted 和缺少快照，但服务端组件输出不证明浏览器点击、布局或动画体验。
 
