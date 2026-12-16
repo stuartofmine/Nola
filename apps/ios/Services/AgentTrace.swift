@@ -661,7 +661,7 @@ nonisolated public enum AgentTraceAdapter {
             guard let trace else { return [] }
             context.adopt(trace)
             return [trace]
-        case .coreTaskUpdated, .coreSkillRuntimeUpdated, .coreCapabilitiesActivated,
+        case .coreTaskUpdated,
                 .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated,
                 .contextUsageUpdated,
                 .submissionReceipt, .assistantJournalCommitted, .assistantRunTerminalSealed:

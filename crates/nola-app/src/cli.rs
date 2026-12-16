@@ -11,7 +11,7 @@ use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -27,7 +27,6 @@ use nola_modules::local_models_plugins::{
     remove_managed_engine_runtime, run_engine_setup_with_opt_in_and_variant, ModelDownloadManager,
     ModelDownloadPlan, KIND_LOCAL_MODEL, KIND_PLUGIN,
 };
-use nola_modules::updater::verify_signed_feed_bytes;
 use nola_modules::{
     check_for_update, download_update_package, list_data_source_usage, AutomationScheduler,
     ExtendedGoalRecord, ModulesSuite,

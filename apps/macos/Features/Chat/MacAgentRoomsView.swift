@@ -125,113 +125,6 @@ private struct MacRoomOwnerControls: View {
 }
 
 
-private struct MacExpertSearchClearButton: View {
-    let clear: () -> Void
-
-    var body: some View {
-        Button(action: clear) {
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "Clear search"))
-        .help(String(localized: "Clear search"))
-    }
-}
-
-struct MacChatExpertPicker: View {
-    let agents: [MacPersistentAgent]
-    @Binding var selection: Set<String>
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    var manage: (() -> Void)? = nil
-    var selected: ((MacPersistentAgent) -> Void)? = nil
-
-    private var visibleAgents: [MacPersistentAgent] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return agents.filter { $0.availability == "active" &&
-            (needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) ||
-             $0.description.localizedCaseInsensitiveContains(needle)) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("chat.experts.title").font(.headline)
-                Spacer()
-                if let manage {
-                    Button(String(localized: "Expert Library", table: "ExpertLibrary"), action: manage)
-                        .buttonStyle(MacActionButtonStyle())
-                        .accessibilityIdentifier("mac-experts-manage")
-                }
-                Button("Done") { dismiss() }
-                    .buttonStyle(MacActionButtonStyle())
-                    .keyboardShortcut(.cancelAction)
-            }
-            Text("chat.experts.description")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                TextField("chat.experts.search", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                if !query.isEmpty {
-                    MacExpertSearchClearButton { query = "" }
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 36)
-            .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-            .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
-            if visibleAgents.isEmpty {
-                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? String(localized: "chat.experts.empty")
-                     : String(localized: "No matching experts", table: "ExpertLibrary"))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(visibleAgents, id: \.id) { agent in
-                            Button {
-                                if let selected { selected(agent) }
-                                else if selection.contains(agent.id) { selection.remove(agent.id) }
-                                else { selection.insert(agent.id) }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    AppleExpertAvatar(name: agent.name, size: 32)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(agent.name).font(.body.weight(.medium))
-                                        if !agent.description.isEmpty {
-                                            Text(agent.description).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: selection.contains(agent.id) ? "checkmark.circle.fill" : "circle")
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 48)
-                                .macSelectionHighlight(isSelected: selection.contains(agent.id))
-                                .contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                                .accessibilityIdentifier("mac-expert-picker-" + agent.id)
-                                .accessibilityLabel(agent.name)
-                                .accessibilityValue(selection.contains(agent.id) ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-            }
-        }
-        .padding(16)
-        .background(MacDesignColor.canvas)
-    }
-}
-
 struct MacUnifiedExpertTranscript: View {
     @Bindable var model: MacWorkspaceModel
     @ObservedObject var workspace: MacAgentRoomWorkspace
@@ -443,13 +336,13 @@ struct MacUnifiedExpertTranscript: View {
             if let manifest = workspace.resumableExpertMessages[messageID],
                manifest.input.conversation_id == model.selectedConversationID,
                !workspace.isDeliveringExpertMessage(manifest) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("room.pending_expert_message").font(.caption).foregroundStyle(.secondary)
-                    Text(manifest.input.text).lineLimit(3)
-                    Button("room.resume_complete_experts") { Task { await workspace.resumeCompleteExpertMessage(messageID) } }
-                        .disabled(workspace.resumingExpertMessage != nil)
-                        .accessibilityIdentifier("mac-experts-resume-" + messageID)
-                }
+                AppleResumableExpertMessageCard(
+                    previewText: manifest.input.text,
+                    errorMessage: nil,
+                    isResuming: workspace.resumingExpertMessage != nil,
+                    resumeIdentifier: "mac-experts-resume-" + messageID,
+                    onResume: { Task { await workspace.resumeCompleteExpertMessage(messageID) } }
+                )
             }
         }
     }
@@ -527,20 +420,10 @@ struct MacExpertDirectoryManagementView: View {
 
     private var readableTemplates: [PromptTemplate] { templates.templates.filter(templates.canReadTemplate) }
     private var filteredRoleTemplates: [AppleExpertRoleTemplate] {
-        let needle = sidebarQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return roleTemplates }
-        return roleTemplates.filter {
-            $0.localizedName(locale: locale).localizedCaseInsensitiveContains(needle)
-                || $0.localizedDescription(locale: locale).localizedCaseInsensitiveContains(needle)
-        }
+        AppleExpertDirectoryFilter.filterRoles(roleTemplates, query: sidebarQuery, locale: locale)
     }
     private var filteredCustomAgents: [MacPersistentAgent] {
-        let needle = sidebarQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return workspace.directory }
-        return workspace.directory.filter {
-            $0.name.localizedCaseInsensitiveContains(needle)
-                || $0.description.localizedCaseInsensitiveContains(needle)
-        }
+        AppleExpertDirectoryFilter.filterAgents(workspace.directory, query: sidebarQuery)
     }
     private var hasUnsavedChanges: Bool {
         if builtinPreview != nil { return false }
@@ -570,21 +453,11 @@ struct MacExpertDirectoryManagementView: View {
                     Button("Create expert") { requestNavigation(.select(nil)) }
                         .buttonStyle(MacActionButtonStyle())
                         .accessibilityIdentifier("mac-expert-create")
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        TextField(String(localized: "Search experts", table: "ExpertLibrary"), text: $sidebarQuery)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                        if !sidebarQuery.isEmpty {
-                            MacExpertSearchClearButton { sidebarQuery = "" }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
-                    .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-                    .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
+                    AppleExpertDirectorySearchBar(
+                        query: $sidebarQuery,
+                        placeholder: String(localized: "Search experts", table: "ExpertLibrary"),
+                        clearLabel: String(localized: "Clear search")
+                    )
                     List {
                         Section(String(localized: "Built-in experts", table: "ExpertLibrary")) {
                             ForEach(filteredRoleTemplates) { role in
@@ -658,18 +531,15 @@ struct MacExpertDirectoryManagementView: View {
                                     AppleExpertExecutorControls(selected: $configuration.executor, catalog: executorOptions,
                                         executorLabel: "Execution Engine", modelLabel: "Model", defaultLabel: "Use default model")
                                     if configuration.executor == nil {
-                                        Picker("Model", selection: $configuration.modelID) {
-                                            Text("Use application default model").tag("")
-                                            ForEach(modelOptions, id: \.id) { option in
-                                                Text(option.displayName).tag(option.id)
-                                            }
-                                            if !configuration.modelID.isEmpty && !modelOptions.contains(where: { $0.id == configuration.modelID }) {
-                                                Text("Unavailable model: \(configuration.modelID)").tag(configuration.modelID)
-                                            }
-                                        }.accessibilityIdentifier("mac-expert-model")
-                                        .onChange(of: configuration.modelID) { _, _ in
-                                            refreshReasoningEfforts()
-                                        }
+                                        AppleExpertModelPicker(
+                                            selectedModelID: $configuration.modelID,
+                                            options: modelOptions.map { .init(id: $0.id, displayName: $0.displayName) },
+                                            title: "Model",
+                                            defaultLabel: "Use application default model",
+                                            unavailableLabel: { "Unavailable model: \($0)" },
+                                            accessibilityIdentifier: "mac-expert-model",
+                                            onModelChange: { refreshReasoningEfforts() }
+                                        )
                                         reasoningControls
                                     }
                                     Text("Unset selections inherit application defaults. Existing conversations keep their captured configuration.")
@@ -828,33 +698,13 @@ struct MacExpertDirectoryManagementView: View {
     }
 
     private var expertLiveIdentityBanner: some View {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let titleText = trimmed.isEmpty ? String(localized: "New expert") : trimmed
-        let descText = responsibilities.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                Text(String(titleText.prefix(1)).uppercased())
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 44, height: 44)
-                    .background(draftBubbleColor.fill(colorScheme), in: Circle())
-                    .overlay(Circle().strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(titleText)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(descText.isEmpty ? String(localized: "Responsibilities and strengths") : descText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                Spacer()
-            }
-            .padding(16)
-            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
-        }
+        AppleExpertLiveIdentityBanner(
+            name: name,
+            descriptionText: responsibilities,
+            fallbackTitle: String(localized: "New expert"),
+            fallbackDescription: String(localized: "Responsibilities and strengths"),
+            bubbleColor: $draftBubbleColor
+        )
     }
 
     private func builtinDetail(_ role: AppleExpertRoleTemplate) -> some View {
@@ -901,18 +751,8 @@ struct MacExpertDirectoryManagementView: View {
                         Text("Tools")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), alignment: .leading)], alignment: .leading, spacing: 8) {
-                            ForEach(role.toolPack.tools, id: \.self) { tool in
-                                Text(MacToolPresentationPolicy.displayTitle(for: tool))
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-                                    .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
-                                    .help(tool)
-                            }
+                        AppleExpertRoleToolsGrid(tools: role.toolPack.tools) {
+                            MacToolPresentationPolicy.displayTitle(for: $0)
                         }
                     }
                 }
@@ -940,20 +780,17 @@ struct MacExpertDirectoryManagementView: View {
     }
 
     @ViewBuilder private var reasoningControls: some View {
-        Picker(String(localized: "reasoning.effort.title", table: "Reasoning"), selection: $configuration.reasoningEffort) {
-            Text(String(localized: "reasoning.effort.automatic", table: "Reasoning")).tag("automatic")
-            ForEach(reasoningEfforts, id: \.self) { effort in
-                Text(String(localized: String.LocalizationValue("reasoning.effort." + effort), table: "Reasoning")).tag(effort)
-            }
-            if configuration.reasoningEffort != "automatic", !reasoningEfforts.contains(configuration.reasoningEffort) {
-                Text("\(String(localized: "Unavailable")) · \(configuration.reasoningEffort)")
-                    .tag(configuration.reasoningEffort).disabled(true)
-            }
-        }.accessibilityIdentifier("mac-expert-reasoning-effort").disabled(!supportsExpertReasoning)
-        if reasoningEfforts.isEmpty {
-            Text("This model has no declared reasoning levels. Automatic inherits its configuration.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
+        AppleExpertReasoningPicker(
+            reasoningEffort: $configuration.reasoningEffort,
+            efforts: reasoningEfforts,
+            supportsExpertReasoning: supportsExpertReasoning,
+            title: String(localized: "reasoning.effort.title", table: "Reasoning"),
+            automaticLabel: String(localized: "reasoning.effort.automatic", table: "Reasoning"),
+            effortLabel: { String(localized: String.LocalizationValue("reasoning.effort." + $0), table: "Reasoning") },
+            unavailableLabel: { "\(String(localized: "Unavailable")) · \($0)" },
+            emptyCaption: String(localized: "This model has no declared reasoning levels. Automatic inherits its configuration."),
+            accessibilityIdentifier: "mac-expert-reasoning-effort"
+        )
     }
 
     @ViewBuilder private var roleControls: some View {
@@ -968,15 +805,8 @@ struct MacExpertDirectoryManagementView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }.disclosureGroupStyle(MacRowDisclosureStyle(toggleIdentifier: "mac-expert-role-prompt", isPlain: true))
             DisclosureGroup("Tools") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading, spacing: 6) {
-                    ForEach(role.toolPack.tools, id: \.self) { tool in
-                        Text(MacToolPresentationPolicy.displayTitle(for: tool)).font(.caption)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(MacDesignColor.subtleFill, in: Capsule(style: .continuous))
-                            .overlay(Capsule(style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
-                            .help(tool)
-                    }
+                AppleExpertRoleToolsGrid(tools: role.toolPack.tools) {
+                    MacToolPresentationPolicy.displayTitle(for: $0)
                 }
                 Text("Role tools guide the workflow; they do not grant permissions.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -995,91 +825,28 @@ struct MacExpertDirectoryManagementView: View {
     }
 
     @ViewBuilder private var editablePromptControls: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("System prompt (editable)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let role = roleTemplates.first(where: { $0.id == previewRoleID }),
-                   configuration.systemPrompt != role.prompt {
-                    Button("Reset from role") {
-                        configuration.systemPrompt = role.prompt
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                }
-            }
-            TextEditor(text: $configuration.systemPrompt)
-                .font(.system(size: 12.5))
-                .frame(minHeight: 110, maxHeight: 200)
-                .padding(12)
-                .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
-                .accessibilityIdentifier("mac-expert-prompt")
-        }
+        AppleExpertEditablePromptEditor(
+            prompt: $configuration.systemPrompt,
+            title: String(localized: "System prompt (editable)"),
+            placeholder: nil,
+            resetLabel: String(localized: "Reset from role"),
+            rolePrompt: roleTemplates.first(where: { $0.id == previewRoleID })?.prompt,
+            accessibilityIdentifier: "mac-expert-prompt"
+        )
     }
 
     @ViewBuilder private var toolSuiteControls: some View {
-        let roleTools = roleTemplates.first(where: { $0.id == previewRoleID })?.toolPack.tools ?? []
-        let options = AppleExpertToolCatalog.mergedOptions(including: roleTools + configuration.allowedTools)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(configuration.allowedTools.isEmpty
-                     ? String(localized: "Using all default tools")
-                     : String(format: String(localized: "%lld tool(s) selected"), configuration.allowedTools.count))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !configuration.allowedTools.isEmpty {
-                    Button("Use all defaults") {
-                        configuration.allowedTools = []
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                } else if !roleTools.isEmpty {
-                    Button("Load role tools") {
-                        configuration.allowedTools = roleTools
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                }
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), alignment: .leading)], alignment: .leading, spacing: 6) {
-                ForEach(options) { item in
-                    let isSelected = configuration.allowedTools.contains(item.id)
-                    Button {
-                        configuration.toggleTool(item.id)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : item.systemImage)
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(MacToolPresentationPolicy.displayTitle(for: item.id))
-                                .font(.caption.weight(isSelected ? .semibold : .regular))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isSelected ? MacDesignColor.onPrimaryAction : .primary)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            isSelected ? MacDesignColor.primaryAction : MacDesignColor.subtleFill,
-                            in: Capsule(style: .continuous)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(isSelected ? Color.clear : MacDesignColor.glassRim, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .help(item.id)
-                    .accessibilityIdentifier("mac-expert-tool-" + item.id)
-                }
-            }
-            Text("Leave unselected to inherit all tools. Selecting tools scopes this expert's tool suite when invoked as a subagent.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
+        AppleExpertToolSuitePicker(
+            allowedTools: $configuration.allowedTools,
+            roleTools: roleTemplates.first(where: { $0.id == previewRoleID })?.toolPack.tools ?? [],
+            allDefaultSummary: String(localized: "Using all default tools"),
+            selectedSummary: { String(format: String(localized: "%lld tool(s) selected"), $0) },
+            resetAllLabel: String(localized: "Use all defaults"),
+            loadRoleToolsLabel: String(localized: "Load role tools"),
+            hintText: String(localized: "Leave unselected to inherit all tools. Selecting tools scopes this expert's tool suite when invoked as a subagent."),
+            displayTitle: { MacToolPresentationPolicy.displayTitle(for: $0.id) },
+            identifierPrefix: "mac-expert-tool-"
+        )
     }
 
     private func applyPreviewRole() {
@@ -1137,28 +904,22 @@ struct MacExpertDirectoryManagementView: View {
             let defaults: MacCanonicalJSONValue
             do {
                 let initial = original?.defaults ?? .object([:])
-                let previous = try AppleExpertConfigurationDraft(defaults: initial)
                 let currentOptions = try workspace.agentModelOptions?() ?? []
-                if configuration.modelID != previous.modelID, !configuration.modelID.isEmpty,
-                   !currentOptions.contains(where: { $0.id == configuration.modelID }) {
-                    throw MacApplicationPortError.rejected(String(localized: "Choose an available expert model."))
-                }
-                if configuration.templateID != previous.templateID, !configuration.templateID.isEmpty,
-                   !readableTemplates.contains(where: { $0.id.uuidString == configuration.templateID }),
-                   !roleTemplates.contains(where: { $0.id == configuration.templateID }) {
-                    throw MacApplicationPortError.rejected(String(localized: "Choose a readable prompt template."))
-                }
-                if configuration.reasoningEffort != previous.reasoningEffort, !supportsExpertReasoning {
-                    throw MacApplicationPortError.rejected(String(localized: "This Host does not support expert reasoning levels."))
-                }
-                if configuration.reasoningEffort != "automatic",
-                   configuration.reasoningEffort != previous.reasoningEffort || configuration.modelID != previous.modelID {
-                    let supported = try workspace.agentReasoningEfforts?(configuration.modelID) ?? []
-                    guard supported.contains(configuration.reasoningEffort) else {
-                        throw MacApplicationPortError.rejected(String(localized: "Choose an available expert reasoning level."))
-                    }
-                }
-                defaults = try configuration.applying(to: initial)
+                defaults = try AppleExpertEditorValidator.validateAndApply(
+                    configuration: configuration,
+                    originalDefaults: initial,
+                    availableModelIDs: Set(currentOptions.map(\.id)),
+                    supportsExpertReasoning: supportsExpertReasoning,
+                    supportedReasoningEfforts: { try workspace.agentReasoningEfforts?(configuration.modelID) ?? [] },
+                    isReadableTemplate: { id in
+                        readableTemplates.contains(where: { $0.id.uuidString == id })
+                            || roleTemplates.contains(where: { $0.id == id })
+                    },
+                    unavailableModelMessage: String(localized: "Choose an available expert model."),
+                    unavailableTemplateMessage: String(localized: "Choose a readable prompt template."),
+                    unsupportedReasoningMessage: String(localized: "This Host does not support expert reasoning levels."),
+                    unavailableReasoningMessage: String(localized: "Choose an available expert reasoning level.")
+                )
                 configurationError = nil
             } catch {
                 configurationError = error.localizedDescription

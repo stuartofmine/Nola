@@ -113,146 +113,14 @@ extension ChatManager {
         }
     }
 
-    func expertTaskTargetConfiguration(_ material: AppleExpertPeerMaterial<AgentCoreJSONValue>) async throws -> AgentCoreJSONValue {
-        try await IOSExpertTaskTargetFactory.configuration(material: material, runtime: container.applicationRuntime,
-            skills: enabledLocalSkillSnapshots(), hostExecutor: agentCoreHostExecutor)
-    }
-
-    func prepareLocalGoalHostConfiguration(owner: UUID, session: String,
-        model: IOSPreparedRunModel, invocation: IOSPreparedHostInvocation) async throws -> AgentCoreJSONValue {
-        let runtime = container.applicationRuntime
-        let plan = try AgentCoreToolCatalog.prepareBoundPlan(for: .deviceLocal,
-            expectedIdentity: .init(hostId: "ios-local", clientId: Bundle.main.bundleIdentifier ?? "nola-ios", sessionId: session),
-            isForeground: UIApplication.shared.applicationState == .active,
-            scopedGrants: agentCorePermissionBroker.scopedGrants, applicationRuntime: runtime,
-            includeExpertTasks: try IOSExpertTaskTargetFactory.isMainContext(runtime: runtime, conversationID: owner.uuidString))
-        let application = IOSCanonicalAgentApplication(store: runtime,
-            descriptor: .init(conversationID: owner.uuidString, conversationTitle: "",
-                identity: .init(userMessageID: UUID()), userText: "", userContentJSON: nil, contextCheckpointID: nil))
-        let client: TextAgentModelClient
-        if let capability = model.frozenModelCapability {
-            client = try TextAgentModelClient(client: model.client, frozenModelCapability: capability)
-        } else { client = TextAgentModelClient(client: model.client) }
-        let coordinator = DeviceAgentCoordinator(modelClient: client,
-            delegationSettings: try model.mobileDelegationSettings(
-                projectRoot: runtime.databaseURL.deletingLastPathComponent().path,
-                conversationID: owner.uuidString, using: runtime),
-            hostExecutor: agentCoreHostExecutor, toolPlan: plan, modelSupportsToolCalls: model.supportsToolCalls,
-            canonicalApplication: application, preparedHostInvocation: invocation,
-            hostDependencyIdentity: IOSPreparedHostInvocation.skillIdentity(enabledLocalSkillSnapshots()),
-            expertTargetConfiguration: { [weak self] material in
-                guard let self else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                return try await self.expertTaskTargetConfiguration(material)
-            })
-        let policy = try container.conversationStore?.getConversation(conversationId: owner)?.permissionMode ?? .workspaceAuto
-        return try await coordinator.prepareHostConfiguration(sessionID: session,
-            config: .init(platform: .ios, executionMode: .deviceLocal, hostId: "ios-local", model: model.modelName,
-                maxIterations: 0, contextWindowTokens: model.parameters.maxContextLength,
-                reservedOutputTokens: model.parameters.maxOutputTokens, grantedCapabilities: [], permissionProfile: policy))
-    }
-
-    /// Core performs one cooperative scheduling step. All model/permission
-    /// execution uses the same exact Run recovery path as ordinary cold starts.
-    func stepLocalGoal(_ control: AppleGoalControl? = nil, hostAvailable: Bool = true) async throws -> AgentCoreJSONValue {
-        guard isConversationExecution, let owner = currentConversationId else { throw IOSApplicationRuntimeError.invalidResponse }
-        let state = try? container.applicationRuntime.executeAgentCommand(.object([
-            "type": .string("load_host_execution_state"), "conversation_id": .string(owner.uuidString)]))
-        let host = state?.objectFields?["configuration"]?.objectFields?["host_catalog"]?.objectFields?["host_id"]?.stringScalar ?? "ios-local"
-        guard ["ios-device", "ios-local"].contains(host) else { throw IOSApplicationRuntimeError.rejected("Goal belongs to another execution Host") }
-        var selectedModel: AgentCoreJSONValue = .null
-        var startConfiguration: AgentCoreJSONValue = .null
-        if control?.action == .start || control?.action == .resume {
-            let storedConversation = try container.conversationStore?.getConversation(conversationId: owner)
-            let lastSelected = ((try? ModelSelectionManager.lastSelectedModel(using: container.applicationRuntime))
-                ?? ModelSelectionManager.getLastSelectedModel()).flatMap { $0.isWebBackend ? nil : $0 }
-            let fallbackModel = try lastSelected
-                ?? ModelSelectionManager.availableModels(using: container.applicationRuntime).first(where: { !$0.isWebBackend })
-            let resolvedModel = storedConversation?.selectedModelInfo ?? selectedModelInfo ?? fallbackModel
-            if let model = resolvedModel {
-                let parameters = try generationParameters(for: model, conversationID: owner)
-                let prepared = try IOSPreparedRunModel.prepare(model: model, parameters: parameters,
-                    resolveCloud: { try ModelSelectionManager.resolvedCloudProfileForRun($0, using: self.container.applicationRuntime, parameters: parameters) })
-                let current = try prepared.prepareHostInvocation()
-                let modelFields: [String: AgentCoreJSONValue] = [
-                    "primary": current.route,
-                    "generation": current.generation,
-                    "output_admission": current.outputAdmission,
-                ]
-                selectedModel = .object(modelFields)
-                if control?.action == .start {
-                    let session = state?.objectFields?["configuration"]?.objectFields?["session_id"]?.stringScalar ?? owner.uuidString
-                    startConfiguration = try await prepareLocalGoalHostConfiguration(owner: owner, session: session,
-                        model: prepared, invocation: current)
-                }
-            } else if control?.action == .start {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-        }
-        var fields: [String: AgentCoreJSONValue] = ["type": .string("step_goal"),
-            "conversation_id": .string(owner.uuidString), "source_host_id": .string(host), "control": .null, "host_available": .bool(hostAvailable), "selected_model": selectedModel,
-            "start_configuration": startConfiguration]
-        if let control {
-            try control.validate()
-            let intent: AgentCoreJSONValue = .object(["conversation_id": .string(owner.uuidString),
-                "operation_id": .string(control.operationId), "action": .string(control.action.rawValue),
-                "expected_goal_id": control.expectedGoalId.map(AgentCoreJSONValue.string) ?? .null,
-                "expected_control_token": control.expectedControlToken.map(AgentCoreJSONValue.string) ?? .null,
-                "objective": .string(control.objective ?? ""),
-                "constraints": .array((control.constraints ?? []).map(AgentCoreJSONValue.string)),
-                "wake_at_epoch_ms": control.wakeAtEpochMs.map(AgentCoreJSONValue.signedInteger) ?? .null])
-            fields["control"] = try container.applicationRuntime.executeAgentCommand(.object(["type": .string("prepare_goal_control_intent"), "input": intent]))
-        }
-        let result = try container.applicationRuntime.executeAgentCommand(.object(fields))
-        if let error = result.objectFields?["error"]?.stringScalar { throw IOSApplicationRuntimeError.rejected(error) }
-        return result
-    }
-
     func controlLocalGoal(_ control: AppleGoalControl?) async throws -> Bool {
-        guard UIApplication.shared.applicationState == .active else { throw CancellationError() }
-        let result = try await stepLocalGoal(control)
-        if result.objectFields?["interrupted_run_id"]?.stringScalar != nil {
-            await deviceAgentCoordinator?.cancel(reason: "cancelled_by_user")
-        }
-        wakeLocalGoal(initial: result)
-        return true
+        _ = control
+        throw IOSApplicationRuntimeError.rejected("Local goal execution requires a connected Nola Host")
     }
 
     func discardLocalGoalControl() {
         localGoalDriver?.cancel()
         localGoalDriver = nil
-    }
-
-    func wakeLocalGoal(initial: AgentCoreJSONValue? = nil) {
-        guard isConversationExecution, localGoalDriver == nil, remoteObservationForeground,
-              UIApplication.shared.applicationState == .active, let owner = currentConversationId else { return }
-        localGoalDriver = Task { [weak self] in
-            guard let self else { return }
-            defer { self.localGoalDriver = nil }
-            do {
-                var result: AgentCoreJSONValue
-                if let initial { result = initial } else { result = try await self.stepLocalGoal() }
-                while !Task.isCancelled, self.currentConversationId == owner,
-                      self.remoteObservationForeground, UIApplication.shared.applicationState == .active {
-                    let instruction = result.objectFields?["instruction"]?.objectFields
-                    if instruction?["type"] == .string("execute_run") || instruction?["type"] == .string("needs_user"),
-                       let run = instruction?["run_id"]?.stringScalar {
-                        guard self.deviceAgentCoordinator == nil else { return }
-                        await self.restoreActiveLocalRunIfNeeded()
-                        let next = try await self.stepLocalGoal()
-                        if next.objectFields?["instruction"]?.objectFields?["run_id"]?.stringScalar == run { return }
-                        result = next
-                    } else if instruction?["type"] == .string("wait"),
-                              let wake = Self.embeddedInteger(instruction?["wake_at_epoch_ms"]) {
-                        let delay = max(250, wake - Int64(Date().timeIntervalSince1970 * 1000))
-                        try await Task.sleep(for: .milliseconds(delay))
-                        guard self.remoteObservationForeground, UIApplication.shared.applicationState == .active else { return }
-                        result = try await self.stepLocalGoal()
-                    } else { return }
-                }
-            } catch {
-                if self.currentConversationId == owner { self.processingState = .error(error.localizedDescription) }
-            }
-        }
     }
 
 
@@ -509,7 +377,7 @@ extension ChatManager {
                 while !Task.isCancelled && !self.remoteUIWakeSuppressed && self.remoteObservationForeground && self.currentConversationId == conversationID {
                     guard !self.messageInFlight, !self.processingState.blocksInput,
                           !self.remoteObservationUnresolved, self.observedRemoteRun == nil,
-                          self.deviceAgentCoordinator == nil,
+                          self.activeCoreAgentTurnTask == nil,
                           let store = self.container.conversationStore as? any ConversationRemoteTurnStore,
                           let conversation = try self.container.conversationStore?.getConversation(conversationId: conversationID),
                           conversation.executionBackend == "nola",
@@ -579,7 +447,7 @@ extension ChatManager {
     /// checkpoint is the queue; this task is only a foreground wake-up.
     func scheduleQueuedSuccessorIfReady() {
         guard isConversationExecution, queuedSuccessorReady, queuedSuccessorTask == nil,
-              !messageInFlight, deviceAgentCoordinator == nil,
+              !messageInFlight, activeCoreAgentTurnTask == nil,
               let conversationID = currentConversationId else { return }
         queuedSuccessorTask = Task { [weak self] in
             guard let self else { return }
@@ -587,60 +455,18 @@ extension ChatManager {
             do {
                 while self.queuedSuccessorReady && !Task.isCancelled {
                     guard self.currentConversationId == conversationID,
-                          !self.messageInFlight, self.deviceAgentCoordinator == nil else { return }
+                          !self.messageInFlight, self.activeCoreAgentTurnTask == nil else { return }
                     self.queuedSuccessorReady = false
                     let runtime = self.container.applicationRuntime
-                    let accepted = try runtime.executeAgentCommand(.object([
-                        "type": .string("promote_queued_assistant_turn"),
-                        "input": .object(["conversation_id": .string(conversationID.uuidString),
-                            "created_at_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1000))])]))
-                    if accepted == .null {
-                        // An action can arrive after the predecessor's last
-                        // boundary poll. It remains in the external FIFO, not
-                        // the checkpoint successor queue just inspected.
-                        let head = try runtime.executeAgentCommand(.object([
-                            "type": .string("peek_agent_command"),
-                            "session_id": .string(conversationID.uuidString)]))
-                        guard case .object(let headFields) = head,
-                              headFields["kind"] == .string("user_input"),
-                              case .string(let commandID)? = headFields["command_id"] else { return }
-                        try await self.processQueuedUIInput(commandID: commandID)
-                        continue
-                    }
-                    guard case .object(let fields) = accepted,
-                          case .object(let begin)? = fields["begin"],
-                          begin["conversation_id"] == .string(conversationID.uuidString),
-                          case .string(let runID)? = begin["run_id"],
-                          case .string(let userID)? = begin["user_message_id"],
-                          begin["assistant_message_id"] == .string("\(runID):assistant") else {
-                        throw DeviceAgentCoordinatorError.invalidTransition
-                    }
-                    let identity = IOSCanonicalAgentTurnIdentity(queuedSubmissionID: runID, userMessageID: userID)
-                    let application = IOSCanonicalAgentApplication(store: runtime,
-                        descriptor: .init(conversationID: conversationID.uuidString, conversationTitle: "",
-                            identity: identity, userText: "", userContentJSON: nil, contextCheckpointID: nil,
-                            boundRunID: runID))
-                    let frozen = try application.loadExactRunInvocation()
-                    guard let sessionID = frozen.coreSessionID else { throw DeviceAgentCoordinatorError.invalidTransition }
-                    let prepared = try IOSPreparedRunModel.recover(frozen, using: runtime)
-                    self.activeGenerationId &+= 1
-                    self.observeCommittedAssistant(conversationID: conversationID.uuidString,
-                        assistantMessageID: identity.assistantMessageID, generation: self.activeGenerationId)
-                    try Task.checkCancellation()
-                    self.messageInFlight = true
-                    do {
-                        _ = try await self.runDeviceAgentTurn(sessionId: sessionID, input: "", history: [],
-                            conversationId: conversationID, preparedModel: prepared, turnIdentity: identity,
-                            persistedUserText: "", userContentJSON: nil, inputOrigin: .interactiveUser, recovering: frozen)
-                        self.messageInFlight = false
-                    } catch {
-                        self.messageInFlight = false
-                        throw error
-                    }
+                    let head = try runtime.executeAgentCommand(.object([
+                        "type": .string("peek_agent_command"),
+                        "session_id": .string(conversationID.uuidString)]))
+                    guard case .object(let headFields) = head,
+                          headFields["kind"] == .string("user_input"),
+                          case .string(let commandID)? = headFields["command_id"] else { return }
+                    try await self.processQueuedUIInput(commandID: commandID)
                 }
             } catch {
-                // Admission may already be committed. Preserve that exact Run;
-                // never retry it as a fresh composer submission.
                 self.logger.recovery("queued_successor", error: error, owner: conversationID.uuidString)
                 self.processingState = .error(error.localizedDescription)
             }
@@ -664,7 +490,7 @@ extension ChatManager {
 
     func processQueuedUIInput(commandID: String) async throws {
         guard isConversationExecution, let conversationID = currentConversationId,
-              !messageInFlight, !processingState.blocksInput, deviceAgentCoordinator == nil,
+              !messageInFlight, !processingState.blocksInput, activeCoreAgentTurnTask == nil,
               getCurrentModel()?.isWebBackend != true else { return }
         let runtime = container.applicationRuntime
         let projection = try runtime.loadConversationProjectionV1(id: conversationID.uuidString)
@@ -745,12 +571,7 @@ extension ChatManager {
             "type": .string("active_run"), "conversation_id": .string(conversationID.uuidString)
         ]))
         guard let fields = active.objectFields, fields["run_id"]?.stringScalar == runID else { return }
-        if deviceAgentCoordinator != nil {
-            guard processingState.blocksInput, let owner = committedAssistantOwner,
-                  owner.assistantMessageID == fields["assistant_message_id"]?.stringScalar,
-                  owner.conversationID == conversationID.uuidString else {
-                throw DeviceAgentCoordinatorError.invalidTransition
-            }
+        if activeCoreAgentTurnTask != nil {
             cancelCurrentGeneration()
             return
         }

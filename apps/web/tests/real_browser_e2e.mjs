@@ -890,10 +890,10 @@ test('Real Chrome E2E against live nola web covering all pages and features', as
         }
 
         // =========================================================================
-        // 5. Activity, Today, Automations, Results:
-        //    - Every route mounts cleanly with heading & content
+        // 5. Activity, Automations (and legacy redirects /today, /dashboard, /results -> /chat):
+        //    - Every active route mounts cleanly with heading & content
         // =========================================================================
-        for (const route of ['/activity', '/today', '/automations', '/results']) {
+        for (const route of ['/activity', '/automations']) {
             await cdp.navigate(`${baseUrl}${route}`);
             const pageState = await cdp.waitFor(
                 `(() => {
@@ -1773,12 +1773,19 @@ test('Native Browser Bridge extension: real DOM findTargetPoint, background clic
     };
 
     const activeTimers = new Set();
+    const bgDir = path.dirname(bgPath);
     const sandbox = {
         chrome: chromeMock,
         console,
         URL,
         Set,
         Map,
+        importScripts: (...files) => {
+            for (const file of files) {
+                const scriptSrc = fs.readFileSync(path.join(bgDir, file), 'utf8');
+                vm.runInContext(scriptSrc, sandbox);
+            }
+        },
         setTimeout: (fn, ms, ...rest) => {
             const handle = setTimeout(() => {
                 activeTimers.delete(handle);

@@ -649,18 +649,9 @@ final class MacAutomationStore {
         let submittedSpec = executionSpec(for: automation)
         try Self.validateExecutionSpec(submittedSpec, for: automation)
         let submittedDigest = try Self.executionSpecDigest(submittedSpec)
-        let committed = try automationClient.upsertAutomation(MacCanonicalAutomationInput(
-            id: automation.id.uuidString.lowercased(),
-            name: automation.name,
-            scheduleFormat: "nola.mac.automation.v1",
-            enabled: automation.isEnabled,
-            revision: 0,
-            executionSpec: .agent(submittedSpec),
-            metadataJSON: try presentationMetadata(for: automation, executionSpecDigest: submittedDigest),
-            createdAtMs: Int64(automation.createdAt.timeIntervalSince1970 * 1_000),
-            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000),
-            deletedAtMs: nil
-        ))
+        let committed = try automationClient.upsertAutomation(
+            try makeCanonicalInput(for: automation, spec: submittedSpec, digest: submittedDigest, now: epochMilliseconds(Date()))
+        )
         do {
             let observed = try automationClient.listAutomations().filter { $0.id == committed.id }
             guard observed == [committed], committed.revision > 0,
@@ -689,11 +680,10 @@ final class MacAutomationStore {
         }
     }
 
-    @discardableResult
-    func upsert(_ automation: MacAutomation) -> Bool {
+    private func prepareUpsertCandidate(_ automation: MacAutomation) -> [MacAutomation]? {
         guard isAuthorized(automation) else {
             errorMessage = String(localized: "Choose an authorized workspace before saving this automation.")
-            return false
+            return nil
         }
         var candidate = automations
         if let index = candidate.firstIndex(where: { $0.id == automation.id }) {
@@ -702,11 +692,43 @@ final class MacAutomationStore {
             candidate.append(automation)
         }
         sortAutomationsByCachedNextRun(&candidate)
-        guard persist(candidate) else { return false }
+        return candidate
+    }
+
+    private func finishUpsert(_ automation: MacAutomation) -> Bool {
         refreshNextRuns()
         checkWorkspaceAccess(automation)
         errorMessage = nil
         return true
+    }
+
+    private func clearRunningState(for automationID: UUID) {
+        runningAutomationIDs.remove(automationID)
+        runningAutomationDetails.removeValue(forKey: automationID)
+    }
+
+    private func scheduleBoundExecutionResume(
+        observation: MacAutomationExecutionObservation,
+        occurrenceID: String,
+        automationName: String
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.resumeBoundExecution(observation)
+                if let receipt = self.reconcileBoundOccurrence(occurrenceID) {
+                    await self.deliverNotification(name: automationName, receipt: receipt)
+                }
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    @discardableResult
+    func upsert(_ automation: MacAutomation) -> Bool {
+        guard let candidate = prepareUpsertCandidate(automation), persist(candidate) else { return false }
+        return finishUpsert(automation)
     }
 
     func setEnabled(_ enabled: Bool, for automation: MacAutomation) {
@@ -719,22 +741,8 @@ final class MacAutomationStore {
 
     @discardableResult
     func upsertAsync(_ automation: MacAutomation) async -> Bool {
-        guard isAuthorized(automation) else {
-            errorMessage = String(localized: "Choose an authorized workspace before saving this automation.")
-            return false
-        }
-        var candidate = automations
-        if let index = candidate.firstIndex(where: { $0.id == automation.id }) {
-            candidate[index] = automation
-        } else {
-            candidate.append(automation)
-        }
-        sortAutomationsByCachedNextRun(&candidate)
-        guard await persistAsync(candidate) else { return false }
-        refreshNextRuns()
-        checkWorkspaceAccess(automation)
-        errorMessage = nil
-        return true
+        guard let candidate = prepareUpsertCandidate(automation), await persistAsync(candidate) else { return false }
+        return finishUpsert(automation)
     }
 
     func setEnabledAsync(_ enabled: Bool, for automation: MacAutomation) async {
@@ -786,28 +794,17 @@ final class MacAutomationStore {
             case .claimed(let claim):
                 execute(automation, claim: claim)
             case .alreadyBound(let runID, let observation):
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
+                clearRunningState(for: automation.id)
                 if observation.terminal == nil {
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        do {
-                            try await self.resumeBoundExecution(observation)
-                            if let receipt = self.reconcileBoundOccurrence(runID) {
-                                await self.deliverNotification(name: automation.name, receipt: receipt)
-                            }
-                        } catch { self.errorMessage = error.localizedDescription }
-                    }
+                    scheduleBoundExecutionResume(observation: observation, occurrenceID: runID, automationName: automation.name)
                 }
                 errorMessage = String(localized: "This automation is already running.")
             case .notClaimed:
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
+                clearRunningState(for: automation.id)
                 errorMessage = String(localized: "This automation is already running.")
             }
         } catch {
-            runningAutomationIDs.remove(automation.id)
-            runningAutomationDetails.removeValue(forKey: automation.id)
+            clearRunningState(for: automation.id)
             errorMessage = error.localizedDescription
         }
     }
@@ -841,41 +838,6 @@ final class MacAutomationStore {
             )
         }
         refreshNextRuns()
-    }
-
-    func runNow(_ automation: MacAutomation) {
-        guard !runningAutomationIDs.contains(automation.id) else { return }
-        guard isAuthorized(automation) else {
-            errorMessage = String(localized: "This automation no longer has access to its workspace.")
-            return
-        }
-        runningAutomationIDs.insert(automation.id)
-        runningAutomationDetails[automation.id] = String(
-            localized: "Preparing data and workspace",
-            table: "AutomationCenter"
-        )
-        do {
-            let nowMs = epochMilliseconds(Date())
-            guard let claim = try claimRun(
-                automation: automation,
-                occurrence: MacAutomationOccurrence(
-                    automationID: automation.id,
-                    occurrenceKey: "manual:\(UUID().uuidString.lowercased())",
-                    trigger: "manual",
-                    scheduledForMs: nowMs
-                )
-            ) else {
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
-                errorMessage = String(localized: "This automation is already running.")
-                return
-            }
-            execute(automation, claim: claim)
-        } catch {
-            runningAutomationIDs.remove(automation.id)
-            runningAutomationDetails.removeValue(forKey: automation.id)
-            errorMessage = error.localizedDescription
-        }
     }
 
     func runScheduledAutomations(
@@ -939,10 +901,7 @@ final class MacAutomationStore {
 
     private func execute(_ automation: MacAutomation, claim: MacClaimedAutomationRun) {
         Task { @MainActor in
-            defer {
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
-            }
+            defer { clearRunningState(for: automation.id) }
             let heartbeat = heartbeatTask(for: claim)
             do {
                 try await refreshExecutionSources(claim)
@@ -969,8 +928,7 @@ final class MacAutomationStore {
             let failure = NSError(domain: "MacAutomationPreparation", code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Model not configured"])
             if persistExecutionFailure(claim, automation: automation, error: failure) {
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
+                clearRunningState(for: automation.id)
             }
             return
         }
@@ -978,8 +936,7 @@ final class MacAutomationStore {
             activityLogURL = try await runSharedHost(automation, provider: provider, claim: claim)
             heartbeat.cancel()
             if let receipt = reconcileBoundOccurrence(claim.id) {
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
+                clearRunningState(for: automation.id)
                 activityStore.recordAutomationRun(automation, startedAt: startedAt, receipt: receipt, logURL: activityLogURL)
                 await deliverNotification(name: automation.name, receipt: receipt)
             } else {
@@ -988,16 +945,12 @@ final class MacAutomationStore {
             }
         } catch is MacLocalAgentWaitSuspension {
             heartbeat.cancel()
-            runningAutomationIDs.remove(automation.id)
-            runningAutomationDetails.removeValue(forKey: automation.id)
+            clearRunningState(for: automation.id)
         } catch {
             heartbeat.cancel()
             let persisted = persistExecutionFailure(claim, automation: automation, error: error)
             let receipt = reconcileBoundOccurrence(claim.id)
-            if persisted {
-                runningAutomationIDs.remove(automation.id)
-                runningAutomationDetails.removeValue(forKey: automation.id)
-            }
+            if persisted { clearRunningState(for: automation.id) }
             guard let receipt else { return }
             activityStore.recordAutomationRun(
                 automation,
@@ -1005,9 +958,7 @@ final class MacAutomationStore {
                 receipt: receipt,
                 logURL: activityLogURL
             )
-            Task {
-                await self.deliverNotification(name: automation.name, receipt: receipt)
-            }
+            Task { await self.deliverNotification(name: automation.name, receipt: receipt) }
         }
     }
 
@@ -1076,64 +1027,24 @@ final class MacAutomationStore {
         automation: MacAutomation,
         occurrence: MacAutomationOccurrence
     ) throws -> MacClaimedAutomationRun? {
-        let nowMs = epochMilliseconds(Date())
-        guard let definition = try automationClient.listAutomations().first(where: {
-            $0.id == automation.id.uuidString.lowercased()
-        }) else { throw CocoaError(.fileReadNoSuchFile) }
-        let run = try automationClient.enqueueAutomationRun(MacCanonicalAutomationRun(
-            id: "automation-run-\(UUID().uuidString.lowercased())",
-            automationID: automation.id.uuidString.lowercased(),
-            definitionRevision: definition.revision,
-            occurrenceKey: occurrence.occurrenceKey,
-            trigger: occurrence.trigger,
-            status: "queued",
-            attempt: 0,
-            workerID: nil,
-            leaseToken: nil,
-            leaseUntilMs: nil,
-            scheduledForMs: occurrence.scheduledForMs,
-            startedAtMs: nil,
-            finishedAtMs: nil,
-            nextRetryAtMs: nil,
-            resultJSON: nil,
-            errorJSON: nil,
-            createdAtMs: nowMs,
-            updatedAtMs: nowMs
-        ))
-        let token = UUID().uuidString.lowercased()
-        let observation = try automationClient.observeAutomationExecution(occurrenceID: run.id)
-        // A bound occurrence owns one Run forever. Never launch a second submission.
-        guard observation.binding == nil else {
+        switch try Self.claimRunOffMainActor(
+            automation: automation,
+            expectedSpec: executionSpec(for: automation),
+            occurrence: occurrence,
+            nowMs: epochMilliseconds(Date()),
+            client: automationClient
+        ) {
+        case .claimed(let claim):
+            return claim
+        case .alreadyBound(let runID, let observation):
+            // A bound occurrence owns one Run forever. Never launch a second submission.
             if observation.terminal == nil {
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    do {
-                        try await self.resumeBoundExecution(observation)
-                        if let receipt = self.reconcileBoundOccurrence(run.id) {
-                            await self.deliverNotification(name: automation.name, receipt: receipt)
-                        }
-                    } catch { self.errorMessage = error.localizedDescription }
-                }
+                scheduleBoundExecutionResume(observation: observation, occurrenceID: runID, automationName: automation.name)
             }
             return nil
+        case .notClaimed:
+            return nil
         }
-        guard case .agent(let canonicalSpec) = definition.executionSpec,
-              canonicalSpec == executionSpec(for: automation) else {
-            throw CocoaError(.coderInvalidValue)
-        }
-        let workerID = "mac:\(ProcessInfo.processInfo.processIdentifier)"
-        let claimed = try automationClient.claimAutomationRun(
-            id: run.id,
-            workerID: workerID,
-            leaseToken: token,
-            nowMs: nowMs,
-            leaseUntilMs: nowMs + 5 * 60 * 1_000
-        )
-        return claimed ? MacClaimedAutomationRun(
-            lease: .init(occurrenceID: run.id, definitionRevision: run.definitionRevision, workerID: workerID, leaseToken: token),
-            identity: observation.identity,
-            executionSpec: canonicalSpec
-        ) : nil
     }
 
     /// Automation owns occurrence scheduling only. The same Host used by chat
@@ -1275,31 +1186,6 @@ final class MacAutomationStore {
         }
     }
 
-    func reconcileRun(
-        _ claim: MacClaimedAutomationRun,
-        observation: MacAutomationWorkerObservation
-    ) -> MacAutomationExecutionReceipt? {
-        do {
-            // Expired worker authority may reject this fact. Reconciliation uses the
-            // immutable binding, not that lease, and remains available after restart.
-            guard try automationClient.observeAutomationWorker(
-                lease: claim.lease, observation: observation, observedAtMs: epochMilliseconds(Date())
-            ) else { throw CocoaError(.fileWriteUnknown) }
-            if try automationClient.observeAutomationExecution(occurrenceID: claim.id).phase == .launchFailed { return nil }
-            let receipt = try automationClient.reconcileAutomationExecution(
-                occurrenceID: claim.id, reconciledAtMs: epochMilliseconds(Date())
-            )
-            guard let receipt else {
-                errorMessage = String(localized: "Automation completion could not be committed. Check the execution status before retrying.")
-                return nil
-            }
-            return receipt
-        } catch {
-            errorMessage = error.localizedDescription
-            return nil
-        }
-    }
-
     @discardableResult
     private func persistExecutionFailure(_ claim: MacClaimedAutomationRun, automation: MacAutomation, error: Error) -> Bool {
         do {
@@ -1381,15 +1267,11 @@ final class MacAutomationStore {
                         continue
                     }
                     if observed.binding != nil, observed.terminal == nil {
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            do {
-                                try await self.resumeBoundExecution(observed)
-                                if let receipt = self.reconcileBoundOccurrence(occurrenceID) {
-                                    await self.deliverNotification(name: automation?.name ?? String(localized: "Automation"), receipt: receipt)
-                                }
-                            } catch { self.errorMessage = error.localizedDescription }
-                        }
+                        scheduleBoundExecutionResume(
+                            observation: observed,
+                            occurrenceID: occurrenceID,
+                            automationName: automation?.name ?? String(localized: "Automation")
+                        )
                         continue
                     }
                     guard let receipt = try observed.receipt ?? automationClient.reconcileAutomationExecution(
@@ -1516,20 +1398,14 @@ final class MacAutomationStore {
         fields["webSourceIDs"] = spec.contextRefs.filter { $0.kind == "web_source" }.map(\.id)
         if let skill = spec.skillRefs.first { fields["skillID"] = skill }
         else { fields.removeValue(forKey: "skillID") }
-        if fields["notifyChannelId"] == nil, let snakeChannel = fields["notify_channel_id"] as? String {
-            fields["notifyChannelId"] = snakeChannel
-        }
-        if fields["approvedCapabilities"] == nil, let snakeCaps = fields["approved_capabilities"] as? [String] {
-            fields["approvedCapabilities"] = snakeCaps
-        }
-        if fields["authorizationApproved"] == nil, let snakeAuth = fields["authorization_approved"] as? Bool {
-            fields["authorizationApproved"] = snakeAuth
-        }
-        if fields["scriptApproved"] == nil, let snakeScriptApproved = fields["script_approved"] as? Bool {
-            fields["scriptApproved"] = snakeScriptApproved
-        }
-        if fields["authorizationFingerprint"] == nil, let snakeFingerprint = fields["authorization_fingerprint"] as? String {
-            fields["authorizationFingerprint"] = snakeFingerprint
+        for (camel, snake) in [
+            ("notifyChannelId", "notify_channel_id"),
+            ("approvedCapabilities", "approved_capabilities"),
+            ("authorizationApproved", "authorization_approved"),
+            ("scriptApproved", "script_approved"),
+            ("authorizationFingerprint", "authorization_fingerprint"),
+        ] where fields[camel] == nil {
+            if let value = fields[snake] { fields[camel] = value }
         }
         if fields["authorizedAtMs"] == nil, let snakeAuthorizedAtMs = fields["authorized_at_ms"] as? NSNumber {
             fields["authorizedAtMs"] = snakeAuthorizedAtMs.int64Value
@@ -1556,43 +1432,55 @@ final class MacAutomationStore {
         }
     }
 
+    private func makeCanonicalInput(
+        for automation: MacAutomation,
+        spec: MacAutomationExecutionSpec,
+        digest: String,
+        now: Int64
+    ) throws -> MacCanonicalAutomationInput {
+        MacCanonicalAutomationInput(
+            id: automation.id.uuidString.lowercased(),
+            name: automation.name,
+            scheduleFormat: "nola.mac.automation.v1",
+            enabled: automation.isEnabled,
+            revision: 0,
+            executionSpec: .agent(spec),
+            metadataJSON: try presentationMetadata(for: automation, executionSpecDigest: digest),
+            createdAtMs: Int64(automation.createdAt.timeIntervalSince1970 * 1_000),
+            updatedAtMs: now,
+            deletedAtMs: nil
+        )
+    }
+
+    private func buildCanonicalInputs(for candidate: [MacAutomation], now: Int64) throws -> [MacCanonicalAutomationInput] {
+        try candidate.map { automation in
+            let spec = executionSpec(for: automation)
+            try Self.validateExecutionSpec(spec, for: automation)
+            return try makeCanonicalInput(for: automation, spec: spec, digest: Self.executionSpecDigest(spec), now: now)
+        }
+    }
+
+    private func publishPersistedDefinitions(_ definitions: [MacCanonicalAutomationInput], for candidate: [MacAutomation]) {
+        automations = zip(candidate, definitions).map { automation, definition in
+            var value = automation
+            if case .agent(let spec) = definition.executionSpec { value.executionSpec = spec }
+            return value
+        }
+        errorMessage = nil
+    }
+
     @discardableResult
     private func persistAsync(_ candidate: [MacAutomation]) async -> Bool {
         do {
-            let now = Int64(Date().timeIntervalSince1970 * 1_000)
-            let definitions = try candidate.map { automation in
-                let spec = executionSpec(for: automation)
-                try Self.validateExecutionSpec(spec, for: automation)
-                return MacCanonicalAutomationInput(
-                    id: automation.id.uuidString.lowercased(),
-                    name: automation.name,
-                    scheduleFormat: "nola.mac.automation.v1",
-                    enabled: automation.isEnabled,
-                    revision: 0,
-                    executionSpec: .agent(spec),
-                    metadataJSON: try presentationMetadata(for: automation, executionSpecDigest: Self.executionSpecDigest(spec)),
-                    createdAtMs: Int64(automation.createdAt.timeIntervalSince1970 * 1_000),
-                    updatedAtMs: now,
-                    deletedAtMs: nil
-                )
-            }
+            let now = epochMilliseconds(Date())
+            let definitions = try buildCanonicalInputs(for: candidate, now: now)
             let supportDir = supportDirectory
             let client = automationClient
             try await Task.detached(priority: .userInitiated) {
                 try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
-                _ = try client.reconcileAutomations(
-                    MacCanonicalReconcileAutomationsInput(
-                        inputs: definitions,
-                        reconciledAtMs: now
-                    )
-                )
+                _ = try client.reconcileAutomations(.init(inputs: definitions, reconciledAtMs: now))
             }.value
-            automations = zip(candidate, definitions).map { automation, definition in
-                var value = automation
-                if case .agent(let spec) = definition.executionSpec { value.executionSpec = spec }
-                return value
-            }
-            errorMessage = nil
+            publishPersistedDefinitions(definitions, for: candidate)
             return true
         } catch {
             errorMessage = error.localizedDescription
@@ -1604,38 +1492,10 @@ final class MacAutomationStore {
     private func persist(_ candidate: [MacAutomation]) -> Bool {
         do {
             try fileManager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-            let now = Int64(Date().timeIntervalSince1970 * 1_000)
-            let definitions = try candidate.map { automation in
-                let spec = executionSpec(for: automation)
-                try Self.validateExecutionSpec(spec, for: automation)
-                return MacCanonicalAutomationInput(
-                    id: automation.id.uuidString.lowercased(),
-                    name: automation.name,
-                    scheduleFormat: "nola.mac.automation.v1",
-                    enabled: automation.isEnabled,
-                    revision: 0,
-                    executionSpec: .agent(spec),
-                    metadataJSON: try presentationMetadata(for: automation, executionSpecDigest: Self.executionSpecDigest(spec)),
-                    createdAtMs: Int64(automation.createdAt.timeIntervalSince1970 * 1_000),
-                    updatedAtMs: now,
-                    deletedAtMs: nil
-                )
-            }
-            _ = try automationClient.reconcileAutomations(
-                MacCanonicalReconcileAutomationsInput(
-                    inputs: definitions,
-                    reconciledAtMs: now
-                )
-            )
-            // Reconciliation atomically persists these exact encoded definitions.
-            // Publish only after commit; no fallible post-commit decoding may
-            // turn a successful save into a reported failure.
-            automations = zip(candidate, definitions).map { automation, definition in
-                var value = automation
-                if case .agent(let spec) = definition.executionSpec { value.executionSpec = spec }
-                return value
-            }
-            errorMessage = nil
+            let now = epochMilliseconds(Date())
+            let definitions = try buildCanonicalInputs(for: candidate, now: now)
+            _ = try automationClient.reconcileAutomations(.init(inputs: definitions, reconciledAtMs: now))
+            publishPersistedDefinitions(definitions, for: candidate)
             return true
         } catch {
             errorMessage = error.localizedDescription

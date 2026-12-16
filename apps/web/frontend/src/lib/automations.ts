@@ -218,7 +218,7 @@ export function automationExecutionSpec(action: Automation): { prompt: string; r
 export function automationKnown(action: Automation): boolean { return automationFormats.includes(action.format as AutomationFormat); }
 export function automationNeedsAuthorization(action: Automation): boolean { return action.authorizationApproved === false || (action.format === 'script' && action.scriptApproved !== true); }
 export function automationCanRun(action: Automation): boolean { return automationKnown(action) && !automationNeedsAuthorization(action); }
-export function automationHistoryLink(action: Automation): string { return `/results?sourceId=${encodeURIComponent(action.id)}`; }
+export function automationHistoryLink(_action: Automation): string { return '/activity'; }
 export function automationWeekday(day: number, locale: string): string {
     if (!Number.isInteger(day) || day < 1 || day > 7) return String(day);
     // Host contract follows chrono Sunday=1, not ISO Monday=1.

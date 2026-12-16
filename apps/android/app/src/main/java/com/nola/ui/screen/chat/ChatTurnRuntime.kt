@@ -1,10 +1,6 @@
 package com.nola.ui.screen.chat
 
-import com.nola.core.AgentCoreSnapshot
-import com.nola.core.AgentCoreTaskProjectionReducer
-import com.nola.core.AgentCoreTaskUpdate
 import com.nola.core.AndroidAgentTurnHandle
-import com.nola.core.DeviceAgentCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -24,7 +20,6 @@ internal class ChatTurnRuntime {
     }
     fun owns(conversationId: String?): Boolean = conversationId != null && conversationOwner == conversationId
     private var generationJob: Job? = null
-    private var deviceCoordinator: DeviceAgentCoordinator? = null
     private var agentTurnHandle: AndroidAgentTurnHandle? = null
 
     fun hasActiveGeneration(): Boolean = generationJob?.isActive == true
@@ -51,16 +46,6 @@ internal class ChatTurnRuntime {
         if (job != null && job.isCompleted && generationJob == job) generationJob = null
     }
 
-    fun bindDeviceCoordinator(coordinator: DeviceAgentCoordinator) {
-        deviceCoordinator = coordinator
-    }
-
-    fun clearDeviceCoordinator(coordinator: DeviceAgentCoordinator) {
-        if (deviceCoordinator === coordinator) deviceCoordinator = null
-    }
-
-    fun deviceCoordinator(): DeviceAgentCoordinator? = deviceCoordinator
-
     fun bindAgentTurnHandle(handle: AndroidAgentTurnHandle) {
         agentTurnHandle = handle
     }
@@ -70,37 +55,4 @@ internal class ChatTurnRuntime {
     }
 
     fun agentTurnHandle(): AndroidAgentTurnHandle? = agentTurnHandle
-
-    fun reduceTask(state: ChatUiState, event: AgentCoreTaskUpdate): ChatUiState? {
-        val coreSessionId = state.agentCoreSnapshot?.sessionId ?: state.coreTaskProjection.sessionId
-        if (coreSessionId == null || coreSessionId != event.sessionId) return null
-        val reduction = AgentCoreTaskProjectionReducer.reduce(state.coreTaskProjection, event)
-        return reduction.projection.takeIf { reduction.applied }
-            ?.let { state.copy(coreTaskProjection = it) }
-    }
-
-    fun applySnapshot(state: ChatUiState, snapshot: AgentCoreSnapshot): ChatUiState {
-        val pendingPermissionIds = snapshot.permissions
-            ?.pending
-            ?.mapTo(mutableSetOf()) { it.requestId }
-        val visiblePermission = if (pendingPermissionIds == null) {
-            state.agentPermissionRequest
-        } else {
-            state.agentPermissionRequest?.takeIf { it.requestId in pendingPermissionIds }
-        }
-        return state.copy(
-            agentCoreSnapshot = snapshot,
-            coreTaskProjection = if (snapshot.sessionId != null &&
-                state.coreTaskProjection.sessionId != snapshot.sessionId) {
-                com.nola.core.AgentCoreTaskProjection(sessionId = snapshot.sessionId)
-            } else state.coreTaskProjection,
-            coreSkillProjection = if (snapshot.sessionId != null &&
-                state.coreSkillProjection.sessionId != snapshot.sessionId) {
-                com.nola.core.AgentCoreSkillRuntimeProjection(sessionId = snapshot.sessionId)
-            } else state.coreSkillProjection,
-            agentPermissionRequest = visiblePermission,
-            agentPermissionAction = if (visiblePermission == null) null else state.agentPermissionAction,
-        )
-    }
-
 }

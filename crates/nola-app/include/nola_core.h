@@ -33,7 +33,6 @@ uint32_t nola_core_data_source_abi_version(void);
 uint32_t nola_core_resource_access_abi_version(void);
 uint32_t nola_core_tool_policy_abi_version(void);
 uint32_t nola_core_prompt_composer_abi_version(void);
-const char *nola_v2_version(void);
 
 /* Application store & command execution */
 NolaCoreApplication *nola_core_application_open(const uint8_t *path_utf8, size_t path_len);
@@ -79,7 +78,6 @@ bool nola_core_application_intelligence_clear(NolaCoreApplication *app);
 /* Stateless policy / context / prompt / model interop engines */
 char *nola_core_context_plan(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_context_prepare(const uint8_t *json_ptr, size_t json_len);
-char *nola_core_intelligence_recall(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_memory_select_json(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_data_source_resolve(const uint8_t *json_ptr, size_t json_len);
 char *nola_core_resource_access_evaluate_json(const uint8_t *json_ptr, size_t json_len);
@@ -114,13 +112,6 @@ char *nola_core_mobile_mcp_host(
 char *nola_mobile_github_skill_package_json(const char *root_path, const char *request_json);
 
 /* Cloud egress secret/credential redaction */
-char *nola_core_redact_model_request_json(
-    const uint8_t *input,
-    size_t size,
-    const uint8_t *credential,
-    size_t credential_len
-);
-
 char *nola_core_redact_model_request_for_endpoint(
     const uint8_t *input, size_t size, const uint8_t *credential, size_t credential_len,
     const char *endpoint

@@ -252,14 +252,4 @@ enum MacToolPresentationPolicy {
     }
 }
 
-enum MacAssistantStatusVisibilityPolicy {
-    static func shouldShow(
-        hasTraces: Bool,
-        isStreaming: Bool,
-        hasCommittedText: Bool,
-        hasLiveActivities: Bool
-    ) -> Bool {
-        _ = hasCommittedText
-        return hasTraces || (isStreaming && hasLiveActivities)
-    }
-}
+

@@ -230,7 +230,7 @@ private fun MarkdownTextSegments(
                     val source = segment.markdown.trimStart()
                     if (source.startsWith("```") || source.startsWith("~~~") ||
                         hasEstablishedMarkdownTable(source.lines())) {
-                        parseMarkdownBlocks(source).singleOrNull()
+                        parseSingleStructuredMarkdownBlock(source)
                     } else null
                 }
                 when (structured) {
@@ -1610,17 +1610,6 @@ private val CURRENCY_BODY_REGEX =
     Regex("""^\d[\d,]*(?:\.\d+)?(?:/[A-Za-z]+|\s*(?:USD|EUR|GBP|CNY|JPY|CAD|AUD|k|K|M|B|m|b)\b)?[,;:/-]$""")
 
 private val HTML_LINE_BREAK_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
-private val MARKDOWN_HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)")
-private val MARKDOWN_HR_REGEX = Regex("^[-*_]{3,}\\s*$")
-private val MARKDOWN_UNORDERED_LIST_REGEX = Regex("^\\s*[-*]\\s+.+")
-private val MARKDOWN_UNORDERED_LIST_PREFIX_REGEX = Regex("^\\s*[-*]\\s+")
-private val MARKDOWN_ORDERED_LIST_REGEX = Regex("^\\s*\\d+\\.\\s+.+")
-private val MARKDOWN_ORDERED_LIST_PREFIX_REGEX = Regex("^\\s*\\d+\\.\\s+")
-private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
-private val INLINE_BOLD_REGEX = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__")
-private val INLINE_ITALIC_REGEX = Regex("(?<!\\*)\\*(?!\\*)(.+?)(?<!\\*)\\*(?!\\*)|(?<!_)_(?!_)(.+?)(?<!_)_(?!_)")
-private val INLINE_STRIKETHROUGH_REGEX = Regex("~~(.+?)~~")
-private val INLINE_LINK_REGEX = Regex("\\[(.+?)\\]\\((.+?)\\)")
 
 internal fun normalizeHtmlLineBreaks(text: String): String {
     if (!text.contains('<')) return text
@@ -1988,40 +1977,18 @@ private fun Int.isOdd(): Boolean = this % 2 != 0
 // ---- Block types ----
 
 sealed class MarkdownBlock {
-    data class Heading(val level: Int, val text: String) : MarkdownBlock()
-    data class Paragraph(val inlines: List<MarkdownInline>) : MarkdownBlock()
     data class CodeBlock(val language: String?, val code: String) : MarkdownBlock()
-    data class UnorderedList(val items: List<List<MarkdownInline>>) : MarkdownBlock()
-    data class OrderedList(val items: List<List<MarkdownInline>>, val start: Int = 1) : MarkdownBlock()
-    data class Blockquote(val text: String) : MarkdownBlock()
-    data object HorizontalRule : MarkdownBlock()
     data class Table(val header: List<String>, val rows: List<List<String>>) : MarkdownBlock()
 }
 
-sealed class MarkdownInline {
-    data class Text(val content: String) : MarkdownInline()
-    data class Bold(val content: String) : MarkdownInline()
-    data class Italic(val content: String) : MarkdownInline()
-    data class Strikethrough(val content: String) : MarkdownInline()
-    data class Code(val content: String) : MarkdownInline()
-    data class Link(val text: String, val url: String) : MarkdownInline()
-    data object SoftBreak : MarkdownInline()
-}
-
-// ---- Parser ----
-
-fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
+private fun parseSingleStructuredMarkdownBlock(text: String): MarkdownBlock? {
     val lines = text.lines()
-    val blocks = mutableListOf<MarkdownBlock>()
     var i = 0
-
-    while (i < lines.size) {
-        val line = lines[i].trimEnd()
-
-        if (line.isBlank()) { i++; continue }
-
-        // Fenced code block
-        if (line.startsWith("```") || line.startsWith("~~~")) {
+    while (i < lines.size && lines[i].isBlank()) i++
+    if (i >= lines.size) return null
+    val line = lines[i].trimEnd()
+    val block: MarkdownBlock = when {
+        line.startsWith("```") || line.startsWith("~~~") -> {
             val fence = line.takeWhile { it == line.first() }
             val lang = line.removePrefix(fence).trim()
             val codeLines = mutableListOf<String>()
@@ -2030,205 +1997,31 @@ fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                 codeLines.add(lines[i])
                 i++
             }
-            blocks.add(MarkdownBlock.CodeBlock(lang.ifEmpty { null }, codeLines.joinToString("\n")))
-            i++ // skip closing ```
-            continue
+            if (i < lines.size) i++
+            MarkdownBlock.CodeBlock(lang.ifEmpty { null }, codeLines.joinToString("\n"))
         }
-
-        // Heading
-        val headingMatch = MARKDOWN_HEADING_REGEX.find(line)
-        if (headingMatch != null) {
-            blocks.add(MarkdownBlock.Heading(
-                level = headingMatch.groupValues[1].length,
-                text = headingMatch.groupValues[2]
-            ))
-            i++; continue
-        }
-
-        // Horizontal rule
-        if (line.matches(MARKDOWN_HR_REGEX)) {
-            blocks.add(MarkdownBlock.HorizontalRule)
-            i++; continue
-        }
-
-        // Blockquote
-        if (line.startsWith("> ")) {
-            blocks.add(MarkdownBlock.Blockquote(line.removePrefix("> ")))
-            i++; continue
-        }
-
-        // Table
-        val tableByOuterPipes = line.startsWith("|") && line.endsWith("|")
-        val tableByDivider = line.contains('|') && i + 1 < lines.size && isMarkdownTableDivider(lines[i + 1])
-        if (tableByOuterPipes || tableByDivider) {
+        (line.startsWith("|") && line.endsWith("|")) ||
+            (line.contains('|') && i + 1 < lines.size && isMarkdownTableDivider(lines[i + 1])) -> {
             val header = splitMarkdownTableRow(line).map(::normalizeHtmlLineBreaks)
             i++
-            // Skip separator line
             if (i < lines.size && isMarkdownTableDivider(lines[i])) i++
             val rows = mutableListOf<List<String>>()
             while (i < lines.size && lines[i].isNotBlank() && lines[i].contains('|')) {
                 rows.add(splitMarkdownTableRow(lines[i]).map(::normalizeHtmlLineBreaks))
                 i++
             }
-            blocks.add(MarkdownBlock.Table(header, rows))
-            continue
+            MarkdownBlock.Table(header, rows)
         }
-
-        // Unordered list
-        if (line.matches(MARKDOWN_UNORDERED_LIST_REGEX)) {
-            val items = mutableListOf<List<MarkdownInline>>()
-            while (i < lines.size && lines[i].matches(MARKDOWN_UNORDERED_LIST_REGEX)) {
-                items.add(parseInline(lines[i].replaceFirst(MARKDOWN_UNORDERED_LIST_PREFIX_REGEX, "")))
-                i++
-            }
-            blocks.add(MarkdownBlock.UnorderedList(items))
-            continue
-        }
-
-        // Ordered list
-        if (line.matches(MARKDOWN_ORDERED_LIST_REGEX)) {
-            val items = mutableListOf<List<MarkdownInline>>()
-            while (i < lines.size && lines[i].matches(MARKDOWN_ORDERED_LIST_REGEX)) {
-                items.add(parseInline(lines[i].replaceFirst(MARKDOWN_ORDERED_LIST_PREFIX_REGEX, "")))
-                i++
-            }
-            blocks.add(MarkdownBlock.OrderedList(items))
-            continue
-        }
-
-        // Paragraph (accumulate until blank line or block element)
-        val paraLines = mutableListOf<String>()
-        while (i < lines.size &&
-               lines[i].isNotBlank() &&
-               !lines[i].startsWith("#") &&
-               !lines[i].startsWith("```") &&
-               !lines[i].startsWith("> ") &&
-               !lines[i].startsWith("|") &&
-               !lines[i].matches(MARKDOWN_UNORDERED_LIST_REGEX) &&
-               !lines[i].matches(MARKDOWN_ORDERED_LIST_REGEX)
-        ) {
-            paraLines.add(lines[i].trimEnd())
-            i++
-        }
-        if (paraLines.isNotEmpty()) {
-            blocks.add(MarkdownBlock.Paragraph(parseInline(paraLines.joinToString("\n"))))
-        } else {
-            // A partial block marker is still visible text, not a completed block.
-            blocks.add(MarkdownBlock.Paragraph(parseInline(lines[i])))
-            i++
-        }
+        else -> return null
     }
-
-    return blocks
-}
-
-fun parseInline(text: String): List<MarkdownInline> {
-    return buildList {
-        text.split('\n').forEachIndexed { index, line ->
-            addAll(parseInlineLine(line))
-            if (index < text.count { it == '\n' }) add(MarkdownInline.SoftBreak)
-        }
+    while (i < lines.size) {
+        if (lines[i].isNotBlank()) return null
+        i++
     }
-}
-
-private fun parseInlineLine(text: String): List<MarkdownInline> {
-    val result = mutableListOf<MarkdownInline>()
-    var remaining = text
-
-    while (remaining.isNotEmpty()) {
-        // Inline code: `text`
-        val codeMatch = INLINE_CODE_REGEX.find(remaining)
-        // Bold: **text** or __text__
-        val boldMatch = INLINE_BOLD_REGEX.find(remaining)
-        // Italic: *text* or _text_ (but not **)
-        val italicMatch = INLINE_ITALIC_REGEX.find(remaining)
-        // Strikethrough: ~~text~~
-        val strikethroughMatch = INLINE_STRIKETHROUGH_REGEX.find(remaining)
-        // Link: [text](url)
-        val linkMatch = INLINE_LINK_REGEX.find(remaining)
-
-        val matches = listOfNotNull(
-            codeMatch?.let { it.range.first to it },
-            boldMatch?.let { it.range.first to it },
-            italicMatch?.let { it.range.first to it },
-            strikethroughMatch?.let { it.range.first to it },
-            linkMatch?.let { it.range.first to it }
-        ).sortedBy { it.first }
-
-        if (matches.isEmpty()) {
-            result.add(MarkdownInline.Text(remaining))
-            break
-        }
-
-        val (pos, match) = matches.first()
-        if (pos > 0) {
-            result.add(MarkdownInline.Text(remaining.substring(0, pos)))
-        }
-
-        var after = match.range.last + 1
-        when {
-            match.value.startsWith("`") -> {
-                result.add(MarkdownInline.Code(match.groupValues[1]))
-            }
-            match.value.startsWith("**") || match.value.startsWith("__") -> {
-                result.add(MarkdownInline.Bold(match.groupValues.getOrElse(1) { match.groupValues[2] }))
-            }
-            match.value.startsWith("~") -> {
-                result.add(MarkdownInline.Strikethrough(match.groupValues[1]))
-            }
-            match.value.startsWith("[") -> {
-                // The first closing parenthesis may belong to the URL itself.
-                val start = match.groups[2]!!.range.first
-                var depth = 1
-                var end = start
-                while (end < remaining.length && depth > 0) {
-                    when (remaining[end++]) {
-                        '(' -> depth++
-                        ')' -> depth--
-                    }
-                }
-                if (depth == 0) {
-                    after = end
-                    result.add(MarkdownInline.Link(match.groupValues[1], remaining.substring(start, end - 1)))
-                } else {
-                    result.add(MarkdownInline.Text(match.value))
-                }
-            }
-            else -> {
-                result.add(MarkdownInline.Italic(match.groupValues.getOrElse(1) { match.groupValues[2] }))
-            }
-        }
-
-        remaining = remaining.substring(after)
-    }
-
-    if (result.isEmpty()) {
-        result.add(MarkdownInline.Text(text))
-    }
-    return result
+    return block
 }
 
 // ---- Renderers ----
-
-@Composable
-fun MarkdownHeading(block: MarkdownBlock.Heading) {
-    val style = when (block.level) {
-        1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-        2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-        3 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-        4 -> MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
-        5 -> MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-        else -> MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-    }
-    Text(block.text, style = style)
-}
-
-@Composable
-fun MarkdownParagraph(block: MarkdownBlock.Paragraph) {
-    val annotatedText = buildInlineAnnotatedString(block.inlines)
-    // Text dispatches LinkAnnotation.Url directly, including accessibility actions.
-    Text(text = annotatedText, style = MaterialTheme.typography.bodyMedium)
-}
 
 @Composable
 fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
@@ -2285,72 +2078,6 @@ fun MarkdownCodeBlock(block: MarkdownBlock.CodeBlock) {
     }
 }
 
-@Composable
-fun MarkdownList(block: MarkdownBlock.UnorderedList) {
-    Column {
-        block.items.forEachIndexed { i, item ->
-            Row(modifier = Modifier.padding(start = 8.dp)) {
-                Text("•", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    buildInlineAnnotatedString(item),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-            if (i < block.items.size - 1) Spacer(Modifier.height(5.dp))
-        }
-    }
-}
-
-@Composable
-fun MarkdownOrderedList(block: MarkdownBlock.OrderedList) {
-    Column {
-        block.items.forEachIndexed { i, item ->
-            Row(modifier = Modifier.padding(start = 8.dp)) {
-                Text("${i + block.start}.", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    buildInlineAnnotatedString(item),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            }
-            if (i < block.items.size - 1) Spacer(Modifier.height(5.dp))
-        }
-    }
-}
-
-@Composable
-fun MarkdownBlockquote(block: MarkdownBlock.Blockquote) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-    ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-        )
-        Text(
-            buildInlineAnnotatedString(parseInline(block.text)),
-            modifier = Modifier.padding(8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-fun MarkdownHR() {
-    androidx.compose.material3.HorizontalDivider(
-        modifier = Modifier.padding(vertical = 8.dp),
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-    )
-}
 
 @Composable
 private fun MarkdownTableCell(text: String, width: Dp, header: Boolean) {
@@ -2442,36 +2169,4 @@ fun MarkdownTable(block: MarkdownBlock.Table) {
     }
 }
 
-// ---- Inline annotated string builder ----
 
-@Composable
-fun buildInlineAnnotatedString(inlines: List<MarkdownInline>): AnnotatedString = buildAnnotatedString {
-    inlines.forEach { inline ->
-        when (inline) {
-            is MarkdownInline.Text -> append(inline.content)
-            is MarkdownInline.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(inline.content) }
-            is MarkdownInline.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(inline.content) }
-            is MarkdownInline.Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { append(inline.content) }
-            is MarkdownInline.Code -> withStyle(SpanStyle(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                background = MaterialTheme.colorScheme.surfaceContainerHighest
-            )) { append(inline.content) }
-            is MarkdownInline.Link -> {
-                val destination = inline.url.trim()
-                if (isSafeHttpLinkDestination(destination)) {
-                    val linkStyle = SpanStyle(
-                        color = MaterialTheme.colorScheme.primary,
-                        textDecoration = TextDecoration.Underline,
-                    )
-                    withLink(LinkAnnotation.Url(destination, TextLinkStyles(style = linkStyle))) {
-                        append(referenceLabel(inline.text, destination))
-                    }
-                } else {
-                    append(inline.text)
-                }
-            }
-            is MarkdownInline.SoftBreak -> append("\n")
-        }
-    }
-}

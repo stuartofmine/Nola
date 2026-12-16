@@ -261,65 +261,43 @@ actor MacWorkspaceGitService {
     }
 
     /// Restores the working tree to the most recent turn checkpoint using a
-    /// disposable shadow index, preserving the user's real `.git/index` and
-    /// pushing the pre-undo state onto the lossless redo stack.
+    /// disposable shadow index, preserving `.git/index` and pushing the
+    /// displaced state onto the opposite undo/redo stack.
     func undoTurnCheckpoint(at workspaceURL: URL) async throws -> MacTurnRestoreSummary {
-        let repositoryURL = try await resolveRepositoryURL(at: workspaceURL)
-        let key = repositoryKey(for: repositoryURL)
-        guard var history = checkpointHistories[key], let target = history.undoStack.last else {
-            throw MacWorkspaceGitError.commandFailed("No turn checkpoint available to undo.")
-        }
-        let currentTreeSHA = try await captureShadowTreeSHA(at: repositoryURL)
-        let applied = try await applyShadowTree(from: currentTreeSHA, to: target.treeSHA, at: repositoryURL)
-        history.undoStack.removeLast()
-        history.redoStack.append(
-            MacTurnCheckpoint(
-                turnId: target.turnId,
-                timestamp: Date(),
-                label: target.label,
-                treeSHA: currentTreeSHA,
-                repositoryURL: repositoryURL
-            )
-        )
-        checkpointHistories[key] = history
-        postCheckpointsChanged(repositoryURL: repositoryURL)
-        return MacTurnRestoreSummary(
-            checkpoint: target,
-            restoredFiles: applied.restored,
-            removedFiles: applied.removed,
-            remainingUndo: history.undoStack.count,
-            remainingRedo: history.redoStack.count
-        )
+        try await applyTurnCheckpoint(at: workspaceURL, isUndo: true)
     }
 
-    /// Reapplies the most recently undone turn state using a disposable shadow
-    /// index, keeping the user's real `.git/index` untouched.
     func redoTurnCheckpoint(at workspaceURL: URL) async throws -> MacTurnRestoreSummary {
+        try await applyTurnCheckpoint(at: workspaceURL, isUndo: false)
+    }
+
+    private func applyTurnCheckpoint(at workspaceURL: URL, isUndo: Bool) async throws -> MacTurnRestoreSummary {
         let repositoryURL = try await resolveRepositoryURL(at: workspaceURL)
         let key = repositoryKey(for: repositoryURL)
-        guard var history = checkpointHistories[key], let target = history.redoStack.last else {
-            throw MacWorkspaceGitError.commandFailed("No turn checkpoint available to redo.")
+        guard var history = checkpointHistories[key],
+              let target = isUndo ? history.undoStack.last : history.redoStack.last else {
+            throw MacWorkspaceGitError.commandFailed(
+                isUndo ? "No turn checkpoint available to undo." : "No turn checkpoint available to redo."
+            )
         }
         let currentTreeSHA = try await captureShadowTreeSHA(at: repositoryURL)
         let applied = try await applyShadowTree(from: currentTreeSHA, to: target.treeSHA, at: repositoryURL)
-        history.redoStack.removeLast()
-        history.undoStack.append(
-            MacTurnCheckpoint(
-                turnId: target.turnId,
-                timestamp: Date(),
-                label: target.label,
-                treeSHA: currentTreeSHA,
-                repositoryURL: repositoryURL
-            )
+        let displaced = MacTurnCheckpoint(
+            turnId: target.turnId, timestamp: Date(), label: target.label,
+            treeSHA: currentTreeSHA, repositoryURL: repositoryURL
         )
+        if isUndo {
+            history.undoStack.removeLast()
+            history.redoStack.append(displaced)
+        } else {
+            history.redoStack.removeLast()
+            history.undoStack.append(displaced)
+        }
         checkpointHistories[key] = history
         postCheckpointsChanged(repositoryURL: repositoryURL)
         return MacTurnRestoreSummary(
-            checkpoint: target,
-            restoredFiles: applied.restored,
-            removedFiles: applied.removed,
-            remainingUndo: history.undoStack.count,
-            remainingRedo: history.redoStack.count
+            checkpoint: target, restoredFiles: applied.restored, removedFiles: applied.removed,
+            remainingUndo: history.undoStack.count, remainingRedo: history.redoStack.count
         )
     }
 
@@ -489,22 +467,39 @@ actor MacWorkspaceGitService {
         url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
-    private func captureShadowTreeSHA(at repositoryURL: URL) async throws -> String {
+    private func withShadowIndex<T>(
+        prefix: String,
+        body: ([String: String]) async throws -> T
+    ) async throws -> T {
         let shadowDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("nola-git-shadow-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: shadowDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: shadowDir) }
-        // Non-existent index path so git initializes a brand-new shadow index
-        // without touching the repository's real `.git/index`.
-        let shadowIndexPath = shadowDir.appendingPathComponent("index").path
-        let env = ["GIT_INDEX_FILE": shadowIndexPath]
-        _ = try await runGit(["add", "-A"], at: repositoryURL, extraEnvironment: env)
-        let sha = try await runGit(["write-tree"], at: repositoryURL, extraEnvironment: env)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sha.isEmpty else {
-            throw MacWorkspaceGitError.commandFailed("Failed to write Git shadow tree.")
+        return try await body(["GIT_INDEX_FILE": shadowDir.appendingPathComponent("index").path])
+    }
+
+    private func runGitBatched(
+        _ prefixArgs: [String],
+        paths: [String],
+        at repositoryURL: URL,
+        extraEnvironment: [String: String] = [:]
+    ) async throws {
+        for offset in stride(from: 0, to: paths.count, by: 100) {
+            let batch = Array(paths[offset..<min(offset + 100, paths.count)])
+            _ = try await runGit(prefixArgs + batch, at: repositoryURL, extraEnvironment: extraEnvironment)
         }
-        return sha
+    }
+
+    private func captureShadowTreeSHA(at repositoryURL: URL) async throws -> String {
+        try await withShadowIndex(prefix: "nola-git-shadow") { env in
+            _ = try await runGit(["add", "-A"], at: repositoryURL, extraEnvironment: env)
+            let sha = try await runGit(["write-tree"], at: repositoryURL, extraEnvironment: env)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !sha.isEmpty else {
+                throw MacWorkspaceGitError.commandFailed("Failed to write Git shadow tree.")
+            }
+            return sha
+        }
     }
 
     private func applyShadowTree(
@@ -530,33 +525,17 @@ actor MacWorkspaceGitService {
             }
             var parent = fileURL.deletingLastPathComponent().standardizedFileURL
             while parent.path != canonicalRoot.path && MacAppEnvironment.contains(parent, in: canonicalRoot) {
-                let contents = (try? fileManager.contentsOfDirectory(atPath: parent.path)) ?? []
-                if contents.isEmpty {
-                    try? fileManager.removeItem(at: parent)
-                    parent = parent.deletingLastPathComponent().standardizedFileURL
-                } else {
-                    break
-                }
+                guard ((try? fileManager.contentsOfDirectory(atPath: parent.path)) ?? []).isEmpty else { break }
+                try? fileManager.removeItem(at: parent)
+                parent = parent.deletingLastPathComponent().standardizedFileURL
             }
         }
 
         if !plan.restored.isEmpty {
-            let shadowDir = fileManager.temporaryDirectory
-                .appendingPathComponent("nola-git-restore-\(UUID().uuidString)", isDirectory: true)
-            try fileManager.createDirectory(at: shadowDir, withIntermediateDirectories: true)
-            defer { try? fileManager.removeItem(at: shadowDir) }
-            let shadowIndexPath = shadowDir.appendingPathComponent("index").path
-            let env = ["GIT_INDEX_FILE": shadowIndexPath]
-            let chunkSize = 100
-            var offset = 0
-            while offset < plan.restored.count {
-                let end = min(offset + chunkSize, plan.restored.count)
-                let batch = Array(plan.restored[offset..<end])
-                _ = try await runGit(["checkout", toTreeSHA, "--"] + batch, at: repositoryURL, extraEnvironment: env)
-                offset = end
+            try await withShadowIndex(prefix: "nola-git-restore") { env in
+                try await runGitBatched(["checkout", toTreeSHA, "--"], paths: plan.restored, at: repositoryURL, extraEnvironment: env)
             }
         }
-
         return plan
     }
 
@@ -572,15 +551,7 @@ actor MacWorkspaceGitService {
     }
 
     func snapshot(at workspaceURL: URL, allowEnclosingRepository: Bool = true) async throws -> MacGitWorkspaceSnapshot {
-        let rootOutput: String
-        do {
-            rootOutput = try await runGit(["rev-parse", "--show-toplevel"], at: workspaceURL)
-        } catch {
-            throw MacWorkspaceGitError.notRepository
-        }
-        let rootPath = rootOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rootPath.isEmpty else { throw MacWorkspaceGitError.notRepository }
-        let repositoryURL = URL(fileURLWithPath: rootPath, isDirectory: true)
+        let repositoryURL = try await resolveRepositoryURL(at: workspaceURL)
         guard allowEnclosingRepository || MacAppEnvironment.contains(repositoryURL, in: workspaceURL) else {
             throw MacWorkspaceGitError.notRepository
         }
@@ -657,14 +628,7 @@ actor MacWorkspaceGitService {
     func stageFiles(paths: [String], in workspaceRoot: URL) async throws {
         guard !paths.isEmpty else { return }
         let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
-        let chunkSize = 100
-        var offset = 0
-        while offset < paths.count {
-            let end = min(offset + chunkSize, paths.count)
-            let batch = Array(paths[offset..<end])
-            _ = try await runGit(["--literal-pathspecs", "add", "--"] + batch, at: repositoryURL)
-            offset = end
-        }
+        try await runGitBatched(["--literal-pathspecs", "add", "--"], paths: paths, at: repositoryURL)
     }
 
     func unstageFile(path: String, in workspaceRoot: URL) async throws {
@@ -675,15 +639,7 @@ actor MacWorkspaceGitService {
         guard !paths.isEmpty else { return }
         let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
         // Path-limited reset also works before the first commit.
-        for offset in stride(from: 0, to: paths.count, by: 100) {
-            let batch = Array(paths[offset..<min(offset + 100, paths.count)])
-            _ = try await runGit(["--literal-pathspecs", "reset", "--"] + batch, at: repositoryURL)
-        }
-    }
-
-    func stageAll(in workspaceRoot: URL) async throws {
-        let repositoryURL = try await resolveRepositoryURL(at: workspaceRoot)
-        _ = try await runGit(["add", "--all", "--", "."], at: repositoryURL)
+        try await runGitBatched(["--literal-pathspecs", "reset", "--"], paths: paths, at: repositoryURL)
     }
 
     func discardFile(change: MacGitChange, in workspaceRoot: URL) async throws {
@@ -817,10 +773,6 @@ actor MacWorkspaceGitService {
         }
     }
 
-    func commitAll(message: String, in snapshot: MacGitWorkspaceSnapshot) async throws -> MacGitOperationReceipt {
-        try await commit(message: message, body: "", stagedOnly: false, in: snapshot.repositoryURL)
-    }
-
     func push(_ snapshot: MacGitWorkspaceSnapshot) async throws -> MacGitOperationReceipt {
         let branch = snapshot.branch.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !branch.isEmpty, branch != "Detached HEAD" else {
@@ -929,60 +881,36 @@ actor MacWorkspaceGitService {
                 }
             }
 
+            func appendChange(
+                index: Character, workTree: Character, originalPath: String? = nil,
+                isStaged: Bool, stat: MacGitNumStat?
+            ) {
+                output.append(MacGitChange(
+                    indexStatus: index, workTreeStatus: workTree, path: path,
+                    originalPath: originalPath, isStaged: isStaged,
+                    additions: stat?.additions ?? 0, deletions: stat?.deletions ?? 0,
+                    isBinary: stat?.isBinary ?? false
+                ))
+            }
+
             if indexStatus == "?" && workTreeStatus == "?" {
                 let untrackedStat = untrackedFileStats(at: repositoryURL.appendingPathComponent(path))
-                output.append(MacGitChange(
-                    indexStatus: "?",
-                    workTreeStatus: "?",
-                    path: path,
-                    originalPath: nil,
-                    isStaged: false,
-                    additions: untrackedStat.additions,
-                    deletions: 0,
-                    isBinary: untrackedStat.isBinary
-                ))
+                appendChange(index: "?", workTree: "?", isStaged: false, stat: untrackedStat)
             } else if indexStatus == "U"
                 || workTreeStatus == "U"
                 || (indexStatus == "A" && workTreeStatus == "A")
                 || (indexStatus == "D" && workTreeStatus == "D")
             {
-                let stat = unstagedStats[path] ?? stagedStats[path]
-                output.append(MacGitChange(
-                    indexStatus: indexStatus,
-                    workTreeStatus: workTreeStatus,
-                    path: path,
-                    originalPath: originalPath,
-                    isStaged: false,
-                    additions: stat?.additions ?? 0,
-                    deletions: stat?.deletions ?? 0,
-                    isBinary: stat?.isBinary ?? false
-                ))
+                appendChange(
+                    index: indexStatus, workTree: workTreeStatus, originalPath: originalPath,
+                    isStaged: false, stat: unstagedStats[path] ?? stagedStats[path]
+                )
             } else {
                 if indexStatus != " " {
-                    let stat = stagedStats[path]
-                    output.append(MacGitChange(
-                        indexStatus: indexStatus,
-                        workTreeStatus: " ",
-                        path: path,
-                        originalPath: originalPath,
-                        isStaged: true,
-                        additions: stat?.additions ?? 0,
-                        deletions: stat?.deletions ?? 0,
-                        isBinary: stat?.isBinary ?? false
-                    ))
+                    appendChange(index: indexStatus, workTree: " ", originalPath: originalPath, isStaged: true, stat: stagedStats[path])
                 }
                 if workTreeStatus != " " {
-                    let stat = unstagedStats[path]
-                    output.append(MacGitChange(
-                        indexStatus: " ",
-                        workTreeStatus: workTreeStatus,
-                        path: path,
-                        originalPath: nil,
-                        isStaged: false,
-                        additions: stat?.additions ?? 0,
-                        deletions: stat?.deletions ?? 0,
-                        isBinary: stat?.isBinary ?? false
-                    ))
+                    appendChange(index: " ", workTree: workTreeStatus, isStaged: false, stat: unstagedStats[path])
                 }
             }
             index += 1
@@ -1016,44 +944,31 @@ actor MacWorkspaceGitService {
         return values.isRegularFile == true && values.isSymbolicLink != true
     }
 
-    private func untrackedFileStats(at url: URL) -> MacGitNumStat {
-        guard isRegularTextReadableFile(url),
-              let handle = try? FileHandle(forReadingFrom: url) else {
-            return MacGitNumStat(additions: 0, deletions: 0, isBinary: false)
-        }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 500_000), !data.isEmpty else {
-            return MacGitNumStat(additions: 0, deletions: 0, isBinary: false)
-        }
-        if data.contains(0) {
-            return MacGitNumStat(additions: 0, deletions: 0, isBinary: true)
-        }
-        let text = String(decoding: data, as: UTF8.self)
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true {
-            lines.removeLast()
-        }
-        return MacGitNumStat(additions: lines.count, deletions: 0, isBinary: false)
-    }
-
-    private func previewUntrackedFile(_ url: URL, maxLines: Int = 500) throws -> String {
-        guard isRegularTextReadableFile(url) else { return "" }
+    private func readUntrackedTextLines(at url: URL) throws -> (lines: [Substring], isBinary: Bool) {
+        guard isRegularTextReadableFile(url) else { return ([], false) }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: 500_000) ?? Data()
-        guard !data.isEmpty, !data.contains(0) else { return "" }
-        let text = String(decoding: data, as: UTF8.self)
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.last?.isEmpty == true {
-            lines.removeLast()
+        guard !data.isEmpty else { return ([], false) }
+        if data.contains(0) { return ([], true) }
+        var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        return (lines, false)
+    }
+
+    private func untrackedFileStats(at url: URL) -> MacGitNumStat {
+        guard let result = try? readUntrackedTextLines(at: url) else {
+            return MacGitNumStat(additions: 0, deletions: 0, isBinary: false)
         }
-        guard !lines.isEmpty else { return "" }
-        let totalCount = lines.count
-        let clipped = lines.prefix(maxLines)
-        let headerSuffix = totalCount > maxLines ? " (\(clipped.count)/\(totalCount))" : ""
-        var output = ["@@ -0,0 +1,\(clipped.count) @@\(headerSuffix)"]
-        output.append(contentsOf: clipped.map { "+\($0)" })
-        return output.joined(separator: "\n")
+        return MacGitNumStat(additions: result.lines.count, deletions: 0, isBinary: result.isBinary)
+    }
+
+    private func previewUntrackedFile(_ url: URL, maxLines: Int = 500) throws -> String {
+        let result = try readUntrackedTextLines(at: url)
+        guard !result.isBinary, !result.lines.isEmpty else { return "" }
+        let clipped = result.lines.prefix(maxLines)
+        let headerSuffix = result.lines.count > maxLines ? " (\(clipped.count)/\(result.lines.count))" : ""
+        return (["@@ -0,0 +1,\(clipped.count) @@\(headerSuffix)"] + clipped.map { "+\($0)" }).joined(separator: "\n")
     }
 
     private func runGit(

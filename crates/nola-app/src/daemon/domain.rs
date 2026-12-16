@@ -2,7 +2,8 @@
 //! Domain command dispatchers (skills, data sources, memory, MCP, automations, goals, etc.).
 
 use crate::json_args::{
-    pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64, JsonValueExt, StorageErrExt,
+    pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64, pick_val, JsonValueExt,
+    StorageErrExt,
 };
 use nola_modules::{local_models_plugins::effective_mcp_records, ModulesSuite};
 use crate::mcp_control::mcp_snapshot;
@@ -155,83 +156,38 @@ fn canonical_skill_editor_envelope(
 ) -> Value {
     let rec = raw.get("record").unwrap_or(raw);
     let ts = now_ms();
-    let id = rec.val_any(&["id", "name"])
-        .or_else(|| raw.get("id"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
+    let id = pick_str_non_empty(&[rec, raw], &["id", "name"])
         .or(fallback_id)
         .unwrap_or("skill")
         .to_string();
-    let path_str = rec.str_or(&["path"], "");
-    let raw_source = rec.str_any(&["source"]).unwrap_or(
-        if path_str.starts_with("builtin://") {
-            "built_in"
-        } else {
-            "user"
-        },
-    );
-    let source = match raw_source {
+    let default_source = if rec.str_or(&["path"], "").starts_with("builtin://") {
+        "built_in"
+    } else {
+        "user"
+    };
+    let source = match rec.str_or(&["source"], default_source) {
         "builtin" | "built_in" => "built_in",
         "user" => "user",
-        _ => {
-            if path_str.starts_with("builtin://") {
-                "built_in"
-            } else {
-                "user"
-            }
-        }
+        _ => default_source,
     };
-    let display_name = rec.str_any(&["display_name", "name"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&id)
-        .to_string();
-    let summary = rec.str_or(&["summary", "description"], "")
-        .to_string();
-    let category = rec.str_any(&["category"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("general")
-        .to_string();
-    let instructions_ref = rec.str_or(&["instructions_ref", "path"], "")
-        .to_string();
-    let instructions_text = rec.str_or(&["instructions_text", "body"], "")
-        .to_string();
-    let required_tools = rec.arr_any(&["required_tools"])
-        .cloned()
-        .unwrap_or_default();
-    let version = rec.str_any(&["version"])
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("1.0.0")
-        .to_string();
-    let enabled = rec.bool_any(&["enabled"]).unwrap_or(true);
-    let updated_at_ms = rec.i64_any(&["updated_at_ms"])
-        .unwrap_or(ts);
-    let created_at_ms = rec.i64_any(&["created_at_ms"])
-        .unwrap_or(updated_at_ms);
-    let default_mode = rec.get("default_mode").cloned().unwrap_or(Value::Null);
-    let deleted_at_ms = rec.get("deleted_at_ms").cloned().unwrap_or(Value::Null);
-    let revision = raw
-        .get("revision")
-        .or_else(|| rec.get("revision"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(fallback_rev)
-        .max(1);
-
+    let updated_at_ms = rec.i64_any(&["updated_at_ms"]).unwrap_or(ts);
+    let revision = pick_u64(&[raw, rec], &["revision"]).unwrap_or(fallback_rev).max(1);
     json!({
         "record": {
             "id": id,
             "source": source,
-            "display_name": display_name,
-            "summary": summary,
-            "category": category,
-            "instructions_ref": instructions_ref,
-            "instructions_text": instructions_text,
-            "required_tools": required_tools,
-            "default_mode": default_mode,
-            "version": version,
-            "enabled": enabled,
-            "created_at_ms": created_at_ms,
+            "display_name": rec.str_non_empty(&["display_name", "name"]).unwrap_or(&id),
+            "summary": rec.str_or(&["summary", "description"], ""),
+            "category": rec.str_non_empty(&["category"]).unwrap_or("general"),
+            "instructions_ref": rec.str_or(&["instructions_ref", "path"], ""),
+            "instructions_text": rec.str_or(&["instructions_text", "body"], ""),
+            "required_tools": rec.arr_any(&["required_tools"]).cloned().unwrap_or_default(),
+            "default_mode": rec.get("default_mode").cloned().unwrap_or(Value::Null),
+            "version": rec.str_non_empty(&["version"]).unwrap_or("1.0.0"),
+            "enabled": rec.bool_any(&["enabled"]).unwrap_or(true),
+            "created_at_ms": rec.i64_any(&["created_at_ms"]).unwrap_or(updated_at_ms),
             "updated_at_ms": updated_at_ms,
-            "deleted_at_ms": deleted_at_ms
+            "deleted_at_ms": rec.get("deleted_at_ms").cloned().unwrap_or(Value::Null)
         },
         "revision": revision
     })
@@ -246,65 +202,34 @@ fn canonicalize_data_source_record(mut rec: Value, fallback_id: Option<&str>) ->
         .or_else(|| obj.str_non_empty(&["id"]))
         .map(str::to_owned)
         .unwrap_or_else(new_id);
-    let name = obj
-        .str_non_empty(&["name"])
-        .or_else(|| obj.str_non_empty(&["title"]))
-        .unwrap_or(&id)
-        .to_owned();
-    obj.insert("id".into(), json!(id));
-    obj.insert("name".into(), json!(name));
+    let name = obj.str_non_empty(&["name", "title"]).unwrap_or(&id).to_owned();
     let revision = obj.i64_any(&["revision"]).unwrap_or(1).max(1);
     let enabled = obj.bool_any(&["default_enabled", "enabled"]).unwrap_or(false);
+    let policy = obj.get("accessPolicy").cloned().unwrap_or_else(|| json!("read_only"));
+    let location = obj.str_or(&["location"], "").to_owned();
+    obj.insert("id".into(), json!(id));
+    obj.insert("name".into(), json!(name));
     obj.insert("revision".into(), json!(revision));
     obj.insert("default_enabled".into(), json!(enabled));
-    let policy = obj
-        .get("accessPolicy")
-        .cloned()
-        .unwrap_or_else(|| json!("read_only"));
-    obj.entry("access_policy").or_insert(policy);
-    let location = obj.str_any(&["location"]).unwrap_or_default().to_owned();
-    obj.entry("configuration").or_insert_with(|| {
-        json!({
-            "connector_id":"generic", "location_kind":"http_url", "location":location,
-            "parameters":{}, "secret_references":[]
-        })
-    });
-    obj.entry("authorization").or_insert_with(|| {
-        json!({
-            "state":"not_required", "capability":null, "observed_at_ms":ts
-        })
-    });
-    obj.entry("freshness_policy").or_insert_with(|| {
-        json!({
-            "maximum_age_minutes":60, "allow_stale_fallback":true
-        })
-    });
-    obj.entry("kind").or_insert_with(|| json!("http"));
-    obj.entry("lifecycle").or_insert_with(|| json!("draft"));
-    obj.entry("capabilities").or_insert_with(|| json!([]));
-    obj.entry("privacy").or_insert_with(|| json!("local"));
-    obj.entry("last_successful_read_at_ms").or_insert(Value::Null);
-    obj.entry("created_at_ms").or_insert(json!(ts));
-    obj.entry("updated_at_ms").or_insert(json!(ts));
-    obj.entry("deleted_at_ms").or_insert(Value::Null);
+    for (k, default) in [
+        ("access_policy", policy),
+        ("configuration", json!({"connector_id":"generic","location_kind":"http_url","location":location,"parameters":{},"secret_references":[]})),
+        ("authorization", json!({"state":"not_required","capability":null,"observed_at_ms":ts})),
+        ("freshness_policy", json!({"maximum_age_minutes":60,"allow_stale_fallback":true})),
+        ("kind", json!("http")),
+        ("lifecycle", json!("draft")),
+        ("capabilities", json!([])),
+        ("privacy", json!("local")),
+        ("last_successful_read_at_ms", Value::Null),
+        ("created_at_ms", json!(ts)),
+        ("updated_at_ms", json!(ts)),
+        ("deleted_at_ms", Value::Null),
+    ] {
+        obj.entry(k).or_insert(default);
+    }
     for (key, status, fields) in [
-        (
-            "validation",
-            "not_validated",
-            &["validation_token", "contract", "attempted_at_ms"][..],
-        ),
-        (
-            "read_state",
-            "never_read",
-            &[
-                "read_token",
-                "content_reference",
-                "observed_at_ms",
-                "schema_version",
-                "record_count",
-                "requested_at_ms",
-            ][..],
-        ),
+        ("validation", "not_validated", &["validation_token", "contract", "attempted_at_ms"][..]),
+        ("read_state", "never_read", &["read_token", "content_reference", "observed_at_ms", "schema_version", "record_count", "requested_at_ms"][..]),
     ] {
         let state = obj.entry(key).or_insert(Value::Null);
         if !state["status"].is_string() {
@@ -332,7 +257,7 @@ pub(crate) fn mutate_source(
         .map(str::to_owned)
         .or_else(|| create.then(new_id))
         .ok_or(("invalid_argument", "missing 'id'".into()))?;
-    let expected = crate::json_args::pick_val(&[payload, input], &["expected_revision"])
+    let expected = pick_val(&[payload, input], &["expected_revision"])
         .or_else(|| args.get("__envelope_expected_revision"))
         .filter(|v| !v.is_null())
         .map(|v| v.as_u64().ok_or(("invalid_argument", "expected_revision".into())))
@@ -501,7 +426,7 @@ fn change_source(
             if state["status"] != "pending" || pending.is_none() || pending != pick_str(layers, &[token]) {
                 return Err(("conflict", token.into()));
             }
-            let result = crate::json_args::pick_val(layers, &["result"]).unwrap_or(input);
+            let result = pick_val(layers, &["result"]).unwrap_or(input);
             let ts = timestamp("recorded_at_ms");
             let status = result["status"].as_str().unwrap_or_default();
             if validation {
@@ -540,11 +465,7 @@ fn change_source(
     }
 }
 
-pub(crate) fn github_skills_search(
-    store: &Store,
-    query: &str,
-    limit: Option<usize>,
-) -> Result<Value, (&'static str, String)> {
+fn ensure_github_skill_network_allowed(store: &Store) -> Result<(), (&'static str, String)> {
     if crate::config::load_active_config(store)
         .network_policy
         .as_deref()
@@ -552,6 +473,15 @@ pub(crate) fn github_skills_search(
     {
         return Err(("network_denied", "github_skill blocked by network policy".into()));
     }
+    Ok(())
+}
+
+pub(crate) fn github_skills_search(
+    store: &Store,
+    query: &str,
+    limit: Option<usize>,
+) -> Result<Value, (&'static str, String)> {
+    ensure_github_skill_network_allowed(store)?;
     let results = nola_modules::search_github_skills(query, limit)?;
     let count = results.len();
     Ok(json!({ "ok": true, "query": query, "count": count, "results": results }))
@@ -569,13 +499,7 @@ pub(crate) fn github_skills_install(
     let _ = nola_modules::resolve_github_skill_install_spec(
         source, skill_path, git_ref, name, &skills_dir,
     )?;
-    if crate::config::load_active_config(store)
-        .network_policy
-        .as_deref()
-        .is_some_and(|policy| policy.eq_ignore_ascii_case("deny"))
-    {
-        return Err(("network_denied", "github_skill blocked by network policy".into()));
-    }
+    ensure_github_skill_network_allowed(store)?;
     let installed = nola_modules::install_github_skill(suite, source, skill_path, git_ref, name)?;
     Ok(json!({ "ok": true, "installed": installed }))
 }
@@ -637,27 +561,21 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"accounts": list}))
         }
         ("model", "get_connection") => {
-            let id = payload.val_any(&["id", "connection_id"])
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id", "connection_id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let cfg = crate::config::load_active_config(store);
             let record = crate::model_control::connections::connection_record(store, &cfg, id).storage_err()?;
             Ok(record.as_ref().map(build_connection_snapshot).unwrap_or(Value::Null))
         }
         ("model", "get_account") => {
-            let id = payload.val_any(&["id", "account_id"])
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id", "account_id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            if let Ok(Some(rec)) = suite.get_record::<Value>("model_account", id) {
-                let rev = rec.i64_any(&["revision"]).unwrap_or(1);
-                return Ok(json!({
-                    "revision": rev,
-                    "account": rec
-                }));
-            }
-            Ok(Value::Null)
+            Ok(suite
+                .get_record::<Value>("model_account", id)
+                .ok()
+                .flatten()
+                .map(|rec| json!({"revision": rec.i64_any(&["revision"]).unwrap_or(1), "account": rec}))
+                .unwrap_or(Value::Null))
         }
         ("model", "save_account") => crate::model_control::connections::save_account(store, payload, args),
         ("model", op @ ("save_connection" | "import_connection")) => {
@@ -684,15 +602,8 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"ok": true, "runtime": rec}))
         }
         ("model", "get_runtime") => {
-            let id = payload.val_any(&["host_id", "runtime_id", "id"])
-                .or_else(|| args.get("host_id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("default");
-            let found = store
-                .get_kv(&format!("model_runtime:{id}"))
-                .storage_err()?;
-            Ok(found.unwrap_or(Value::Null))
+            let id = pick_str(&[payload, args], &["host_id", "runtime_id", "id"]).unwrap_or("default");
+            Ok(store.get_kv(&format!("model_runtime:{id}")).storage_err()?.unwrap_or(Value::Null))
         }
         ("model", "upsert_profile" | "configure_parameters" | "reset_parameters"
             | "delete_profile" | "delete" | "replace_profiles") =>
@@ -715,10 +626,7 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"kind": "skill", "items": items, "skills": items}))
         }
         ("skill", "get" | "get_editor") => {
-            let id = payload
-                .val_any(&["id", "skill_id", "name"])
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id", "skill_id", "name"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let record = store.get_module_record::<Value>("skill", id).storage_err()?;
             let found = match record {
@@ -729,14 +637,8 @@ pub(super) fn dispatch_domain_command(
         }
         ("skill", "upsert" | "create_user" | "configure_user") => {
             let input = payload.get("input").unwrap_or(payload);
-            let record = input.get("skill").or_else(|| input.get("record")).unwrap_or(input);
-            let id = record
-                .get("id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| record.get("name"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
+            let record = input.val_any(&["skill", "record"]).unwrap_or(input);
+            let id = pick_str_non_empty(&[record, input, payload], &["id", "name"])
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
             let mut batch = SkillBatch::new(store)?;
@@ -1069,14 +971,12 @@ pub(super) fn dispatch_domain_command(
             Ok(json!({"kind": "data_source_usage", "items": items, "usage": items}))
         }
         ("data_source", "get") => {
-            let id = payload.val_any(&["id", "data_source_id"])
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[payload, args], &["id", "data_source_id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             let found = suite
                 .get_record::<Value>("data_source", id)
                 .storage_err()?
-                .filter(|r| r.get("deleted_at_ms").is_none_or(|v| v.is_null()))
+                .filter(|r| r.get("deleted_at_ms").is_none_or(Value::is_null))
                 .map(|r| canonicalize_data_source_record(r, Some(id)));
             Ok(found.unwrap_or(Value::Null))
         }
@@ -1085,86 +985,40 @@ pub(super) fn dispatch_domain_command(
             | "request_refresh" | "record_read" | "delete") => {
             mutate_source(store, op, payload, args, |_| Ok(()))
         }
-        ("data_source", "get_conversation_override") => {
+        ("data_source", "get_conversation_override" | "set_conversation_override") => {
             let input = payload.get("input").unwrap_or(payload);
             let conv_id = pick_str(&[input, args], &["conversation_id"])
+                .filter(|s| op == "get_conversation_override" || !s.trim().is_empty())
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let ds_id = input
-                .get("source_id")
-                .or_else(|| input.get("data_source_id"))
-                .or_else(|| input.get("id"))
-                .or_else(|| args.get("source_id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let ds_id = pick_str(&[input, args], &["source_id", "data_source_id", "id"])
                 .ok_or(("invalid_argument", "missing 'source_id'".into()))?;
-            let val = store
-                .get_kv(&format!("ds_override:{conv_id}:{ds_id}"))
-                .storage_err()?
-                .unwrap_or_else(|| json!("inherit"));
-            Ok(json!(nola_modules::source_access::canonical_override(&val).unwrap_or("disabled")))
-        }
-        ("data_source", "set_conversation_override") => {
-            let input = payload.get("input").unwrap_or(payload);
-            let conv_id = pick_str(&[input, args], &["conversation_id"])
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let ds_id = input
-                .get("source_id")
-                .or_else(|| input.get("data_source_id"))
-                .or_else(|| input.get("id"))
-                .or_else(|| args.get("source_id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
-                .ok_or(("invalid_argument", "missing 'source_id'".into()))?;
-            let override_val = input
-                .get("value")
-                .or_else(|| input.get("override"))
-                .or_else(|| input.get("enabled"))
-                .cloned()
-                .unwrap_or_else(|| json!("inherit"));
-            nola_modules::source_access::set_conversation_override(store, conv_id, ds_id, &override_val)?;
-            Ok(json!(true))
+            if op == "get_conversation_override" {
+                let val = store.get_kv(&format!("ds_override:{conv_id}:{ds_id}")).storage_err()?.unwrap_or_else(|| json!("inherit"));
+                Ok(json!(nola_modules::source_access::canonical_override(&val).unwrap_or("disabled")))
+            } else {
+                let override_val = input.val_any(&["value", "override", "enabled"]).cloned().unwrap_or_else(|| json!("inherit"));
+                nola_modules::source_access::set_conversation_override(store, conv_id, ds_id, &override_val)?;
+                Ok(json!(true))
+            }
         }
         ("data_source", "record_usage") => {
             let input = payload.get("input").unwrap_or(payload);
-            let id = input.str_any(&["id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
+            let id = input.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(new_id);
             let source_id = input.str_or(&["source_id", "data_source_id"], "default");
-            let source_title = input.str_any(&["source_title"])
-                .unwrap_or(source_id);
-            let consumer = input.str_or(&["consumer"], "chat");
             let purpose = input.str_or(&["purpose", "summary"], "conversation_context");
-            let conv_id = pick_str(&[input, args], &["conversation_id"])
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            let disclosed = input
-                .get("disclosed_to_cloud")
-                .cloned()
-                .unwrap_or(Value::Null);
-            let metadata = input
-                .get("metadata")
-                .cloned()
-                .filter(|v| v.is_object())
-                .unwrap_or_else(|| json!({}));
-            let used_at_ms = input.i64_any(&["used_at_ms"])
-                .unwrap_or_else(now_ms);
             let record = json!({
                 "id": id,
                 "source_id": source_id,
-                "source_title": source_title,
-                "consumer": consumer,
+                "source_title": input.str_or(&["source_title"], source_id),
+                "consumer": input.str_or(&["consumer"], "chat"),
                 "purpose": purpose,
-                "conversation_id": conv_id,
-                "disclosed_to_cloud": disclosed,
-                "metadata": metadata,
-                "used_at_ms": used_at_ms,
-                "summary": input.str_any(&["summary"]).unwrap_or(purpose)
+                "conversation_id": pick_str(&[input, args], &["conversation_id"]).filter(|s| !s.is_empty()),
+                "disclosed_to_cloud": input.get("disclosed_to_cloud").cloned().unwrap_or(Value::Null),
+                "metadata": input.get("metadata").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
+                "used_at_ms": input.i64_any(&["used_at_ms"]).unwrap_or_else(now_ms),
+                "summary": input.str_or(&["summary"], purpose)
             });
-            suite
-                .upsert_record("data_source_usage", &id, &record)
-                .storage_err()?;
+            suite.upsert_record("data_source_usage", &id, &record).storage_err()?;
             Ok(json!(true))
         }
         ("data_source", "resolve_for_conversation") => {
@@ -1284,7 +1138,6 @@ fn dispatch_automation_definition(
     args: &Value,
 ) -> Result<Value, (&'static str, String)> {
     use crate::automation_definition::{self, Change};
-    use crate::json_args::pick_val;
     let input = payload.get("input").unwrap_or(payload);
     let record = input.val_any(&["definition", "record"]).unwrap_or(input);
     let layers = [input, payload, args];
@@ -1393,11 +1246,7 @@ fn dispatch_automation_run(
             if lease_until <= now || lease_token.is_empty() {
                 return Ok(json!(false));
             }
-            let target_id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("id"))
-                .and_then(|v| v.as_str());
+            let target_id = pick_str(&[input, payload], &["run_id", "id"]);
             suite
                 .store
                 .with_write_tx(|tx| {
@@ -1423,17 +1272,9 @@ fn dispatch_automation_run(
                 .storage_err()
         }
         "heartbeat" | "complete" | "fail" | "retry" => {
-            let id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(Value::as_str)
+            let id = pick_str(&[input, payload, args], &["run_id", "id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let Some(token) = input["lease_token"]
-                .as_str()
-                .filter(|token| !token.is_empty())
-            else {
+            let Some(token) = input.str_non_empty(&["lease_token"]) else {
                 return Ok(json!(false));
             };
             let timestamp_field = match op {
@@ -1441,11 +1282,7 @@ fn dispatch_automation_run(
                 "heartbeat" => "now_ms",
                 _ => "finished_at_ms",
             };
-            let timestamp = input
-                .get(timestamp_field)
-                .or_else(|| input.get("now_ms"))
-                .and_then(Value::as_i64)
-                .unwrap_or_else(now_ms);
+            let timestamp = input.i64_any(&[timestamp_field, "now_ms"]).unwrap_or_else(now_ms);
             let updated = suite
                 .store
                 .update_module_record("automation_run", id, |rec: &mut Value| {
@@ -1497,18 +1334,9 @@ fn dispatch_automation_run(
             Ok(json!(updated.is_some()))
         }
         "load" | "get" => {
-            let id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("run_id"))
-                .or_else(|| payload.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, payload, args], &["run_id", "id"])
                 .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
-            let found = suite
-                .get_record::<Value>("automation_run", id)
-                .storage_err()?;
-            Ok(found.unwrap_or(Value::Null))
+            Ok(suite.get_record::<Value>("automation_run", id).storage_err()?.unwrap_or(Value::Null))
         }
         "list" => {
             let filter_auto = pick_str(&[input, payload], &["automation_id"]);
@@ -1516,15 +1344,9 @@ fn dispatch_automation_run(
             suite.store.automation_runs(filter_auto, limit).map(Value::Array).storage_err()
         }
         "delete" => {
-            let id = input
-                .get("run_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| args.get("id"))
-                .and_then(|v| v.as_str())
+            let id = pick_str(&[input, args], &["run_id", "id"])
                 .ok_or(("invalid_argument", "missing 'run_id'".into()))?;
-            let deleted = suite
-                .delete_record("automation_run", id)
-                .storage_err()?;
+            let deleted = suite.delete_record("automation_run", id).storage_err()?;
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         other => Err((

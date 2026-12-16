@@ -27,6 +27,7 @@ mod memory_control;
 pub mod tui;
 mod turn_attachments;
 pub mod turn_context;
+pub(crate) mod updater_control;
 pub mod web_api;
 pub mod web_server;
 

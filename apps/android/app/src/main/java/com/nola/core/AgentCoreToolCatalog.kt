@@ -3,9 +3,6 @@ package com.nola.core
 import kotlinx.serialization.json.JsonElement
 
 object AgentCoreToolCatalog {
-    /** A caller without live broker and executor state cannot expose any tool. */
-    fun tools(executionMode: String): List<JsonElement> = emptyList()
-
     fun plan(
         executionMode: AndroidAgentExecutionMode,
         permissionMode: AndroidAgentPermissionMode = AndroidAgentPermissionMode.WorkspaceAuto,

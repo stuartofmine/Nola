@@ -41,7 +41,7 @@
     import { dismissKeyboardOnBackgroundTap } from './lib/touchKeyboard';
     onMount(initializeAppearance);
     onMount(dismissKeyboardOnBackgroundTap);
-    const primaryRoot = $derived(['/today', '/conversations', '/activity', '/settings', '/data-sources'].includes(path));
+    const primaryRoot = $derived(['/conversations', '/activity', '/settings', '/data-sources'].includes(path));
     let page = $state(loadPage(initialLocation.pathname));
     let content: HTMLDivElement;
     const UPDATE_BANNER_DISMISS_STORAGE_KEY = 'nola.web.dismissedUpdate';
@@ -146,6 +146,11 @@
                 const candidate = new URL(href, location.href);
                 if (candidate.origin === location.origin && (candidate.pathname === '/' || candidate.pathname === '/ui' || candidate.pathname === '/ui/')) {
                     candidate.pathname = '/chat';
+                    normalizedHref = candidate.href;
+                } else if (candidate.origin === location.origin && (candidate.pathname === '/today' || candidate.pathname === '/dashboard' || candidate.pathname === '/results')) {
+                    candidate.pathname = '/chat';
+                    candidate.search = '';
+                    candidate.hash = '';
                     normalizedHref = candidate.href;
                 }
             } catch { /* Let workspaceDestination handle malformed URLs. */ }
@@ -257,7 +262,7 @@
 </div>
 {/if}
 {#if primaryRoot}<div class="mobile-brand-bar"><a href="/conversations" aria-label="Nola"><span class="nola-mark">n</span><strong>Nola</strong></a><button type="button" aria-label={t($locale, 'shell.toggleAppearance')} onclick={toggleAppearance}><svg aria-hidden="true" viewBox="0 0 24 24">{#if $darkAppearance}<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>{:else}<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10Z"/>{/if}</svg></button></div>{/if}
-{#if path === '/login' || path === '/chat' || path === '/conversations' || path === '/today'}
+{#if path === '/login' || path === '/chat' || path === '/conversations'}
     {@render pageContent()}
 {:else}
 <div class="management-shell">
@@ -289,7 +294,7 @@
 {#if path !== '/chat' && path !== '/login'}
 <nav class="mobile-primary-navigation" aria-label={t($locale, 'shell.primaryNavigation')}>
     <a href="/conversations" aria-label={t($locale, 'shell.conversations')} aria-current={path === '/conversations' ? 'page' : undefined}><PrototypeIcon name="chat" size={19} /><span>{t($locale, 'shell.mobileConversations')}</span></a>
-    <a href="/activity" aria-current={['/activity', '/results', '/scheduled-actions', '/automations'].includes(path) ? 'page' : undefined}><PrototypeIcon name="clock" size={19} /><span>{t($locale, 'shell.mobileActivity')}</span></a>
+    <a href="/activity" aria-current={['/activity', '/scheduled-actions', '/automations'].includes(path) ? 'page' : undefined}><PrototypeIcon name="clock" size={19} /><span>{t($locale, 'shell.mobileActivity')}</span></a>
     <a href="/data-sources" aria-label={t($locale, 'shell.information')} aria-current={path === '/data-sources' ? 'page' : undefined}><PrototypeIcon name="folder" size={19} /><span>{t($locale, 'shell.mobileInformation')}</span></a>
     <a href="/settings" aria-current={['/settings', '/models', '/capabilities', '/model-test'].includes(path) ? 'page' : undefined}><PrototypeIcon name="settings" size={19} /><span>{t($locale, 'shell.settings')}</span></a>
 </nav>

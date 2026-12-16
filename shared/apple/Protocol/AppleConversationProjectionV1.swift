@@ -334,4 +334,240 @@ nonisolated enum AppleConversationProjectionV1 {
             return nil
         }
     }
+
+    /// Exact canonical owner tuple; never exposes a private host path or read grant.
+    struct FullOutput: Codable, Hashable, Sendable {
+        let messageID: String
+        let partID: String
+        let toolCallID: String
+        private enum CodingKeys: String, CodingKey, CaseIterable {
+            case messageID = "message_id", partID = "part_id", toolCallID = "tool_call_id"
+        }
+        private struct AnyKey: CodingKey {
+            let stringValue: String
+            let intValue: Int? = nil
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { return nil }
+        }
+        init?(messageID: String, partID: String, toolCallID: String) {
+            guard [messageID, partID, toolCallID].allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return nil }
+            self.messageID = messageID
+            self.partID = partID
+            self.toolCallID = toolCallID
+        }
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: AnyKey.self)
+            guard Set(keys.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.map(\.rawValue)) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Full output contains only an exact public owner"))
+            }
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            messageID = try values.decode(String.self, forKey: .messageID)
+            partID = try values.decode(String.self, forKey: .partID)
+            toolCallID = try values.decode(String.self, forKey: .toolCallID)
+            guard [messageID, partID, toolCallID].allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Empty full output owner"))
+            }
+        }
+    }
+
+    struct TextPart<ReviewType: Decodable & Equatable & Sendable & RawRepresentable>: Decodable, Equatable, Sendable where ReviewType.RawValue == String {
+        typealias Review = ReviewType
+        let partID: String
+        let revision: UInt64
+        let markdown: String
+        let isFinal: Bool
+        let review: ReviewType?
+        var isDisclosed: Bool { review == nil || review?.rawValue == "approved" }
+        private enum CodingKeys: String, CodingKey {
+            case revision, markdown, review
+            case partID = "part_id", isFinal = "is_final"
+        }
+    }
+
+    struct ToolPart<Origin: Decodable & Equatable & Sendable, Permission: Decodable & Equatable & Sendable, Artifact: Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
+        let executionSource: ToolExecutionSource
+        let partID: String
+        let revision: UInt64
+        let toolCallID: String
+        let capabilityID: String
+        let state: ActivityState
+        let displayKey: String?
+        let title: String
+        let summary: String?
+        let origin: Origin
+        let permission: Permission?
+        let input: StructuredValue
+        let output: StructuredValue?
+        let outputPreview: String?
+        let fullOutput: FullOutput?
+        let artifacts: [Artifact]
+        let affectedResources: [AffectedResource]
+        let startedAtMs: UInt64?
+        let finishedAtMs: UInt64?
+
+        private enum CodingKeys: String, CodingKey {
+            case revision, state, title, summary, origin, permission, input, output, artifacts
+            case partID = "part_id", toolCallID = "tool_call_id", capabilityID = "capability_id"
+            case executionSource = "execution_source"
+            case displayKey = "display_key", outputPreview = "output_preview", fullOutput = "full_output"
+            case affectedResources = "affected_resources", startedAtMs = "started_at_ms", finishedAtMs = "finished_at_ms"
+        }
+
+        init(from decoder: Decoder) throws {
+            let v = try decoder.container(keyedBy: CodingKeys.self)
+            partID = try v.decode(String.self, forKey: .partID)
+            revision = try v.decode(UInt64.self, forKey: .revision)
+            toolCallID = try v.decode(String.self, forKey: .toolCallID)
+            capabilityID = try v.decode(String.self, forKey: .capabilityID)
+            executionSource = try v.decode(ToolExecutionSource.self, forKey: .executionSource)
+            guard !capabilityID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw DecodingError.dataCorruptedError(forKey: .capabilityID, in: v, debugDescription: "Tool requires capability identity")
+            }
+            state = try v.decode(ActivityState.self, forKey: .state)
+            displayKey = try v.decodeIfPresent(String.self, forKey: .displayKey)
+            title = try v.decode(String.self, forKey: .title)
+            summary = try v.decodeIfPresent(String.self, forKey: .summary)
+            origin = try v.decode(Origin.self, forKey: .origin)
+            permission = try v.decodeIfPresent(Permission.self, forKey: .permission)
+            input = try v.decode(StructuredValue.self, forKey: .input)
+            output = v.contains(.output) ? try v.decode(StructuredValue.self, forKey: .output) : nil
+            outputPreview = try v.decodeIfPresent(String.self, forKey: .outputPreview)
+            fullOutput = try v.decodeIfPresent(FullOutput.self, forKey: .fullOutput)
+            if let fullOutput, fullOutput.partID != partID || fullOutput.toolCallID != toolCallID {
+                throw DecodingError.dataCorruptedError(forKey: .fullOutput, in: v, debugDescription: "Foreign full output owner")
+            }
+            artifacts = try v.decode([Artifact].self, forKey: .artifacts)
+            affectedResources = try v.decode([AffectedResource].self, forKey: .affectedResources)
+            startedAtMs = try v.decodeIfPresent(UInt64.self, forKey: .startedAtMs)
+            finishedAtMs = try v.decodeIfPresent(UInt64.self, forKey: .finishedAtMs)
+        }
+    }
+
+    struct CitationPart<Location: AppleSourceLocationFields & Decodable & Equatable & Sendable>: Decodable, Equatable, Sendable {
+        let partID: String
+        let revision: UInt64
+        let sourceID: String
+        let citationID: String
+        let title: String
+        let uri: String
+        let mimeType: String?
+        let section: String?
+        let location: Location?
+        let originToolCallID: String
+        let page: UInt64?
+        let lineStart: UInt64?
+        let lineEnd: UInt64?
+        let rangeStart: UInt64?
+        let rangeEnd: UInt64?
+
+        private enum CodingKeys: String, CodingKey {
+            case revision, title, uri, page, section, location
+            case partID = "part_id", sourceID = "source_id", citationID = "citation_id", mimeType = "mime_type"
+            case originToolCallID = "origin_tool_call_id", lineStart = "line_start", lineEnd = "line_end"
+            case rangeStart = "range_start", rangeEnd = "range_end"
+        }
+
+        init(from decoder: Decoder) throws {
+            let v = try decoder.container(keyedBy: CodingKeys.self)
+            partID = try v.decode(String.self, forKey: .partID)
+            revision = try v.decode(UInt64.self, forKey: .revision)
+            sourceID = try v.decode(String.self, forKey: .sourceID)
+            citationID = try v.decode(String.self, forKey: .citationID)
+            title = try v.decode(String.self, forKey: .title)
+            uri = try v.decode(String.self, forKey: .uri)
+            mimeType = try v.decodeIfPresent(String.self, forKey: .mimeType)
+            section = try v.decodeIfPresent(String.self, forKey: .section)
+            location = try v.decodeIfPresent(Location.self, forKey: .location)
+            originToolCallID = try v.decode(String.self, forKey: .originToolCallID)
+            page = try v.decodeIfPresent(UInt64.self, forKey: .page)
+            lineStart = try v.decodeIfPresent(UInt64.self, forKey: .lineStart)
+            lineEnd = try v.decodeIfPresent(UInt64.self, forKey: .lineEnd)
+            guard location?.page == page, location?.lineStart == lineStart,
+                  location?.lineEnd == lineEnd, location?.section == section else {
+                throw DecodingError.dataCorruptedError(forKey: .location, in: v,
+                    debugDescription: "Citation convenience fields differ from its exact location")
+            }
+            rangeStart = try v.decodeIfPresent(UInt64.self, forKey: .rangeStart)
+            rangeEnd = try v.decodeIfPresent(UInt64.self, forKey: .rangeEnd)
+            guard (rangeStart == nil) == (rangeEnd == nil) else {
+                throw DecodingError.dataCorruptedError(forKey: .rangeStart, in: v,
+                    debugDescription: "Citation range must have both bounds or neither")
+            }
+        }
+    }
+    enum MessageState: String, Decodable, Equatable, Sendable {
+        case pending, running, completed, cancelled, failed
+
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            switch raw {
+            case "final": self = .completed
+            default:
+                guard let value = Self(rawValue: raw) else {
+                    throw DecodingError.dataCorrupted(DecodingError.Context(
+                        codingPath: decoder.codingPath,
+                        debugDescription: "Cannot initialize MessageState from invalid String value \(raw)"
+                    ))
+                }
+                self = value
+            }
+        }
+    }
+
+    struct Message<Part: Decodable & Equatable & Sendable & AppleProjectionPartOwnershipCheckable>: Decodable, Equatable, Sendable {
+        let messageID: String
+        let role: Role
+        let state: MessageState
+        let revision: UInt64
+        let createdAtMs: Int64
+        let error: String?
+        let parts: [Part]
+        let attachmentPayload: String?
+        let replyAttribution: AppleReplyAttribution?
+
+        private enum CodingKeys: String, CodingKey {
+            case role, state, revision, parts, error
+            case messageID = "message_id", createdAtMs = "created_at_ms"
+            case attachmentPayload = "attachment_payload"
+            case replyAttribution = "reply_attribution", replyAttributionCamel = "replyAttribution"
+        }
+
+        init(messageID: String, role: Role, state: MessageState, revision: UInt64,
+             createdAtMs: Int64, error: String? = nil, parts: [Part],
+             attachmentPayload: String? = nil, replyAttribution: AppleReplyAttribution? = nil) {
+            self.messageID = messageID; self.role = role; self.state = state; self.revision = revision
+            self.createdAtMs = createdAtMs; self.error = error; self.parts = parts
+            self.attachmentPayload = attachmentPayload; self.replyAttribution = replyAttribution
+        }
+
+        init(from decoder: Decoder) throws {
+            let v = try decoder.container(keyedBy: CodingKeys.self)
+            messageID = try v.decode(String.self, forKey: .messageID)
+            role = try v.decode(Role.self, forKey: .role)
+            state = try v.decode(MessageState.self, forKey: .state)
+            revision = try v.decode(UInt64.self, forKey: .revision)
+            createdAtMs = try v.decode(Int64.self, forKey: .createdAtMs)
+            error = try v.decodeIfPresent(String.self, forKey: .error)
+            parts = try v.decode([Part].self, forKey: .parts)
+            attachmentPayload = try v.decodeIfPresent(String.self, forKey: .attachmentPayload)
+            let decodedAttribution = try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
+                ?? v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel)
+            replyAttribution = decodedAttribution?.isDefaultNola == true ? nil : decodedAttribution
+            for part in parts where !part.matchesMessageOwner(messageID) {
+                throw DecodingError.dataCorruptedError(forKey: .parts, in: v,
+                    debugDescription: "Full output belongs to a foreign message, Part or tool call")
+            }
+        }
+    }
+}
+
+nonisolated protocol AppleProjectionPartOwnershipCheckable {
+    func matchesMessageOwner(_ messageID: String) -> Bool
+}
+
+nonisolated protocol AppleSourceLocationFields {
+    var page: UInt64? { get }
+    var lineStart: UInt64? { get }
+    var lineEnd: UInt64? { get }
+    var section: String? { get }
 }

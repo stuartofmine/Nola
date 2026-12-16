@@ -27,7 +27,7 @@ extension ChatManager {
     func refreshIdleLocalTasks() {
         guard isConversationExecution, let conversation = currentConversationId,
               selectedModelInfo?.isWebBackend != true,
-              !messageInFlight, deviceAgentCoordinator == nil else { return }
+              !messageInFlight, activeCoreAgentTurnTask == nil else { return }
         let runtime = container.applicationRuntime
         let logger = self.logger
         let conversationID = conversation
@@ -59,7 +59,7 @@ extension ChatManager {
                           self.currentConversationId == conversationID,
                           self.selectedModelInfo?.isWebBackend != true,
                           !self.messageInFlight,
-                          self.deviceAgentCoordinator == nil,
+                          self.activeCoreAgentTurnTask == nil,
                           self.taskProjectionHasSameOwners(tasks, previous: self.agentTaskProjection),
                           tasks.revision >= self.agentTaskProjection.revision else { return }
                     self.agentTaskProjection = tasks
@@ -99,18 +99,6 @@ extension ChatManager {
             }
             return
         }
-        // An unpinned cold remote session must recover its Host owner first.
-        let saved = try? container.conversationStore?.getConversation(conversationId: conversation)
-        guard saved?.selectedModelInfo?.isWebBackend != true,
-              observedRemoteRun == nil, !remoteObservationUnresolved,
-              let coordinator = deviceAgentCoordinator else { return }
-        Task { [weak self] in
-            guard let self, self.currentConversationId == conversation, self.activeGenerationId == generation,
-                  self.deviceAgentCoordinator === coordinator else { return }
-            do { try await coordinator.cancelTask(taskId) }
-            catch { self.logger.log(.error, "ChatManager", "Failed to cancel Core task",
-                metadata: ["taskId": taskId, "error": error.localizedDescription]) }
-        }
     }
 
     public func sendAgentTaskGuidance(_ taskId: String, parentRunID: String, message: String) {
@@ -137,17 +125,6 @@ extension ChatManager {
                 }
             }
             return
-        }
-        let saved = try? container.conversationStore?.getConversation(conversationId: conversation)
-        guard saved?.selectedModelInfo?.isWebBackend != true,
-              observedRemoteRun == nil, !remoteObservationUnresolved,
-              let coordinator = deviceAgentCoordinator else { return }
-        Task { [weak self] in
-            guard let self, self.currentConversationId == conversation, self.activeGenerationId == generation,
-                  self.deviceAgentCoordinator === coordinator else { return }
-            do { try await coordinator.sendTaskGuidance(taskId, content: content) }
-            catch { self.logger.log(.error, "ChatManager", "Failed to guide Core task",
-                metadata: ["taskId": taskId, "error": error.localizedDescription]) }
         }
     }
 
@@ -388,102 +365,6 @@ extension ChatManager {
     }
 
 
-    /// Core supplies due work and the next lease/retry wake. This owns only
-    /// native executors and a timer; it does not choose task states or claims.
-    func recoverEmbeddedChildTasks() async {
-        guard !isConversationExecution else { return }
-        guard !inspectingEmbeddedChildWake else { embeddedChildWakeRequested = true; return }
-        inspectingEmbeddedChildWake = true
-        defer {
-            inspectingEmbeddedChildWake = false
-            if embeddedChildWakeRequested {
-                embeddedChildWakeRequested = false
-                Task { [weak self] in await self?.recoverEmbeddedChildTasks() }
-            }
-        }
-        embeddedChildWakeTask?.cancel()
-        embeddedChildWakeTask = nil
-        let runtime = container.applicationRuntime
-        do {
-            let now = Int64(Date().timeIntervalSince1970 * 1_000)
-            let plan = try await Task.detached {
-                try runtime.executeAgentCommand(.object(["type": .string("load_mobile_task_wake_plan"), "now_ms": .signedInteger(now)]))
-            }.value
-            guard let fields = plan.objectFields, case .array(let candidates)? = fields["candidates"] else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-            for candidate in candidates {
-                do { try await recoverEmbeddedChild(candidate, runtime: runtime) }
-                catch { logger.recovery("embedded_task", error: error, owner: nil) }
-            }
-            let after = candidates.isEmpty ? plan : try await Task.detached {
-                try runtime.executeAgentCommand(.object(["type": .string("load_mobile_task_wake_plan"),
-                    "now_ms": .signedInteger(Int64(Date().timeIntervalSince1970 * 1_000))]))
-            }.value
-            guard let afterFields = after.objectFields else { throw IOSApplicationRuntimeError.invalidResponse }
-            for execution in conversationExecutions.values { execution.refreshIdleLocalTasks() }
-            if let next = Self.embeddedInteger(afterFields["next_wake_at_ms"]) {
-                let delay = max(0, next - Int64(Date().timeIntervalSince1970 * 1_000))
-                embeddedChildWakeTask = Task { [weak self] in
-                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
-                    await self?.recoverEmbeddedChildTasks()
-                }
-            }
-        } catch { logger.log(.warn, "ChatManager", "Embedded task wake plan unavailable", metadata: ["error": error.localizedDescription]) }
-    }
-
-    static func embeddedInteger(_ value: AgentCoreJSONValue?) -> Int64? {
-        guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
-        return try? JSONDecoder().decode(Int64.self, from: data)
-    }
-
-    func recoverEmbeddedChild(_ candidate: AgentCoreJSONValue, runtime: IOSApplicationRuntime) async throws {
-        guard let fields = candidate.objectFields, let taskID = fields["task_id"]?.stringScalar,
-              let parent = fields["parent_conversation_id"]?.stringScalar,
-              let child = fields["child_conversation_id"]?.stringScalar,
-              let parentUUID = UUID(uuidString: parent),
-              let owner = ensureExecutionForConversation(parentUUID),
-              let invocationValue = fields["parent_invocation"], let exactFields = invocationValue.objectFields,
-              let runID = exactFields["run_id"]?.stringScalar,
-              let assistant = exactFields["assistant_message_id"]?.stringScalar,
-              let config = fields["parent_config"]?.objectFields else { throw IOSApplicationRuntimeError.invalidResponse }
-        let frozen = try IOSCanonicalAgentApplication.decodeExactRunInvocation(invocationValue,
-            conversationID: parent, runID: runID, assistantMessageID: assistant)
-        let host: IOSLocalTaskHost
-        if let existing = embeddedChildHosts[runID] { host = existing }
-        else {
-            let model = try IOSPreparedRunModel.recover(frozen, using: runtime)
-            let invocation = try model.prepareHostInvocation()
-            guard let coreSessionID = frozen.coreSessionID else { throw IOSApplicationRuntimeError.invalidResponse }
-            let policy = try AgentCoreToolCatalog.prepareBoundPlan(for: .deviceLocal,
-                expectedIdentity: .init(hostId: "ios-local", clientId: Bundle.main.bundleIdentifier ?? "nola-ios", sessionId: coreSessionID),
-                isForeground: UIApplication.shared.applicationState == .active,
-                scopedGrants: agentCorePermissionBroker.scopedGrants, applicationRuntime: runtime,
-                includeExpertTasks: try IOSExpertTaskTargetFactory.isMainContext(runtime: runtime, conversationID: parent))
-            // Child authority/config remains the Core-admitted frozen candidate.
-            // This small native transport config never starts a parent Run.
-            let transport = AgentCoreRuntimeConfig(hostId: "ios-local", model: model.modelName,
-                contextWindowTokens: Self.embeddedInteger(frozen.contextBudget.objectFields?["context_window_tokens"]).flatMap(Int.init(exactly:)),
-                reservedOutputTokens: Self.embeddedInteger(frozen.contextBudget.objectFields?["reserved_output_tokens"]).flatMap(Int.init(exactly:)) ?? 0,
-                grantedCapabilities: [])
-            guard let dependencies = config["turn_identity"]?.objectFields?["host_dependencies"] else {
-                throw IOSApplicationRuntimeError.rejected("Frozen child Host dependencies are unavailable")
-            }
-            _ = try IOSPreparedHostInvocation.decodeSkillIdentity(dependencies)
-            host = IOSLocalTaskHost(store: runtime, modelClient: TextAgentModelClient(client: model.client),
-                invocation: invocation, toolPlan: policy, hostExecutor: owner.agentCoreHostExecutor, config: transport,
-                childPermissionEvents: { [weak owner] event in await owner?.applyChildPermissionEvent(event) },
-                stateChanged: { [weak self] in await self?.recoverEmbeddedChildTasks() }, dependencies: dependencies,
-                expertTargetConfiguration: { [weak self] material in
-                    guard let self else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                    return try await self.expertTaskTargetConfiguration(material)
-                })
-            embeddedChildHosts[runID] = host
-        }
-        try await host.wake(.object(["task": .object(["id": .string(taskID),
-            "owner_session_id": .string(parent), "child_session_id": .string(child)])]))
-    }
-
     static func coldStartConversation(
         from conversations: [Conversation],
         fallbackModel: ModelInfo?,
@@ -509,7 +390,7 @@ extension ChatManager {
         if unknownEffectRecoveryChecking || unknownEffectRecovery != nil || unknownEffectRecoveryError != nil
             || unknownEffectPendingConversationID != nil { return }
         await restoreRemoteJournalIfNeeded()
-        guard deviceAgentCoordinator == nil,
+        guard activeCoreAgentTurnTask == nil,
               let conversationID = currentConversationId,
               let conversation = try? container.conversationStore?.getConversation(conversationId: conversationID),
               conversation.selectedModelInfo?.isWebBackend != true,
@@ -517,133 +398,8 @@ extension ChatManager {
                 id: conversationID.uuidString
               ) else { return }
         if projection.activeRun == nil {
-            // A prior process may have ACKed a UI input into the checkpoint.
-            // Use the same Core successor admission before checking external FIFO.
             queuedSuccessorReady = true
             scheduleQueuedSuccessorIfReady()
-            return
-        }
-        guard let runID = projection.activeRun?.runID,
-              let canonicalIdentity = try? IOSCanonicalAgentApplication.recoveryIdentity(
-                store: container.applicationRuntime, conversationID: conversationID.uuidString,
-                expectedRunID: runID) else { return }
-        let recoveryFence = IOSRecoveryObservationFence(conversationID: conversationID,
-            generation: activeGenerationId)
-        let session = conversationID.uuidString
-        do {
-            let application = IOSCanonicalAgentApplication(
-                store: container.applicationRuntime,
-                descriptor: .init(conversationID: session, conversationTitle: conversation.title ?? "",
-                    identity: canonicalIdentity, userText: "", userContentJSON: nil, contextCheckpointID: nil))
-            let frozen = try application.loadExactRunInvocation()
-            guard let coreSession = frozen.coreSessionID else { throw DeviceAgentCoordinatorError.invalidTransition }
-            let recoveryRuntime = container.applicationRuntime
-            let restoredModel = try IOSPreparedRunModel.recover(frozen, using: recoveryRuntime)
-            let restoredInvocation = try restoredModel.prepareHostInvocation()
-            let identity = AgentCoreExpectedIdentity(hostId: "ios-local",
-                clientId: Bundle.main.bundleIdentifier ?? "nola-ios", sessionId: coreSession)
-            let toolPlan = try AgentCoreToolCatalog.prepareBoundPlan(
-                for: .deviceLocal,
-                expectedIdentity: identity,
-                isForeground: UIApplication.shared.applicationState == .active,
-                scopedGrants: agentCorePermissionBroker.scopedGrants, applicationRuntime: recoveryRuntime,
-                includeExpertTasks: try IOSExpertTaskTargetFactory.isMainContext(runtime: recoveryRuntime, conversationID: frozen.conversationID)
-            )
-            let frozenSkillIdentity = try application.loadFrozenSkillIdentity(frozen)
-            let enabledSkills = try IOSPreparedHostInvocation.decodeSkillIdentity(frozenSkillIdentity)
-            await agentCoreHostExecutor.acquireAgentSession(sessionId: coreSession)
-            defer { Task { await agentCoreHostExecutor.releaseAgentSession(sessionId: coreSession) } }
-            guard recoveryFence.accepts(conversationID: currentConversationId,
-                generation: activeGenerationId, coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return }
-            await agentCoreHostExecutor.installSkillSnapshot(enabledSkills, sessionId: coreSession)
-            guard recoveryFence.accepts(conversationID: currentConversationId,
-                generation: activeGenerationId, coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return }
-            let restoredModelClient: TextAgentModelClient
-            if let capability = restoredModel.frozenModelCapability {
-                restoredModelClient = try TextAgentModelClient(client: restoredModel.client, frozenModelCapability: capability)
-            } else {
-                restoredModelClient = TextAgentModelClient(client: restoredModel.client)
-            }
-            let coordinator = DeviceAgentCoordinator(
-                modelClient: restoredModelClient,
-                childPermissionEvents: { [weak self] event in await self?.applyChildPermissionEvent(event) },
-                childTaskStateChanged: { [weak self] in await self?.container.chatManager.recoverEmbeddedChildTasks() },
-                delegationSettings: try restoredModel.mobileDelegationSettings(
-                    projectRoot: container.applicationRuntime.databaseURL.deletingLastPathComponent().path,
-                    conversationID: frozen.conversationID, using: recoveryRuntime),
-                hostExecutor: agentCoreHostExecutor,
-                toolPlan: toolPlan,
-                modelSupportsToolCalls: restoredModel.supportsToolCalls,
-                canonicalApplication: application,
-                preparedHostInvocation: restoredInvocation,
-                recoveryPreparation: { current in
-                    guard current.hasSameFrozenInvocation(as: frozen) else { throw DeviceAgentCoordinatorError.invalidTransition }
-                    try await MainActor.run {
-                        let revalidated = try IOSPreparedRunModel.recover(current, using: recoveryRuntime).prepareHostInvocation()
-                        guard revalidated.route == restoredInvocation.route,
-                              revalidated.generation == restoredInvocation.generation,
-                              revalidated.outputAdmission == restoredInvocation.outputAdmission else {
-                            throw DeviceAgentCoordinatorError.invalidTransition
-                        }
-                    }
-                },
-                hostDependencyIdentity: frozenSkillIdentity,
-                expertTargetConfiguration: { [weak self] material in
-                guard let self else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                return try await self.expertTaskTargetConfiguration(material)
-            }
-            )
-            beginAgentTrace(conversationId: conversationID,
-                assistantMessageID: canonicalIdentity.assistantMessageID)
-            deviceAgentCoordinator = coordinator
-            processingState = .streaming(progress: 0)
-            observeCommittedAssistant(
-                conversationID: session, assistantMessageID: canonicalIdentity.assistantMessageID,
-                generation: recoveryFence.generation
-            )
-            let recoveryOwner = committedAssistantOwner
-            defer {
-                if deviceAgentCoordinator === coordinator { deviceAgentCoordinator = nil }
-                if currentConversationId == conversationID,
-                   activeGenerationId == recoveryFence.generation,
-                   processingState.blocksInput {
-                    processingState = .idle
-                }
-            }
-            let stream = await coordinator.recoverExactRun(
-                sessionId: coreSession,
-                config: AgentCoreRuntimeConfig(
-                    platform: .ios,
-                    executionMode: .deviceLocal,
-                    model: restoredModel.modelName,
-                    maxIterations: 0,
-                    contextWindowTokens: restoredModel.parameters.maxContextLength,
-                    reservedOutputTokens: restoredModel.parameters.maxOutputTokens,
-                    permissionProfile: conversation.permissionMode
-                )
-            )
-            var journalScope = IOSLocalJournalPublicationScope(conversationID: session, runID: frozen.runID)
-            for try await event in stream {
-                guard deviceAgentCoordinator === coordinator,
-                      committedAssistantOwner == recoveryOwner,
-                      recoveryOwner?.generation == activeGenerationId else { return }
-                try await applyRecoveredDeviceAgentEvent(event, conversationID: session,
-                    journalScope: &journalScope, generation: recoveryFence.generation)
-            }
-            Task { [weak self] in self?.wakeLocalGoal() }
-        } catch {
-            if !(error is CancellationError), currentConversationId == conversationID,
-               activeGenerationId == recoveryFence.generation {
-                processingState = .error(error.localizedDescription)
-                if error as? IOSCanonicalAgentApplicationError == .recoveryDecisionRequired {
-                    // The recovery driver has retired before this catch. Core
-                    // may have classified a vanished worker after our initial
-                    // inspection, so observe its decision again now. This only
-                    // presents the existing user-controlled recovery surface.
-                    await discoverUnknownEffectRecovery()
-                }
-            }
-            logger.recovery("restore_run", error: error, owner: session)
         }
     }
 
@@ -651,7 +407,7 @@ extension ChatManager {
     func restoreRemoteJournalIfNeeded() async -> Bool {
         if !isConversationExecution { return await selectedExecution?.restoreRemoteJournalIfNeeded() ?? false }
         guard remoteObservationForeground, remoteStreamGeneration == nil,
-              deviceAgentCoordinator == nil, let conversationID = currentConversationId,
+              activeCoreAgentTurnTask == nil, let conversationID = currentConversationId,
               conversationID != knownUnsubmittedConversationID,
               let conversation = try? container.conversationStore?.getConversation(conversationId: conversationID),
               conversation.selectedModelInfo?.isWebBackend == true,
@@ -702,14 +458,14 @@ extension ChatManager {
                 try Task.checkCancellation()
                 guard recoveryGeneration == remoteRecoveryGeneration else { return false }
                 guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                                    coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return false }
+                                    coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
                 do {
                     let consumer = try IOSAssistantJournalConsumer(provider: provider, store: store,
                         conversationID: conversationID.uuidString, runID: owner.run, assistantID: owner.assistant)
                     try await consumer.recover()
                     guard recoveryGeneration == remoteRecoveryGeneration else { return false }
                     guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                                        coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return false }
+                                        coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
                     await refreshRemoteJournalPresentation(consumer, forceWindow: true)
                 } catch is CancellationError {
                     throw CancellationError()
@@ -721,7 +477,7 @@ extension ChatManager {
                 }
             }
             guard fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                                coordinatorIsAvailable: deviceAgentCoordinator == nil) else { return false }
+                                coordinatorIsAvailable: activeCoreAgentTurnTask == nil) else { return false }
             if let active, let assistant = active.assistant_message_id {
                 guard recoveryGeneration == remoteRecoveryGeneration else { return false }
                 observeCommittedAssistant(conversationID: conversationID.uuidString, assistantMessageID: assistant, generation: activeGenerationId)
@@ -733,7 +489,7 @@ extension ChatManager {
         }
         if recoveryGeneration == remoteRecoveryGeneration,
            fence.accepts(conversationID: currentConversationId, generation: activeGenerationId,
-                         coordinatorIsAvailable: deviceAgentCoordinator == nil), remoteObservationForeground {
+                         coordinatorIsAvailable: activeCoreAgentTurnTask == nil), remoteObservationForeground {
             startedObservation = startRemoteRunObservation(provider: provider, store: store, conversationID: conversationID)
             return startedObservation
         }
@@ -1077,45 +833,6 @@ extension ChatManager {
                 }
                 // Includes 409: observe the winner instead of submitting new input.
             }
-        }
-    }
-
-    func applyRecoveredDeviceAgentEvent(_ event: DeviceAgentCoordinatorEvent, conversationID: String,
-        journalScope: inout IOSLocalJournalPublicationScope, generation: UInt64) async throws {
-        switch event {
-        case .snapshot(let snapshot):
-            agentCoreSnapshot = snapshot
-            refreshInitialLocalAssistantMetadata(snapshot, runID: journalScope.runID)
-            if permissionOwnerProjectionRunID != snapshot.turnId, let owner = currentConversationId {
-                permissionOwnerProjectionRunID = snapshot.turnId
-                refreshPermissionOwnerProjection(conversationID: owner)
-            }
-        case .assistantJournalCommitted(let cursor):
-            _ = try await consumeLocalJournalPublication(cursor, scope: &journalScope, generation: generation)
-        case .coreTurnTerminal:
-            refreshCommittedAssistant()
-            try await refreshTerminalJournalWindow(conversationID: conversationID, generation: generation)
-            if let owner = currentConversationId { refreshPermissionOwnerProjection(conversationID: owner) }
-        case .taskProjectionUpdated(let projection):
-            if let selected = currentConversationId,
-               IOSCommittedAssistantProjection.sameConversation(selected.uuidString, conversationID),
-               taskProjectionHasSameOwners(projection, previous: agentTaskProjection),
-               projection.revision >= agentTaskProjection.revision {
-                agentTaskProjection = projection
-            }
-        case .skillRuntimeProjectionUpdated(let projection):
-            applyAgentSkillRuntimeProjection(projection)
-        case .capabilitiesActivated(let activation):
-            applyAgentCapabilityActivation(activation)
-        case .trace(let trace):
-            agentTraceContext.adopt(trace)
-            _ = applyAgentTrace(trace)
-        case .permissionRequested(let request):
-            enqueueLocalAgentPermission(request)
-        case .permissionResolved(let requestID, _, _):
-            removeLocalAgentPermission(requestId: requestID)
-        case .completed:
-            processingState = .completed
         }
     }
 

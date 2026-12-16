@@ -51,11 +51,6 @@ nonisolated enum MacMarkdownTableSyntax {
     }
 }
 
-struct MacStreamingSentenceFragment: Identifiable, Equatable, Sendable {
-    let id: String
-    let text: String
-}
-
 enum MacMarkdownInlinePreprocessor {
     /// Foundation leaves some CJK-adjacent strong spans literal when their
     /// closing punctuation is followed immediately by a Han character. Repair

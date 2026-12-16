@@ -90,7 +90,7 @@ extension ChatManager {
         if persistAsDefault { ModelSelectionManager.saveSelectedModel(model) }
         applyModelToContainer(model)
         if !isConversationExecution, let session = selectedExecution,
-           !session.processingState.blocksInput, session.deviceAgentCoordinator == nil {
+           !session.processingState.blocksInput, session.activeCoreAgentTurnTask == nil {
             session.selectedModelInfo = model
             session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
                 ?? ModelService(provider: container.llmClient)

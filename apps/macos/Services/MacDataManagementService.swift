@@ -288,27 +288,6 @@ enum MacCanonicalBackupStream {
         }
         try await append(Data("\"".utf8))
     }
-
-    static func appendConversations(
-        _ conversationIDs: [String],
-        load: (String) async throws -> MacBackupConversation?,
-        append: (Data) async throws -> Void
-    ) async throws {
-        var writesSeparator = false
-        for conversationID in conversationIDs {
-            try Task.checkCancellation()
-            let loaded = try await load(conversationID)
-            try Task.checkCancellation()
-            guard let canonical = loaded else {
-                throw MacDataManagementError.conversationUnavailable
-            }
-            let encoded = try await MacDataBackupCodec.encodeValue(canonical)
-            try Task.checkCancellation()
-            if writesSeparator { try await append(Data(",".utf8)) }
-            try await append(encoded)
-            writesSeparator = true
-        }
-    }
 }
 
 private actor MacBackupStreamWriter {

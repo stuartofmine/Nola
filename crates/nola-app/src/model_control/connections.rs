@@ -317,10 +317,6 @@ pub(crate) fn save_account(store: &Store, payload: &Value, args: &Value) -> Resu
 
 type Outcome<T> = Result<T, (&'static str, String)>;
 
-pub(crate) fn save_import(store: &Store, candidate: &Value) -> Outcome<Value> {
-    commit(store, candidate, &Value::Null, true, true)
-}
-
 pub(crate) fn save(store: &Store, payload: &Value, args: &Value, import: bool) -> Outcome<Value> {
     commit(store, payload, args, import, false)
 }

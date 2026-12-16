@@ -258,361 +258,8 @@ enum MacInlineMarkdownCache {
         return value
     }
 
-    private final class RenderedMath: @unchecked Sendable {
-        let image: NSImage
-        let baselineOffset: CGFloat
-        init(image: NSImage, baselineOffset: CGFloat) {
-            self.image = image
-            self.baselineOffset = baselineOffset
-        }
-    }
-
-    private static let mathCache: NSCache<NSString, RenderedMath> = {
-        let cache = NSCache<NSString, RenderedMath>()
-        cache.countLimit = 256
-        return cache
-    }()
-
-    /// Renders LaTeX using SwiftMath's exact typographic ascent/descent metrics (`MathImage.LayoutInfo`)
-    /// so inline equations align seamlessly with surrounding SF Pro / CJK text baselines.
-    /// When the formula contains CJK / non-Latin text (which Latin Modern Math lacks),
-    /// composites SwiftMath math segments with native macOS system-font CJK segments on
-    /// one shared baseline so Chinese labels and subscripts never render missing-glyph boxes.
     static func renderMath(latex: String, display: Bool) -> (image: NSImage, baselineOffset: CGFloat)? {
-        let key = "\(display ? "D" : "I"):\(latex)" as NSString
-        if let cached = mathCache.object(forKey: key) {
-            return (cached.image, cached.baselineOffset)
-        }
-        let rendered: (image: NSImage, baselineOffset: CGFloat)?
-        if containsNonLatinMathText(latex) {
-            rendered = renderCompositeMathWithCJK(latex: latex, display: display)
-        } else {
-            rendered = renderPureSwiftMath(latex: latex, display: display)
-        }
-        guard let rendered else { return nil }
-        mathCache.setObject(RenderedMath(image: rendered.image, baselineOffset: rendered.baselineOffset), forKey: key)
-        return rendered
-    }
-
-    private static func containsNonLatinMathText(_ latex: String) -> Bool {
-        latex.unicodeScalars.contains { scalar in
-            switch scalar.value {
-            case 0x2E80...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0x20000...0x2FA1F:
-                return true
-            default:
-                return false
-            }
-        }
-    }
-
-    private static func renderPureSwiftMath(
-        latex: String,
-        display: Bool,
-        customInsets: MTEdgeInsets? = nil
-    ) -> (image: NSImage, baselineOffset: CGFloat)? {
-        let fontSize: CGFloat = display ? 19.5 : 15.5
-        let insets = customInsets ?? MTEdgeInsets(
-            top: display ? 4 : 1,
-            left: display ? 4 : 1.5,
-            bottom: display ? 4 : 1,
-            right: display ? 4 : 1.5
-        )
-        var mathImage = MathImage(
-            latex: latex,
-            fontSize: fontSize,
-            textColor: NSColor.black,
-            labelMode: display ? .display : .text,
-            textAlignment: display ? .center : .left
-        )
-        mathImage.contentInsets = insets
-        let (error, image, layoutInfo) = mathImage.asImage()
-        guard error == nil, let image else {
-            return nil
-        }
-        image.isTemplate = true
-        image.accessibilityDescription = latex
-
-        let baselineOffset: CGFloat
-        if let layout = layoutInfo {
-            let availableHeight = max(0, image.size.height - insets.bottom - insets.top)
-            let contentHeight = max(layout.ascent + layout.descent, fontSize / 2)
-            let baselineY = (availableHeight - contentHeight) / 2 + layout.descent + insets.bottom
-            baselineOffset = -baselineY
-        } else {
-            baselineOffset = -3
-        }
-        return (image, baselineOffset)
-    }
-
-    private enum CompositeMathToken {
-        enum ScriptStyle { case normal, subscriptText, superscriptText }
-        case math(String)
-        case text(String, ScriptStyle)
-    }
-
-    /// Splits a LaTeX expression containing CJK into SwiftMath chunks and native-font
-    /// text chunks (handling `\text{...}`, `\mathrm{...}`, `\textrm{...}`, `\textbf{...}`,
-    /// `\operatorname{...}`, `_{\text{...}}`, `^{\text{...}}`, and bare CJK runs).
-    private static func tokenizeCompositeLatex(_ latex: String) -> [CompositeMathToken]? {
-        let textCommands = ["\\text", "\\textrm", "\\mathrm", "\\textbf", "\\operatorname", "\\mbox"]
-        var tokens: [CompositeMathToken] = []
-        var mathBuffer = ""
-        var index = latex.startIndex
-        var braceDepth = 0
-
-        func flushMath() {
-            if !mathBuffer.isEmpty {
-                tokens.append(.math(mathBuffer))
-                mathBuffer = ""
-            }
-        }
-
-        func readBracedContent(startingAt openBrace: String.Index) -> (content: String, after: String.Index)? {
-            guard openBrace < latex.endIndex, latex[openBrace] == "{" else { return nil }
-            var depth = 0
-            var cursor = openBrace
-            let innerStart = latex.index(after: openBrace)
-            while cursor < latex.endIndex {
-                let ch = latex[cursor]
-                if ch == "\\", latex.index(after: cursor) < latex.endIndex {
-                    cursor = latex.index(cursor, offsetBy: 2)
-                    continue
-                }
-                if ch == "{" { depth += 1 }
-                else if ch == "}" {
-                    depth -= 1
-                    if depth == 0 {
-                        return (String(latex[innerStart..<cursor]), latex.index(after: cursor))
-                    }
-                }
-                cursor = latex.index(after: cursor)
-            }
-            return nil
-        }
-
-        while index < latex.endIndex {
-            let ch = latex[index]
-            // Handle `_{\text{CJK}}` or `^{\text{CJK}}` at top level
-            if braceDepth == 0, (ch == "_" || ch == "^") {
-                let nextIdx = latex.index(after: index)
-                if nextIdx < latex.endIndex, latex[nextIdx] == "{",
-                   let outer = readBracedContent(startingAt: nextIdx) {
-                    let innerTrimmed = outer.content.trimmingCharacters(in: .whitespaces)
-                    if let cmd = textCommands.first(where: { innerTrimmed.hasPrefix($0 + "{") }),
-                       let openIdx = innerTrimmed.firstIndex(of: "{"),
-                       let innerEnd = innerTrimmed.lastIndex(of: "}"),
-                       innerEnd == innerTrimmed.index(before: innerTrimmed.endIndex) {
-                        let textBody = String(innerTrimmed[innerTrimmed.index(after: openIdx)..<innerEnd])
-                        if containsNonLatinMathText(textBody) {
-                            _ = cmd
-                            flushMath()
-                            tokens.append(.text(textBody, ch == "_" ? .subscriptText : .superscriptText))
-                            index = outer.after
-                            continue
-                        }
-                    } else if containsNonLatinMathText(innerTrimmed), !innerTrimmed.contains("\\") {
-                        flushMath()
-                        tokens.append(.text(innerTrimmed, ch == "_" ? .subscriptText : .superscriptText))
-                        index = outer.after
-                        continue
-                    }
-                }
-            }
-
-            // Handle top-level `\text{...}` containing CJK
-            if braceDepth == 0, ch == "\\" {
-                let tail = latex[index...]
-                if let cmd = textCommands.first(where: { tail.hasPrefix($0) }) {
-                    let afterCmd = latex.index(index, offsetBy: cmd.count)
-                    var bracePos = afterCmd
-                    while bracePos < latex.endIndex, latex[bracePos].isWhitespace {
-                        bracePos = latex.index(after: bracePos)
-                    }
-                    if let braced = readBracedContent(startingAt: bracePos),
-                       containsNonLatinMathText(braced.content) {
-                        flushMath()
-                        tokens.append(.text(braced.content, .normal))
-                        index = braced.after
-                        continue
-                    }
-                }
-            }
-
-            // Handle bare CJK scalar runs at top level
-            if braceDepth == 0, containsNonLatinMathText(String(ch)) {
-                flushMath()
-                var end = latex.index(after: index)
-                while end < latex.endIndex,
-                      containsNonLatinMathText(String(latex[end])) || latex[end] == " " {
-                    end = latex.index(after: end)
-                }
-                tokens.append(.text(String(latex[index..<end]), .normal))
-                index = end
-                continue
-            }
-
-            if ch == "\\" {
-                let nextIdx = latex.index(after: index)
-                if nextIdx < latex.endIndex {
-                    mathBuffer.append(ch)
-                    mathBuffer.append(latex[nextIdx])
-                    index = latex.index(after: nextIdx)
-                    continue
-                }
-            }
-            if ch == "{" { braceDepth += 1 }
-            else if ch == "}" { braceDepth = max(0, braceDepth - 1) }
-            mathBuffer.append(ch)
-            index = latex.index(after: index)
-        }
-        flushMath()
-        // If any math token still contains nested CJK (e.g. inside `\frac`), bail to fallback.
-        for token in tokens {
-            if case .math(let src) = token, containsNonLatinMathText(src) {
-                return nil
-            }
-        }
-        return tokens
-    }
-
-    private static func renderCompositeMathWithCJK(
-        latex: String,
-        display: Bool
-    ) -> (image: NSImage, baselineOffset: CGFloat)? {
-        guard let tokens = tokenizeCompositeLatex(latex), !tokens.isEmpty else {
-            return renderPlainFallbackMath(latex: latex, display: display)
-        }
-
-        struct RenderedPiece {
-            let draw: (CGPoint, CGFloat) -> Void
-            let width: CGFloat
-            let ascent: CGFloat
-            let descent: CGFloat
-        }
-
-        let baseFontSize: CGFloat = display ? 17.5 : 14.0
-        let scriptFontSize: CGFloat = display ? 12.5 : 10.5
-        let pieceInsets = MTEdgeInsets(top: 1, left: 0.5, bottom: 1, right: 0.5)
-        var pieces: [RenderedPiece] = []
-
-        for token in tokens {
-            switch token {
-            case .math(let fragment):
-                let trimmed = fragment.trimmingCharacters(in: .whitespaces)
-                if trimmed.isEmpty {
-                    let spaceWidth: CGFloat = display ? 5 : 3.5
-                    pieces.append(RenderedPiece(draw: { _, _ in }, width: spaceWidth, ascent: baseFontSize * 0.7, descent: baseFontSize * 0.2))
-                    continue
-                }
-                guard let rendered = renderPureSwiftMath(latex: fragment, display: display, customInsets: pieceInsets) else {
-                    return renderPlainFallbackMath(latex: latex, display: display)
-                }
-                let img = rendered.image
-                let baselineY = max(0, -rendered.baselineOffset)
-                let ascent = max(1, img.size.height - baselineY)
-                let descent = max(0, baselineY)
-                pieces.append(RenderedPiece(
-                    draw: { origin, baseline in
-                        let rect = CGRect(x: origin.x, y: baseline - descent, width: img.size.width, height: img.size.height)
-                        img.draw(in: rect)
-                    },
-                    width: img.size.width,
-                    ascent: ascent,
-                    descent: descent
-                ))
-            case .text(let text, let style):
-                let font: NSFont
-                let yShift: CGFloat
-                switch style {
-                case .normal:
-                    font = .systemFont(ofSize: baseFontSize, weight: .regular)
-                    yShift = 0
-                case .subscriptText:
-                    font = .systemFont(ofSize: scriptFontSize, weight: .regular)
-                    yShift = -baseFontSize * 0.22
-                case .superscriptText:
-                    font = .systemFont(ofSize: scriptFontSize, weight: .regular)
-                    yShift = baseFontSize * 0.36
-                }
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: NSColor.black
-                ]
-                let attrStr = NSAttributedString(string: text, attributes: attrs)
-                let bounds = attrStr.size()
-                let rawAscent = font.ascender
-                let rawDescent = abs(font.descender)
-                let ascent = max(1, rawAscent + yShift)
-                let descent = max(0, rawDescent - yShift)
-                let padX: CGFloat = style == .normal ? 2.0 : 1.0
-                pieces.append(RenderedPiece(
-                    draw: { origin, baseline in
-                        let drawY = baseline - rawDescent + yShift
-                        attrStr.draw(at: CGPoint(x: origin.x + padX, y: drawY))
-                    },
-                    width: ceil(bounds.width) + padX * 2,
-                    ascent: ascent,
-                    descent: descent
-                ))
-            }
-        }
-
-        let padH: CGFloat = display ? 4 : 1.5
-        let padV: CGFloat = display ? 4 : 1
-        let maxAscent = pieces.map(\.ascent).max() ?? baseFontSize
-        let maxDescent = pieces.map(\.descent).max() ?? 4
-        let totalWidth = max(1, ceil(pieces.reduce(0) { $0 + $1.width } + padH * 2))
-        let totalHeight = max(1, ceil(maxAscent + maxDescent + padV * 2))
-        let baselineY = maxDescent + padV
-
-        let capturedPieces = pieces
-        let composite = NSImage(size: NSSize(width: totalWidth, height: totalHeight), flipped: false) { _ in
-            var cursorX = padH
-            for piece in capturedPieces {
-                piece.draw(CGPoint(x: cursorX, y: 0), baselineY)
-                cursorX += piece.width
-            }
-            return true
-        }
-        composite.isTemplate = true
-        composite.accessibilityDescription = latex
-        return (composite, -baselineY)
-    }
-
-    private static func renderPlainFallbackMath(
-        latex: String,
-        display: Bool
-    ) -> (image: NSImage, baselineOffset: CGFloat)? {
-        let cleaned = latex
-            .replacingOccurrences(of: "\\text{", with: "")
-            .replacingOccurrences(of: "\\mathrm{", with: "")
-            .replacingOccurrences(of: "\\cdot", with: "·")
-            .replacingOccurrences(of: "\\times", with: "×")
-            .replacingOccurrences(of: "\\lambda", with: "λ")
-            .replacingOccurrences(of: "\\Delta", with: "Δ")
-            .replacingOccurrences(of: "\\approx", with: "≈")
-            .replacingOccurrences(of: "\\le", with: "≤")
-            .replacingOccurrences(of: "\\ge", with: "≥")
-            .replacingOccurrences(of: "{", with: "")
-            .replacingOccurrences(of: "}", with: "")
-        let font = NSFont.systemFont(ofSize: display ? 17.5 : 14.5, weight: .regular)
-        let attrStr = NSAttributedString(string: cleaned, attributes: [
-            .font: font,
-            .foregroundColor: NSColor.black
-        ])
-        let size = attrStr.size()
-        let padH: CGFloat = display ? 4 : 2
-        let padV: CGFloat = display ? 4 : 1
-        let totalWidth = max(1, ceil(size.width + padH * 2))
-        let totalHeight = max(1, ceil(size.height + padV * 2))
-        let image = NSImage(size: NSSize(width: totalWidth, height: totalHeight), flipped: false) { _ in
-            attrStr.draw(at: CGPoint(x: padH, y: padV))
-            return true
-        }
-        image.isTemplate = true
-        image.accessibilityDescription = latex
-        let baselineOffset = -(abs(font.descender) + padV)
-        return (image, baselineOffset)
+        AppleMathRenderer.renderMath(latex: latex, display: display)
     }
 
     static func text(_ source: String, mode: Mode) -> Text {
@@ -1231,10 +878,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
     }
 
     private func normalized(_ row: [String], count: Int) -> [String] {
-        if row.count >= count {
-            return Array(row.prefix(count))
-        }
-        return row + Array(repeating: "", count: count - row.count)
+        AppleMarkdownTableSerializer.normalizedRow(row, columnCount: count)
     }
 }
 
@@ -1329,15 +973,7 @@ private struct MacMathBlockView: View {
 
 enum MacMarkdownParser {
     static func preservingSoftBreaks(in source: String) -> String {
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count > 1 else { return source }
-        return lines.enumerated().map { index, line in
-            guard index < lines.count - 1 else { return line }
-            if line.trimmingCharacters(in: .whitespaces).isEmpty { return "\n" }
-            if lines[index + 1].trimmingCharacters(in: .whitespaces).isEmpty { return line + "\n" }
-            if line.hasSuffix("  ") || line.hasSuffix("\\") { return line + "\n" }
-            return line + "  \n"
-        }.joined()
+        AppleMarkdownDisplayNormalizer.preservingSoftLineBreaks(in: source, normalizeHTMLBreaks: false)
     }
 }
 
@@ -1364,20 +1000,7 @@ private struct MacTableBlockView<GridContent: View>: View {
     @State private var isExpanded = false
 
     private var markdownSource: String {
-        func escapeCell(_ text: String) -> String {
-            text.replacingOccurrences(of: "\n", with: "<br>")
-                .replacingOccurrences(of: "|", with: "\\|")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let head = "| " + headers.map(escapeCell).joined(separator: " | ") + " |"
-        let sep = "| " + headers.map { _ in "---" }.joined(separator: " | ") + " |"
-        let body = rows.map { row in
-            let cells = headers.indices.map { idx in
-                escapeCell(row.indices.contains(idx) ? row[idx] : "")
-            }
-            return "| " + cells.joined(separator: " | ") + " |"
-        }
-        return ([head, sep] + body).joined(separator: "\n")
+        AppleMarkdownTableSerializer.markdownSource(headers: headers, rows: rows)
     }
 
     private func copyMarkdown() {
@@ -1476,22 +1099,10 @@ private struct MacTableBlockView<GridContent: View>: View {
 struct MacMermaidBlockView: View {
     let source: String
     var isStreaming = false
-    private var preparing: some View {
-        Label { Text("Preparing diagram…", tableName: "Chat") } icon: {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-        }
-        .font(.callout).foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, minHeight: 190)
-        .accessibilityIdentifier("chat.diagram.preparing")
-    }
 
     var body: some View {
-        if isStreaming {
-            preparing
-        } else if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        AppleMermaidBlockView(source: source, isStreaming: isStreaming) {
             MacCodeBlockView(language: "mermaid", source: source)
-        } else {
-            AppleMermaidV11DiagramView(source: source)
         }
     }
 }
@@ -1545,9 +1156,6 @@ private struct MacCodeBlockView: View {
     var streaming = false
     var animatesInitialContent = true
     var suppressReveal = false
-    @State private var copied = false
-    @State private var copyFailed = false
-    @State private var feedbackID = UUID()
     @State private var highlightCache = MacInlineCodeHighlightCache()
     @Environment(\.colorScheme) private var colorScheme
 
@@ -1571,72 +1179,23 @@ private struct MacCodeBlockView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(language.isEmpty ? "CODE" : language.uppercased())
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .tracking(0.6)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
-                Spacer()
-                Button {
-                    NSPasteboard.general.clearContents()
-                    guard NSPasteboard.general.setString(source, forType: .string) else { copied = false; feedbackID = UUID(); copyFailed = true; return }
-                    withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
-                        copied = true
-                    }
-                    feedbackID = UUID()
-                    let feedback = feedbackID
-                    Task { @MainActor in
-                        do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
-                        guard feedbackID == feedback else { return }
-                        withAnimation(.easeOut(duration: MacDesignTokens.Motion.selection)) {
-                            copied = false
-                        }
-                    }
-                } label: {
-                    Label(
-                        copied ? String(localized: "Copied") : String(localized: "Copy Code"),
-                        systemImage: copied ? "checkmark" : "doc.on.doc"
-                    )
-                        .font(.system(size: 10.5, weight: .medium))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-                .buttonStyle(MarkdownToolbarButtonStyle(copied: copied))
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 4)
-            .frame(minHeight: 36)
-            .background(Color.primary.opacity(0.045))
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.08))
-                .frame(height: 0.5)
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                let attributed = highlightCache.text(source: source, fileExtension: fileExtension,
-                                                     dark: colorScheme == .dark, streaming: streaming)
-                MacStreamingInlineText(content: MacInlineMarkdownContent(pieces: [.attributed(attributed)]),
-                                       streaming: streaming, suppressReveal: suppressReveal,
-                                       visiblePrefixCount: animatesInitialContent ? 0 : attributed.characters.count)
+        AppleMarkdownCodeBlockView(
+            language: language,
+            source: source,
+            copyLabel: String(localized: "Copy Code"),
+            copiedLabel: String(localized: "Copied"),
+            cornerRadius: 10
+        ) {
+            let attributed = highlightCache.text(source: source, fileExtension: fileExtension,
+                                                 dark: colorScheme == .dark, streaming: streaming)
+            MacStreamingInlineText(content: MacInlineMarkdownContent(pieces: [.attributed(attributed)]),
+                                   streaming: streaming, suppressReveal: suppressReveal,
+                                   visiblePrefixCount: animatesInitialContent ? 0 : attributed.characters.count)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: true, vertical: true)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .onChange(of: source) { _, _ in feedbackID = UUID(); copied = false }
-        .alert(String(localized: "Nola could not update the clipboard."), isPresented: $copyFailed) {
-            Button("OK", role: .cancel) {}
-        }
-        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
         }
     }
 }

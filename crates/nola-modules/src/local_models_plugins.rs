@@ -501,63 +501,29 @@ pub fn probe_engine_status(engine: &str) -> Value {
     let backend_env = env_non_empty("NOLA_LLAMA_BACKEND");
 
     let (canonical_engine, env_override, bin_candidates, guide_url, default_backend): (
-        &str,
-        Option<String>,
-        &[&str],
-        Option<&str>,
-        &str,
+        &str, Option<String>, &[&str], Option<&str>, &str,
     ) = match norm.as_str() {
-        "llama.cpp" | "llama-server" | "llama" => (
-            "llama.cpp",
-            std::env::var("NOLA_LLAMA_SERVER").ok(),
-            &["llama-server"],
-            Some("https://github.com/ggml-org/llama.cpp"),
-            if std::env::consts::OS == "macos" && std::env::consts::ARCH == "aarch64" {
+        "llama.cpp" | "llama-server" | "llama" => {
+            let def_backend = if std::env::consts::OS == "macos" && std::env::consts::ARCH == "aarch64" {
                 "metal"
             } else if std::env::consts::OS == "windows" {
-                let gpu = probe_hardware()
-                    .get("gpu")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if gpu.contains("nvidia")
-                    || gpu.contains("geforce")
-                    || gpu.contains("rtx")
-                    || gpu.contains("quadro")
-                    || gpu.contains("tesla")
-                {
+                let gpu = probe_hardware()["gpu"].as_str().unwrap_or("").to_ascii_lowercase();
+                if ["nvidia", "geforce", "rtx", "quadro", "tesla"].iter().any(|k| gpu.contains(k)) {
                     "cuda"
-                } else if gpu.contains("radeon") || gpu.contains("amd") || gpu.contains("intel") {
+                } else if ["radeon", "amd", "intel"].iter().any(|k| gpu.contains(k)) {
                     "vulkan"
                 } else {
                     "cpu"
                 }
             } else {
                 "cpu"
-            },
-        ),
+            };
+            ("llama.cpp", std::env::var("NOLA_LLAMA_SERVER").ok(), &["llama-server"], Some("https://github.com/ggml-org/llama.cpp"), def_backend)
+        }
         "ollama" => ("ollama", std::env::var("NOLA_OLLAMA_BIN").ok(), &["ollama"], None, "ollama"),
-        "vllm" => (
-            "vllm",
-            std::env::var("NOLA_VLLM_BIN").ok(),
-            &["vllm"],
-            Some("https://docs.vllm.ai/en/latest/getting_started/installation.html"),
-            "cuda",
-        ),
-        "mlx" | "mlx_lm" | "mlx_lm.server" => (
-            "mlx",
-            std::env::var("NOLA_MLX_SERVER").ok(),
-            &["mlx_lm.server"],
-            None,
-            "metal",
-        ),
-        "lmstudio" | "lm-studio" | "lm_studio" | "lms" => (
-            "lmstudio",
-            std::env::var("NOLA_LMSTUDIO_BIN").ok(),
-            &["lms"],
-            Some("https://lmstudio.ai/download"),
-            "lmstudio",
-        ),
+        "vllm" => ("vllm", std::env::var("NOLA_VLLM_BIN").ok(), &["vllm"], Some("https://docs.vllm.ai/en/latest/getting_started/installation.html"), "cuda"),
+        "mlx" | "mlx_lm" | "mlx_lm.server" => ("mlx", std::env::var("NOLA_MLX_SERVER").ok(), &["mlx_lm.server"], None, "metal"),
+        "lmstudio" | "lm-studio" | "lm_studio" | "lms" => ("lmstudio", std::env::var("NOLA_LMSTUDIO_BIN").ok(), &["lms"], Some("https://lmstudio.ai/download"), "lmstudio"),
         _ => (engine.trim(), None, &[], None, "unknown"),
     };
 
@@ -568,31 +534,19 @@ pub fn probe_engine_status(engine: &str) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(find_binary_on_path)
-        .or_else(|| managed_path.clone())
+        .or(managed_path)
         .or_else(|| bin_candidates.iter().find_map(|c| find_binary_on_path(c)));
-    let managed_installed = binary_path
-        .as_ref()
-        .is_some_and(|p| p.starts_with(&managed_dir));
-    let runtime_dir = matches!(canonical_engine, "llama.cpp" | "vllm" | "mlx")
-        .then(|| managed_dir.display().to_string());
-    let llama_variants = if canonical_engine == "llama.cpp" {
-        available_llama_cpp_variants()
-    } else {
-        Vec::new()
-    };
-    let llama_meta = if canonical_engine == "llama.cpp" {
-        read_managed_runtime_meta("llama.cpp")
-    } else {
-        None
-    };
+    let managed_installed = binary_path.as_ref().is_some_and(|p| p.starts_with(&managed_dir));
+    let runtime_dir = matches!(canonical_engine, "llama.cpp" | "vllm" | "mlx").then(|| managed_dir.display().to_string());
+    let llama_variants = if canonical_engine == "llama.cpp" { available_llama_cpp_variants() } else { Vec::new() };
+    let llama_meta = (canonical_engine == "llama.cpp").then(|| read_managed_runtime_meta("llama.cpp")).flatten();
 
-    let mut lmstudio_endpoint: Option<String> = None;
-    let mut lmstudio_reachable = false;
+    let (mut lmstudio_endpoint, mut lmstudio_reachable) = (None, false);
     if canonical_engine == "lmstudio" {
         let ep = env_non_empty("NOLA_LMSTUDIO_ENDPOINT")
             .map(|s| s.trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "http://127.0.0.1:1234/v1".to_string());
+            .unwrap_or_else(|| "http://127.0.0.1:1234/v1".into());
         if let Ok(parsed) = Url::parse(&format!("{ep}/models")) {
             if is_loopback_parsed_url(&parsed) {
                 lmstudio_reachable = reqwest::blocking::Client::builder()
@@ -615,78 +569,32 @@ pub fn probe_engine_status(engine: &str) -> Value {
     } else {
         default_backend.to_string()
     };
-    let has_brew = cfg!(target_os = "macos") && find_binary_on_path("brew").is_some();
-    let has_winget = cfg!(target_os = "windows") && find_binary_on_path("winget").is_some();
-    let has_uv = find_binary_on_path("uv").is_some();
-    let has_python = find_binary_on_path("python3").is_some() || find_binary_on_path("python").is_some();
-    let has_pip = find_binary_on_path("pip3").is_some() || find_binary_on_path("pip").is_some();
+    let has_py_installer = ["uv", "python3", "python", "pip3", "pip"].iter().any(|b| find_binary_on_path(b).is_some());
     let (can_install, not_ready_reason) = match canonical_engine {
-        // llama.cpp can be independently downloaded on demand from official ggml-org releases
-        // into `~/.nola/runtimes/llama.cpp` across macOS, Windows, and Linux.
-        "llama.cpp" => {
-            if !llama_variants.is_empty() {
-                (true, "installable")
-            } else {
-                (false, "manual")
-            }
-        }
-        "ollama" => {
-            if cfg!(target_os = "macos") {
-                if has_brew { (true, "installable") } else { (false, "homebrew_missing") }
-            } else if cfg!(target_os = "windows") {
-                if has_winget { (true, "installable") } else { (false, "manual") }
-            } else {
-                (true, "installable")
-            }
-        }
-        // vLLM is installed independently into an isolated venv (`~/.nola/runtimes/vllm/venv`).
-        "vllm" => {
-            if cfg!(target_os = "windows") {
-                (false, "unsupported")
-            } else if has_uv || has_python || has_pip {
-                (true, "installable")
-            } else {
-                (false, "manual")
-            }
-        }
-        "mlx" => {
-            if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-                if has_uv || has_python || has_pip {
-                    (true, "installable")
-                } else {
-                    (false, "manual")
-                }
-            } else {
-                (false, "unsupported")
-            }
-        }
+        "llama.cpp" => if !llama_variants.is_empty() { (true, "installable") } else { (false, "manual") },
+        "ollama" if cfg!(target_os = "macos") => if find_binary_on_path("brew").is_some() { (true, "installable") } else { (false, "homebrew_missing") },
+        "ollama" if cfg!(target_os = "windows") => if find_binary_on_path("winget").is_some() { (true, "installable") } else { (false, "manual") },
+        "ollama" => (true, "installable"),
+        "vllm" if cfg!(target_os = "windows") => (false, "unsupported"),
+        "vllm" => if has_py_installer { (true, "installable") } else { (false, "manual") },
+        "mlx" if cfg!(all(target_os = "macos", target_arch = "aarch64")) => if has_py_installer { (true, "installable") } else { (false, "manual") },
+        "mlx" => (false, "unsupported"),
         "lmstudio" => (false, "manual"),
         _ => (false, "unsupported"),
     };
     let message = match &binary_path {
         Some(p) => format!("{canonical_engine} ready at {}", p.display()),
-        None if lmstudio_reachable => format!(
-            "lmstudio server reachable at {}",
-            lmstudio_endpoint.as_deref().unwrap_or("http://127.0.0.1:1234/v1")
-        ),
+        None if lmstudio_reachable => format!("lmstudio server reachable at {}", lmstudio_endpoint.as_deref().unwrap_or("http://127.0.0.1:1234/v1")),
         None if bin_candidates.is_empty() => format!("unsupported local model engine '{engine}'"),
-        None => format!(
-            "{canonical_engine} binary ({}) not found on PATH",
-            bin_candidates.join(" / ")
-        ),
+        None => format!("{canonical_engine} binary ({}) not found on PATH", bin_candidates.join(" / ")),
     };
-
     let reason = if ready {
         "ready"
     } else if bin_candidates.is_empty() {
         "unsupported"
-    } else if env_override
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty())
-    {
+    } else if env_override.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
         "invalid_override"
-    } else if canonical_engine == "lmstudio" && !lmstudio_reachable {
+    } else if canonical_engine == "lmstudio" {
         "not_running"
     } else {
         not_ready_reason
@@ -708,21 +616,11 @@ pub fn probe_engine_status(engine: &str) -> Value {
     });
     if canonical_engine == "llama.cpp" {
         if let Some(obj) = status.as_object_mut() {
-            let recommended_variant = llama_variants
-                .iter()
-                .find(|v| v.recommended)
-                .or_else(|| llama_variants.first())
-                .map(|v| v.id.clone());
-            obj.insert(
-                "availableVariants".to_string(),
-                serde_json::to_value(&llama_variants).unwrap_or_else(|_| json!([])),
-            );
-            obj.insert("recommendedVariant".to_string(), json!(recommended_variant));
-            obj.insert(
-                "installedVariant".to_string(),
-                json!(llama_meta.as_ref().map(|m| m.variant.clone())),
-            );
-            obj.insert("releaseTag".to_string(), json!(llama_cpp_release_tag()));
+            let recommended = llama_variants.iter().find(|v| v.recommended).or_else(|| llama_variants.first()).map(|v| v.id.clone());
+            obj.insert("availableVariants".into(), serde_json::to_value(&llama_variants).unwrap_or_else(|_| json!([])));
+            obj.insert("recommendedVariant".into(), json!(recommended));
+            obj.insert("installedVariant".into(), json!(llama_meta.as_ref().map(|m| m.variant.clone())));
+            obj.insert("releaseTag".into(), json!(llama_cpp_release_tag()));
         }
     }
     status
@@ -1308,305 +1206,122 @@ pub fn recommend_local_models(hardware: &Value) -> Value {
     recommend_local_models_for_source(hardware, "huggingface")
 }
 
+fn build_catalog_candidate(
+    engine: &str,
+    catalog_source: &str,
+    revision: &str,
+    device: &str,
+    repo: &str,
+    variant: &str,
+    quantized: bool,
+    dl_bytes: u64,
+    est_mem: u64,
+    native_ctx: u64,
+    files: Vec<Value>,
+) -> Value {
+    let eff_ctx = effective_default_local_context(u32::try_from(native_ctx).ok());
+    let limit_reason = if eff_ctx >= DEFAULT_LOCAL_CONTEXT_TOKENS { "target_met" } else { "native_limit" };
+    json!({
+        "repository": repo,
+        "revision": revision,
+        "source": catalog_source,
+        "variant": variant,
+        "quantized": quantized,
+        "downloadBytes": dl_bytes,
+        "estimatedMemoryBytes": est_mem,
+        "contextTokens": eff_ctx,
+        "nativeContextTokens": native_ctx,
+        "contextLimitReason": limit_reason,
+        "plan": {
+            "engine": engine,
+            "repository": repo,
+            "source": catalog_source,
+            "variant": variant,
+            "quantized": quantized,
+            "device": device,
+            "files": files
+        }
+    })
+}
+
+fn catalog_source_and_revision(source: &str) -> (&'static str, &'static str) {
+    if source.eq_ignore_ascii_case("modelscope") { ("modelscope", "master") } else { ("huggingface", "main") }
+}
+
 pub fn recommend_local_models_for_source(hardware: &Value, source: &str) -> Value {
-    let unified = hardware
-        .get("unifiedMemory")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let unified = hardware["unifiedMemory"].as_bool().unwrap_or(false);
     let uses_accelerator = hardware["llamaBackend"].as_str() != Some("cpu");
     let gpu_bytes = hardware["gpuMemoryBytes"].as_u64().filter(|&n| uses_accelerator && n > 0);
     let budget_bytes = gpu_bytes
         .filter(|_| !unified)
         .or_else(|| hardware["memoryBytes"].as_u64())
         .unwrap_or(8 * 1024 * 1024 * 1024);
+    let device = if unified && uses_accelerator { "unified" } else if gpu_bytes.is_some() { "gpu" } else { "cpu" };
+    let (catalog_source, revision) = catalog_source_and_revision(source);
 
-    let device = if unified && uses_accelerator {
-        "unified"
-    } else if gpu_bytes.is_some() {
-        "gpu"
+    let small = ("ggml-org/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_0.gguf", 563_036_064u64, Some("57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf"), 1_800_000_000u64, 262_144u64);
+    let catalog: [(&str, &str, u64, Option<&str>, u64, u64); 6] = if catalog_source == "modelscope" {
+        [
+            small,
+            ("unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", 2_740_937_888, Some("00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"), 5_500_000_000, 262_144),
+            ("unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", 5_680_522_464, Some("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"), 10_000_000_000, 262_144),
+            ("unsloth/Qwen3.8-27B-GGUF", "Qwen3.8-27B-Q4_K_M.gguf", 16_700_000_000, None, 22_000_000_000, 262_144),
+            ("unsloth/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-UD-Q4_K_M.gguf", 36_000_000_000, None, 44_000_000_000, 1_000_000),
+            ("unsloth/Qwen3.8-Flash-Next-GGUF", "Qwen3.8-Flash-Next-Q4_K_M.gguf", 119_600_000_000, None, 136_000_000_000, 262_144),
+        ]
     } else {
-        "cpu"
-    };
-
-    // Curated modern open-weight GGUF lineup scaled across 4GB -> 64GB+ machines.
-    // Verified SHA-256 digests are included where pinned; optional empty sha256 skips digest check.
-    let small = (
-        "ggml-org/Qwen3.5-0.8B-GGUF",
-        "Qwen3.5-0.8B-Q4_0.gguf",
-        563_036_064u64,
-        Some("57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf"),
-        1_800_000_000u64,
-        262_144u64,
-    );
-    let (catalog_source, revision, catalog): (
-        &str,
-        &str,
-        Vec<(&str, &str, u64, Option<&str>, u64, u64)>,
-    ) = if source.eq_ignore_ascii_case("modelscope") {
-        (
-            "modelscope",
-            "master",
-            vec![
-                small,
-                (
-                    "unsloth/Qwen3.5-4B-GGUF",
-                    "Qwen3.5-4B-Q4_K_M.gguf",
-                    2_740_937_888,
-                    Some("00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
-                    5_500_000_000,
-                    262_144,
-                ),
-                (
-                    "unsloth/Qwen3.5-9B-GGUF",
-                    "Qwen3.5-9B-Q4_K_M.gguf",
-                    5_680_522_464,
-                    Some("03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"),
-                    10_000_000_000,
-                    262_144,
-                ),
-                (
-                    "unsloth/Qwen3.8-27B-GGUF",
-                    "Qwen3.8-27B-Q4_K_M.gguf",
-                    16_700_000_000,
-                    None,
-                    22_000_000_000,
-                    262_144,
-                ),
-                (
-                    "unsloth/Qwen4-35B-A3B-GGUF",
-                    "Qwen4-35B-A3B-UD-Q4_K_M.gguf",
-                    36_000_000_000,
-                    None,
-                    44_000_000_000,
-                    1_000_000,
-                ),
-                (
-                    "unsloth/Qwen3.8-Flash-Next-GGUF",
-                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
-                    119_600_000_000,
-                    None,
-                    136_000_000_000,
-                    262_144,
-                ),
-            ],
-        )
-    } else {
-        (
-            "huggingface",
-            "main",
-            vec![
-                small,
-                (
-                    "ggml-org/Qwen3.5-4B-GGUF",
-                    "Qwen3.5-4B-Q4_K_M.gguf",
-                    3_032_091_584,
-                    Some("217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"),
-                    5_800_000_000,
-                    262_144,
-                ),
-                (
-                    "bartowski/Qwen_Qwen3.5-9B-GGUF",
-                    "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
-                    6_169_341_984,
-                    Some("d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43"),
-                    10_500_000_000,
-                    262_144,
-                ),
-                (
-                    "unsloth/Qwen3.8-27B-GGUF",
-                    "Qwen3.8-27B-Q4_K_M.gguf",
-                    16_700_000_000,
-                    None,
-                    22_000_000_000,
-                    262_144,
-                ),
-                (
-                    "ggml-org/Qwen4-35B-A3B-GGUF",
-                    "Qwen4-35B-A3B-Q4_K_M.gguf",
-                    36_000_000_000,
-                    None,
-                    44_000_000_000,
-                    1_000_000,
-                ),
-                (
-                    "unsloth/Qwen3.8-Flash-Next-GGUF",
-                    "Qwen3.8-Flash-Next-Q4_K_M.gguf",
-                    119_600_000_000,
-                    None,
-                    136_000_000_000,
-                    262_144,
-                ),
-            ],
-        )
+        [
+            small,
+            ("ggml-org/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", 3_032_091_584, Some("217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14"), 5_800_000_000, 262_144),
+            ("bartowski/Qwen_Qwen3.5-9B-GGUF", "Qwen_Qwen3.5-9B-Q4_K_M.gguf", 6_169_341_984, Some("d784ce9eda1a5a7b51e8f705a9e6310844bf4f173654d115823c775fdea56d43"), 10_500_000_000, 262_144),
+            ("unsloth/Qwen3.8-27B-GGUF", "Qwen3.8-27B-Q4_K_M.gguf", 16_700_000_000, None, 22_000_000_000, 262_144),
+            ("ggml-org/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M.gguf", 36_000_000_000, None, 44_000_000_000, 1_000_000),
+            ("unsloth/Qwen3.8-Flash-Next-GGUF", "Qwen3.8-Flash-Next-Q4_K_M.gguf", 119_600_000_000, None, 136_000_000_000, 262_144),
+        ]
     };
     let max_fit = (budget_bytes as f64 * 0.85) as u64;
+    let free_disk = hardware["freeDiskBytes"].as_u64();
     let mut candidates: Vec<Value> = catalog
         .iter()
-        .filter(|(_, _, dl_bytes, _, est_mem, _)| {
-            *est_mem <= max_fit
-                && hardware
-                    .get("freeDiskBytes")
-                    .and_then(Value::as_u64)
-                    .is_none_or(|free| free >= *dl_bytes)
-        })
-        .map(|(repo, variant, dl_bytes, sha256, est_mem, native_ctx)| {
+        .filter(|(_, _, dl, _, mem, _)| *mem <= max_fit && free_disk.is_none_or(|f| f >= *dl))
+        .map(|&(repo, variant, dl, sha256, mem, ctx)| {
             let file_entry = match sha256 {
-                Some(digest) => json!({ "path": variant, "bytes": dl_bytes, "sha256": digest }),
-                None => json!({ "path": variant, "bytes": dl_bytes }),
+                Some(digest) => json!({ "path": variant, "bytes": dl, "sha256": digest }),
+                None => json!({ "path": variant, "bytes": dl }),
             };
-            let eff_ctx = effective_default_local_context(u32::try_from(*native_ctx).ok());
-            let limit_reason = if eff_ctx >= DEFAULT_LOCAL_CONTEXT_TOKENS {
-                "target_met"
-            } else {
-                "native_limit"
-            };
-            json!({
-                "repository": repo,
-                "revision": revision,
-                "source": catalog_source,
-                "variant": variant,
-                "quantized": true,
-                "downloadBytes": dl_bytes,
-                "estimatedMemoryBytes": est_mem,
-                "contextTokens": eff_ctx,
-                "nativeContextTokens": native_ctx,
-                "contextLimitReason": limit_reason,
-                "plan": {
-                    "engine": "llama.cpp",
-                    "repository": repo,
-                    "source": catalog_source,
-                    "variant": variant,
-                    "quantized": true,
-                    "device": device,
-                    "files": [file_entry]
-                }
-            })
+            build_catalog_candidate("llama.cpp", catalog_source, revision, device, repo, variant, true, dl, mem, ctx, vec![file_entry])
         })
         .collect();
-
-    // Sort largest well-fitting model first
     candidates.reverse();
-
-    json!({
-        "hardware": hardware,
-        "candidates": candidates,
-        "recommendationSource": "catalog"
-    })
+    json!({ "hardware": hardware, "candidates": candidates, "recommendationSource": "catalog" })
 }
 
 /// Recommend modern open-weight models for independent vLLM serving (HuggingFace / ModelScope).
 pub fn recommend_vllm_models_for_source(hardware: &Value, source: &str) -> Value {
-    let unified = hardware
-        .get("unifiedMemory")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let unified = hardware["unifiedMemory"].as_bool().unwrap_or(false);
     let gpu_bytes = hardware["gpuMemoryBytes"].as_u64().filter(|&n| n > 0);
-    let budget_bytes = if unified {
-        hardware["memoryBytes"].as_u64()
-    } else {
-        gpu_bytes.or_else(|| hardware["memoryBytes"].as_u64())
-    }
-    .unwrap_or(16 * 1024 * 1024 * 1024);
-    let device = if unified {
-        "unified"
-    } else if gpu_bytes.is_some() {
-        "gpu"
-    } else {
-        "cpu"
-    };
-    let (catalog_source, revision) = if source.eq_ignore_ascii_case("modelscope") {
-        ("modelscope", "master")
-    } else {
-        ("huggingface", "main")
-    };
+    let budget_bytes = (if unified { hardware["memoryBytes"].as_u64() } else { gpu_bytes.or_else(|| hardware["memoryBytes"].as_u64()) })
+        .unwrap_or(16 * 1024 * 1024 * 1024);
+    let device = if unified { "unified" } else if gpu_bytes.is_some() { "gpu" } else { "cpu" };
+    let (catalog_source, revision) = catalog_source_and_revision(source);
     let catalog = [
-        (
-            "Qwen/Qwen3.5-4B-Instruct",
-            "BF16",
-            false,
-            8_200_000_000u64,
-            10_000_000_000u64,
-            262_144u64,
-        ),
-        (
-            "Qwen/Qwen3.5-9B-Instruct",
-            "BF16",
-            false,
-            18_000_000_000u64,
-            21_000_000_000u64,
-            262_144u64,
-        ),
-        (
-            "Qwen/Qwen3.8-27B-FP8",
-            "FP8",
-            true,
-            28_000_000_000u64,
-            32_000_000_000u64,
-            262_144u64,
-        ),
-        (
-            "Qwen/Qwen4-35B-A3B",
-            "MoE-FP8",
-            true,
-            58_000_000_000u64,
-            64_000_000_000u64,
-            1_000_000u64,
-        ),
-        (
-            "Qwen/Qwen3.8-Flash-Next",
-            "MoE-FP8",
-            true,
-            188_000_000_000u64,
-            200_000_000_000u64,
-            262_144u64,
-        ),
+        ("Qwen/Qwen3.5-4B-Instruct", "BF16", false, 8_200_000_000u64, 10_000_000_000u64, 262_144u64),
+        ("Qwen/Qwen3.5-9B-Instruct", "BF16", false, 18_000_000_000, 21_000_000_000, 262_144),
+        ("Qwen/Qwen3.8-27B-FP8", "FP8", true, 28_000_000_000, 32_000_000_000, 262_144),
+        ("Qwen/Qwen4-35B-A3B", "MoE-FP8", true, 58_000_000_000, 64_000_000_000, 1_000_000),
+        ("Qwen/Qwen3.8-Flash-Next", "MoE-FP8", true, 188_000_000_000, 200_000_000_000, 262_144),
     ];
     let max_fit = (budget_bytes as f64 * 0.90) as u64;
+    let free_disk = hardware["freeDiskBytes"].as_u64();
     let mut candidates: Vec<Value> = catalog
         .iter()
-        .filter(|(_, _, _, dl_bytes, est_mem, _)| {
-            (*est_mem <= max_fit || *est_mem <= 10_000_000_000)
-                && hardware
-                    .get("freeDiskBytes")
-                    .and_then(Value::as_u64)
-                    .is_none_or(|free| free >= *dl_bytes)
-        })
-        .map(|(repo, variant, quantized, dl_bytes, est_mem, native_ctx)| {
-            let eff_ctx = effective_default_local_context(u32::try_from(*native_ctx).ok());
-            let limit_reason = if eff_ctx >= DEFAULT_LOCAL_CONTEXT_TOKENS {
-                "target_met"
-            } else {
-                "native_limit"
-            };
-            json!({
-                "repository": repo,
-                "revision": revision,
-                "source": catalog_source,
-                "variant": variant,
-                "quantized": quantized,
-                "downloadBytes": dl_bytes,
-                "estimatedMemoryBytes": est_mem,
-                "contextTokens": eff_ctx,
-                "nativeContextTokens": native_ctx,
-                "contextLimitReason": limit_reason,
-                "plan": {
-                    "engine": "vllm",
-                    "repository": repo,
-                    "source": catalog_source,
-                    "variant": variant,
-                    "quantized": quantized,
-                    "device": device,
-                    "files": []
-                }
-            })
+        .filter(|(_, _, _, dl, mem, _)| (*mem <= max_fit || *mem <= 10_000_000_000) && free_disk.is_none_or(|f| f >= *dl))
+        .map(|&(repo, variant, quant, dl, mem, ctx)| {
+            build_catalog_candidate("vllm", catalog_source, revision, device, repo, variant, quant, dl, mem, ctx, Vec::new())
         })
         .collect();
     candidates.reverse();
-    json!({
-        "hardware": hardware,
-        "candidates": candidates,
-        "recommendationSource": "catalog"
-    })
+    json!({ "hardware": hardware, "candidates": candidates, "recommendationSource": "catalog" })
 }
 
 fn is_loopback_parsed_url(parsed: &Url) -> bool {
@@ -2249,11 +1964,7 @@ fn stream_file_sha256_hex(path: &Path) -> Result<String, String> {
 
 impl ModelDownloadManager {
     pub fn new() -> Self {
-        Self {
-            cancels: Mutex::new(BTreeMap::new()),
-            tasks: Mutex::new(BTreeMap::new()),
-            active_dests: Mutex::new(BTreeMap::new()),
-        }
+        Self { cancels: Mutex::new(BTreeMap::new()), tasks: Mutex::new(BTreeMap::new()), active_dests: Mutex::new(BTreeMap::new()) }
     }
 
     pub fn global() -> &'static Self {
@@ -2261,13 +1972,27 @@ impl ModelDownloadManager {
         GLOBAL.get_or_init(ModelDownloadManager::new)
     }
 
+    fn release_active_download(&self, download_id: &str, dest_key: &str) {
+        if let Ok(mut guard) = self.cancels.lock() {
+            guard.remove(download_id);
+        }
+        if let Ok(mut dest_guard) = self.active_dests.lock() {
+            if dest_guard.get(dest_key).map(String::as_str) == Some(download_id) {
+                dest_guard.remove(dest_key);
+            }
+        }
+    }
+
+    fn persist_status(&self, store: &Store, state: &mut ModelDownloadState, status: &str) {
+        state.status = status.into();
+        state.speed_bytes_per_sec = None;
+        state.updated_at_ms = now_ms();
+        persist_download_state(&self.tasks, store, state);
+    }
+
     /// Return all in-memory tracked download tasks (active first, then newest first).
     pub fn list_downloads(&self) -> Vec<ModelDownloadState> {
-        let mut out: Vec<ModelDownloadState> = self
-            .tasks
-            .lock()
-            .map(|g| g.values().cloned().collect())
-            .unwrap_or_default();
+        let mut out: Vec<ModelDownloadState> = self.tasks.lock().map(|g| g.values().cloned().collect()).unwrap_or_default();
         sort_download_states(&mut out);
         out
     }
@@ -2277,9 +2002,7 @@ impl ModelDownloadManager {
         let mut by_id: BTreeMap<String, ModelDownloadState> = BTreeMap::new();
         if let Ok(Some(raw)) = store.get_kv(KV_MODEL_DOWNLOADS_V2) {
             if let Ok(persisted) = serde_json::from_value::<Vec<ModelDownloadState>>(raw) {
-                for st in persisted {
-                    by_id.insert(st.download_id.clone(), st);
-                }
+                for st in persisted { by_id.insert(st.download_id.clone(), st); }
             }
         } else if let Ok(Some(raw)) = store.get_kv(KV_MODEL_DOWNLOAD_STATUS) {
             if let Ok(st) = serde_json::from_value::<ModelDownloadState>(raw) {
@@ -2289,9 +2012,7 @@ impl ModelDownloadManager {
             }
         }
         if let Ok(guard) = self.tasks.lock() {
-            for (k, v) in guard.iter() {
-                by_id.insert(k.clone(), v.clone());
-            }
+            for (k, v) in guard.iter() { by_id.insert(k.clone(), v.clone()); }
         }
         let mut out: Vec<ModelDownloadState> = by_id.into_values().collect();
         sort_download_states(&mut out);
@@ -2301,54 +2022,31 @@ impl ModelDownloadManager {
     /// Start (or resume via `Range: bytes=<existing>-`) a background local model download.
     /// Verifies HTTPS (or loopback HTTP for local mirrors/tests), streams into `<dest>.part`,
     /// verifies optional SHA-256, atomically renames to `<dest>`, and registers `LocalModelRecord`.
-    pub fn start_download(
-        &'static self,
-        store: &Store,
-        plan: ModelDownloadPlan,
-    ) -> Result<ModelDownloadState, String> {
-        let parsed = Url::parse(plan.url.trim())
-            .map_err(|e| format!("invalid model download URL: {e}"))?;
+    pub fn start_download(&'static self, store: &Store, plan: ModelDownloadPlan) -> Result<ModelDownloadState, String> {
+        let parsed = Url::parse(plan.url.trim()).map_err(|e| format!("invalid model download URL: {e}"))?;
         let is_loopback = is_loopback_parsed_url(&parsed);
         if parsed.scheme() != "https" && !(is_loopback && parsed.scheme() == "http") {
             return Err("model download URL must use https:// (or loopback http://)".into());
         }
-        let resolved_remote = if is_loopback {
-            None
-        } else {
-            Some(nola_tools::web::resolve_and_validate_public_url(parsed.as_str())?)
-        };
+        let resolved_remote = (!is_loopback)
+            .then(|| nola_tools::web::resolve_and_validate_public_url(parsed.as_str()))
+            .transpose()?;
 
-        let dest_trimmed = plan.dest_path.trim();
-        let dest_path = validate_model_dest_path(dest_trimmed)?;
-        if let Some(parent) = dest_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("failed to create download directory: {e}"))?;
-            }
+        let dest_path = validate_model_dest_path(plan.dest_path.trim())?;
+        if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create download directory: {e}"))?;
         }
-        // Re-validate after creating parent directories so no symlink appeared in parent chain.
         let dest_path = validate_model_dest_path(&dest_path.display().to_string())?;
         let dest_key = dest_path.display().to_string();
         let part_path = PathBuf::from(format!("{dest_key}.part"));
+        let download_id = plan.id.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(new_id);
 
-        let download_id = plan
-            .id
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(new_id);
-
-        // Guard against two concurrent downloads colliding on the same destination / .part file.
         {
-            let mut dest_guard = self
-                .active_dests
-                .lock()
-                .map_err(|_| "download manager lock poisoned".to_string())?;
+            let mut dest_guard = self.active_dests.lock().map_err(|_| "download manager lock poisoned".to_string())?;
             if let Some(existing_id) = dest_guard.get(&dest_key).cloned() {
                 if let Ok(tasks_guard) = self.tasks.lock() {
-                    if let Some(existing) = tasks_guard.get(&existing_id) {
-                        if is_download_active_status(&existing.status) {
-                            return Ok(existing.clone());
-                        }
+                    if let Some(existing) = tasks_guard.get(&existing_id).filter(|e| is_download_active_status(&e.status)) {
+                        return Ok(existing.clone());
                     }
                 }
             }
@@ -2381,24 +2079,17 @@ impl ModelDownloadManager {
         };
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.cancels.lock() {
-            guard.insert(download_id.clone(), Arc::clone(&cancel_flag));
-        }
+        if let Ok(mut guard) = self.cancels.lock() { guard.insert(download_id.clone(), Arc::clone(&cancel_flag)); }
         persist_download_state(&self.tasks, store, &initial_state);
 
-        let store_bg = store.clone();
-        let mut state_bg = initial_state.clone();
-        let plan_bg = plan;
-        let dest_key_bg = dest_key.clone();
+        let (store_bg, mut state_bg, dest_key_bg) = (store.clone(), initial_state.clone(), dest_key.clone());
         let spawn_res = std::thread::Builder::new()
             .name(format!("nola-model-dl-{}", &download_id[..download_id.len().min(8)]))
             .spawn(move || {
                 let outcome: Result<(), String> = (|| {
                     const MAX_REDIRECTS: usize = 5;
-                    let mut current_url = parsed;
-                    let mut current_is_loopback = is_loopback;
-                    let mut current_remote = resolved_remote;
-                    let mut resp_opt = None;
+                    let (mut current_url, mut current_is_loopback, mut current_remote, mut resp_opt) =
+                        (parsed, is_loopback, resolved_remote, None);
 
                     for hop in 0..=MAX_REDIRECTS {
                         let mut builder = reqwest::blocking::Client::builder()
@@ -2411,33 +2102,19 @@ impl ModelDownloadManager {
                             builder = builder.resolve_to_addrs(host, addrs);
                         }
                         let client = builder.build().map_err(|e| e.to_string())?;
-
                         let mut req = client.get(current_url.clone());
                         if existing_bytes > 0 {
-                            req = req.header(
-                                reqwest::header::RANGE,
-                                format!("bytes={existing_bytes}-"),
-                            );
+                            req = req.header(reqwest::header::RANGE, format!("bytes={existing_bytes}-"));
                         }
-                        let resp = req
-                            .send()
-                            .map_err(|e| format!("download request failed: {e}"))?;
+                        let resp = req.send().map_err(|e| format!("download request failed: {e}"))?;
                         let status_u16 = resp.status().as_u16();
                         if matches!(status_u16, 301 | 302 | 303 | 307 | 308) {
                             if hop == MAX_REDIRECTS {
-                                return Err(format!(
-                                    "download exceeded maximum of {MAX_REDIRECTS} redirects"
-                                ));
+                                return Err(format!("download exceeded maximum of {MAX_REDIRECTS} redirects"));
                             }
-                            let loc = resp
-                                .headers()
-                                .get(reqwest::header::LOCATION)
-                                .and_then(|v| v.to_str().ok())
-                                .ok_or_else(|| {
-                                    format!("redirect HTTP {status_u16} missing Location header")
-                                })?;
-                            let (next_url, next_host, next_addrs) =
-                                validate_download_redirect_target(&current_url, loc)?;
+                            let loc = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok())
+                                .ok_or_else(|| format!("redirect HTTP {status_u16} missing Location header"))?;
+                            let (next_url, next_host, next_addrs) = validate_download_redirect_target(&current_url, loc)?;
                             current_url = next_url.clone();
                             current_is_loopback = false;
                             current_remote = Some((next_url, next_host, next_addrs));
@@ -2447,54 +2124,35 @@ impl ModelDownloadManager {
                         break;
                     }
 
-                    let mut resp = resp_opt
-                        .ok_or_else(|| "download failed without final HTTP response".to_string())?;
+                    let mut resp = resp_opt.ok_or_else(|| "download failed without final HTTP response".to_string())?;
                     let status_code = resp.status();
-
-                    let max_download_bytes = effective_model_download_cap(plan_bg.expected_bytes);
+                    let max_download_bytes = effective_model_download_cap(plan.expected_bytes);
 
                     if status_code.as_u16() == 416 && existing_bytes > 0 {
                         if existing_bytes > max_download_bytes {
                             let _ = fs::remove_file(&part_path);
-                            return Err(format!(
-                                "download size {existing_bytes} bytes exceeds maximum allowed {max_download_bytes} bytes"
-                            ));
+                            return Err(format!("download size {existing_bytes} bytes exceeds maximum allowed {max_download_bytes} bytes"));
                         }
-                        // Existing `.part` is already at or beyond server size; proceed to verification.
                         state_bg.downloaded_bytes = existing_bytes;
                         state_bg.total_bytes = Some(existing_bytes);
                         state_bg.percent = 100.0;
                     } else if status_code.is_success() || status_code.as_u16() == 206 {
                         let is_partial = status_code.as_u16() == 206 && existing_bytes > 0;
-                        let content_len = resp.content_length();
                         let total = if is_partial {
-                            content_len
-                                .map(|rem| existing_bytes.saturating_add(rem))
-                                .or(plan_bg.expected_bytes)
+                            resp.content_length().map(|rem| existing_bytes.saturating_add(rem)).or(plan.expected_bytes)
                         } else {
-                            content_len.or(plan_bg.expected_bytes)
+                            resp.content_length().or(plan.expected_bytes)
                         };
-                        if let Some(t) = total {
-                            if t > max_download_bytes {
-                                return Err(format!(
-                                    "download size {t} bytes exceeds maximum allowed {max_download_bytes} bytes"
-                                ));
-                            }
+                        if let Some(t) = total.filter(|&t| t > max_download_bytes) {
+                            return Err(format!("download size {t} bytes exceeds maximum allowed {max_download_bytes} bytes"));
                         }
                         let mut file = if is_partial {
                             state_bg.downloaded_bytes = existing_bytes;
-                            OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(&part_path)
+                            OpenOptions::new().create(true).append(true).open(&part_path)
                                 .map_err(|e| format!("failed to open .part for resume: {e}"))?
                         } else {
                             state_bg.downloaded_bytes = 0;
-                            OpenOptions::new()
-                                .create(true)
-                                .write(true)
-                                .truncate(true)
-                                .open(&part_path)
+                            OpenOptions::new().create(true).write(true).truncate(true).open(&part_path)
                                 .map_err(|e| format!("failed to create .part file: {e}"))?
                         };
                         state_bg.total_bytes = total;
@@ -2503,48 +2161,29 @@ impl ModelDownloadManager {
                         persist_download_state(&self.tasks, &store_bg, &state_bg);
 
                         let mut buf = [0u8; 65_536];
-                        let mut since_flush_bytes = 0u64;
-                        let mut last_persist = Instant::now();
-                        let transfer_start = Instant::now();
-                        let start_bytes = state_bg.downloaded_bytes;
+                        let (mut since_flush_bytes, mut last_persist, transfer_start, start_bytes) =
+                            (0u64, Instant::now(), Instant::now(), state_bg.downloaded_bytes);
                         loop {
                             if cancel_flag.load(Ordering::Relaxed) {
-                                state_bg.status = "cancelled".into();
-                                state_bg.speed_bytes_per_sec = None;
-                                state_bg.updated_at_ms = now_ms();
-                                persist_download_state(&self.tasks, &store_bg, &state_bg);
+                                self.persist_status(&store_bg, &mut state_bg, "cancelled");
                                 return Ok(());
                             }
-                            let n = resp
-                                .read(&mut buf)
-                                .map_err(|e| format!("download stream error: {e}"))?;
-                            if n == 0 {
-                                break;
-                            }
-                            let next_downloaded =
-                                state_bg.downloaded_bytes.saturating_add(n as u64);
+                            let n = resp.read(&mut buf).map_err(|e| format!("download stream error: {e}"))?;
+                            if n == 0 { break; }
+                            let next_downloaded = state_bg.downloaded_bytes.saturating_add(n as u64);
                             if next_downloaded > max_download_bytes {
                                 drop(file);
                                 let _ = fs::remove_file(&part_path);
-                                return Err(format!(
-                                    "download exceeded maximum allowed size of {max_download_bytes} bytes"
-                                ));
+                                return Err(format!("download exceeded maximum allowed size of {max_download_bytes} bytes"));
                             }
-                            file.write_all(&buf[..n])
-                                .map_err(|e| format!("disk write error: {e}"))?;
+                            file.write_all(&buf[..n]).map_err(|e| format!("disk write error: {e}"))?;
                             state_bg.downloaded_bytes = next_downloaded;
                             since_flush_bytes = since_flush_bytes.saturating_add(n as u64);
-                            if since_flush_bytes >= 262_144
-                                || last_persist.elapsed() >= Duration::from_millis(200)
-                            {
-                                state_bg.percent =
-                                    compute_percent(state_bg.downloaded_bytes, state_bg.total_bytes);
+                            if since_flush_bytes >= 262_144 || last_persist.elapsed() >= Duration::from_millis(200) {
+                                state_bg.percent = compute_percent(state_bg.downloaded_bytes, state_bg.total_bytes);
                                 let elapsed = transfer_start.elapsed().as_secs_f64();
                                 if elapsed > 0.05 {
-                                    let session_bytes =
-                                        state_bg.downloaded_bytes.saturating_sub(start_bytes);
-                                    state_bg.speed_bytes_per_sec =
-                                        Some((session_bytes as f64 / elapsed) as u64);
+                                    state_bg.speed_bytes_per_sec = Some((state_bg.downloaded_bytes.saturating_sub(start_bytes) as f64 / elapsed) as u64);
                                 }
                                 state_bg.updated_at_ms = now_ms();
                                 persist_download_state(&self.tasks, &store_bg, &state_bg);
@@ -2558,110 +2197,61 @@ impl ModelDownloadManager {
                     }
 
                     if cancel_flag.load(Ordering::Relaxed) {
-                        state_bg.status = "cancelled".into();
-                        state_bg.speed_bytes_per_sec = None;
-                        state_bg.updated_at_ms = now_ms();
-                        persist_download_state(&self.tasks, &store_bg, &state_bg);
+                        self.persist_status(&store_bg, &mut state_bg, "cancelled");
                         return Ok(());
                     }
 
-                    // Verification phase
-                    state_bg.status = "verifying".into();
-                    state_bg.speed_bytes_per_sec = None;
-                    state_bg.percent = compute_percent(
-                        state_bg.downloaded_bytes,
-                        state_bg.total_bytes.or(Some(state_bg.downloaded_bytes)),
-                    );
-                    state_bg.updated_at_ms = now_ms();
-                    persist_download_state(&self.tasks, &store_bg, &state_bg);
+                    state_bg.percent = compute_percent(state_bg.downloaded_bytes, state_bg.total_bytes.or(Some(state_bg.downloaded_bytes)));
+                    self.persist_status(&store_bg, &mut state_bg, "verifying");
 
                     let computed_sha = stream_file_sha256_hex(&part_path)?;
-                    if let Some(expected_sha) = plan_bg
-                        .sha256
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
+                    if let Some(expected_sha) = plan.sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                         if !computed_sha.eq_ignore_ascii_case(expected_sha) {
                             let _ = fs::remove_file(&part_path);
-                            return Err(format!(
-                                "SHA-256 mismatch: expected {expected_sha}, got {computed_sha}"
-                            ));
+                            return Err(format!("SHA-256 mismatch: expected {expected_sha}, got {computed_sha}"));
                         }
                     }
                     state_bg.sha256 = Some(computed_sha);
 
-                    // Atomic rename & register local model in Store
-                    fs::rename(&part_path, &dest_path)
-                        .map_err(|e| format!("atomic rename failed: {e}"))?;
-                    let final_size = fs::metadata(&dest_path)
-                        .map(|m| m.len())
-                        .unwrap_or(state_bg.downloaded_bytes);
+                    fs::rename(&part_path, &dest_path).map_err(|e| format!("atomic rename failed: {e}"))?;
+                    let final_size = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(state_bg.downloaded_bytes);
                     let dest_path_str = dest_path.display().to_string();
                     let existing_id = store_bg
                         .list_module_records::<LocalModelRecord>(KIND_LOCAL_MODEL)
                         .ok()
-                        .and_then(|recs| {
-                            recs.into_iter()
-                                .find(|r| r.path.as_deref() == Some(dest_path_str.as_str()))
-                                .map(|r| r.id)
-                        });
+                        .and_then(|recs| recs.into_iter().find(|r| r.path.as_deref() == Some(dest_path_str.as_str())).map(|r| r.id));
                     let model_rec = LocalModelRecord {
                         id: existing_id.unwrap_or_else(new_id),
-                        name: plan_bg.name.clone(),
-                        engine: plan_bg.engine.clone(),
+                        name: plan.name.clone(),
+                        engine: plan.engine.clone(),
                         path: Some(dest_path_str),
                         size_bytes: final_size,
-                        quantization: plan_bg.quantization.clone(),
+                        quantization: plan.quantization.clone(),
                         installed: true,
                         updated_at_ms: now_ms(),
                     };
-                    store_bg
-                        .put_module_record(KIND_LOCAL_MODEL, &model_rec.id, &model_rec)
+                    store_bg.put_module_record(KIND_LOCAL_MODEL, &model_rec.id, &model_rec)
                         .map_err(|e| format!("failed to register local model: {e}"))?;
 
-                    state_bg.status = "installed".into();
                     state_bg.downloaded_bytes = final_size;
                     state_bg.total_bytes = Some(final_size);
                     state_bg.percent = 100.0;
-                    state_bg.speed_bytes_per_sec = None;
                     state_bg.model_id = Some(model_rec.id);
-                    state_bg.updated_at_ms = now_ms();
-                    persist_download_state(&self.tasks, &store_bg, &state_bg);
+                    self.persist_status(&store_bg, &mut state_bg, "installed");
                     Ok(())
                 })();
 
                 if let Err(err) = outcome {
-                    state_bg.status = "failed".into();
-                    state_bg.speed_bytes_per_sec = None;
                     state_bg.error = Some(err);
-                    state_bg.updated_at_ms = now_ms();
-                    persist_download_state(&self.tasks, &store_bg, &state_bg);
+                    self.persist_status(&store_bg, &mut state_bg, "failed");
                 }
-                if let Ok(mut guard) = self.cancels.lock() {
-                    guard.remove(&state_bg.download_id);
-                }
-                if let Ok(mut dest_guard) = self.active_dests.lock() {
-                    if dest_guard.get(&dest_key_bg).map(String::as_str)
-                        == Some(state_bg.download_id.as_str())
-                    {
-                        dest_guard.remove(&dest_key_bg);
-                    }
-                }
+                self.release_active_download(&state_bg.download_id, &dest_key_bg);
             });
 
         if let Err(e) = spawn_res {
-            if let Ok(mut guard) = self.cancels.lock() {
-                guard.remove(&download_id);
-            }
-            if let Ok(mut dest_guard) = self.active_dests.lock() {
-                if dest_guard.get(&dest_key).map(String::as_str) == Some(download_id.as_str()) {
-                    dest_guard.remove(&dest_key);
-                }
-            }
+            self.release_active_download(&download_id, &dest_key);
             return Err(format!("failed to spawn download thread: {e}"));
         }
-
         Ok(initial_state)
     }
 
@@ -2672,12 +2262,7 @@ impl ModelDownloadManager {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
-            .or_else(|| {
-                self.list_downloads()
-                    .into_iter()
-                    .find(|d| is_download_active_status(&d.status))
-                    .map(|d| d.download_id)
-            })
+            .or_else(|| self.list_downloads().into_iter().find(|d| is_download_active_status(&d.status)).map(|d| d.download_id))
             .unwrap_or_default();
 
         let mut found = false;
@@ -2688,92 +2273,57 @@ impl ModelDownloadManager {
                     found = true;
                 }
             }
-            let updated_mem = if let Ok(mut guard) = self.tasks.lock() {
-                if let Some(st) = guard.get_mut(&target_id) {
-                    if is_download_active_status(&st.status) {
-                        st.status = "cancelled".into();
-                        st.speed_bytes_per_sec = None;
-                        st.updated_at_ms = now_ms();
-                        Some(st.clone())
-                    } else {
-                        None
-                    }
+            let updated_mem = self.tasks.lock().ok().and_then(|mut guard| {
+                let st = guard.get_mut(&target_id)?;
+                if is_download_active_status(&st.status) {
+                    st.status = "cancelled".into();
+                    st.speed_bytes_per_sec = None;
+                    st.updated_at_ms = now_ms();
+                    Some(st.clone())
                 } else {
                     None
                 }
-            } else {
-                None
-            };
+            });
             if let Some(st) = updated_mem {
                 persist_download_state(&self.tasks, store, &st);
             } else if let Ok(Some(mut st)) = store.get_kv(&format!("local_model_download:{target_id}")) {
-                if let Some(obj) = st.as_object_mut() {
-                    if obj.get("status").and_then(|v| v.as_str()) == Some("downloading") {
-                        obj.insert("status".into(), json!("cancelled"));
-                        obj.insert("updatedAtMs".into(), json!(now_ms()));
-                        let _ = store.set_kv(&format!("local_model_download:{target_id}"), &st);
-                        let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &st);
-                    }
+                if let Some(obj) = st.as_object_mut().filter(|o| o.get("status").and_then(Value::as_str) == Some("downloading")) {
+                    obj.insert("status".into(), json!("cancelled"));
+                    obj.insert("updatedAtMs".into(), json!(now_ms()));
+                    let _ = store.set_kv(&format!("local_model_download:{target_id}"), &st);
+                    let _ = store.set_kv(KV_MODEL_DOWNLOAD_STATUS, &st);
                 }
             }
         }
-        Ok(json!({
-            "downloadId": target_id,
-            "cancelRequested": found
-        }))
+        Ok(json!({ "downloadId": target_id, "cancelRequested": found }))
     }
 
     /// Return the latest download status (preferring most recent active live task, falling back to KV).
     pub fn current_status(&self, store: &Store) -> Value {
-        let live = self.list_downloads();
-        if let Some(primary) = live.first() {
-            if let Ok(v) = serde_json::to_value(primary) {
-                return v;
-            }
+        if let Some(v) = self.list_downloads().first().and_then(|p| serde_json::to_value(p).ok()) {
+            return v;
         }
-        let mut val = store
-            .get_kv(KV_MODEL_DOWNLOAD_STATUS)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| json!({ "status": "idle" }));
+        let mut val = store.get_kv(KV_MODEL_DOWNLOAD_STATUS).ok().flatten().unwrap_or_else(|| json!({ "status": "idle" }));
         if let Some(obj) = val.as_object_mut() {
-            let status = obj
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("idle");
+            let status = obj.get("status").and_then(Value::as_str).unwrap_or("idle");
             if status != "idle" {
                 if status == "completed" {
                     obj.insert("status".into(), json!("installed"));
                 }
                 if !obj.contains_key("id") {
-                    if let Some(dl_id) = obj.get("downloadId").cloned() {
-                        obj.insert("id".into(), dl_id);
-                    }
+                    if let Some(dl_id) = obj.get("downloadId").cloned() { obj.insert("id".into(), dl_id); }
                 }
-                if obj
-                    .get("repository")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.trim().is_empty())
-                    .unwrap_or(true)
-                {
-                    let name = obj
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let url_opt = obj
+                if obj.get("repository").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+                    let name = obj.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    let (repo, src) = obj
                         .get("url")
-                        .and_then(|v| v.as_str())
-                        .and_then(|u| Url::parse(u).ok());
-                    let (repo, src) = match url_opt {
-                        Some(u) => derive_download_repo_and_source(&u, &name),
-                        None => (name, default_download_source()),
-                    };
+                        .and_then(Value::as_str)
+                        .and_then(|u| Url::parse(u).ok())
+                        .map_or_else(|| (name.clone(), default_download_source()), |u| derive_download_repo_and_source(&u, &name));
                     obj.insert("repository".into(), json!(repo));
                     obj.entry("source").or_insert_with(|| json!(src));
                 } else {
-                    obj.entry("source")
-                        .or_insert_with(|| json!(default_download_source()));
+                    obj.entry("source").or_insert_with(|| json!(default_download_source()));
                 }
             }
         }
@@ -3014,12 +2564,18 @@ impl Default for ManagedEngineSetupManager {
     }
 }
 
+fn wants_llama_variant_switch(canonical: &str, opt_in_install: bool, requested: Option<&str>, probed: &Value) -> bool {
+    let managed = probed["managed"].as_bool().unwrap_or(false);
+    let installed = probed["installedVariant"].as_str();
+    canonical == "llama.cpp"
+        && opt_in_install
+        && requested.is_some()
+        && (!managed || installed.is_none_or(|cur| !cur.eq_ignore_ascii_case(requested.unwrap_or(""))))
+}
+
 impl ManagedEngineSetupManager {
     pub fn new() -> Self {
-        Self {
-            state: Mutex::new(EngineSetupState::idle("llama.cpp")),
-            cancel_flag: Mutex::new(None),
-        }
+        Self { state: Mutex::new(EngineSetupState::idle("llama.cpp")), cancel_flag: Mutex::new(None) }
     }
 
     pub fn global() -> &'static Self {
@@ -3028,17 +2584,12 @@ impl ManagedEngineSetupManager {
     }
 
     pub fn current_status(&self) -> EngineSetupState {
-        self.state
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| EngineSetupState::idle("llama.cpp"))
+        self.state.lock().map(|s| s.clone()).unwrap_or_else(|_| EngineSetupState::idle("llama.cpp"))
     }
 
     pub fn cancel(&self) -> EngineSetupState {
         if let Ok(guard) = self.cancel_flag.lock() {
-            if let Some(flag) = guard.as_ref() {
-                flag.store(true, Ordering::Relaxed);
-            }
+            if let Some(flag) = guard.as_ref() { flag.store(true, Ordering::Relaxed); }
         }
         if let Ok(mut st) = self.state.lock() {
             if st.is_active() {
@@ -3060,40 +2611,32 @@ impl ManagedEngineSetupManager {
         }
     }
 
-    pub fn start_async(
-        &'static self,
-        engine: &str,
-        opt_in_install: bool,
-        variant: Option<&str>,
-    ) -> EngineSetupState {
+    fn finish_task_state(&self, task_id: &str, status: &str, percent: Option<f64>, msg: Option<String>, err: Option<String>, variant: Option<String>) {
+        self.update_state(|st| {
+            if st.task_id != task_id { return; }
+            if let Some(v) = variant { st.variant = Some(v); }
+            st.status = status.into();
+            st.phase = status.into();
+            st.speed_bytes_per_sec = 0;
+            if let Some(p) = percent { st.percent = p; }
+            st.error = err;
+            st.message = msg;
+        });
+    }
+
+    pub fn start_async(&'static self, engine: &str, opt_in_install: bool, variant: Option<&str>) -> EngineSetupState {
         let probed = probe_engine_status(engine);
-        let canonical = probed
-            .get("engine")
-            .and_then(|v| v.as_str())
-            .unwrap_or(engine)
-            .to_string();
+        let canonical = probed["engine"].as_str().unwrap_or(engine).to_string();
         let requested_variant = variant.map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
 
-        // If already running, return current active state without spawning a duplicate install.
         if let Ok(st) = self.state.lock() {
-            if st.is_active() {
-                return st.clone();
-            }
+            if st.is_active() { return st.clone(); }
         }
 
-        let ready = probed.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-        let managed = probed.get("managed").and_then(|v| v.as_bool()).unwrap_or(false);
-        let installed_variant = probed.get("installedVariant").and_then(|v| v.as_str());
-        let wants_variant_switch = canonical == "llama.cpp"
-            && opt_in_install
-            && requested_variant.is_some()
-            && (!managed
-                || installed_variant
-                    .map(|cur| !cur.eq_ignore_ascii_case(requested_variant.as_deref().unwrap_or("")))
-                    .unwrap_or(true));
-
+        let ready = probed["ready"].as_bool().unwrap_or(false);
+        let installed_variant = probed["installedVariant"].as_str();
         let now = now_ms();
-        if ready && !wants_variant_switch {
+        if ready && !wants_llama_variant_switch(&canonical, opt_in_install, requested_variant.as_deref(), &probed) {
             let done = EngineSetupState {
                 task_id: new_id(),
                 engine: canonical,
@@ -3104,26 +2647,18 @@ impl ManagedEngineSetupManager {
                 total_bytes: None,
                 percent: 100.0,
                 speed_bytes_per_sec: 0,
-                message: probed
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string)
-                    .or_else(|| Some("Engine already ready".into())),
+                message: probed["message"].as_str().map(ToString::to_string).or_else(|| Some("Engine already ready".into())),
                 error: None,
                 started_at_ms: now,
                 updated_at_ms: now,
             };
-            if let Ok(mut st) = self.state.lock() {
-                *st = done.clone();
-            }
+            if let Ok(mut st) = self.state.lock() { *st = done.clone(); }
             return done;
         }
 
         if !opt_in_install {
             let idle = EngineSetupState::idle(&canonical);
-            if let Ok(mut st) = self.state.lock() {
-                *st = idle.clone();
-            }
+            if let Ok(mut st) = self.state.lock() { *st = idle.clone(); }
             return idle;
         }
 
@@ -3144,16 +2679,10 @@ impl ManagedEngineSetupManager {
             updated_at_ms: now,
         };
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut st) = self.state.lock() {
-            *st = initial.clone();
-        }
-        if let Ok(mut cf) = self.cancel_flag.lock() {
-            *cf = Some(Arc::clone(&cancel_flag));
-        }
+        if let Ok(mut st) = self.state.lock() { *st = initial.clone(); }
+        if let Ok(mut cf) = self.cancel_flag.lock() { *cf = Some(Arc::clone(&cancel_flag)); }
 
-        let task_id_bg = task_id.clone();
-        let canonical_bg = canonical.clone();
-        let variant_bg = requested_variant.clone();
+        let (task_id_bg, canonical_bg, variant_bg) = (task_id.clone(), canonical.clone(), requested_variant);
         let spawn_res = std::thread::Builder::new()
             .name(format!("nola-engine-setup-{}", &task_id[..task_id.len().min(8)]))
             .spawn(move || {
@@ -3162,145 +2691,61 @@ impl ManagedEngineSetupManager {
                     let res = install_managed_llama_cpp_runtime_variant_with_progress(
                         variant_bg.as_deref(),
                         Some(&cancel_flag),
-                        Some(&|phase: &str, downloaded: u64, total: Option<u64>, speed: u64, msg: Option<&str>| {
+                        Some(&|phase, downloaded, total, speed, msg| {
                             self.update_state(|st| {
-                                if st.task_id != task_id_bg {
-                                    return;
-                                }
+                                if st.task_id != task_id_bg { return; }
                                 st.status = phase.to_string();
                                 st.phase = phase.to_string();
                                 st.downloaded_bytes = downloaded;
-                                if total.is_some() {
-                                    st.total_bytes = total;
-                                }
+                                if total.is_some() { st.total_bytes = total; }
                                 st.percent = compute_percent(downloaded, st.total_bytes);
                                 st.speed_bytes_per_sec = speed;
-                                if let Some(m) = msg {
-                                    st.message = Some(m.to_string());
-                                }
+                                if let Some(m) = msg { st.message = Some(m.to_string()); }
                             });
                         }),
                     );
                     match res {
-                        Ok((_bin_path, installed_var)) => {
+                        Ok((_, installed_var)) => {
                             let post = probe_engine_status(&canonical_bg);
-                            let post_ready =
-                                post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-                            self.update_state(|st| {
-                                if st.task_id != task_id_bg {
-                                    return;
-                                }
-                                st.variant = Some(installed_var.id);
-                                st.speed_bytes_per_sec = 0;
-                                if post_ready {
-                                    st.status = "completed".into();
-                                    st.phase = "completed".into();
-                                    st.percent = 100.0;
-                                    st.error = None;
-                                    st.message = post
-                                        .get("message")
-                                        .and_then(|v| v.as_str())
-                                        .map(ToString::to_string)
-                                        .or_else(|| Some("llama.cpp runtime installed".into()));
-                                } else {
-                                    let err_msg = post
-                                        .get("message")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("llama.cpp runtime installed but binary is not ready")
-                                        .to_string();
-                                    st.status = "failed".into();
-                                    st.phase = "failed".into();
-                                    st.error = Some(err_msg.clone());
-                                    st.message = Some(err_msg);
-                                }
-                            });
+                            if post["ready"].as_bool().unwrap_or(false) {
+                                let msg = post["message"].as_str().map(ToString::to_string).or_else(|| Some("llama.cpp runtime installed".into()));
+                                self.finish_task_state(&task_id_bg, "completed", Some(100.0), msg, None, Some(installed_var.id));
+                            } else {
+                                let err = post["message"].as_str().unwrap_or("llama.cpp runtime installed but binary is not ready").to_string();
+                                self.finish_task_state(&task_id_bg, "failed", None, Some(err.clone()), Some(err), Some(installed_var.id));
+                            }
+                        }
+                        Err(err) if is_cancelled() || err == "cancelled" => {
+                            self.finish_task_state(&task_id_bg, "cancelled", None, Some("Engine installation cancelled".into()), None, None);
                         }
                         Err(err) => {
-                            self.update_state(|st| {
-                                if st.task_id != task_id_bg {
-                                    return;
-                                }
-                                st.speed_bytes_per_sec = 0;
-                                if is_cancelled() || err == "cancelled" {
-                                    st.status = "cancelled".into();
-                                    st.phase = "cancelled".into();
-                                    st.error = None;
-                                    st.message = Some("Engine installation cancelled".into());
-                                } else {
-                                    st.status = "failed".into();
-                                    st.phase = "failed".into();
-                                    st.error = Some(err.clone());
-                                    st.message =
-                                        Some(format!("Managed llama.cpp runtime install failed: {err}"));
-                                }
-                            });
+                            let msg = format!("Managed llama.cpp runtime install failed: {err}");
+                            self.finish_task_state(&task_id_bg, "failed", None, Some(msg), Some(err), None);
                         }
                     }
                 } else {
-                    let setup = run_engine_setup_with_opt_in_and_variant(
-                        &canonical_bg,
-                        true,
-                        variant_bg.as_deref(),
-                    );
-                    let post_ready = setup.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let err_opt = setup
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string);
-                    let msg_opt = setup
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .map(ToString::to_string);
-                    self.update_state(|st| {
-                        if st.task_id != task_id_bg {
-                            return;
-                        }
-                        st.speed_bytes_per_sec = 0;
-                        if is_cancelled() {
-                            st.status = "cancelled".into();
-                            st.phase = "cancelled".into();
-                            st.error = None;
-                            st.message = Some("Engine installation cancelled".into());
-                        } else if post_ready && err_opt.is_none() {
-                            st.status = "completed".into();
-                            st.phase = "completed".into();
-                            st.percent = 100.0;
-                            st.error = None;
-                            st.message = msg_opt.or_else(|| Some("Engine installed".into()));
-                        } else {
-                            let err_str = err_opt.unwrap_or_else(|| {
-                                msg_opt
-                                    .clone()
-                                    .unwrap_or_else(|| format!("Failed to install {canonical_bg}"))
-                            });
-                            st.status = "failed".into();
-                            st.phase = "failed".into();
-                            st.error = Some(err_str);
-                            st.message = msg_opt;
-                        }
-                    });
+                    let setup = run_engine_setup_with_opt_in_and_variant(&canonical_bg, true, variant_bg.as_deref());
+                    let post_ready = setup["ready"].as_bool().unwrap_or(false);
+                    let err_opt = setup["error"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+                    let msg_opt = setup["message"].as_str().map(ToString::to_string);
+                    if is_cancelled() {
+                        self.finish_task_state(&task_id_bg, "cancelled", None, Some("Engine installation cancelled".into()), None, None);
+                    } else if post_ready && err_opt.is_none() {
+                        self.finish_task_state(&task_id_bg, "completed", Some(100.0), msg_opt.or_else(|| Some("Engine installed".into())), None, None);
+                    } else {
+                        let err_str = err_opt.unwrap_or_else(|| msg_opt.clone().unwrap_or_else(|| format!("Failed to install {canonical_bg}")));
+                        self.finish_task_state(&task_id_bg, "failed", None, msg_opt, Some(err_str), None);
+                    }
                 }
-                if let Ok(mut cf) = self.cancel_flag.lock() {
-                    *cf = None;
-                }
+                if let Ok(mut cf) = self.cancel_flag.lock() { *cf = None; }
             });
 
         if let Err(e) = spawn_res {
             let err_msg = format!("failed to spawn engine setup thread: {e}");
-            self.update_state(|st| {
-                st.status = "failed".into();
-                st.phase = "failed".into();
-                st.error = Some(err_msg.clone());
-                st.message = Some(err_msg);
-            });
-            if let Ok(mut cf) = self.cancel_flag.lock() {
-                *cf = None;
-            }
+            self.finish_task_state(&task_id, "failed", None, Some(err_msg.clone()), Some(err_msg), None);
+            if let Ok(mut cf) = self.cancel_flag.lock() { *cf = None; }
             return self.current_status();
         }
-
         initial
     }
 }
@@ -3337,26 +2782,20 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
 ) -> Result<(PathBuf, LlamaRuntimeVariant), String> {
     let is_cancelled = || cancel_flag.is_some_and(|f| f.load(Ordering::Relaxed));
     let report = |phase: &str, downloaded: u64, total: Option<u64>, speed: u64, msg: Option<&str>| {
-        if let Some(cb) = progress {
-            cb(phase, downloaded, total, speed, msg);
-        }
+        if let Some(cb) = progress { cb(phase, downloaded, total, speed, msg); }
     };
     let available = available_llama_cpp_variants();
     if available.is_empty() {
-        return Err("unsupported_platform_for_llama_cpp_download".to_string());
+        return Err("unsupported_platform_for_llama_cpp_download".into());
     }
-    let requested = variant_id.map(str::trim).filter(|s| !s.is_empty());
-    let variant = match requested {
+    let variant = match variant_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(req_id) => available
             .iter()
             .find(|v| v.id.eq_ignore_ascii_case(req_id))
             .cloned()
             .ok_or_else(|| {
                 let ids: Vec<&str> = available.iter().map(|v| v.id.as_str()).collect();
-                format!(
-                    "unknown llama.cpp runtime variant '{req_id}'; available variants: {}",
-                    ids.join(", ")
-                )
+                format!("unknown llama.cpp runtime variant '{req_id}'; available variants: {}", ids.join(", "))
             })?,
         None => available
             .iter()
@@ -3367,7 +2806,7 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
     };
 
     let base = env_non_empty("NOLA_LLAMA_RELEASE_BASE")
-        .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".to_string());
+        .unwrap_or_else(|| "https://github.com/ggml-org/llama.cpp/releases/download".into());
     let tag = llama_cpp_release_tag();
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(600))
@@ -3377,207 +2816,90 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
 
     let runtime_dir = managed_engine_runtime_dir("llama.cpp");
     if let Some(parent) = runtime_dir.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create runtime parent dir {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| format!("failed to create runtime parent dir {}: {e}", parent.display()))?;
     }
     let staging_dir = runtime_dir.with_file_name(format!("llama.cpp.staging-{}", new_id()));
-    fs::create_dir_all(&staging_dir)
-        .map_err(|e| format!("failed to create staging dir {}: {e}", staging_dir.display()))?;
+    fs::create_dir_all(&staging_dir).map_err(|e| format!("failed to create staging dir {}: {e}", staging_dir.display()))?;
 
-    let mut staged_archives: Vec<(PathBuf, bool)> = Vec::new();
-    let mut cumulative_downloaded: u64 = 0;
-    let mut cumulative_total: Option<u64> = None;
-    let download_started = Instant::now();
-    const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
-    let download_res: Result<(), String> = (|| {
+    let staged_res: Result<(), String> = (|| {
+        const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
+        let (mut staged_archives, mut cumulative_downloaded, mut cumulative_total, download_started) =
+            (Vec::new(), 0u64, None::<u64>, Instant::now());
         for (idx, asset) in variant.assets.iter().enumerate() {
-            if is_cancelled() {
-                return Err("cancelled".to_string());
-            }
+            if is_cancelled() { return Err("cancelled".into()); }
             let url = format!("{}/{}/{}", base.trim_end_matches('/'), tag, asset);
             let parsed = Url::parse(&url).map_err(|e| format!("invalid release url: {e}"))?;
-            let resp = client
-                .get(parsed)
-                .send()
-                .map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
+            let resp = client.get(parsed).send().map_err(|e| format!("failed to download llama.cpp release ({url}): {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!(
-                    "llama.cpp release HTTP {} for {url}",
-                    resp.status().as_u16()
-                ));
+                return Err(format!("llama.cpp release HTTP {} for {url}", resp.status().as_u16()));
             }
             if let Some(cl) = resp.content_length() {
                 cumulative_total = Some(cumulative_total.unwrap_or(0).saturating_add(cl));
             }
             let dl_msg = format!("Downloading {asset}");
-            report(
-                "downloading",
-                cumulative_downloaded,
-                cumulative_total,
-                0,
-                Some(&dl_msg),
-            );
+            report("downloading", cumulative_downloaded, cumulative_total, 0, Some(&dl_msg));
             let is_zip = asset.ends_with(".zip");
-            let archive_path = staging_dir.join(if is_zip {
-                format!("llama-release-{idx}.zip")
-            } else {
-                format!("llama-release-{idx}.tar.gz")
-            });
+            let archive_path = staging_dir.join(if is_zip { format!("llama-release-{idx}.zip") } else { format!("llama-release-{idx}.tar.gz") });
             {
-                let mut out = fs::File::create(&archive_path)
-                    .map_err(|e| format!("failed to write archive: {e}"))?;
+                let mut out = fs::File::create(&archive_path).map_err(|e| format!("failed to write archive: {e}"))?;
                 let mut limited = resp.take(MAX_ASSET_BYTES);
-                let mut buf = [0u8; 65_536];
-                let mut since_report_bytes = 0u64;
-                let mut last_report = Instant::now();
+                let (mut buf, mut since_report_bytes, mut last_report) = ([0u8; 65_536], 0u64, Instant::now());
                 loop {
-                    if is_cancelled() {
-                        return Err("cancelled".to_string());
-                    }
-                    let n = limited
-                        .read(&mut buf)
-                        .map_err(|e| format!("failed to read archive stream: {e}"))?;
-                    if n == 0 {
-                        break;
-                    }
-                    out.write_all(&buf[..n])
-                        .map_err(|e| format!("failed to save archive: {e}"))?;
+                    if is_cancelled() { return Err("cancelled".into()); }
+                    let n = limited.read(&mut buf).map_err(|e| format!("failed to read archive stream: {e}"))?;
+                    if n == 0 { break; }
+                    out.write_all(&buf[..n]).map_err(|e| format!("failed to save archive: {e}"))?;
                     cumulative_downloaded = cumulative_downloaded.saturating_add(n as u64);
                     since_report_bytes = since_report_bytes.saturating_add(n as u64);
-                    if since_report_bytes >= 131_072
-                        || last_report.elapsed() >= Duration::from_millis(150)
-                    {
+                    if since_report_bytes >= 131_072 || last_report.elapsed() >= Duration::from_millis(150) {
                         let elapsed = download_started.elapsed().as_secs_f64();
-                        let speed = if elapsed > 0.05 {
-                            (cumulative_downloaded as f64 / elapsed) as u64
-                        } else {
-                            0
-                        };
-                        report(
-                            "downloading",
-                            cumulative_downloaded,
-                            cumulative_total,
-                            speed,
-                            Some(&dl_msg),
-                        );
+                        let speed = if elapsed > 0.05 { (cumulative_downloaded as f64 / elapsed) as u64 } else { 0 };
+                        report("downloading", cumulative_downloaded, cumulative_total, speed, Some(&dl_msg));
                         since_report_bytes = 0;
                         last_report = Instant::now();
                     }
                 }
-                out.flush()
-                    .map_err(|e| format!("failed to flush archive: {e}"))?;
+                out.flush().map_err(|e| format!("failed to flush archive: {e}"))?;
             }
             staged_archives.push((archive_path, is_zip));
         }
+
+        if is_cancelled() { return Err("cancelled".into()); }
+        let total_final = cumulative_total.or(Some(cumulative_downloaded));
+        report("verifying", cumulative_downloaded, total_final, 0, Some("Verifying downloaded llama.cpp archive"));
+        for (archive_path, _) in &staged_archives {
+            if is_cancelled() { return Err("cancelled".into()); }
+            if fs::metadata(archive_path).map_or(0, |m| m.len()) == 0 {
+                return Err(format!("downloaded archive {} is empty", archive_path.display()));
+            }
+        }
+
+        report("extracting", cumulative_downloaded, total_final, 0, Some("Extracting llama.cpp runtime"));
+        if runtime_dir.exists() {
+            fs::remove_dir_all(&runtime_dir).map_err(|e| format!("failed to clean previous runtime dir {}: {e}", runtime_dir.display()))?;
+        }
+        fs::create_dir_all(&runtime_dir).map_err(|e| format!("failed to create runtime dir {}: {e}", runtime_dir.display()))?;
+
+        for (archive_path, is_zip) in &staged_archives {
+            if is_cancelled() { return Err("cancelled".into()); }
+            let extract_status = if *is_zip {
+                #[cfg(windows)]
+                { Command::new("tar.exe").args(["-xf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status() }
+                #[cfg(not(windows))]
+                { Command::new("unzip").args(["-o", "-q"]).arg(archive_path).arg("-d").arg(&runtime_dir).status() }
+            } else {
+                Command::new("tar").args(["-xzf"]).arg(archive_path).arg("-C").arg(&runtime_dir).status()
+            };
+            match extract_status {
+                Ok(st) if st.success() => {}
+                Ok(st) => return Err(format!("extract exited with status {:?}", st.code())),
+                Err(e) => return Err(format!("failed to extract archive: {e}")),
+            }
+        }
         Ok(())
     })();
-
-    if let Err(err) = download_res {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(err);
-    }
-
-    if is_cancelled() {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err("cancelled".to_string());
-    }
-
-    report(
-        "verifying",
-        cumulative_downloaded,
-        cumulative_total.or(Some(cumulative_downloaded)),
-        0,
-        Some("Verifying downloaded llama.cpp archive"),
-    );
-    for (archive_path, _) in &staged_archives {
-        if is_cancelled() {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err("cancelled".to_string());
-        }
-        let size = fs::metadata(archive_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
-        if size == 0 {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(format!(
-                "downloaded archive {} is empty",
-                archive_path.display()
-            ));
-        }
-    }
-
-    report(
-        "extracting",
-        cumulative_downloaded,
-        cumulative_total.or(Some(cumulative_downloaded)),
-        0,
-        Some("Extracting llama.cpp runtime"),
-    );
-
-    // Clean any previous managed runtime files before extracting the new variant so
-    // switching CPU <-> CUDA <-> Vulkan never leaves stale DLLs or shared libraries.
-    if runtime_dir.exists() {
-        if let Err(e) = fs::remove_dir_all(&runtime_dir) {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(format!(
-                "failed to clean previous runtime dir {}: {e}",
-                runtime_dir.display()
-            ));
-        }
-    }
-    if let Err(e) = fs::create_dir_all(&runtime_dir) {
-        let _ = fs::remove_dir_all(&staging_dir);
-        return Err(format!(
-            "failed to create runtime dir {}: {e}",
-            runtime_dir.display()
-        ));
-    }
-
-    for (archive_path, is_zip) in &staged_archives {
-        if is_cancelled() {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err("cancelled".to_string());
-        }
-        let extract_status = if *is_zip {
-            #[cfg(windows)]
-            {
-                Command::new("tar.exe")
-                    .args(["-xf"])
-                    .arg(archive_path)
-                    .arg("-C")
-                    .arg(&runtime_dir)
-                    .status()
-            }
-            #[cfg(not(windows))]
-            {
-                Command::new("unzip")
-                    .args(["-o", "-q"])
-                    .arg(archive_path)
-                    .arg("-d")
-                    .arg(&runtime_dir)
-                    .status()
-            }
-        } else {
-            Command::new("tar")
-                .args(["-xzf"])
-                .arg(archive_path)
-                .arg("-C")
-                .arg(&runtime_dir)
-                .status()
-        };
-        match extract_status {
-            Ok(st) if st.success() => {}
-            Ok(st) => {
-                let _ = fs::remove_dir_all(&staging_dir);
-                return Err(format!("extract exited with status {:?}", st.code()));
-            }
-            Err(e) => {
-                let _ = fs::remove_dir_all(&staging_dir);
-                return Err(format!("failed to extract archive: {e}"));
-            }
-        }
-    }
     let _ = fs::remove_dir_all(&staging_dir);
+    staged_res?;
 
     #[cfg(unix)]
     if let Some(bin) = find_managed_engine_binary("llama.cpp") {
@@ -3586,7 +2908,6 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
     }
     let bin_path = find_managed_engine_binary("llama.cpp")
         .ok_or_else(|| "llama-server binary not found after extracting release".to_string())?;
-
     let meta = ManagedRuntimeMeta {
         variant: variant.id.clone(),
         backend: variant.backend.clone(),
@@ -3594,11 +2915,8 @@ fn install_managed_llama_cpp_runtime_variant_with_progress(
         installed_at: now_ms(),
     };
     let meta_path = runtime_dir.join("runtime-meta.json");
-    let meta_bytes = serde_json::to_vec_pretty(&meta)
-        .map_err(|e| format!("failed to serialize runtime-meta.json: {e}"))?;
-    fs::write(&meta_path, meta_bytes)
-        .map_err(|e| format!("failed to write {}: {e}", meta_path.display()))?;
-
+    let meta_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| format!("failed to serialize runtime-meta.json: {e}"))?;
+    fs::write(&meta_path, meta_bytes).map_err(|e| format!("failed to write {}: {e}", meta_path.display()))?;
     Ok((bin_path, variant))
 }
 
@@ -3688,223 +3006,123 @@ pub fn run_engine_setup_with_opt_in(engine: &str, opt_in_install: bool) -> Value
     run_engine_setup_with_opt_in_and_variant(engine, opt_in_install, None)
 }
 
+fn setup_response(
+    canonical: &str,
+    ready: bool,
+    attempted_install: bool,
+    status: Value,
+    steps: &[String],
+    message: String,
+    error: Option<String>,
+) -> Value {
+    let mut val = json!({
+        "engine": canonical,
+        "ready": ready,
+        "installed": ready,
+        "attemptedInstall": attempted_install,
+        "status": status,
+        "steps": steps,
+        "message": message
+    });
+    if let Some(err) = error {
+        val["error"] = json!(err);
+    }
+    val
+}
+
+fn setup_cmd_response(canonical: &str, cmd_str: String, out: std::process::Output, steps: &[String]) -> Value {
+    let post = probe_engine_status(canonical);
+    let post_ready = post["ready"].as_bool().unwrap_or(false);
+    let msg = post["message"].as_str().unwrap_or("install command finished").to_string();
+    let mut val = setup_response(canonical, post_ready, true, post, steps, msg, None);
+    val["command"] = json!(cmd_str);
+    val["exitCode"] = json!(out.status.code());
+    val["stdout"] = json!(String::from_utf8_lossy(&out.stdout).chars().take(1_000).collect::<String>());
+    val["stderr"] = json!(String::from_utf8_lossy(&out.stderr).chars().take(1_000).collect::<String>());
+    val
+}
+
 pub fn run_engine_setup_with_opt_in_and_variant(
     engine: &str,
     opt_in_install: bool,
     variant: Option<&str>,
 ) -> Value {
     let probed = probe_engine_status(engine);
-    let canonical = probed
-        .get("engine")
-        .and_then(|v| v.as_str())
-        .unwrap_or(engine)
-        .to_string();
-    let ready = probed.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-    let managed = probed.get("managed").and_then(|v| v.as_bool()).unwrap_or(false);
+    let canonical = probed["engine"].as_str().unwrap_or(engine).to_string();
+    let ready = probed["ready"].as_bool().unwrap_or(false);
     let requested_variant = variant.map(str::trim).filter(|s| !s.is_empty());
-    let installed_variant = probed.get("installedVariant").and_then(|v| v.as_str());
-    let wants_variant_switch = canonical == "llama.cpp"
-        && opt_in_install
-        && requested_variant.is_some()
-        && (!managed
-            || installed_variant
-                .map(|cur| !cur.eq_ignore_ascii_case(requested_variant.unwrap_or("")))
-                .unwrap_or(true));
-    if ready && !wants_variant_switch {
-        return json!({
-            "engine": canonical,
-            "ready": true,
-            "installed": true,
-            "attemptedInstall": false,
-            "status": probed,
-            "steps": [],
-            "message": probed.get("message").and_then(|v| v.as_str()).unwrap_or("engine ready")
-        });
+    if ready && !wants_llama_variant_switch(&canonical, opt_in_install, requested_variant, &probed) {
+        let msg = probed["message"].as_str().unwrap_or("engine ready").to_string();
+        return setup_response(&canonical, true, false, probed, &[], msg, None);
     }
 
     let runtime_dir = managed_engine_runtime_dir(&canonical);
-    let is_macos = std::env::consts::OS == "macos";
     let (steps, auto_cmd): (Vec<String>, Option<(&str, Vec<&str>)>) = match canonical.as_str() {
         "llama.cpp" => (
             vec![
-                format!(
-                    "Download official llama.cpp release ({LLAMA_CPP_RELEASE_TAG}) into {}",
-                    runtime_dir.display()
-                ),
-                "Verify installation: llama-server --version".to_string(),
+                format!("Download official llama.cpp release ({LLAMA_CPP_RELEASE_TAG}) into {}", runtime_dir.display()),
+                "Verify installation: llama-server --version".into(),
             ],
             None,
         ),
-        "ollama" => {
-            if is_macos {
-                (
-                    vec![
-                        "Install Ollama via Homebrew: brew install ollama".to_string(),
-                        "Start daemon: ollama serve".to_string(),
-                    ],
-                    Some(("brew", vec!["install", "ollama"])),
-                )
-            } else {
-                (
-                    vec![
-                        "Install Ollama: curl -fsSL https://ollama.com/install.sh | sh".to_string(),
-                        "Start daemon: ollama serve".to_string(),
-                    ],
-                    None,
-                )
-            }
-        }
+        "ollama" if std::env::consts::OS == "macos" => (
+            vec!["Install Ollama via Homebrew: brew install ollama".into(), "Start daemon: ollama serve".into()],
+            Some(("brew", vec!["install", "ollama"])),
+        ),
+        "ollama" => (
+            vec!["Install Ollama: curl -fsSL https://ollama.com/install.sh | sh".into(), "Start daemon: ollama serve".into()],
+            None,
+        ),
         "vllm" => (
-            vec![
-                format!(
-                    "Install vLLM into isolated venv: {}",
-                    runtime_dir.join("venv").display()
-                ),
-                "Verify installation: vllm --help".to_string(),
-            ],
+            vec![format!("Install vLLM into isolated venv: {}", runtime_dir.join("venv").display()), "Verify installation: vllm --help".into()],
             None,
         ),
         "mlx" => (
-            vec![
-                format!(
-                    "Install MLX-LM into isolated venv: {}",
-                    runtime_dir.join("venv").display()
-                ),
-                "Verify installation: mlx_lm.server --help".to_string(),
-            ],
+            vec![format!("Install MLX-LM into isolated venv: {}", runtime_dir.join("venv").display()), "Verify installation: mlx_lm.server --help".into()],
             None,
         ),
         "lmstudio" => (
-            vec![
-                "Download LM Studio from https://lmstudio.ai/download".to_string(),
-                "Install `lms` CLI or start LM Studio Local Server on http://127.0.0.1:1234/v1"
-                    .to_string(),
-            ],
+            vec!["Download LM Studio from https://lmstudio.ai/download".into(), "Install `lms` CLI or start LM Studio Local Server on http://127.0.0.1:1234/v1".into()],
             None,
         ),
-        _ => (
-            vec!["Unsupported local engine; choose llama.cpp, ollama, vllm, mlx, or lmstudio."
-                .to_string()],
-            None,
-        ),
+        _ => (vec!["Unsupported local engine; choose llama.cpp, ollama, vllm, mlx, or lmstudio.".into()], None),
     };
 
     if opt_in_install {
         if canonical == "llama.cpp" {
-            match install_managed_llama_cpp_runtime_variant(requested_variant) {
+            return match install_managed_llama_cpp_runtime_variant(requested_variant) {
                 Ok((bin_path, installed_var)) => {
                     let post = probe_engine_status(&canonical);
-                    let post_ready =
-                        post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-                    return json!({
-                        "engine": canonical,
-                        "ready": post_ready,
-                        "installed": post_ready,
-                        "attemptedInstall": true,
-                        "variant": installed_var.id,
-                        "binaryPath": bin_path.display().to_string(),
-                        "runtimeDir": runtime_dir.display().to_string(),
-                        "status": post,
-                        "steps": steps,
-                        "message": post.get("message").and_then(|v| v.as_str()).unwrap_or("llama.cpp runtime installed")
-                    });
+                    let post_ready = post["ready"].as_bool().unwrap_or(false);
+                    let msg = post["message"].as_str().unwrap_or("llama.cpp runtime installed").to_string();
+                    let mut val = setup_response(&canonical, post_ready, true, post, &steps, msg, None);
+                    val["variant"] = json!(installed_var.id);
+                    val["binaryPath"] = json!(bin_path.display().to_string());
+                    val["runtimeDir"] = json!(runtime_dir.display().to_string());
+                    val
                 }
-                Err(e) => {
-                    return json!({
-                        "engine": canonical,
-                        "ready": false,
-                        "installed": false,
-                        "attemptedInstall": true,
-                        "error": e,
-                        "status": probed,
-                        "steps": steps,
-                        "message": format!("Managed llama.cpp runtime install failed: {e}")
-                    });
-                }
-            }
+                Err(e) => setup_response(&canonical, false, true, probed, &steps, format!("Managed llama.cpp runtime install failed: {e}"), Some(e)),
+            };
         }
         if matches!(canonical.as_str(), "vllm" | "mlx") {
             let pkg = if canonical == "vllm" { "vllm" } else { "mlx-lm" };
-            match install_managed_python_venv_engine(&canonical, pkg) {
-                Ok((cmd_str, out)) => {
-                    let post = probe_engine_status(&canonical);
-                    let post_ready =
-                        post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-                    return json!({
-                        "engine": canonical,
-                        "ready": post_ready,
-                        "installed": post_ready,
-                        "attemptedInstall": true,
-                        "command": cmd_str,
-                        "exitCode": out.status.code(),
-                        "stdout": String::from_utf8_lossy(&out.stdout).chars().take(1_000).collect::<String>(),
-                        "stderr": String::from_utf8_lossy(&out.stderr).chars().take(1_000).collect::<String>(),
-                        "status": post,
-                        "steps": steps,
-                        "message": post.get("message").and_then(|v| v.as_str()).unwrap_or("install command finished")
-                    });
-                }
-                Err(e) => {
-                    return json!({
-                        "engine": canonical,
-                        "ready": false,
-                        "installed": false,
-                        "attemptedInstall": true,
-                        "error": e,
-                        "status": probed,
-                        "steps": steps,
-                        "message": format!("Managed {canonical} runtime install failed: {e}")
-                    });
-                }
-            }
+            return match install_managed_python_venv_engine(&canonical, pkg) {
+                Ok((cmd_str, out)) => setup_cmd_response(&canonical, cmd_str, out, &steps),
+                Err(e) => setup_response(&canonical, false, true, probed, &steps, format!("Managed {canonical} runtime install failed: {e}"), Some(e)),
+            };
         }
         if let Some((bin, cmd_args)) = auto_cmd {
             if let Some(bin_path) = find_binary_on_path(bin) {
-                match Command::new(&bin_path).args(&cmd_args).output() {
-                    Ok(out) => {
-                        let post = probe_engine_status(&canonical);
-                        let post_ready =
-                            post.get("ready").and_then(|v| v.as_bool()).unwrap_or(false);
-                        return json!({
-                            "engine": canonical,
-                            "ready": post_ready,
-                            "installed": post_ready,
-                            "attemptedInstall": true,
-                            "command": format!("{bin} {}", cmd_args.join(" ")),
-                            "exitCode": out.status.code(),
-                            "stdout": String::from_utf8_lossy(&out.stdout).chars().take(1_000).collect::<String>(),
-                            "stderr": String::from_utf8_lossy(&out.stderr).chars().take(1_000).collect::<String>(),
-                            "status": post,
-                            "steps": steps,
-                            "message": post.get("message").and_then(|v| v.as_str()).unwrap_or("install command finished")
-                        });
-                    }
-                    Err(e) => {
-                        return json!({
-                            "engine": canonical,
-                            "ready": false,
-                            "installed": false,
-                            "attemptedInstall": true,
-                            "error": format!("failed to execute {bin}: {e}"),
-                            "status": probed,
-                            "steps": steps,
-                            "message": format!("Automatic install via {bin} failed: {e}")
-                        });
-                    }
-                }
+                return match Command::new(&bin_path).args(&cmd_args).output() {
+                    Ok(out) => setup_cmd_response(&canonical, format!("{bin} {}", cmd_args.join(" ")), out, &steps),
+                    Err(e) => setup_response(&canonical, false, true, probed, &steps, format!("Automatic install via {bin} failed: {e}"), Some(format!("failed to execute {bin}: {e}"))),
+                };
             }
         }
     }
 
-    json!({
-        "engine": canonical,
-        "ready": false,
-        "installed": false,
-        "attemptedInstall": false,
-        "status": probed,
-        "steps": steps,
-        "message": probed.get("message").and_then(|v| v.as_str()).unwrap_or("engine not installed")
-    })
+    let msg = probed["message"].as_str().unwrap_or("engine not installed").to_string();
+    setup_response(&canonical, false, false, probed, &steps, msg, None)
 }
 
 /// Summary of reconciled enabled plugins' declared runtime contributions.
@@ -5083,6 +4301,52 @@ fn resolve_plugin_dir_for_id(
     None
 }
 
+fn read_manifest_pair(dir: &Path) -> (Option<Value>, Option<Value>) {
+    (read_json_file(&dir.join("nola-plugin.json")), read_json_file(&dir.join("package.json")))
+}
+
+fn json_pages_array(parsed: Value) -> Vec<Value> {
+    match parsed {
+        Value::Array(a) => a,
+        Value::Object(map) => map.get("pages").and_then(Value::as_array).cloned().unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn validate_loopback_http_url(url_str: &str) -> Result<(), String> {
+    let parsed = Url::parse(url_str).map_err(|e| format!("invalid local_service url '{url_str}': {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || !is_loopback_parsed_url(&parsed) {
+        return Err(format!("local_service url '{url_str}' must be a loopback http(s) address"));
+    }
+    Ok(())
+}
+
+fn scan_plugin_root(
+    root: &Path,
+    require_manifest: bool,
+    skip_clone_prefix: bool,
+    seen: &mut std::collections::BTreeSet<String>,
+    out: &mut Vec<(String, String, PathBuf, Option<Value>, Option<Value>)>,
+) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    for dir in dirs {
+        let Some(folder) = dir.file_name().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+        if folder.starts_with('.') || (skip_clone_prefix && folder.starts_with("_clone_")) {
+            continue;
+        }
+        let (nola_manifest, pkg_manifest) = read_manifest_pair(&dir);
+        if require_manifest && nola_manifest.is_none() && pkg_manifest.is_none() && !dir.join("pages.json").is_file() && !dir.join("web-pages.json").is_file() {
+            continue;
+        }
+        let id = nola_manifest.as_ref().map(|m| plugin_manifest_id(m, &folder)).unwrap_or_else(|| folder.clone());
+        if seen.insert(id.clone()) {
+            out.push((id, folder, dir, nola_manifest, pkg_manifest));
+        }
+    }
+}
+
 fn collect_all_plugin_dirs(
     store: &Store,
     workspace_root: &Path,
@@ -5090,91 +4354,27 @@ fn collect_all_plugin_dirs(
 ) -> Vec<(String, String, PathBuf, Option<Value>, Option<Value>)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
-
-    if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
-        let mut dirs: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            let Some(folder) = dir.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
-                continue;
-            };
-            if folder.starts_with('.') {
-                continue;
-            }
-            let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
-            let pkg_manifest = read_json_file(&dir.join("package.json"));
-            if nola_manifest.is_none() && pkg_manifest.is_none() && !dir.join("pages.json").is_file() && !dir.join("web-pages.json").is_file() {
-                continue;
-            }
-            let id = nola_manifest
-                .as_ref()
-                .map(|m| plugin_manifest_id(m, &folder))
-                .unwrap_or_else(|| folder.clone());
-            if seen.insert(id.clone()) {
-                out.push((id, folder, dir, nola_manifest, pkg_manifest));
-            }
-        }
-    }
+    scan_plugin_root(&workspace_root.join(".nola/plugins"), true, false, &mut seen, &mut out);
 
     for rec in records {
         if seen.contains(&rec.id) || rec.entry_path.trim().is_empty() {
             continue;
         }
         let ep = PathBuf::from(&rec.entry_path);
-        let dir = if ep.is_dir() {
-            ep
-        } else if let Some(parent) = ep.parent() {
-            parent.to_path_buf()
-        } else {
-            continue;
-        };
+        let dir = if ep.is_dir() { ep } else if let Some(p) = ep.parent() { p.to_path_buf() } else { continue };
         if !dir.is_dir() {
             continue;
         }
-        let folder = dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&rec.id)
-            .to_string();
-        let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
-        let pkg_manifest = read_json_file(&dir.join("package.json"));
+        let folder = dir.file_name().and_then(|s| s.to_str()).unwrap_or(&rec.id).to_string();
+        let (nola_manifest, pkg_manifest) = read_manifest_pair(&dir);
         if seen.insert(rec.id.clone()) {
             out.push((rec.id.clone(), folder, dir, nola_manifest, pkg_manifest));
         }
     }
 
-    // Also inspect `<db-stem>.plugins/staged/*` if present.
     if let Ok(Some(db_path)) = store.database_path() {
-        let staged_root = db_path.with_extension("plugins").join("staged");
-        if let Ok(entries) = fs::read_dir(&staged_root) {
-            for entry in entries.flatten() {
-                let dir = entry.path();
-                if !dir.is_dir() {
-                    continue;
-                }
-                let Some(folder) = dir.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
-                    continue;
-                };
-                if folder.starts_with("_clone_") || folder.starts_with('.') {
-                    continue;
-                }
-                let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
-                let pkg_manifest = read_json_file(&dir.join("package.json"));
-                let id = nola_manifest
-                    .as_ref()
-                    .map(|m| plugin_manifest_id(m, &folder))
-                    .unwrap_or_else(|| folder.clone());
-                if seen.insert(id.clone()) {
-                    out.push((id, folder, dir, nola_manifest, pkg_manifest));
-                }
-            }
-        }
+        scan_plugin_root(&db_path.with_extension("plugins").join("staged"), false, true, &mut seen, &mut out);
     }
-
     out
 }
 
@@ -5288,90 +4488,40 @@ pub fn patch_plugin_page_sidebar(
 /// merged with KV `plugin_sidebar_prefs` and `dsh_cli_available`.
 pub fn list_plugin_pages(store: &Store, workspace_root: &Path) -> Vec<Value> {
     let dsh_cli_available = find_binary_on_path("dsh").is_some();
-    let records = store
-        .list_module_records::<PluginRecord>(KIND_PLUGIN)
-        .unwrap_or_default();
-    let prefs = store
-        .get_kv(KV_PLUGIN_SIDEBAR_PREFS)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({}));
+    let records = store.list_module_records::<PluginRecord>(KIND_PLUGIN).unwrap_or_default();
+    let prefs = store.get_kv(KV_PLUGIN_SIDEBAR_PREFS).ok().flatten().unwrap_or_else(|| json!({}));
 
     let mut pages = Vec::new();
-    for (plugin_id, folder, dir, nola_manifest, pkg_manifest) in
-        collect_all_plugin_dirs(store, workspace_root, &records)
-    {
-        let fallback_manifest = Value::Null;
-        let enabled_manifest = nola_manifest.as_ref().unwrap_or(&fallback_manifest);
-        if !plugin_enabled_state(&records, &plugin_id, &folder, enabled_manifest) {
-            continue;
+    for (plugin_id, folder, dir, nola_manifest, pkg_manifest) in collect_all_plugin_dirs(store, workspace_root, &records) {
+        let enabled_manifest = nola_manifest.as_ref().unwrap_or(&Value::Null);
+        if plugin_enabled_state(&records, &plugin_id, &folder, enabled_manifest) {
+            pages.extend(discover_plugin_pages_in_dir(
+                &dir, &folder, &plugin_id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_cli_available,
+            ));
         }
-        pages.extend(discover_plugin_pages_in_dir(
-            &dir,
-            &folder,
-            &plugin_id,
-            nola_manifest.as_ref(),
-            pkg_manifest.as_ref(),
-            dsh_cli_available,
-        ));
     }
 
-    // Priority 3 global DSH web-pages registry (`<db-stem>.plugins/harness/dsh/web-pages.json`)
     if let Ok(Some(db_path)) = store.database_path() {
-        let global_web_pages = db_path
-            .with_extension("plugins")
-            .join("harness")
-            .join("dsh")
-            .join("web-pages.json");
+        let global_web_pages = db_path.with_extension("plugins").join("harness/dsh/web-pages.json");
         if let Some(parsed) = read_json_file(&global_web_pages) {
-            let arr: Vec<Value> = match parsed {
-                Value::Array(a) => a,
-                Value::Object(map) => map
-                    .get("pages")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            for item in arr {
-                let pid = item
-                    .get("plugin_id")
-                    .or_else(|| item.get("package"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("dsh");
-                if let Some(desc) = build_page_descriptor(
-                    pid,
-                    pid,
-                    &item,
-                    60,
-                    Some("local_service"),
-                    dsh_cli_available,
-                ) {
+            for item in json_pages_array(parsed) {
+                let pid = item.get("plugin_id").or_else(|| item.get("package")).and_then(Value::as_str).unwrap_or("dsh");
+                if let Some(desc) = build_page_descriptor(pid, pid, &item, 60, Some("local_service"), dsh_cli_available) {
                     pages.push(desc);
                 }
             }
         }
     }
 
-    // Keep the first source in discovery order, including for document reads.
     let mut seen = std::collections::BTreeSet::new();
     pages.retain(|page| seen.insert(page["id"].as_str().unwrap_or_default().to_owned()));
-    // Merge sidebar pin/order overrides from KV `plugin_sidebar_prefs`
     if let Some(prefs_map) = prefs.as_object() {
         for page in &mut pages {
-            let full_id = page
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let full_id = page["id"].as_str().unwrap_or("").to_string();
             if let Some(override_obj) = prefs_map.get(&full_id).and_then(Value::as_object) {
                 if let Some(sidebar) = page.get_mut("sidebar").and_then(Value::as_object_mut) {
-                    if let Some(pinned) = override_obj.get("pinned").and_then(Value::as_bool) {
-                        sidebar.insert("pinned".into(), json!(pinned));
-                    }
-                    if let Some(order) = override_obj.get("order").and_then(Value::as_i64) {
-                        sidebar.insert("order".into(), json!(order));
-                    }
+                    if let Some(pinned) = override_obj.get("pinned").and_then(Value::as_bool) { sidebar.insert("pinned".into(), json!(pinned)); }
+                    if let Some(order) = override_obj.get("order").and_then(Value::as_i64) { sidebar.insert("order".into(), json!(order)); }
                 }
             }
         }
@@ -5380,27 +4530,20 @@ pub fn list_plugin_pages(store: &Store, workspace_root: &Path) -> Vec<Value> {
     pages.sort_by(|a, b| {
         let oa = a["sidebar"]["order"].as_i64().unwrap_or(50);
         let ob = b["sidebar"]["order"].as_i64().unwrap_or(50);
-        let pinned = |page: &Value| page["sidebar"]["pinned"] == true;
-        pinned(b).cmp(&pinned(a))
-            .then_with(|| oa.cmp(&ob))
-            .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+        let pinned = |p: &Value| p["sidebar"]["pinned"] == true;
+        oa.cmp(&ob).then_with(|| pinned(b).cmp(&pinned(a))).then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
     });
     pages
 }
 
 /// Read an interactive plugin page document (safe regular HTML/A2UI entry file, or
 /// `dsh_cordis` / loopback-validated `local_service` launch descriptor).
-pub fn read_plugin_page_document(
-    store: &Store,
-    workspace_root: &Path,
-    full_page_id: &str,
-) -> Result<Value, String> {
+pub fn read_plugin_page_document(store: &Store, workspace_root: &Path, full_page_id: &str) -> Result<Value, String> {
     let target = full_page_id.trim();
     if target.is_empty() {
         return Err("page id must not be empty".into());
     }
-    let pages = list_plugin_pages(store, workspace_root);
-    let mut page = pages
+    let mut page = list_plugin_pages(store, workspace_root)
         .into_iter()
         .find(|p| p["id"].as_str() == Some(target) || p["page_id"].as_str() == Some(target))
         .ok_or_else(|| format!("plugin_page_not_found: {target}"))?;
@@ -5409,34 +4552,20 @@ pub fn read_plugin_page_document(
     let render_mode = page["render_mode"].as_str().unwrap_or("html").to_string();
     let entry = page["entry"].as_str().unwrap_or("").to_string();
     let url_str = page["url"].as_str().unwrap_or("").to_string();
-    let dsh_cli_available = find_binary_on_path("dsh").is_some();
 
     match render_mode.as_str() {
         "html" => {
             let dir = resolve_plugin_dir_for_id(store, workspace_root, &plugin_id)
                 .ok_or_else(|| format!("plugin directory not found for '{plugin_id}'"))?;
-            let nola_manifest = read_json_file(&dir.join("nola-plugin.json"));
-            let pkg_manifest = read_json_file(&dir.join("package.json"));
+            let (nola_manifest, pkg_manifest) = read_manifest_pair(&dir);
             let page_id_short = page["page_id"].as_str().unwrap_or("");
             let inline_html = nola_manifest
                 .as_ref()
-                .and_then(|m| m.get("pages").and_then(Value::as_array))
-                .or_else(|| {
-                    pkg_manifest
-                        .as_ref()
-                        .and_then(|p| p.get("nola"))
-                        .and_then(|n| n.get("pages"))
-                        .and_then(Value::as_array)
-                })
-                .and_then(|arr| {
-                    arr.iter().find(|item| {
-                        item.get("id").and_then(Value::as_str) == Some(page_id_short)
-                            || item.get("id").and_then(Value::as_str) == Some(target)
-                    })
-                })
-                .and_then(|item| item.get("html").and_then(Value::as_str))
+                .and_then(|m| m["pages"].as_array())
+                .or_else(|| pkg_manifest.as_ref().and_then(|p| p.pointer("/nola/pages")).and_then(Value::as_array))
+                .and_then(|arr| arr.iter().find(|it| it["id"].as_str() == Some(page_id_short) || it["id"].as_str() == Some(target)))
+                .and_then(|it| it["html"].as_str())
                 .map(ToString::to_string);
-
             let html = if let Some(inline) = inline_html {
                 if inline.len() > MAX_PLUGIN_HTML_BYTES {
                     return Err("inline plugin html exceeds maximum size limit".into());
@@ -5452,48 +4581,31 @@ pub fn read_plugin_page_document(
         "a2ui" => {
             let dir = resolve_plugin_dir_for_id(store, workspace_root, &plugin_id)
                 .ok_or_else(|| format!("plugin directory not found for '{plugin_id}'"))?;
-            let a2ui_doc = if !entry.is_empty() {
+            page["a2ui"] = if !entry.is_empty() {
                 let raw = read_safe_regular_plugin_file(&dir, &entry)?;
-                serde_json::from_str::<Value>(&raw)
-                    .map_err(|e| format!("invalid a2ui document '{entry}': {e}"))?
+                serde_json::from_str::<Value>(&raw).map_err(|e| format!("invalid a2ui document '{entry}': {e}"))?
             } else {
                 json!({})
             };
-            page["a2ui"] = a2ui_doc;
             page["html"] = json!("");
         }
         "dsh_cordis" => {
+            let dsh_cli_available = find_binary_on_path("dsh").is_some();
             page["dsh_cli_available"] = json!(dsh_cli_available);
             page["launch"] = json!({
-                "runtime": "dsh",
-                "profile": "web",
+                "runtime": "dsh", "profile": "web",
                 "plugin": page["package"].as_str().unwrap_or(&plugin_id),
-                "client_entry": entry,
-                "install_package": "@deepseek-ai/dsh",
-                "ready": dsh_cli_available
+                "client_entry": entry, "install_package": "@deepseek-ai/dsh", "ready": dsh_cli_available
             });
             page["html"] = json!("");
         }
         "local_service" => {
-            let parsed = Url::parse(&url_str)
-                .map_err(|e| format!("invalid local_service url '{url_str}': {e}"))?;
-            if !matches!(parsed.scheme(), "http" | "https") || !is_loopback_parsed_url(&parsed) {
-                return Err(format!(
-                    "local_service url '{url_str}' must be a loopback http(s) address"
-                ));
-            }
-            page["launch"] = json!({
-                "runtime": "local_service",
-                "url": url_str,
-                "ready": true
-            });
+            validate_loopback_http_url(&url_str)?;
+            page["launch"] = json!({ "runtime": "local_service", "url": url_str, "ready": true });
             page["html"] = json!("");
         }
-        other => {
-            return Err(format!("unsupported plugin render_mode '{other}'"));
-        }
+        other => return Err(format!("unsupported plugin render_mode '{other}'")),
     }
-
     Ok(page)
 }
 
@@ -5508,9 +4620,7 @@ pub fn read_plugin_page_asset(
     asset_rel: &str,
 ) -> Result<(Vec<u8>, &'static str), (u16, String)> {
     const MAX_PLUGIN_ASSET_BYTES: u64 = 8 * 1024 * 1024;
-    let pid = plugin_id.trim();
-    let slug = page_slug.trim();
-    let rel_raw = asset_rel.trim();
+    let (pid, slug, rel_raw) = (plugin_id.trim(), page_slug.trim(), asset_rel.trim());
     if pid.is_empty() || slug.is_empty() || rel_raw.is_empty() {
         return Err((400, "plugin_id, page_slug, and asset path are required".into()));
     }
@@ -5519,11 +4629,8 @@ pub fn read_plugin_page_asset(
     }
     let dir = resolve_plugin_dir_for_id(store, workspace_root, pid)
         .ok_or_else(|| (404, format!("plugin_not_found: {pid}")))?;
-    let canon_root = fs::canonicalize(&dir)
-        .map_err(|e| (404, format!("plugin directory unavailable for '{pid}': {e}")))?;
-
-    let rel = validate_plugin_entry_rel(&canon_root, rel_raw).map_err(|e| (400, e))?;
-    let candidate = canon_root.join(&rel);
+    let canon_root = fs::canonicalize(&dir).map_err(|e| (404, format!("plugin directory unavailable for '{pid}': {e}")))?;
+    let candidate = canon_root.join(validate_plugin_entry_rel(&canon_root, rel_raw).map_err(|e| (400, e))?);
     let meta = fs::symlink_metadata(&candidate).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             (404, format!("plugin asset '{rel_raw}' not found"))
@@ -5532,35 +4639,17 @@ pub fn read_plugin_page_asset(
         }
     })?;
     if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err((
-            400,
-            format!("plugin asset '{rel_raw}' must be a regular file"),
-        ));
+        return Err((400, format!("plugin asset '{rel_raw}' must be a regular file")));
     }
-    let canon_file = fs::canonicalize(&candidate)
-        .map_err(|e| (400, format!("failed to canonicalize plugin asset: {e}")))?;
+    let canon_file = fs::canonicalize(&candidate).map_err(|e| (400, format!("failed to canonicalize plugin asset: {e}")))?;
     if !canon_file.starts_with(&canon_root) {
-        return Err((
-            403,
-            format!("plugin asset '{rel_raw}' escapes plugin root directory"),
-        ));
+        return Err((403, format!("plugin asset '{rel_raw}' escapes plugin root directory")));
     }
     if meta.len() > MAX_PLUGIN_ASSET_BYTES {
-        return Err((
-            413,
-            format!(
-                "plugin asset '{rel_raw}' exceeds {} byte limit",
-                MAX_PLUGIN_ASSET_BYTES
-            ),
-        ));
+        return Err((413, format!("plugin asset '{rel_raw}' exceeds {MAX_PLUGIN_ASSET_BYTES} byte limit")));
     }
-    let bytes = fs::read(&canon_file)
-        .map_err(|e| (500, format!("failed reading plugin asset '{rel_raw}': {e}")))?;
-    let ext = canon_file
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    let bytes = fs::read(&canon_file).map_err(|e| (500, format!("failed reading plugin asset '{rel_raw}': {e}")))?;
+    let ext = canon_file.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     let content_type = match ext.as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
@@ -5584,135 +4673,64 @@ pub fn read_plugin_page_asset(
 pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
     let target_id = id.trim();
     let dsh_cli_available = find_binary_on_path("dsh").is_some();
-    let mut warnings: Vec<String> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    let mut render_modes: Vec<String> = Vec::new();
-
-    let record = store
-        .get_module_record::<PluginRecord>(KIND_PLUGIN, target_id)
-        .ok()
-        .flatten();
+    let (mut warnings, mut errors, mut render_modes) = (Vec::<String>::new(), Vec::new(), Vec::new());
+    let record = store.get_module_record::<PluginRecord>(KIND_PLUGIN, target_id).ok().flatten();
     let dir = resolve_plugin_dir_for_id(store, workspace_root, target_id);
 
     if record.is_none() && dir.is_none() {
         errors.push(format!("plugin not found: {target_id}"));
         return json!({
-            "ok": false,
-            "plugin_id": target_id,
-            "runtime": "unknown",
-            "render_modes": [],
-            "pages": [],
-            "dsh_cli_available": dsh_cli_available,
-            "warnings": warnings,
-            "errors": errors
+            "ok": false, "plugin_id": target_id, "runtime": "unknown", "render_modes": [],
+            "pages": [], "dsh_cli_available": dsh_cli_available, "warnings": warnings, "errors": errors
         });
     }
 
     let runtime = record
         .as_ref()
-        .and_then(|r| {
-            r.capabilities
-                .iter()
-                .find_map(|c| c.strip_prefix("runtime:"))
-        })
+        .and_then(|r| r.capabilities.iter().find_map(|c| c.strip_prefix("runtime:")))
         .unwrap_or("dsh")
         .to_string();
 
+    let mut parse_json = |path: PathBuf, label: &str| -> Option<Value> {
+        if !path.exists() { return None; }
+        match fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string())) {
+            Ok(v) => Some(v),
+            Err(e) => { errors.push(format!("invalid {label}: {e}")); None }
+        }
+    };
+
     let mut pages = Vec::new();
     if let Some(ref plugin_dir) = dir {
-        let nola_path = plugin_dir.join("nola-plugin.json");
-        let pkg_path = plugin_dir.join("package.json");
-        let nola_manifest = if nola_path.exists() {
-            match fs::read_to_string(&nola_path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
-            {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    errors.push(format!("invalid nola-plugin.json: {e}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let pkg_manifest = if pkg_path.exists() {
-            match fs::read_to_string(&pkg_path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
-            {
-                Ok(v) => Some(v),
-                Err(e) => {
-                    errors.push(format!("invalid package.json: {e}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let nola_manifest = parse_json(plugin_dir.join("nola-plugin.json"), "nola-plugin.json");
+        let pkg_manifest = parse_json(plugin_dir.join("package.json"), "package.json");
         if nola_manifest.is_none() && pkg_manifest.is_none() && errors.is_empty() {
             errors.push("plugin directory missing nola-plugin.json or package.json".into());
         }
-
-        let folder = plugin_dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(target_id);
+        let folder = plugin_dir.file_name().and_then(|s| s.to_str()).unwrap_or(target_id);
         pages = discover_plugin_pages_in_dir(
-            plugin_dir,
-            folder,
-            target_id,
-            nola_manifest.as_ref(),
-            pkg_manifest.as_ref(),
-            dsh_cli_available,
+            plugin_dir, folder, target_id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_cli_available,
         );
-
         for p in &pages {
             let mode = p["render_mode"].as_str().unwrap_or("html").to_string();
-            if !render_modes.contains(&mode) {
-                render_modes.push(mode.clone());
-            }
-            let entry = p["entry"].as_str().unwrap_or("");
-            let url_str = p["url"].as_str().unwrap_or("");
+            if !render_modes.contains(&mode) { render_modes.push(mode.clone()); }
+            let (pid, entry, url_str) = (p["id"].as_str().unwrap_or(""), p["entry"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or(""));
             match mode.as_str() {
-                "html" => {
-                    if !entry.is_empty() {
-                        if let Err(e) = read_safe_regular_plugin_file(plugin_dir, entry) {
-                            errors.push(format!("page '{}': {e}", p["id"].as_str().unwrap_or("")));
-                        }
+                "html" if !entry.is_empty() => {
+                    if let Err(e) = read_safe_regular_plugin_file(plugin_dir, entry) {
+                        errors.push(format!("page '{pid}': {e}"));
                     }
                 }
-                "a2ui" => {
-                    if !entry.is_empty() {
-                        match read_safe_regular_plugin_file(plugin_dir, entry) {
-                            Ok(raw) => {
-                                if let Err(e) = serde_json::from_str::<Value>(&raw) {
-                                    errors.push(format!(
-                                        "page '{}': invalid a2ui JSON: {e}",
-                                        p["id"].as_str().unwrap_or("")
-                                    ));
-                                }
-                            }
-                            Err(e) => errors.push(format!("page '{}': {e}", p["id"].as_str().unwrap_or(""))),
-                        }
-                    }
-                }
+                "a2ui" if !entry.is_empty() => match read_safe_regular_plugin_file(plugin_dir, entry) {
+                    Ok(raw) => if let Err(e) = serde_json::from_str::<Value>(&raw) { errors.push(format!("page '{pid}': invalid a2ui JSON: {e}")); }
+                    Err(e) => errors.push(format!("page '{pid}': {e}")),
+                },
                 "local_service" => {
-                    match Url::parse(url_str) {
-                        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && is_loopback_parsed_url(&parsed) => {}
-                        _ => errors.push(format!(
-                            "page '{}': local_service URL '{}' must be loopback http(s)",
-                            p["id"].as_str().unwrap_or(""),
-                            url_str
-                        )),
+                    if validate_loopback_http_url(url_str).is_err() {
+                        errors.push(format!("page '{pid}': local_service URL '{url_str}' must be loopback http(s)"));
                     }
                 }
-                "dsh_cordis" => {
-                    if !dsh_cli_available {
-                        warnings.push(
-                            "dsh CLI (@deepseek-ai/dsh) is not installed on PATH; install @deepseek-ai/dsh to run dsh_cordis pages".into(),
-                        );
-                    }
+                "dsh_cordis" if !dsh_cli_available => {
+                    warnings.push("dsh CLI (@deepseek-ai/dsh) is not installed on PATH; install @deepseek-ai/dsh to run dsh_cordis pages".into());
                 }
                 _ => {}
             }
@@ -5722,14 +4740,8 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
     }
 
     json!({
-        "ok": errors.is_empty(),
-        "plugin_id": target_id,
-        "runtime": runtime,
-        "render_modes": render_modes,
-        "pages": pages,
-        "dsh_cli_available": dsh_cli_available,
-        "warnings": warnings,
-        "errors": errors
+        "ok": errors.is_empty(), "plugin_id": target_id, "runtime": runtime, "render_modes": render_modes,
+        "pages": pages, "dsh_cli_available": dsh_cli_available, "warnings": warnings, "errors": errors
     })
 }
 
@@ -5737,100 +4749,49 @@ pub fn test_plugin(store: &Store, workspace_root: &Path, id: &str) -> Value {
 /// `PluginRecord`s, probe `pi`/`dsh` CLI availability on `PATH`, and return `{profiles, plugins}`
 /// matching `HarnessPlugins.svelte`.
 pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Value {
-    let pi_available = find_binary_on_path("pi").is_some();
-    let dsh_available = find_binary_on_path("dsh").is_some();
-
-    let records = store
-        .and_then(|s| s.list_module_records::<PluginRecord>(KIND_PLUGIN).ok())
-        .unwrap_or_default();
-    let mut discovered_plugins: Vec<Value> = Vec::new();
-    let mut pi_packages: Vec<Value> = Vec::new();
-    let mut dsh_web_packages: Vec<Value> = Vec::new();
-    let mut dsh_term_packages: Vec<Value> = Vec::new();
+    let (pi_available, dsh_available) = (find_binary_on_path("pi").is_some(), find_binary_on_path("dsh").is_some());
+    let records = store.and_then(|s| s.list_module_records::<PluginRecord>(KIND_PLUGIN).ok()).unwrap_or_default();
+    let (mut discovered_plugins, mut pi_packages, mut dsh_web_packages, mut dsh_term_packages) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     if let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) {
         for entry in entries.flatten() {
             let dir = entry.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let folder_name = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("plugin")
-                .to_string();
-            if folder_name.starts_with('.') {
-                continue;
-            }
-            let manifest_path = dir.join("nola-plugin.json");
-            let pkg_path = dir.join("package.json");
-            let nola_manifest = read_json_file(&manifest_path);
-            let pkg_manifest = read_json_file(&pkg_path);
-            if nola_manifest.is_none() && pkg_manifest.is_none() {
-                continue;
-            }
+            let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("plugin").to_string();
+            if !dir.is_dir() || folder_name.starts_with('.') { continue; }
+            let (nola_manifest, pkg_manifest) = read_manifest_pair(&dir);
+            if nola_manifest.is_none() && pkg_manifest.is_none() { continue; }
             let empty_obj = json!({});
-            let primary = nola_manifest
-                .as_ref()
-                .or(pkg_manifest.as_ref())
-                .unwrap_or(&empty_obj);
-            let id = nola_manifest
-                .as_ref()
-                .map(|m| plugin_manifest_id(m, &folder_name))
-                .unwrap_or_else(|| folder_name.clone());
+            let primary = nola_manifest.as_ref().or(pkg_manifest.as_ref()).unwrap_or(&empty_obj);
+            let id = nola_manifest.as_ref().map(|m| plugin_manifest_id(m, &folder_name)).unwrap_or_else(|| folder_name.clone());
             let m = Args(primary);
             let name = nola_manifest
                 .as_ref()
-                .and_then(|n| n.get("name").and_then(Value::as_str))
-                .or_else(|| {
-                    pkg_manifest.as_ref().and_then(|p| {
-                        p.get("dsh")
-                            .and_then(|d| d.get("displayName"))
-                            .or_else(|| p.get("name"))
-                            .and_then(Value::as_str)
-                    })
-                })
+                .and_then(|n| n["name"].as_str())
+                .or_else(|| pkg_manifest.as_ref().and_then(|p| p.pointer("/dsh/displayName").or_else(|| p.get("name")).and_then(Value::as_str)))
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&id)
                 .to_string();
             let version = m.str_or("version", "0.1.0").to_string();
-            let stored = records.iter().find(|record| record.id == id);
-            let scope = |prefix: &str| {
-                stored.and_then(|r| r.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)))
-            };
+            let stored = records.iter().find(|r| r.id == id);
+            let scope = |prefix: &str| stored.and_then(|r| r.capabilities.iter().find_map(|cap| cap.strip_prefix(prefix)));
             let runtime = scope("runtime:").or_else(|| m.str("runtime")).unwrap_or("dsh");
             let profile = scope("profile:").or_else(|| m.str("profile")).unwrap_or("web");
-            let source = scope("source:")
-                .or_else(|| m.str("source"))
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("{name}@{version}"));
+            let source = scope("source:").or_else(|| m.str("source")).map(str::to_string).unwrap_or_else(|| format!("{name}@{version}"));
 
             let pages: Vec<Value> = discover_plugin_pages_in_dir(
-                &dir,
-                &folder_name,
-                &id,
-                nola_manifest.as_ref(),
-                pkg_manifest.as_ref(),
-                dsh_available,
+                &dir, &folder_name, &id, nola_manifest.as_ref(), pkg_manifest.as_ref(), dsh_available,
             )
             .into_iter()
-            .map(|p| {
-                json!({
-                    "id": p["id"],
-                    "title": p["title"],
-                    "render_mode": p["render_mode"]
-                })
-            })
+            .map(|p| json!({ "id": p["id"], "title": p["title"], "render_mode": p["render_mode"] }))
             .collect();
-            let links: Vec<Value> = primary
-                .get("links")
-                .and_then(Value::as_array)
+            let links: Vec<Value> = primary["links"]
+                .as_array()
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|l| {
-                            let url = l.get("url").and_then(Value::as_str)?;
-                            let title = l.get("title").and_then(Value::as_str).unwrap_or(url);
-                            Some(json!({ "title": title, "url": url }))
+                            let url = l["url"].as_str()?;
+                            Some(json!({ "title": l["title"].as_str().unwrap_or(url), "url": url }))
                         })
                         .collect()
                 })
@@ -5838,9 +4799,7 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
 
             let enabled = plugin_enabled_state(&records, &id, &folder_name, primary);
             let pkg_entry = json!({
-                "id": id,
-                "enabled": enabled,
-                "source": source,
+                "id": id, "enabled": enabled, "source": source,
                 "pages": if enabled { pages } else { Vec::new() },
                 "links": if enabled { links } else { Vec::new() }
             });
@@ -5849,22 +4808,13 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
                 (_, "terminal") => dsh_term_packages.push(pkg_entry),
                 _ => dsh_web_packages.push(pkg_entry),
             }
-
-            let effective_manifest_path = if nola_manifest.is_some() {
-                manifest_path
-            } else {
-                pkg_path
-            };
+            let manifest_file = if nola_manifest.is_some() { "nola-plugin.json" } else { "package.json" };
             discovered_plugins.push(json!({
-                "id": id,
-                "name": name,
-                "version": version,
+                "id": id, "name": name, "version": version,
                 "entry_path": stored.map(|s| s.entry_path.as_str()).unwrap_or_else(|| m.str_or("entry_path", "")),
-                "manifest_path": effective_manifest_path.display().to_string(),
+                "manifest_path": dir.join(manifest_file).display().to_string(),
                 "enabled": enabled,
-                "capabilities": stored
-                    .map(|s| json!(s.capabilities))
-                    .unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
+                "capabilities": stored.map(|s| json!(s.capabilities)).unwrap_or_else(|| primary.get("capabilities").cloned().unwrap_or_else(|| json!([]))),
                 "dsh_cli_available": dsh_available,
                 "source": "manifest"
             }));
@@ -5872,14 +4822,8 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
     }
 
     for rec in records {
-        if discovered_plugins.iter().any(|p| p["id"] == rec.id) {
-            continue;
-        }
-        let src = if rec.id.starts_with("harness:") {
-            rec.name.clone()
-        } else {
-            format!("{}@{}", rec.name, rec.version)
-        };
+        if discovered_plugins.iter().any(|p| p["id"] == rec.id) { continue; }
+        let src = if rec.id.starts_with("harness:") { rec.name.clone() } else { format!("{}@{}", rec.name, rec.version) };
         let pkg_entry = json!({ "id": rec.id, "enabled": rec.enabled, "source": src, "pages": [], "links": [] });
         let has_cap = |needle: &str| rec.capabilities.iter().any(|c| c.trim().eq_ignore_ascii_case(needle));
         if has_cap("pi") || has_cap("runtime:pi") {
@@ -5890,14 +4834,8 @@ pub fn list_harness_plugins(store: Option<&Store>, workspace_root: &Path) -> Val
             dsh_web_packages.push(pkg_entry);
         }
         discovered_plugins.push(json!({
-            "id": rec.id,
-            "name": rec.name,
-            "version": rec.version,
-            "entry_path": rec.entry_path,
-            "enabled": rec.enabled,
-            "capabilities": rec.capabilities,
-            "dsh_cli_available": dsh_available,
-            "source": "store"
+            "id": rec.id, "name": rec.name, "version": rec.version, "entry_path": rec.entry_path,
+            "enabled": rec.enabled, "capabilities": rec.capabilities, "dsh_cli_available": dsh_available, "source": "store"
         }));
     }
 
@@ -5920,18 +4858,12 @@ pub fn list_desktop_plugin_pages(workspace_root: &Path) -> Vec<Value> {
 /// Resolve the owning package's persisted state before reading its page documents.
 pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecord]) -> Vec<Value> {
     let mut pages = Vec::new();
-    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else {
-        return pages;
-    };
+    let Ok(entries) = fs::read_dir(workspace_root.join(".nola/plugins")) else { return pages };
     for entry in entries.flatten() {
         let dir = entry.path();
         let folder = entry.file_name();
-        let Some(package) = folder.to_str() else {
-            continue;
-        };
-        if !dir.is_dir() || package.starts_with('.') {
-            continue;
-        }
+        let Some(package) = folder.to_str() else { continue };
+        if !dir.is_dir() || package.starts_with('.') { continue; }
         let manifest = read_json_file(&dir.join("nola-plugin.json")).unwrap_or(Value::Null);
         let id = plugin_manifest_id(&manifest, package);
         if plugin_enabled_state(records, &id, package, &manifest) {
@@ -5942,66 +4874,29 @@ pub fn active_desktop_plugin_pages(workspace_root: &Path, records: &[PluginRecor
     pages
 }
 
-fn plugin_page_documents(
-    dir: &Path,
-    pkg_name: &str,
-    plugin_id: &str,
-    manifest: &Value,
-) -> Vec<Value> {
-    let mut pages = Vec::new();
-    let raw_pages: Vec<Value> = if let Ok(raw) = fs::read_to_string(dir.join("pages.json")) {
-        match serde_json::from_str::<Value>(&raw) {
-            Ok(Value::Array(arr)) => arr,
-            Ok(Value::Object(map)) => map
-                .get("pages")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
-    } else {
-        manifest
-            .get("pages")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-
-    for item in raw_pages {
-        let Some(id) = item
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-        else {
-            continue;
-        };
-        let title = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(id);
-        let html = if let Some(inline) = item.get("html").and_then(|v| v.as_str()) {
-            inline.to_string()
-        } else if let Some(rel_file) = item
-            .get("entry")
-            .or_else(|| item.get("html_path"))
-            .or_else(|| item.get("file"))
-            .and_then(|v| v.as_str())
-        {
-            read_safe_regular_plugin_file(dir, rel_file).unwrap_or_default()
-        } else {
-            String::new()
-        };
-
-        pages.push(json!({
-            "id": id,
-            "title": title,
-            "package": item.get("package").and_then(|v| v.as_str()).unwrap_or(pkg_name),
-            "plugin_id": plugin_id,
-            "html": html
-        }));
-    }
-    pages
+fn plugin_page_documents(dir: &Path, pkg_name: &str, plugin_id: &str, manifest: &Value) -> Vec<Value> {
+    let raw_pages = read_json_file(&dir.join("pages.json"))
+        .map(json_pages_array)
+        .unwrap_or_else(|| manifest["pages"].as_array().cloned().unwrap_or_default());
+    raw_pages
+        .into_iter()
+        .filter_map(|item| {
+            let id = item["id"].as_str().filter(|s| !s.trim().is_empty())?;
+            let title = item["title"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(id);
+            let html = if let Some(inline) = item["html"].as_str() {
+                inline.to_string()
+            } else if let Some(rel) = item.get("entry").or_else(|| item.get("html_path")).or_else(|| item.get("file")).and_then(Value::as_str) {
+                read_safe_regular_plugin_file(dir, rel).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            Some(json!({
+                "id": id, "title": title,
+                "package": item["package"].as_str().unwrap_or(pkg_name),
+                "plugin_id": plugin_id, "html": html
+            }))
+        })
+        .collect()
 }
 
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {

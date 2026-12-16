@@ -1,7 +1,6 @@
 package com.nola.ui.screen.chat
 
 import com.nola.agent.trace.AgentTraceProjection
-import com.nola.core.AgentCoreSnapshot
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionAction
 import com.nola.core.AndroidAgentPermissionRequest
@@ -148,7 +147,6 @@ data class ChatUiState(
     val permissionSaveFailed: Boolean = false,
     val failedPermissionMode: com.nola.core.AndroidAgentPermissionMode? = null,
     val permissionConfigurationOwner: com.nola.data.local.PermissionConfigurationOwner? = null,
-    val permissionCommitRevision: Long = 0,
     val permissionPolicyRunId: String? = null,
     val permissionPolicyRevision: Long = 0,
     val remotePermissionApplicationState: String? = null,
@@ -186,14 +184,11 @@ data class ChatUiState(
     val currentParameters: ModelParameters = ModelParameters(),
     val generationOverride: ConversationGenerationOverride = ConversationGenerationOverride(),
     val contextUsageDetail: com.nola.domain.model.ContextUsage? = null,
-    val agentCoreSnapshot: AgentCoreSnapshot? = null,
     val agentPermissionRequest: AndroidAgentPermissionRequest? = null,
     val agentPermissionAction: AndroidAgentPermissionAction? = null,
     val answerSources: List<AnswerSource> = emptyList(),
     val hostTaskList: com.nola.data.remote.sse.SseEvent.TaskProjection? = null,
     val coreTaskProjection: AgentCoreTaskProjection = AgentCoreTaskProjection(),
-    val coreSkillProjection: com.nola.core.AgentCoreSkillRuntimeProjection =
-        com.nola.core.AgentCoreSkillRuntimeProjection(),
     val traceProjection: AgentTraceProjection = AgentTraceProjection(),
     val error: String? = null,
     val pendingCommandId: String? = null,
@@ -214,8 +209,6 @@ data class ChatUiState(
     val hostWorkspaceError: String? = null,
     val hostDisplayName: String? = null,
     val hostOnline: Boolean = false,
-    val hostLatencyMs: Int? = null,
-    val hostTransportTag: String? = null,
     val hostModels: List<com.nola.data.remote.dto.HostModelProfileDto> = emptyList(),
     val hostDefaultModelName: String? = null,
     val activeHostModelOverride: String? = null,
@@ -237,13 +230,9 @@ data class ChatUiState(
                     else -> "checking"
                 }
             }
-            is com.nola.data.local.PermissionConfigurationOwner.Local -> if (owner.key.conversationId != conversationId ||
-                owner.key.runId != agentCoreSnapshot?.turnId) return "pending"
+            is com.nola.data.local.PermissionConfigurationOwner.Local ->
+                return if (owner.key.conversationId == conversationId) "active" else "pending"
         }
-        val snapshot = agentCoreSnapshot
-        val policy = snapshot?.permissions?.activePolicy
-        return if (snapshot?.sessionId == conversationId && policy != null && policy.runId == snapshot.turnId &&
-            policy.profile == permissionMode.wireValue && policy.configurationRevision >= permissionCommitRevision) "active" else "pending"
     }
     val responseStyle: String get() = responseStyleOverride ?: currentParameters.responseStyle
     val effectiveGenerationParameters: ModelParameters get() = generationOverride.applyingTo(currentParameters)
@@ -292,7 +281,6 @@ internal fun ChatUiState.beginAssistantTurn(
     responseId: String,
     startedAt: Long,
 ): ChatUiState = copy(
-    permissionCommitRevision = 0,
     permissionConfigurationOwner = null,
     permissionPolicyRunId = null,
     permissionPolicyRevision = 0,
@@ -314,7 +302,6 @@ internal fun ChatUiState.beginAssistantTurn(
     v2CompactionSummary = null,
     answerSources = emptyList(),
     coreTaskProjection = AgentCoreTaskProjection(),
-    coreSkillProjection = com.nola.core.AgentCoreSkillRuntimeProjection(),
     traceProjection = AgentTraceProjection(),
     error = null,
     pendingCommandId = null,

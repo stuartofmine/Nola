@@ -638,10 +638,6 @@ final class MacCanonicalConversationRepository {
         MacConversationWindowModel(store: store)
     }
 
-    func displayProjection(conversationID: String) throws -> MacCanonicalConversationProjectionV1 {
-        try store.loadConversationWindow(conversationID).projection
-    }
-
     func displayProjectionAsync(conversationID: String) async throws -> MacCanonicalConversationProjectionV1 {
         let backgroundStore = store
         let projection = try await MacConversationReadTask.run {
@@ -679,13 +675,6 @@ final class MacCanonicalConversationRepository {
             eagerConversationID: eagerConversationID,
             loadsAllTranscripts: false
         )
-    }
-
-    /// Loads complete canonical archives for export and backup. This operation
-    /// is intentionally separate from sidebar restoration so a caller cannot
-    /// accidentally export metadata-only conversations.
-    func loadAll() throws -> [MacStoredConversation] {
-        try loadArchives(eagerConversationID: nil, loadsAllTranscripts: true)
     }
 
     private func loadArchives(
@@ -756,16 +745,14 @@ final class MacCanonicalConversationRepository {
         return archives
     }
 
-    func load(conversationID: String, windowed: Bool = false) throws -> MacStoredConversation? {
-        guard let summary = try store.listConversations().first(where: { $0.id == conversationID }) else {
-            return nil
-        }
-        let loaded = try Self.loadJournalTranscript(store: store, conversationID: conversationID, windowed: windowed)
-        let projection = loaded.snapshot.projection
-        recordProjectionSequence(loaded.snapshot.sequence, conversationID: conversationID)
-        let configuration = try store.loadConversationMetadata(conversationID)
-        let metadata = try configuration?.settingsJSON
-            .map { try decodeStoredMetadata(Data($0.utf8)) }
+    private func buildStoredConversation(
+        projection: MacCanonicalConversationProjectionV1,
+        summary: MacCanonicalConversationSummary,
+        configuration: MacCanonicalConversationMetadata?,
+        messages: [MacChatMessage],
+        estimatedUsedTokens: Int? = nil
+    ) throws -> MacStoredConversation {
+        let metadata = try configuration?.settingsJSON.map { try decodeStoredMetadata(Data($0.utf8)) }
         let canonical = MacConversation(
             id: projection.conversationID,
             title: projection.title,
@@ -779,7 +766,6 @@ final class MacCanonicalConversationRepository {
         conversation.title = projection.title
         conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs)
         conversation.isPersisted = true
-        let messages = loaded.messages
         if let latestUserText = messages.last(where: { $0.role == .user })?.text {
             conversation.preview = String(latestUserText.prefix(120))
         }
@@ -787,7 +773,23 @@ final class MacCanonicalConversationRepository {
             conversation: conversation,
             messages: messages,
             knowledge: metadata?.knowledge,
+            estimatedUsedTokens: estimatedUsedTokens,
             contextUsage: projection.contextUsage
+        )
+    }
+
+    func load(conversationID: String, windowed: Bool = false) throws -> MacStoredConversation? {
+        guard let summary = try store.listConversations().first(where: { $0.id == conversationID }) else {
+            return nil
+        }
+        let loaded = try Self.loadJournalTranscript(store: store, conversationID: conversationID, windowed: windowed)
+        recordProjectionSequence(loaded.snapshot.sequence, conversationID: conversationID)
+        let configuration = try store.loadConversationMetadata(conversationID)
+        return try buildStoredConversation(
+            projection: loaded.snapshot.projection,
+            summary: summary,
+            configuration: configuration,
+            messages: loaded.messages
         )
     }
 
@@ -803,17 +805,11 @@ final class MacCanonicalConversationRepository {
                 let transcriptBytes = messages.reduce(into: 0) { total, message in
                     total += message.text.utf8.count
                 }
-                // Precise estimation is derived state and cannot block transcript
-                // publication. For very large histories use a deterministic byte
-                // estimate; the next canonical Core usage snapshot replaces it.
                 let estimate = if transcriptBytes > 1_000_000 {
                     max(1, transcriptBytes / 4)
                 } else {
                     MacContextTokenEstimator.estimate(
-                        messages: messages,
-                        draft: "",
-                        promptTemplate: "",
-                        userPreferences: ""
+                        messages: messages, draft: "", promptTemplate: "", userPreferences: ""
                     )
                 }
                 try Task.checkCancellation()
@@ -823,39 +819,15 @@ final class MacCanonicalConversationRepository {
                 return (snapshot, messages, estimate, summary, metadataJSON)
             }
             try Task.checkCancellation()
-            // Do not replace a newer subscription state with an older cold load.
-            if let current = projectionSequences[conversationID], current > snapshot.sequence {
-                // Retry off-main rather than turning a subscription race into a
-                // synchronous full-history read on the UI actor.
-                continue
-            }
+            if let current = projectionSequences[conversationID], current > snapshot.sequence { continue }
             recordProjectionSequence(snapshot.sequence, conversationID: conversationID)
-            let projection = snapshot.projection
             guard let summary else { return nil }
-            let metadata = try metadataJSON?.settingsJSON
-                .map { try decodeStoredMetadata(Data($0.utf8)) }
-            let canonical = MacConversation(
-                id: projection.conversationID,
-                title: projection.title,
-                preview: "",
-                updatedAt: Self.date(milliseconds: summary.updatedAtMs),
-                isPinned: false,
-                isPersisted: true
-            )
-            var conversation = metadata?.applying(to: canonical) ?? canonical
-            conversation.configurationRevision = metadataJSON?.configurationRevision
-            conversation.title = projection.title
-            conversation.updatedAt = Self.date(milliseconds: summary.updatedAtMs)
-            conversation.isPersisted = true
-            if let latestUserText = messages.last(where: { $0.role == .user })?.text {
-                conversation.preview = String(latestUserText.prefix(120))
-            }
-            return MacStoredConversation(
-                conversation: conversation,
+            return try buildStoredConversation(
+                projection: snapshot.projection,
+                summary: summary,
+                configuration: metadataJSON,
                 messages: messages,
-                knowledge: metadata?.knowledge,
-                estimatedUsedTokens: estimatedUsedTokens,
-                contextUsage: projection.contextUsage
+                estimatedUsedTokens: estimatedUsedTokens
             )
         }
     }

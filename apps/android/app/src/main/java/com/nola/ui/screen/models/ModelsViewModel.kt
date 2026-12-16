@@ -191,20 +191,33 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    fun startChatGptSignIn(onOpenUrl: (String) -> Unit) {
+    private fun runChatGptPlanAction(
+        action: String,
+        attemptId: String? = null,
+        fallbackErrorRes: Int? = null,
+        onSuccess: (com.nola.data.local.AndroidApplicationRuntime.ChatGptPlanStatus) -> Unit = {},
+    ) {
         _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { applicationRuntime.chatgptPlanAction("start") }
-            }
-            result.onSuccess { status ->
+            withContext(Dispatchers.IO) {
+                runCatching { applicationRuntime.chatgptPlanAction(action, attemptId) }
+            }.onSuccess { status ->
                 _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false, chatGptPlanError = status.error) }
-                status.authorizationUrl?.takeIf { it.startsWith("https://") }?.let(onOpenUrl)
-                startChatGptPolling()
+                onSuccess(status)
             }.onFailure { err ->
-                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: context.getString(R.string.models_chatgpt_signin_failed)) }
+                _uiState.update {
+                    it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message ?: fallbackErrorRes?.let(context::getString))
+                }
             }
         }
+    }
+
+    fun startChatGptSignIn(onOpenUrl: (String) -> Unit) = runChatGptPlanAction(
+        action = "start",
+        fallbackErrorRes = R.string.models_chatgpt_signin_failed,
+    ) { status ->
+        status.authorizationUrl?.takeIf { it.startsWith("https://") }?.let(onOpenUrl)
+        startChatGptPolling()
     }
 
     private fun startChatGptPolling() {
@@ -225,42 +238,17 @@ class ModelsViewModel @Inject constructor(
         chatGptPollJob?.cancel()
         val attemptId = _uiState.value.chatGptPlan?.attemptId
         viewModelScope.launch {
-            val status = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 runCatching { applicationRuntime.chatgptPlanAction("cancel", attemptId) }.getOrNull()
-            }
-            if (status != null) {
-                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) }
-            }
+            }?.let { status -> _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) } }
         }
     }
 
-    fun refreshChatGptModels() {
-        _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { applicationRuntime.chatgptPlanAction("refresh-models") }
-            }
-            result.onSuccess { status ->
-                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message) }
-            }
-        }
-    }
+    fun refreshChatGptModels() = runChatGptPlanAction("refresh-models")
 
     fun disconnectChatGptAccount() {
         chatGptPollJob?.cancel()
-        _uiState.update { it.copy(chatGptPlanBusy = true, chatGptPlanError = null) }
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { applicationRuntime.chatgptPlanAction("disconnect") }
-            }
-            result.onSuccess { status ->
-                _uiState.update { it.copy(chatGptPlan = status, chatGptPlanBusy = false) }
-            }.onFailure { err ->
-                _uiState.update { it.copy(chatGptPlanBusy = false, chatGptPlanError = err.message) }
-            }
-        }
+        runChatGptPlanAction("disconnect")
     }
 
     fun selectChatGptModel(modelId: String, modelName: String) {

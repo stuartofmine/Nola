@@ -8,36 +8,6 @@ internal object AndroidSystemPrompt {
     private const val STYLE_ASSET = "nola_response_styles.txt"
     private const val CUSTOM_PROMPT_LIMIT = 6_000
 
-    fun build(
-        context: Context,
-        responseStyle: String,
-        customSystemPrompt: String = "",
-        personalContext: String = "",
-        builtContext: String = "",
-    ): String {
-        val stylePrompt = styleSection(loadAsset(context, STYLE_ASSET), responseStyle)
-        val fragments = agentFragments(stylePrompt, customSystemPrompt).toMutableList()
-        personalContext.trim().takeIf(String::isNotBlank)?.let { memory ->
-            fragments += AgentPromptFragment(
-                id = "android:personal-context",
-                layer = AgentPromptLayer.ConversationContext,
-                trust = AgentPromptTrust.Reference,
-                cacheable = false,
-                content = memory,
-            )
-        }
-        builtContext.trim().takeIf(String::isNotBlank)?.let { contextValue ->
-            fragments += AgentPromptFragment(
-                id = "android:built-context",
-                layer = AgentPromptLayer.ConversationContext,
-                trust = AgentPromptTrust.Reference,
-                cacheable = false,
-                content = contextValue,
-            )
-        }
-        return CoreAgentPromptComposer.compose(fragments).rendered
-    }
-
     fun agentFragments(
         context: Context,
         responseStyle: String,

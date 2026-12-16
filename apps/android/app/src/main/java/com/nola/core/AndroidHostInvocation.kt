@@ -89,15 +89,3 @@ internal fun frozenAndroidParameters(binding: JsonObject, context: JsonObject): 
             ?.let { generation["reasoning_tier"]?.jsonPrimitive?.content },
     )
 }
-
-internal fun bindAndroidInvocation(model: JsonObject, config: JsonObject): JsonObject {
-    val policy = buildJsonObject {
-        for (key in listOf("host_catalog", "tools", "permission_rules", "context_window")) put(key, config.getValue(key))
-        put("model_capabilities", model.getValue("model_capabilities"))
-    }
-    return buildJsonObject {
-        put("version", ANDROID_HOST_INVOCATION_BINDING_VERSION); put("primary", model.getValue("primary")); put("fallbacks", JsonArray(emptyList()))
-        put("generation", model.getValue("generation")); put("output_admission", model.getValue("output_admission"))
-        put("execution_policy_sha256", invocationSha256(canonicalInvocationJson(policy).toString()))
-    }
-}

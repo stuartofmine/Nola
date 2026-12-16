@@ -41,7 +41,7 @@ extension ChatManager {
                 responseStyle: responseStyle, inputOrigin: inputOrigin, selectedExperts: selectedExperts, expertMentions: expertMentions, expertSelectionSourceEpoch: expertSelectionSourceEpoch)
         }
         if !selectedExperts.isEmpty { try AppleMainExpertSelectionContext(selectedExperts: selectedExperts).validate() }
-        guard !messageInFlight, !processingState.blocksInput, deviceAgentCoordinator == nil else {
+        guard !messageInFlight, !processingState.blocksInput, activeCoreAgentTurnTask == nil else {
             throw DeviceAgentCoordinatorError.alreadyRunning
         }
         try validateNewMessageAdmission()
@@ -735,16 +735,6 @@ extension ChatManager {
                             ) == .applied {
                                 agentTaskProjection = webAgentTaskProjectionReducer.projection
                             }
-                        case .coreSkillRuntimeUpdated(let envelope):
-                            if webAgentSkillRuntimeReducer.apply(
-                                envelope,
-                                expectedSessionID: envelope.sessionID,
-                                expectedTurnID: envelope.turnID
-                            ) == .applied {
-                                applyAgentSkillRuntimeProjection(webAgentSkillRuntimeReducer.projection)
-                            }
-                        case .coreCapabilitiesActivated(let activation):
-                            applyAgentCapabilityActivation(activation)
                         case .corePermissionProjectionUpdated, .coreMemoryRuntimeProjectionUpdated:
                             break
                         case .contextUsageUpdated(let usage):
@@ -1147,7 +1137,6 @@ extension ChatManager {
                    ) {
                     meta[AgentCoreTaskProjectionMeta.conversationMetaKey] = encodedTasks
                 }
-                meta = AgentCoreSkillProjectionMetadata.encode(agentSkillRuntimeProjection, into: meta)
                 meta.merge(
                     ChatAgentTraceMeta.values(
                         thinking: thinkingEnabled ? finalThinking : "",
@@ -1626,274 +1615,36 @@ extension ChatManager {
         freshResendTarget: String? = nil
     ) async throws -> String {
         let owningGeneration = activeGenerationId
-        // Unified Rust Core AgentEngine turn path (single source of truth for all cloud & local models).
-        if AppleCoreAgentTurnPump.isAvailable,
-           recovering == nil,
-           automationLease == nil,
-           automationSpec == nil,
-           freshResendTarget == nil {
-            return try await runCoreAgentTurn(
-                sessionId: sessionId,
-                input: input,
-                conversationId: conversationId,
-                preparedModel: preparedModel,
-                turnIdentity: turnIdentity,
-                userContentJSON: userContentJSON,
-                attachments: attachments,
-                contextComponents: contextComponents,
-                promptComposition: promptComposition,
-                owningGeneration: owningGeneration
-            )
-        }
-        let automationAdmissionSource = if automationLease != nil, let conversationId {
-            try container.applicationRuntime.loadConversationTail(id: conversationId.uuidString)
-        } else { nil as IOSCanonicalConversation? }
-        let mode = AgentCoreExecutionMode.deviceLocal
-        let session = sessionId ?? conversationId?.uuidString ?? UUID().uuidString
-        await agentCoreHostExecutor.acquireAgentSession(sessionId: session)
-        defer {
-            Task { await agentCoreHostExecutor.releaseAgentSession(sessionId: session) }
-        }
-        let enabledSkills = enabledLocalSkillSnapshots()
-        await agentCoreHostExecutor.installSkillSnapshot(enabledSkills, sessionId: session)
-        let identity = AgentCoreExpectedIdentity(
-            hostId: AgentCoreRuntimeConfig.localHostID,
-            clientId: Bundle.main.bundleIdentifier ?? "nola-ios",
-            sessionId: session
-        )
-        let toolPlan = try AgentCoreToolCatalog.prepareBoundPlan(
-            for: mode,
-            expectedIdentity: identity,
-            isForeground: UIApplication.shared.applicationState == .active,
-            scopedGrants: freshResendTarget == nil ? agentCorePermissionBroker.scopedGrants : [], applicationRuntime: container.applicationRuntime,
-            includeExpertTasks: try IOSExpertTaskTargetFactory.isMainContext(runtime: container.applicationRuntime,
-                conversationID: conversationId?.uuidString ?? session)
+        // Unified Rust Core AgentEngine turn path (single source of truth for all cloud, local, automation, and edited-resend turns).
+        let finalText = try await runCoreAgentTurn(
+            sessionId: sessionId,
+            input: input,
+            conversationId: conversationId,
+            preparedModel: preparedModel,
+            turnIdentity: turnIdentity,
+            userContentJSON: userContentJSON,
+            attachments: attachments,
+            contextComponents: contextComponents,
+            promptComposition: promptComposition,
+            owningGeneration: owningGeneration
         )
         let applicationStore = container.applicationRuntime
-        let canonicalIdentity = turnIdentity
-            ?? IOSCanonicalAgentTurnIdentity(userMessageID: UUID())
-        let canonicalConversationID = recovering?.conversationID ?? conversationId?.uuidString ?? session
-        let conversationTitle = conversationId.flatMap {
-            try? container.conversationStore?.getConversation(conversationId: $0)?.title
-        } ?? ""
-        let canonicalApplication = IOSCanonicalAgentApplication(
-            store: applicationStore,
-            descriptor: IOSCanonicalAgentRunDescriptor(
-                conversationID: canonicalConversationID,
-                conversationTitle: conversationTitle,
-                identity: canonicalIdentity,
-                userText: persistedUserText,
-                userContentJSON: userContentJSON,
-                contextCheckpointID: nil,
-                automationLease: automationLease,
-                automationSpec: automationSpec,
-                boundRunID: recovering?.runID,
-                expectedConfigurationRevision: expectedConfigurationRevision ?? automationAdmissionSource?.configurationRevision,
-                expectedParentMessageID: expectedConfigurationRevision != nil
-                    ? expectedParentMessageID : automationAdmissionSource?.messages.last?.id,
-                queuedUserAdmission: queuedUserAdmission
-            ), submissionCommitted: { [weak self, submissionCommitted] in
-                submissionCommitted?()
-                if let conversationId {
-                    Task { @MainActor in await self?.autoNameConversationIfNeeded(conversationId: conversationId) }
+        let canonicalConversationID = conversationId?.uuidString ?? sessionId ?? ""
+        if !canonicalConversationID.isEmpty {
+            let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)
+            do {
+                if try !IOSConversationAccess.policy(canonicalConversationID, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue),
+                   try memoryWorker.hasClaimableJobs(conversationID: canonicalConversationID) {
+                    container.scheduler.scheduleMemoryWorkerWake()
                 }
-            }
-        )
-        let preparedInvocation = try preparedModel.prepareHostInvocation()
-        let recoveryPreparation: (@Sendable (IOSExactRunInvocation) async throws -> Void)?
-        if let frozen = recovering {
-            recoveryPreparation = { current in
-                guard current.hasSameFrozenInvocation(as: frozen) else { throw DeviceAgentCoordinatorError.invalidTransition }
-                try await MainActor.run {
-                    let revalidated = try IOSPreparedRunModel.recover(current, using: applicationStore).prepareHostInvocation()
-                    guard revalidated.route == preparedInvocation.route,
-                          revalidated.generation == preparedInvocation.generation,
-                          revalidated.outputAdmission == preparedInvocation.outputAdmission else {
-                        throw DeviceAgentCoordinatorError.invalidTransition
-                    }
-                }
-            }
-        } else { recoveryPreparation = nil }
-        let turnModelClient: TextAgentModelClient
-        if let profile = preparedModel.frozenModelCapability {
-            turnModelClient = try TextAgentModelClient(client: preparedModel.client, frozenModelCapability:profile)
-        } else { turnModelClient = TextAgentModelClient(client: preparedModel.client) }
-        let coordinator = DeviceAgentCoordinator(
-            modelClient: turnModelClient,
-            childPermissionEvents: { [weak self] event in await self?.applyChildPermissionEvent(event) },
-                childTaskStateChanged: { [weak self] in await self?.container.chatManager.recoverEmbeddedChildTasks() },
-            delegationSettings: try preparedModel.mobileDelegationSettings(
-                projectRoot: applicationStore.databaseURL.deletingLastPathComponent().path,
-                conversationID: canonicalConversationID, using: applicationStore),
-            hostExecutor: agentCoreHostExecutor,
-            toolPlan: toolPlan,
-            modelSupportsToolCalls: preparedModel.supportsToolCalls,
-            canonicalApplication: canonicalApplication,
-            preparedHostInvocation: preparedInvocation,
-            recoveryPreparation: recoveryPreparation,
-            hostDependencyIdentity: IOSPreparedHostInvocation.skillIdentity(enabledSkills),
-            freshResendTarget: freshResendTarget,
-            expertTargetConfiguration: { [weak self] material in
-                guard let self else { throw IOSApplicationRuntimeError.applicationUnavailable }
-                return try await self.expertTaskTargetConfiguration(material)
-            }
-        )
-        deviceAgentCoordinator = coordinator
-        defer {
-            if deviceAgentCoordinator === coordinator {
-                deviceAgentCoordinator = nil
-                localAgentPermissionQueue.removeAll { $0.childOwner == nil }
-                localAgentPermissionRequest = localAgentPermissionQueue.first
-                if localAgentScopedResourceRequest?.childOwner == nil { localAgentScopedResourceRequest = nil }
-                let retained = Set(localAgentPermissionQueue.map(\.presentationID))
-                localAgentPermissionDecisions = localAgentPermissionDecisions.filter { retained.contains($0.key) }
+            } catch {
+                logger.log(.warn, "ChatManager", "Unable to inspect deferred Memory Worker queue", metadata: [
+                    "conversationId": canonicalConversationID,
+                    "error": error.localizedDescription,
+                ])
             }
         }
-
-        let composition = try promptComposition ?? AgentCorePromptComposer.compose([
-            .init(
-                id: "ios:host-identity",
-                layer: .identity,
-                trust: .hostFact,
-                cacheable: true,
-                content: PromptTemplates.agentIdentity
-            )
-        ])
-        // The budgeted, origin-tagged history is the model input. The
-        // submission retains typed component metadata for admission and replay.
-        let effectiveHistory = freshResendTarget == nil
-            ? [AgentCoreMessage(role: "system", content: composition.rendered)] + history
-            : []
-        let effectiveComponents: [AgentCoreContextComponent]
-        if freshResendTarget != nil {
-            // New Host guidance is rebuilt for this target. It is typed input,
-            // never old history, resident memory, resources, or an old grant.
-            effectiveComponents = [AgentCoreContextComponent(kind: .system,
-                id: "ios:fresh-host-guidance", content: .string(composition.rendered),
-                source: .init(platform: .ios, title: "Nola", mimeType: "text/plain"))]
-                + enabledSkills.map { skill in
-                    AgentCoreContextComponent(kind: .skill, id: "skill:\(skill.id)",
-                        content: .string(skill.instructions),
-                        source: .init(platform: .ios, title: skill.name, mimeType: "text/plain"))
-                } + contextComponents
-        } else { effectiveComponents = contextComponents }
-        let permissionMode: IOSPermissionMode = inputOrigin == .scheduledAction ? .cautious : conversationId.flatMap {
-            try? container.conversationStore?.getConversation(conversationId: $0)?.permissionMode
-        } ?? .workspaceAuto
-
-        let runtimeConfig = AgentCoreRuntimeConfig(
-                platform: .ios,
-                executionMode: mode,
-                model: preparedModel.modelName,
-                stablePromptDigest: composition.stablePrefixSha256,
-                promptFragmentIds: composition.fragmentIds,
-                stablePromptFragmentDigests: composition.stableFragmentSha256,
-                maxIterations: 0,
-                contextWindowTokens: preparedModel.parameters.maxContextLength,
-                reservedOutputTokens: preparedModel.parameters.maxOutputTokens,
-                grantedCapabilities: [],
-                permissionProfile: permissionMode
-            )
-        let stream: AsyncThrowingStream<DeviceAgentCoordinatorEvent, Error>
-        if recovering != nil {
-            stream = await coordinator.recoverExactRun(sessionId: session, config: runtimeConfig, inputOrigin: inputOrigin)
-        } else {
-            stream = await coordinator.start(sessionId: session, input: input, history: effectiveHistory,
-                inputOrigin: inputOrigin, contextComponents: effectiveComponents,
-                turnIdentity: canonicalIdentity, config: runtimeConfig)
-        }
-        var journalScope = IOSLocalJournalPublicationScope(conversationID: canonicalConversationID,
-            runID: recovering?.runID ?? canonicalIdentity.submissionID)
-        var authoritativeFinalContent = ""
-        var receivedCommittedCompletion = false
-        var canonicalBlockedFeedback: String?
-        for try await event in stream {
-            guard owningGeneration == activeGenerationId else { throw CancellationError() }
-            switch event {
-            case .snapshot(let snapshot):
-                agentCoreSnapshot = snapshot
-                refreshInitialLocalAssistantMetadata(snapshot, runID: journalScope.runID)
-                if permissionOwnerProjectionRunID != snapshot.turnId, let owner = currentConversationId {
-                    permissionOwnerProjectionRunID = snapshot.turnId
-                    refreshPermissionOwnerProjection(conversationID: owner)
-                }
-            case .assistantJournalCommitted(let cursor):
-                let content = try await consumeLocalJournalPublication(cursor, scope: &journalScope,
-                    generation: owningGeneration)
-                guard owningGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-                if let content, content.cursor.identity.assistant_message_id == canonicalIdentity.assistantMessageID {
-                    authoritativeFinalContent = content.text
-                }
-                processingState = .streaming(
-                    progress: min(0.98, Double(currentResponse.count) / 4_000.0)
-                )
-            case .coreTurnTerminal:
-                refreshCommittedAssistant()
-                try await refreshTerminalJournalWindow(conversationID: canonicalConversationID, generation: owningGeneration)
-                if let owner = currentConversationId { refreshPermissionOwnerProjection(conversationID: owner) }
-            case .taskProjectionUpdated(let projection):
-                if currentConversationId == conversationId,
-                   taskProjectionHasSameOwners(projection, previous: agentTaskProjection),
-                   projection.revision >= agentTaskProjection.revision {
-                    agentTaskProjection = projection
-                }
-            case .skillRuntimeProjectionUpdated(let projection):
-                applyAgentSkillRuntimeProjection(projection)
-            case .capabilitiesActivated(let activation):
-                applyAgentCapabilityActivation(activation)
-            case .trace(let trace):
-                agentTraceContext.adopt(trace)
-                let result = applyAgentTrace(trace)
-                guard result == .applied else { continue }
-                switch trace.kind {
-                case .toolStarted, .toolProgress, .toolPermissionRequested,
-                     .toolPermissionResolved, .toolCompleted:
-                    processingState = .streaming(
-                        progress: min(0.98, Double(hostToolEvents.count) * 0.10)
-                    )
-                default:
-                    break
-                }
-            case .permissionRequested(let request):
-                enqueueLocalAgentPermission(request)
-            case .permissionResolved(let requestId, _, _):
-                removeLocalAgentPermission(requestId: requestId)
-            case .completed(let result):
-                receivedCommittedCompletion = true
-                canonicalBlockedFeedback = result.value.blockedFeedback
-                queuedSuccessorReady = automationLease == nil && automationSpec == nil
-                    && (result.value.kind == .answered || result.value.kind == .actionCompleted)
-            }
-        }
-        guard owningGeneration == activeGenerationId, !Task.isCancelled else { throw CancellationError() }
-        guard receivedCommittedCompletion else { throw DeviceAgentCoordinatorError.missingTransition }
-        authoritativeFinalContent = authoritativeFinalContent.trimmingCharacters(in: .whitespacesAndNewlines)
-        if currentConversationId == conversationId {
-            currentResponse = authoritativeFinalContent
-            thinkingFinished = !thinking.isEmpty
-        }
-        processingState = canonicalBlockedFeedback.map(ChatProcessingState.error) ?? .completed
-        wakeLocalGoal()
-        if let conversationId {
-            refreshPermissionOwnerProjection(conversationID: conversationId)
-            Task { @MainActor [weak self] in
-                await self?.autoNameConversationIfNeeded(conversationId: conversationId)
-            }
-        }
-        refreshCommittedAssistant()
-        let memoryWorker = IOSCanonicalMemoryWorkerService(store: applicationStore)
-        do {
-            if try !IOSConversationAccess.policy(canonicalConversationID, runtime: applicationStore).blockedContextKinds.contains(AgentCoreContextComponentKind.memory.rawValue),
-               try memoryWorker.hasClaimableJobs(conversationID: canonicalConversationID) {
-                container.scheduler.scheduleMemoryWorkerWake()
-            }
-        } catch {
-            logger.log(.warn, "ChatManager", "Unable to inspect deferred Memory Worker queue", metadata: [
-                "conversationId": canonicalConversationID,
-                "error": error.localizedDescription,
-            ])
-        }
-        return authoritativeFinalContent
+        return finalText
     }
 
 

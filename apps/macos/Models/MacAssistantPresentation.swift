@@ -412,25 +412,6 @@ nonisolated struct MacAssistantPresentation: Codable, Hashable, Sendable {
 
     /// Converts a transport/startup failure into an explicit run status.
     /// The initial processing presentation contains a provisional thinking
-    /// row so the assistant bubble appears immediately. If the Host fails
-    /// before Core publishes reasoning, tools, or text, keeping that row
-    /// misrepresents a launch failure as a failed thinking process.
-    mutating func recordRunFailure(
-        externalID: String,
-        title: String,
-        detail: String
-    ) {
-        traceItems.removeAll {
-            $0.kind == .thinking && $0.state == .running && $0.externalID == nil
-        }
-        upsertStatus(
-            externalID: externalID,
-            title: title,
-            detail: detail,
-            state: .failed
-        )
-    }
-
     mutating func removeStatus(externalID: String) {
         traceItems.removeAll {
             $0.kind == .status && $0.externalID == externalID

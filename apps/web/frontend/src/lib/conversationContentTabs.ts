@@ -7,11 +7,11 @@ export type ConversationContentTabs = { selected: string; items: readonly Conten
 const pageTitles: Record<string, string> = {
     '/plugin': 'plugin.pages',
     '/plugin-page': 'plugin.pages',
-    '/today': 'chatInspector.today', '/conversations': 'chatConversations.listTitle',
+    '/conversations': 'chatConversations.listTitle',
     '/workspace-review': 'chatInspector.review',
     '/experts': 'rooms.manageExperts',
     '/models': 'shell.nav.models', '/model-test': 'modelTest.title', '/capabilities': 'shell.quickNav.expertsSkills',
-    '/activity': 'chatInspector.list.activity', '/results': 'activity.results', '/dashboard': 'activity.overview', '/data-sources': 'shell.information',
+    '/activity': 'chatInspector.list.activity', '/data-sources': 'shell.information',
     '/settings': 'shell.settings', '/scheduled-actions': 'activity.automations', '/automations': 'activity.automations',
 };
 export function managementContentPath(href: string, origin: string): {path: string; titleKey: string} | null {

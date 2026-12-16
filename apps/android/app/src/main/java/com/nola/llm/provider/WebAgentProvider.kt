@@ -159,80 +159,84 @@ class WebAgentProvider @Inject constructor(
         return result
     }
 
-    suspend fun idleUiQueueHead(conversationId: String, configuration: Config, expectedSourceStoreEpoch: String): com.nola.data.remote.api.RemoteUiQueueState {
-        require(expectedSourceStoreEpoch.isNotBlank())
+    private inline fun <T> withConfig(configuration: Config?, block: (Config) -> T): T =
+        block(checkNotNull(configuration) { "Web Agent Host is not configured" }.copy())
+
+    private suspend fun generativeUiResult(
+        operation: String,
+        configuration: Config,
+        body: kotlinx.serialization.json.JsonObjectBuilder.(Config) -> Unit,
+    ): JsonElement {
         val captured = configuration.copy()
-        require(captured.expectedHostId.isNotBlank() && captured.clientId.isNotBlank())
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "queued-input", buildJsonObject {
-            put("expected_source_store_epoch", expectedSourceStoreEpoch)
-            put("expected_host_id", captured.expectedHostId); put("conversation_id", conversationId); put("client_id", captured.clientId)
-        }, captured.pinnedCertificateSha256)
+        require(captured.expectedHostId.isNotBlank())
+        val response = webHostApi.generativeUi(
+            captured.hostBaseUrl,
+            captured.token,
+            operation,
+            buildJsonObject {
+                put("expected_host_id", captured.expectedHostId)
+                body(captured)
+            },
+            captured.pinnedCertificateSha256,
+        )
         require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        return com.nola.data.remote.api.decodeRemoteUiQueue(response.getValue("result").jsonObject,
-            captured.expectedHostId, captured.clientId, conversationId)
+        return response.getValue("result")
+    }
+
+    suspend fun idleUiQueueHead(conversationId: String, configuration: Config, expectedSourceStoreEpoch: String): com.nola.data.remote.api.RemoteUiQueueState {
+        require(expectedSourceStoreEpoch.isNotBlank() && configuration.clientId.isNotBlank())
+        val result = generativeUiResult("queued-input", configuration) { captured ->
+            put("expected_source_store_epoch", expectedSourceStoreEpoch)
+            put("conversation_id", conversationId); put("client_id", captured.clientId)
+        }
+        return com.nola.data.remote.api.decodeRemoteUiQueue(result.jsonObject, configuration.expectedHostId, configuration.clientId, conversationId)
     }
 
     suspend fun cancelQueuedUiInput(receipt: com.nola.data.remote.api.RemoteSubmissionReceipt, configuration: Config, expectedSourceStoreEpoch: String) {
         require(expectedSourceStoreEpoch.isNotBlank())
-        val captured = configuration.copy()
-        require(receipt.identity.sourceHostId == captured.expectedHostId && receipt.identity.clientId == captured.clientId)
+        require(receipt.identity.sourceHostId == configuration.expectedHostId && receipt.identity.clientId == configuration.clientId)
         require(receipt.phase in setOf(com.nola.data.remote.api.RemoteSubmissionPhase.Rejected, com.nola.data.remote.api.RemoteSubmissionPhase.Cancelled))
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "queued-input/cancel", buildJsonObject {
-            put("expected_source_store_epoch", expectedSourceStoreEpoch)
-            put("expected_host_id", captured.expectedHostId); put("client_id", captured.clientId)
+        val result = generativeUiResult("queued-input/cancel", configuration) { captured ->
+            put("expected_source_store_epoch", expectedSourceStoreEpoch); put("client_id", captured.clientId)
             put("conversation_id", receipt.identity.conversationId); put("command_id", receipt.identity.submissionId)
             put("request_digest", receipt.requestDigest)
-        }, captured.pinnedCertificateSha256)
-        require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        val result = response.getValue("result").jsonObject
+        }.jsonObject
         require(result["cancelled"]?.jsonPrimitive?.boolean == true && result["command_id"]?.jsonPrimitive?.content == receipt.identity.submissionId)
     }
 
     suspend fun readUiSurfaceChanges(identity: com.nola.data.local.UiSurfaceIdentity, baseRevision: Long?, configuration: Config): com.nola.data.local.UiSurfaceUpdate {
-        val captured = configuration.copy()
-        require(captured.expectedHostId.isNotBlank())
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "changes", buildJsonObject {
-            put("expected_host_id", captured.expectedHostId)
+        val result = generativeUiResult("changes", configuration) {
             put("identity", uiJson.parseToJsonElement(uiJson.encodeToString(identity)))
             put("base_revision", baseRevision?.let(::JsonPrimitive) ?: JsonNull)
-        }, captured.pinnedCertificateSha256)
-        require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        return uiJson.decodeFromString(response.getValue("result").toString())
+        }
+        return uiJson.decodeFromString(result.toString())
     }
 
     suspend fun readUiSurfaceRevision(reference: com.nola.data.local.UiSurfaceRevisionRef, configuration: Config): com.nola.data.local.UiSnapshot? {
-        val captured = configuration.copy()
-        require(captured.expectedHostId.isNotBlank() && reference.revision > 0)
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "revision", buildJsonObject {
-            put("expected_host_id", captured.expectedHostId)
+        require(reference.revision > 0)
+        val result = generativeUiResult("revision", configuration) {
             put("identity", uiJson.parseToJsonElement(uiJson.encodeToString(reference.identity)))
             put("revision", reference.revision)
-        }, captured.pinnedCertificateSha256)
-        require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        val snapshot = uiJson.decodeFromString<com.nola.data.local.UiSnapshot?>(response.getValue("result").toString())
+        }
+        val snapshot = uiJson.decodeFromString<com.nola.data.local.UiSnapshot?>(result.toString())
         require(snapshot == null || snapshot.identity == reference.identity && snapshot.revision == reference.revision &&
             snapshot.phase != com.nola.data.local.UiSurfacePhase.Ready && snapshot.nodes.values.all { it.actions.isEmpty() && it.bindings.isEmpty() })
         return snapshot
     }
 
     suspend fun previewUiSurface(input: com.nola.data.local.UiPreviewInput, configuration: Config): com.nola.data.local.UiPreview {
-        val captured = configuration.copy()
         val fields = uiJson.encodeToJsonElement(com.nola.data.local.UiPreviewInput.serializer(), input).jsonObject
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "preview",
-            JsonObject(fields + ("expected_host_id" to JsonPrimitive(captured.expectedHostId))), captured.pinnedCertificateSha256)
-        require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        return uiJson.decodeFromJsonElement(com.nola.data.local.UiPreview.serializer(), response.getValue("result"))
+        val result = generativeUiResult("preview", configuration) { fields.forEach { (k, v) -> put(k, v) } }
+        return uiJson.decodeFromJsonElement(com.nola.data.local.UiPreview.serializer(), result)
     }
 
     suspend fun submitUiInteraction(input: com.nola.data.local.UiSubmission, configuration: Config): com.nola.data.local.UiRemoteInteractionResult {
-        val captured = configuration.copy()
-        require(captured.expectedHostId.isNotBlank())
-        val response = webHostApi.generativeUi(captured.hostBaseUrl, captured.token, "interactions", buildJsonObject {
-            put("expected_host_id", captured.expectedHostId); put("client_id", captured.clientId)
-            put("input", uiJson.parseToJsonElement(uiJson.encodeToString(input)))
-        }, captured.pinnedCertificateSha256)
-        require(response["source_host_id"]?.jsonPrimitive?.content == captured.expectedHostId)
-        val result = uiJson.decodeFromString<com.nola.data.local.UiRemoteInteractionResult>(response.getValue("result").toString())
+        val result = uiJson.decodeFromString<com.nola.data.local.UiRemoteInteractionResult>(
+            generativeUiResult("interactions", configuration) { captured ->
+                put("client_id", captured.clientId)
+                put("input", uiJson.parseToJsonElement(uiJson.encodeToString(input)))
+            }.toString(),
+        )
         require(result.status in setOf("committed", "rejected", "conflict", "unknown"))
         if (result.status == "committed") {
             val receipt = checkNotNull(result.receipt)
@@ -549,221 +553,56 @@ class WebAgentProvider @Inject constructor(
         webHostApi.v2ChatHistory(cfg.hostBaseUrl, cfg.token, localId, remoteId, cfg.expectedHostId,
             cfg.pinnedCertificateSha256, checkExists)
 
-    suspend fun v2CreateConversation(title: String = "Chat", configuration: Config? = config): String {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2CreateConversation(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            title = title,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2CreateConversation(title: String = "Chat", configuration: Config? = config): String =
+        withConfig(configuration) { webHostApi.v2CreateConversation(it.hostBaseUrl, it.token, title, it.pinnedCertificateSha256) }
 
-    suspend fun cancelV2Conversation(conversationId: String, configuration: Config? = config) {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        webHostApi.v2CancelConversation(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun cancelV2Conversation(conversationId: String, configuration: Config? = config) =
+        withConfig(configuration) { webHostApi.v2CancelConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
-    suspend fun v2CancelConversation(conversationId: String, configuration: Config? = config) {
+    suspend fun v2CancelConversation(conversationId: String, configuration: Config? = config) =
         cancelV2Conversation(conversationId, configuration)
-    }
 
-    suspend fun v2DeleteConversation(conversationId: String, configuration: Config? = config) {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        webHostApi.v2DeleteConversation(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2DeleteConversation(conversationId: String, configuration: Config? = config) =
+        withConfig(configuration) { webHostApi.v2DeleteConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
-    suspend fun v2CompactConversation(conversationId: String, configuration: Config? = config): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2CompactConversation(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2CompactConversation(conversationId: String, configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2CompactConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
-    suspend fun v2BranchConversation(conversationId: String, configuration: Config? = config): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2BranchConversation(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2BranchConversation(conversationId: String, configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2BranchConversation(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
-    suspend fun v2TruncateConversation(
-        conversationId: String,
-        fromSeq: Long,
-        configuration: Config? = config,
-    ): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2TruncateConversation(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            fromSeq = fromSeq,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2TruncateConversation(conversationId: String, fromSeq: Long, configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2TruncateConversation(it.hostBaseUrl, it.token, conversationId, fromSeq, it.pinnedCertificateSha256) }
 
-    suspend fun v2WorkspaceReview(conversationId: String, configuration: Config? = config): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2WorkspaceReview(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2WorkspaceReview(conversationId: String, configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2WorkspaceReview(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
-    suspend fun listWorkspaceDirectories(
-        path: String? = null,
-        configuration: Config? = config,
-    ): com.nola.data.remote.api.HostWorkspaceDirectoryListing {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.listWorkspaceDirectories(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            path = path,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun listWorkspaceDirectories(path: String? = null, configuration: Config? = config): com.nola.data.remote.api.HostWorkspaceDirectoryListing =
+        withConfig(configuration) { webHostApi.listWorkspaceDirectories(it.hostBaseUrl, it.token, path, it.pinnedCertificateSha256) }
 
-    suspend fun updateConversationWorkspace(
-        conversationId: String,
-        workspaceRoot: String,
-        configuration: Config? = config,
-    ): Pair<String, Boolean> {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.updateConversationWorkspace(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            workspaceRoot = workspaceRoot,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun updateConversationWorkspace(conversationId: String, workspaceRoot: String, configuration: Config? = config): Pair<String, Boolean> =
+        withConfig(configuration) { webHostApi.updateConversationWorkspace(it.hostBaseUrl, it.token, conversationId, workspaceRoot, it.pinnedCertificateSha256) }
 
-    suspend fun getConversationRuntimeSnapshot(
-        conversationId: String,
-        configuration: Config? = config,
-    ): ConversationRuntimeSnapshot {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.getConversationRuntimeSnapshot(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun getConversationRuntimeSnapshot(conversationId: String, configuration: Config? = config): ConversationRuntimeSnapshot =
+        withConfig(configuration) { webHostApi.getConversationRuntimeSnapshot(it.hostBaseUrl, it.token, conversationId, it.pinnedCertificateSha256) }
 
-    suspend fun patchConversationRuntimeState(
-        conversationId: String,
-        patch: ConversationControlPatch,
-        configuration: Config? = config,
-    ): ConversationRuntimeSnapshot {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.patchConversationRuntimeState(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            patch = patch,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun patchConversationRuntimeState(conversationId: String, patch: ConversationControlPatch, configuration: Config? = config): ConversationRuntimeSnapshot =
+        withConfig(configuration) { webHostApi.patchConversationRuntimeState(it.hostBaseUrl, it.token, conversationId, patch, it.pinnedCertificateSha256) }
 
-    suspend fun updateConversationModelOverride(
-        conversationId: String,
-        modelOverride: String?,
-        configuration: Config? = config,
-    ): ConversationRuntimeSnapshot {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.updateConversationModelOverride(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            modelOverride = modelOverride,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun updateConversationModelOverride(conversationId: String, modelOverride: String?, configuration: Config? = config): ConversationRuntimeSnapshot =
+        withConfig(configuration) { webHostApi.updateConversationModelOverride(it.hostBaseUrl, it.token, conversationId, modelOverride, it.pinnedCertificateSha256) }
 
-    suspend fun getExecutionBackendsUsage(
-        backendId: String? = null,
-        refresh: Boolean = false,
-        configuration: Config? = config,
-    ): List<ExecutionBackendUsageDto> {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.getExecutionBackendsUsage(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            backendId = backendId,
-            refresh = refresh,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun getExecutionBackendsUsage(backendId: String? = null, refresh: Boolean = false, configuration: Config? = config): List<ExecutionBackendUsageDto> =
+        withConfig(configuration) { webHostApi.getExecutionBackendsUsage(it.hostBaseUrl, it.token, backendId, refresh, it.pinnedCertificateSha256) }
 
-    suspend fun v2RespondPermission(
-        conversationId: String,
-        requestId: String,
-        allow: Boolean,
-        scope: String = "once",
-        configuration: Config? = config,
-    ): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2RespondPermission(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            requestId = requestId,
-            allow = allow,
-            scope = scope,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2RespondPermission(conversationId: String, requestId: String, allow: Boolean, scope: String = "once", configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2RespondPermission(it.hostBaseUrl, it.token, conversationId, requestId, allow, scope, it.pinnedCertificateSha256) }
 
-    suspend fun v2RespondUserInput(
-        conversationId: String,
-        requestId: String,
-        answer: String?,
-        configuration: Config? = config,
-    ): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2RespondUserInput(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            requestId = requestId,
-            answer = answer,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2RespondUserInput(conversationId: String, requestId: String, answer: String?, configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2RespondUserInput(it.hostBaseUrl, it.token, conversationId, requestId, answer, it.pinnedCertificateSha256) }
 
-    suspend fun v2SubmitUiInteraction(
-        conversationId: String,
-        interaction: JsonObject,
-        configuration: Config? = config,
-    ): JsonObject {
-        val cfg = checkNotNull(configuration) { "Web Agent Host is not configured" }.copy()
-        return webHostApi.v2SubmitUiInteraction(
-            hostBaseUrl = cfg.hostBaseUrl,
-            token = cfg.token,
-            conversationId = conversationId,
-            interaction = interaction,
-            pinnedCertificateSha256 = cfg.pinnedCertificateSha256,
-        )
-    }
+    suspend fun v2SubmitUiInteraction(conversationId: String, interaction: JsonObject, configuration: Config? = config): JsonObject =
+        withConfig(configuration) { webHostApi.v2SubmitUiInteraction(it.hostBaseUrl, it.token, conversationId, interaction, it.pinnedCertificateSha256) }
 
     override fun generateSummaryStream(input: ModelInput): Flow<String> = flow {
         val cfg = checkNotNull(config) { "Web Agent Host is not configured" }.copy()

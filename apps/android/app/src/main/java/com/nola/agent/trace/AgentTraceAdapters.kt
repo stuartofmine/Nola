@@ -3,12 +3,8 @@ package com.nola.agent.trace
 import com.nola.data.remote.sse.SseEvent
 import java.time.Instant
 import java.util.UUID
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 class AgentTraceSession(
     private var traceId: String,
@@ -34,11 +30,6 @@ class AgentTraceSession(
         projection = reduction.projection
         return reduction
     }
-
-    fun start(): AgentTraceEvent = event(
-        kind = "run.started",
-        payload = AgentTracePayload(summary = "run_started"),
-    )
 
     fun fromSse(source: SseEvent): AgentTraceEvent? = when (source) {
         is SseEvent.Trace -> source.event
@@ -149,12 +140,6 @@ class AgentTraceSession(
             payload = AgentTracePayload(reason = source.message, summary = source.message),
         )
     }
-
-    fun completed(reason: String = "completed"): AgentTraceEvent = event(
-        kind = "run.completed",
-        status = "succeeded",
-        payload = AgentTracePayload(reason = reason),
-    )
 
     fun permissionResolved(
         requestId: String,

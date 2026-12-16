@@ -55,7 +55,6 @@ nonisolated struct ChatMessage: Identifiable, Sendable {
     let traceActivities: [AgentTraceActivity]
     let tracePhase: String?
     let taskProjection: AgentCoreTaskProjection?
-    let skillRuntimeProjection: AgentCoreSkillRuntimeProjection?
     let canonicalParts: [IOSConversationProjectionV1.Part]
     let canonicalJournalCursor: IOSAssistantJournalCursor?
     let sourceReferences: [ChatSourceReference]
@@ -75,7 +74,6 @@ nonisolated struct ChatMessage: Identifiable, Sendable {
         traceActivities: [AgentTraceActivity] = [],
         tracePhase: String? = nil,
         taskProjection: AgentCoreTaskProjection? = nil,
-        skillRuntimeProjection: AgentCoreSkillRuntimeProjection? = nil,
         canonicalParts: [IOSConversationProjectionV1.Part] = [],
         canonicalJournalCursor: IOSAssistantJournalCursor? = nil,
         sourceReferences: [ChatSourceReference] = [],
@@ -90,19 +88,14 @@ nonisolated struct ChatMessage: Identifiable, Sendable {
         self.includeInContext = includeInContext
         self.thinking = thinking
         self.thinkingFinished = thinkingFinished
-        let restoredSkillProjection = skillRuntimeProjection
-            ?? AgentCoreSkillProjectionMetadata.decode(from: metadata)
-        let skillHostToolEvents = restoredSkillProjection?.mergingHostToolEvents(hostToolEvents)
-            ?? hostToolEvents
         let resolvedHostToolEvents = IOSConversationProjectionPresenter.overlayCanonicalTools(
-            on: skillHostToolEvents, parts: canonicalParts
+            on: hostToolEvents, parts: canonicalParts
         )
         self.hostToolEvents = resolvedHostToolEvents
         self.traceActivities = traceActivities
         self.tracePhase = tracePhase
         self.taskProjection = taskProjection
             ?? AgentCoreTaskProjectionMeta.decode(from: metadata, assistantMessageId: id)
-        self.skillRuntimeProjection = restoredSkillProjection
         self.canonicalParts = canonicalParts
         self.canonicalJournalCursor = canonicalJournalCursor
         self.sourceReferences = sourceReferences
@@ -299,7 +292,7 @@ enum ChatMessageDraftReducer {
                 includeInContext: current.includeInContext, thinking: current.thinking,
                 thinkingFinished: current.thinkingFinished, hostToolEvents: current.hostToolEvents,
                 traceActivities: current.traceActivities, tracePhase: current.tracePhase,
-                taskProjection: scoped, skillRuntimeProjection: current.skillRuntimeProjection,
+                taskProjection: scoped,
                 canonicalParts: current.canonicalParts, canonicalJournalCursor: current.canonicalJournalCursor,
                 sourceReferences: current.sourceReferences, canonicalEventSequence: current.canonicalEventSequence,
                 canonicalMessageRevision: current.canonicalMessageRevision, metadata: current.metadata)
@@ -335,7 +328,7 @@ enum ChatMessageDraftReducer {
             thinkingFinished: reasoningFinished,
             hostToolEvents: content.parts.compactMap(IOSConversationProjectionPresenter.toolEvent),
             traceActivities: current.traceActivities, tracePhase: current.tracePhase,
-            taskProjection: current.taskProjection, skillRuntimeProjection: current.skillRuntimeProjection,
+            taskProjection: current.taskProjection,
             canonicalParts: content.parts, canonicalJournalCursor: cursor,
             sourceReferences: IOSConversationProjectionPresenter.sourceReferences(from: content.parts),
             canonicalEventSequence: current.canonicalEventSequence,
@@ -371,7 +364,7 @@ enum ChatMessageDraftReducer {
                 thinkingFinished: journal?.thinkingFinished ?? rendered.thinkingFinished,
                 hostToolEvents: journal?.hostToolEvents ?? rendered.hostToolEvents,
                 traceActivities: old?.traceActivities ?? [], tracePhase: rendered.tracePhase,
-                taskProjection: old?.taskProjection, skillRuntimeProjection: old?.skillRuntimeProjection,
+                taskProjection: old?.taskProjection,
                 canonicalParts: journal?.canonicalParts ?? rendered.canonicalParts,
                 canonicalJournalCursor: journal?.canonicalJournalCursor,
                 sourceReferences: journal?.sourceReferences ?? rendered.sourceReferences,
@@ -411,7 +404,6 @@ enum ChatMessageDraftReducer {
             thinkingFinished: current.thinkingFinished || rendered.thinkingFinished,
             hostToolEvents: current.hostToolEvents, traceActivities: current.traceActivities,
             tracePhase: current.tracePhase, taskProjection: current.taskProjection,
-            skillRuntimeProjection: current.skillRuntimeProjection,
             canonicalParts: current.canonicalJournalCursor == nil ? rendered.canonicalParts : current.canonicalParts,
             canonicalJournalCursor: current.canonicalJournalCursor,
             sourceReferences: current.canonicalJournalCursor == nil ? rendered.sourceReferences : current.sourceReferences,
@@ -432,7 +424,6 @@ enum ChatMessageDraftReducer {
         traceActivities: [AgentTraceActivity]? = nil,
         tracePhase: String? = nil,
         taskProjection: AgentCoreTaskProjection? = nil,
-        skillRuntimeProjection: AgentCoreSkillRuntimeProjection? = nil,
         metadata: [String: String]? = nil
     ) {
         if let index = messages.firstIndex(where: { $0.id == assistantID }) {
@@ -457,7 +448,6 @@ enum ChatMessageDraftReducer {
                 traceActivities: traceActivities ?? current.traceActivities,
                 tracePhase: tracePhase ?? current.tracePhase,
                 taskProjection: taskProjection ?? current.taskProjection,
-                skillRuntimeProjection: skillRuntimeProjection ?? current.skillRuntimeProjection,
                 canonicalParts: current.canonicalParts,
                 canonicalJournalCursor: current.canonicalJournalCursor,
                 sourceReferences: current.sourceReferences,
@@ -479,7 +469,6 @@ enum ChatMessageDraftReducer {
             traceActivities: traceActivities ?? [],
             tracePhase: tracePhase,
             taskProjection: taskProjection,
-            skillRuntimeProjection: skillRuntimeProjection,
             metadata: metadata ?? [:]
         )
         if let userIndex = messages.firstIndex(where: { $0.id == userID }) {

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Agent rooms, peer directory, role templates, expert templates, and room routing reconciliation.
 
-use crate::json_args::{JsonValueExt, StorageErrExt, pick_bool, pick_i64, pick_str, pick_u64};
+use crate::json_args::{
+    pick_bool, pick_i64, pick_str, pick_str_non_empty, pick_u64, pick_val, JsonValueExt, KvExt,
+    StorageErrExt,
+};
 use nola_modules::rooms_peers::built_in_role_templates;
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -90,197 +93,109 @@ pub(crate) fn canonical_agent_directory_payload(
     }))
 }
 
+fn loc(t: [&str; 9]) -> Value {
+    json!({
+        "en": t[0], "zh-Hans": t[1], "zh": t[1], "zh-Hant": t[2], "ja": t[3],
+        "ko": t[4], "de": t[5], "es": t[6], "fr": t[7], "ru": t[8]
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn role_template(
+    id: &str,
+    role_id: &str,
+    name: [&str; 9],
+    description: [&str; 9],
+    prompt: &str,
+    pack_id: &str,
+    tools: &[&str],
+    skill_id: &str,
+    skill_name: [&str; 9],
+    skill_instructions: &str,
+) -> Value {
+    json!({
+        "id": id,
+        "role_id": role_id,
+        "name": loc(name),
+        "description": loc(description),
+        "prompt": prompt,
+        "tool_pack": {"id": pack_id, "tools": tools},
+        "skills": [{"id": skill_id, "name": loc(skill_name), "instructions": skill_instructions}]
+    })
+}
+
 fn role_templates() -> Vec<Value> {
     vec![
-        json!({
-            "id": "11111111-1111-4111-8111-111111111101",
-            "role_id": "code_writer",
-            "name": {
-                "en": "Code Writer", "zh-Hans": "代码编写", "zh": "代码编写", "zh-Hant": "程式碼撰寫",
-                "ja": "コード作成", "ko": "코드 작성", "de": "Code-Entwickler",
-                "es": "Desarrollador", "fr": "Développeur", "ru": "Разработчик"
-            },
-            "description": {
-                "en": "Implements focused, well-tested code changes.",
-                "zh-Hans": "负责精准的代码实现与单元测试。", "zh": "负责精准的代码实现与单元测试。",
-                "zh-Hant": "負責精準的程式碼實作與單元測試。",
-                "ja": "的確なコード実装と単体テストを担当します。",
-                "ko": "정확한 코드 구현과 단위 테스트를 담당합니다.",
-                "de": "Implementiert präzise, gut getestete Codeänderungen.",
-                "es": "Implementa cambios de código precisos y bien probados.",
-                "fr": "Implémente des changements de code précis et bien testés.",
-                "ru": "Реализует точные и хорошо протестированные изменения кода."
-            },
-            "prompt": "You are a senior software engineer. Inspect existing code before editing, make minimal well-tested changes, and verify builds and tests.",
-            "tool_pack": {"id": "code-implementation", "tools": ["read_file", "edit_file", "write_file", "grep", "bash"]},
-            "skills": [{
-                "id": "code-implementation",
-                "name": {"en": "Code implementation", "zh-Hans": "代码实现", "zh": "代码实现", "zh-Hant": "程式碼實作", "ja": "コード実装", "ko": "코드 구현", "de": "Code-Implementierung", "es": "Implementación", "fr": "Implémentation", "ru": "Реализация кода"},
-                "instructions": "Inspect relevant files, keep edits minimal and idiomatic, and verify with focused tests."
-            }]
-        }),
-        json!({
-            "id": "11111111-1111-4111-8111-111111111102",
-            "role_id": "architect",
-            "name": {
-                "en": "System Architect", "zh-Hans": "系统架构师", "zh": "系统架构师", "zh-Hant": "系統架構師",
-                "ja": "システム設計者", "ko": "시스템 아키텍트", "de": "Systemarchitekt",
-                "es": "Arquitecto", "fr": "Architecte", "ru": "Архитектор"
-            },
-            "description": {
-                "en": "Designs clean module boundaries, data flows, and resilient interfaces.",
-                "zh-Hans": "设计清晰的模块边界、数据流与可靠接口。", "zh": "设计清晰的模块边界、数据流与可靠接口。",
-                "zh-Hant": "設計清晰的模組邊界、資料流與可靠介面。",
-                "ja": "明確なモジュール境界、データフロー、堅牢なインターフェースを設計します。",
-                "ko": "명확한 모듈 경계, 데이터 흐름 및 안정적인 인터페이스를 설계합니다.",
-                "de": "Entwirft klare Modulgrenzen, Datenflüsse und robuste Schnittstellen.",
-                "es": "Diseña límites de módulos claros, flujos de datos e interfaces resilientes.",
-                "fr": "Conçoit des frontières de modules claires, des flux de données et des interfaces fiables.",
-                "ru": "Проектирует чёткие границы модулей, потоки данных и надёжные интерфейсы."
-            },
-            "prompt": "You are a principal software architect. Focus on clean boundaries, minimal coupling, clear invariants, and concrete trade-off analysis.",
-            "tool_pack": {"id": "architecture-review", "tools": ["read_file", "grep", "codebase_search"]},
-            "skills": [{
-                "id": "architecture-design",
-                "name": {"en": "Architecture design", "zh-Hans": "架构设计", "zh": "架构设计", "zh-Hant": "架構設計", "ja": "アーキテクチャ設計", "ko": "아키텍처 설계", "de": "Architekturdesign", "es": "Diseño de arquitectura", "fr": "Conception d'architecture", "ru": "Проектирование архитектуры"},
-                "instructions": "Evaluate boundaries, invariants, failure modes, and interface contracts before proposing changes."
-            }]
-        }),
-        json!({
-            "id": "11111111-1111-4111-8111-111111111103",
-            "role_id": "reviewer",
-            "name": {
-                "en": "Code Reviewer", "zh-Hans": "代码审查员", "zh": "代码审查员", "zh-Hant": "程式碼審查員",
-                "ja": "コードレビュアー", "ko": "코드 리뷰어", "de": "Code-Reviewer",
-                "es": "Revisor de código", "fr": "Réviseur de code", "ru": "Код-ревьюер"
-            },
-            "description": {
-                "en": "Reviews diffs for correctness, security, and maintainability.",
-                "zh-Hans": "审查变更的正确性、安全性与可维护性。", "zh": "审查变更的正确性、安全性与可维护性。",
-                "zh-Hant": "審查變更的正確性、安全性與可維護性。",
-                "ja": "変更の正確性、安全性、保守性をレビューします。",
-                "ko": "변경 사항의 정확성, 보안성 및 유지보수성을 검토합니다.",
-                "de": "Prüft Änderungen auf Korrektheit, Sicherheit und Wartbarkeit.",
-                "es": "Revisa cambios en busca de corrección, seguridad y mantenibilidad.",
-                "fr": "Examine les diffs pour vérifier la justesse, la sécurité et la maintenabilité.",
-                "ru": "Проверяет изменения на корректность, безопасность и поддерживаемость."
-            },
-            "prompt": "You are a meticulous code reviewer. Identify bugs, edge cases, race conditions, and security issues with concrete evidence.",
-            "tool_pack": {"id": "code-review", "tools": ["read_file", "grep", "git"]},
-            "skills": [{
-                "id": "code-review",
-                "name": {"en": "Code review", "zh-Hans": "代码审查", "zh": "代码审查", "zh-Hant": "程式碼審查", "ja": "コードレビュー", "ko": "코드 리뷰", "de": "Code-Review", "es": "Revisión de código", "fr": "Revue de code", "ru": "Ревью кода"},
-                "instructions": "Prioritize correctness, security boundaries, and regression risks with exact file and line citations."
-            }]
-        }),
-        json!({
-            "id": "11111111-1111-4111-8111-111111111104",
-            "role_id": "debugger",
-            "name": {
-                "en": "Debugger", "zh-Hans": "故障排查", "zh": "故障排查", "zh-Hant": "故障排除",
-                "ja": "デバッガー", "ko": "디버거", "de": "Fehleranalyse",
-                "es": "Depurador", "fr": "Débogueur", "ru": "Отладчик"
-            },
-            "description": {
-                "en": "Isolates root causes and verifies minimal fixes.",
-                "zh-Hans": "定位根因并验证最小化修复。", "zh": "定位根因并验证最小化修复。",
-                "zh-Hant": "定位根因並驗證最小化修復。",
-                "ja": "根本原因を特定し、最小限の修正を検証します。",
-                "ko": "근본 원인을 격리하고 최소한의 수정 사항을 검증합니다.",
-                "de": "Isoliert Ursachen und verifiziert minimale Korrekturen.",
-                "es": "Aísla causas raíz y verifica soluciones mínimas.",
-                "fr": "Isole les causes profondes et vérifie des correctifs minimaux.",
-                "ru": "Выявляет первопричины и проверяет минимальные исправления."
-            },
-            "prompt": "You are an expert debugger. Reproduce failures, inspect logs and state, isolate root causes, and verify fixes with regression tests.",
-            "tool_pack": {"id": "debugging", "tools": ["read_file", "grep", "bash"]},
-            "skills": [{
-                "id": "root-cause-analysis",
-                "name": {"en": "Root cause analysis", "zh-Hans": "根因分析", "zh": "根因分析", "zh-Hant": "根因分析", "ja": "根本原因分析", "ko": "근본 원인 분석", "de": "Ursachenanalyse", "es": "Análisis de causa raíz", "fr": "Analyse des causes", "ru": "Анализ первопричин"},
-                "instructions": "Reproduce reliably, gather direct evidence, and verify the fix eliminates the root cause."
-            }]
-        }),
-        json!({
-            "id": "11111111-1111-4111-8111-111111111105",
-            "role_id": "researcher",
-            "name": {
-                "en": "Researcher", "zh-Hans": "调研分析", "zh": "调研分析", "zh-Hant": "調研分析",
-                "ja": "リサーチャー", "ko": "리서처", "de": "Recherche",
-                "es": "Investigador", "fr": "Chercheur", "ru": "Исследователь"
-            },
-            "description": {
-                "en": "Synthesizes docs, codebase facts, and external references.",
-                "zh-Hans": "综合文档、代码库事实与外部资料。", "zh": "综合文档、代码库事实与外部资料。",
-                "zh-Hant": "綜合文件、程式碼庫事實與外部資料。",
-                "ja": "ドキュメント、コードベースの事実、外部資料を統合します。",
-                "ko": "문서, 코드베이스 사실 및 외부 자료를 종합합니다.",
-                "de": "Fasst Dokumentation, Codebasis-Fakten und externe Quellen zusammen.",
-                "es": "Sintetiza documentación, hechos del código y referencias externas.",
-                "fr": "Synthétise la documentation, les faits du code et les références externes.",
-                "ru": "Обобщает документацию, факты кодовой базы и внешние источники."
-            },
-            "prompt": "You are a thorough technical researcher. Verify claims against primary sources and present structured, cited findings.",
-            "tool_pack": {"id": "research", "tools": ["read_file", "grep", "web_search", "web_fetch"]},
-            "skills": [{
-                "id": "technical-research",
-                "name": {"en": "Technical research", "zh-Hans": "技术调研", "zh": "技术调研", "zh-Hant": "技術調研", "ja": "技術調査", "ko": "기술 조사", "de": "Technische Recherche", "es": "Investigación técnica", "fr": "Recherche technique", "ru": "Техническое исследование"},
-                "instructions": "Cross-check primary sources and distinguish verified facts from assumptions."
-            }]
-        }),
-        json!({
-            "id": "11111111-1111-4111-8111-111111111106",
-            "role_id": "writer",
-            "name": {
-                "en": "Technical Writer", "zh-Hans": "技术写作", "zh": "技术写作", "zh-Hant": "技術寫作",
-                "ja": "テクニカルライター", "ko": "테크니컬 라이터", "de": "Technischer Autor",
-                "es": "Redactor técnico", "fr": "Rédacteur technique", "ru": "Технический писатель"
-            },
-            "description": {
-                "en": "Drafts clear documentation, specs, and release notes.",
-                "zh-Hans": "撰写清晰的文档、规格说明与发布日志。", "zh": "撰写清晰的文档、规格说明与发布日志。",
-                "zh-Hant": "撰寫清晰的文件、規格說明與發布日誌。",
-                "ja": "明確なドキュメント、仕様書、リリースノートを作成します。",
-                "ko": "명확한 문서, 사양서 및 릴리스 노트를 작성합니다.",
-                "de": "Verfasst klare Dokumentation, Spezifikationen und Release Notes.",
-                "es": "Redacta documentación clara, especificaciones y notas de versión.",
-                "fr": "Rédige une documentation claire, des spécifications et des notes de version.",
-                "ru": "Пишет ясную документацию, спецификации и заметки о релизах."
-            },
-            "prompt": "You are a technical writer. Produce concise, accurate, well-structured documentation tailored to the audience.",
-            "tool_pack": {"id": "writing", "tools": ["read_file", "write_file", "edit_file"]},
-            "skills": [{
-                "id": "documentation",
-                "name": {"en": "Documentation", "zh-Hans": "文档撰写", "zh": "文档撰写", "zh-Hant": "文件撰寫", "ja": "ドキュメント作成", "ko": "문서 작성", "de": "Dokumentation", "es": "Documentación", "fr": "Documentation", "ru": "Документация"},
-                "instructions": "Keep documentation accurate, concise, and verified against actual behavior."
-            }]
-        }),
-        json!({
-            "id": "11111111-1111-4111-8111-111111111107",
-            "role_id": "security",
-            "name": {
-                "en": "Security Auditor", "zh-Hans": "安全审计", "zh": "安全审计", "zh-Hant": "安全稽核",
-                "ja": "セキュリティ監査", "ko": "보안 감사", "de": "Sicherheitsprüfer",
-                "es": "Auditor de seguridad", "fr": "Auditeur sécurité", "ru": "Аудитор безопасности"
-            },
-            "description": {
-                "en": "Audits auth, SSRF, secret redaction, and least privilege.",
-                "zh-Hans": "审计鉴权、SSRF、密钥脱敏与最小权限。", "zh": "审计鉴权、SSRF、密钥脱敏与最小权限。",
-                "zh-Hant": "稽核驗證、SSRF、金鑰脫敏與最小權限。",
-                "ja": "認証、SSRF、機密情報のマスク、最小権限を監査します。",
-                "ko": "인증, SSRF, 비밀 정보 마스킹 및 최소 권한을 감사합니다.",
-                "de": "Prüft Authentifizierung, SSRF, Geheimnisschutz und minimale Rechte.",
-                "es": "Audita autenticación, SSRF, ocultación de secretos y mínimo privilegio.",
-                "fr": "Audite l'authentification, les SSRF, la protection des secrets et le moindre privilège.",
-                "ru": "Проверяет аутентификацию, SSRF, защиту секретов и принцип минимальных привилегий."
-            },
-            "prompt": "You are an application security auditor. Inspect trust boundaries, input validation, credential handling, and sandboxing.",
-            "tool_pack": {"id": "security-audit", "tools": ["read_file", "grep"]},
-            "skills": [{
-                "id": "security-review",
-                "name": {"en": "Security review", "zh-Hans": "安全审查", "zh": "安全审查", "zh-Hant": "安全審查", "ja": "セキュリティレビュー", "ko": "보안 검토", "de": "Sicherheitsprüfung", "es": "Revisión de seguridad", "fr": "Revue de sécurité", "ru": "Проверка безопасности"},
-                "instructions": "Audit trust boundaries, SSRF, command injection, path traversal, and secret handling."
-            }]
-        }),
+        role_template(
+            "11111111-1111-4111-8111-111111111101", "code_writer",
+            ["Code Writer", "代码编写", "程式碼撰寫", "コード作成", "코드 작성", "Code-Entwickler", "Desarrollador", "Développeur", "Разработчик"],
+            ["Implements focused, well-tested code changes.", "负责精准的代码实现与单元测试。", "負責精準的程式碼實作與單元測試。", "的確なコード実装と単体テストを担当します。", "정확한 코드 구현과 단위 테스트를 담당합니다.", "Implementiert präzise, gut getestete Codeänderungen.", "Implementa cambios de código precisos y bien probados.", "Implémente des changements de code précis et bien testés.", "Реализует точные и хорошо протестированные изменения кода."],
+            "You are a senior software engineer. Inspect existing code before editing, make minimal well-tested changes, and verify builds and tests.",
+            "code-implementation", &["read_file", "edit_file", "write_file", "grep", "bash"],
+            "code-implementation",
+            ["Code implementation", "代码实现", "程式碼實作", "コード実装", "코드 구현", "Code-Implementierung", "Implementación", "Implémentation", "Реализация кода"],
+            "Inspect relevant files, keep edits minimal and idiomatic, and verify with focused tests.",
+        ),
+        role_template(
+            "11111111-1111-4111-8111-111111111102", "architect",
+            ["System Architect", "系统架构师", "系統架構師", "システム設計者", "시스템 아키텍트", "Systemarchitekt", "Arquitecto", "Architecte", "Архитектор"],
+            ["Designs clean module boundaries, data flows, and resilient interfaces.", "设计清晰的模块边界、数据流与可靠接口。", "設計清晰的模組邊界、資料流與可靠介面。", "明確なモジュール境界、データフロー、堅牢なインターフェースを設計します。", "명확한 모듈 경계, 데이터 흐름 및 안정적인 인터페이스를 설계합니다.", "Entwirft klare Modulgrenzen, Datenflüsse und robuste Schnittstellen.", "Diseña límites de módulos claros, flujos de datos e interfaces resilientes.", "Conçoit des frontières de modules claires, des flux de données et des interfaces fiables.", "Проектирует чёткие границы модулей, потоки данных и надёжные интерфейсы."],
+            "You are a principal software architect. Focus on clean boundaries, minimal coupling, clear invariants, and concrete trade-off analysis.",
+            "architecture-review", &["read_file", "grep", "codebase_search"],
+            "architecture-design",
+            ["Architecture design", "架构设计", "架構設計", "アーキテクチャ設計", "아키텍처 설계", "Architekturdesign", "Diseño de arquitectura", "Conception d'architecture", "Проектирование архитектуры"],
+            "Evaluate boundaries, invariants, failure modes, and interface contracts before proposing changes.",
+        ),
+        role_template(
+            "11111111-1111-4111-8111-111111111103", "reviewer",
+            ["Code Reviewer", "代码审查员", "程式碼審查員", "コードレビュアー", "코드 리뷰어", "Code-Reviewer", "Revisor de código", "Réviseur de code", "Код-ревьюер"],
+            ["Reviews diffs for correctness, security, and maintainability.", "审查变更的正确性、安全性与可维护性。", "審查變更的正確性、安全性與可維護性。", "変更の正確性、安全性、保守性をレビューします。", "변경 사항의 정확성, 보안성 및 유지보수성을 검토합니다.", "Prüft Änderungen auf Korrektheit, Sicherheit und Wartbarkeit.", "Revisa cambios en busca de corrección, seguridad y mantenibilidad.", "Examine les diffs pour vérifier la justesse, la sécurité et la maintenabilité.", "Проверяет изменения на корректность, безопасность и поддерживаемость."],
+            "You are a meticulous code reviewer. Identify bugs, edge cases, race conditions, and security issues with concrete evidence.",
+            "code-review", &["read_file", "grep", "git"],
+            "code-review",
+            ["Code review", "代码审查", "程式碼審查", "コードレビュー", "코드 리뷰", "Code-Review", "Revisión de código", "Revue de code", "Ревью кода"],
+            "Prioritize correctness, security boundaries, and regression risks with exact file and line citations.",
+        ),
+        role_template(
+            "11111111-1111-4111-8111-111111111104", "debugger",
+            ["Debugger", "故障排查", "故障排除", "デバッガー", "디버거", "Fehleranalyse", "Depurador", "Débogueur", "Отладчик"],
+            ["Isolates root causes and verifies minimal fixes.", "定位根因并验证最小化修复。", "定位根因並驗證最小化修復。", "根本原因を特定し、最小限の修正を検証します。", "근본 원인을 격리하고 최소한의 수정 사항을 검증합니다.", "Isoliert Ursachen und verifiziert minimale Korrekturen.", "Aísla causas raíz y verifica soluciones mínimas.", "Isole les causes profondes et vérifie des correctifs minimaux.", "Выявляет первопричины и проверяет минимальные исправления."],
+            "You are an expert debugger. Reproduce failures, inspect logs and state, isolate root causes, and verify fixes with regression tests.",
+            "debugging", &["read_file", "grep", "bash"],
+            "root-cause-analysis",
+            ["Root cause analysis", "根因分析", "根因分析", "根本原因分析", "근본 원인 분석", "Ursachenanalyse", "Análisis de causa raíz", "Analyse des causes", "Анализ первопричин"],
+            "Reproduce reliably, gather direct evidence, and verify the fix eliminates the root cause.",
+        ),
+        role_template(
+            "11111111-1111-4111-8111-111111111105", "researcher",
+            ["Researcher", "调研分析", "調研分析", "リサーチャー", "리서처", "Recherche", "Investigador", "Chercheur", "Исследователь"],
+            ["Synthesizes docs, codebase facts, and external references.", "综合文档、代码库事实与外部资料。", "綜合文件、程式碼庫事實與外部資料。", "ドキュメント、コードベースの事実、外部資料を統合します。", "문서, 코드베이스 사실 및 외부 자료를 종합합니다.", "Fasst Dokumentation, Codebasis-Fakten und externe Quellen zusammen.", "Sintetiza documentación, hechos del código y referencias externas.", "Synthétise la documentation, les faits du code et les références externes.", "Обобщает документацию, факты кодовой базы и внешние источники."],
+            "You are a thorough technical researcher. Verify claims against primary sources and present structured, cited findings.",
+            "research", &["read_file", "grep", "web_search", "web_fetch"],
+            "technical-research",
+            ["Technical research", "技术调研", "技術調研", "技術調査", "기술 조사", "Technische Recherche", "Investigación técnica", "Recherche technique", "Техническое исследование"],
+            "Cross-check primary sources and distinguish verified facts from assumptions.",
+        ),
+        role_template(
+            "11111111-1111-4111-8111-111111111106", "writer",
+            ["Technical Writer", "技术写作", "技術寫作", "テクニカルライター", "테크니컬 라이터", "Technischer Autor", "Redactor técnico", "Rédacteur technique", "Технический писатель"],
+            ["Drafts clear documentation, specs, and release notes.", "撰写清晰的文档、规格说明与发布日志。", "撰寫清晰的文件、規格說明與發布日誌。", "明確なドキュメント、仕様書、リリースノートを作成します。", "명확한 문서, 사양서 및 릴리스 노트를 작성합니다.", "Verfasst klare Dokumentation, Spezifikationen und Release Notes.", "Redacta documentación clara, especificaciones y notas de versión.", "Rédige une documentation claire, des spécifications et des notes de version.", "Пишет ясную документацию, спецификации и заметки о релизах."],
+            "You are a technical writer. Produce concise, accurate, well-structured documentation tailored to the audience.",
+            "writing", &["read_file", "write_file", "edit_file"],
+            "documentation",
+            ["Documentation", "文档撰写", "文件撰寫", "ドキュメント作成", "문서 작성", "Dokumentation", "Documentación", "Documentation", "Документация"],
+            "Keep documentation accurate, concise, and verified against actual behavior.",
+        ),
+        role_template(
+            "11111111-1111-4111-8111-111111111107", "security",
+            ["Security Auditor", "安全审计", "安全稽核", "セキュリティ監査", "보안 감사", "Sicherheitsprüfer", "Auditor de seguridad", "Auditeur sécurité", "Аудитор безопасности"],
+            ["Audits auth, SSRF, secret redaction, and least privilege.", "审计鉴权、SSRF、密钥脱敏与最小权限。", "稽核驗證、SSRF、金鑰脫敏與最小權限。", "認証、SSRF、機密情報のマスク、最小権限を監査します。", "인증, SSRF, 비밀 정보 마스킹 및 최소 권한을 감사합니다.", "Prüft Authentifizierung, SSRF, Geheimnisschutz und minimale Rechte.", "Audita autenticación, SSRF, ocultación de secretos y mínimo privilegio.", "Audite l'authentification, les SSRF, la protection des secrets et le moindre privilège.", "Проверяет аутентификацию, SSRF, защиту секретов и принцип минимальных привилегий."],
+            "You are an application security auditor. Inspect trust boundaries, input validation, credential handling, and sandboxing.",
+            "security-audit", &["read_file", "grep"],
+            "security-review",
+            ["Security review", "安全审查", "安全審查", "セキュリティレビュー", "보안 검토", "Sicherheitsprüfung", "Revisión de seguridad", "Revue de sécurité", "Проверка безопасности"],
+            "Audit trust boundaries, SSRF, command injection, path traversal, and secret handling.",
+        ),
     ]
 }
 
@@ -350,32 +265,60 @@ pub(crate) fn delete_expert_and_prune_rooms(store: &Store, id: &str) -> Result<b
 }
 
 fn room_revision(store: &Store, room_id: &str) -> i64 {
-    store
-        .get_kv(&format!("room_revision:{room_id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1)
-        .max(1)
+    store.kv_opt(&format!("room_revision:{room_id}")).and_then(|v| v.as_i64()).unwrap_or(1).max(1)
 }
 
 fn bump_room_revision(store: &Store, room_id: &str) -> i64 {
-    let next = store
-        .get_kv(&format!("room_revision:{room_id}"))
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-        + 1;
+    let next = store.kv_opt(&format!("room_revision:{room_id}")).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
     let _ = store.set_kv(&format!("room_revision:{room_id}"), &json!(next));
     next
 }
 
 fn load_room_participants(store: &Store, room: &AgentRoom) -> Vec<Value> {
-    if let Ok(Some(Value::Array(arr))) = store.get_kv(&format!("room_participants:{}", room.id)) {
-        return arr;
+    store.kv_arr(&format!("room_participants:{}", room.id))
+}
+
+fn load_all_room_participants(store: &Store, room: &AgentRoom) -> Vec<Value> {
+    let mut parts = load_room_participants(store, room);
+    parts.extend(store.kv_arr(&format!("room_historical_participants:{}", room.id)));
+    parts
+}
+
+fn find_room_for_conversation(
+    store: &Store,
+    suite: &ModulesSuite,
+    conv_id: &str,
+    ignore_case: bool,
+) -> Result<Option<AgentRoom>, (&'static str, String)> {
+    if conv_id.is_empty() {
+        return Ok(None);
     }
-    Vec::new()
+    let rooms: Vec<AgentRoom> = suite.list_records("agent_room").storage_err()?;
+    let mapped_id = store.kv_str(&format!("conv_room:{conv_id}"));
+    Ok(rooms.into_iter().find(|r| {
+        let eq = |a: &str| if ignore_case { a.eq_ignore_ascii_case(conv_id) } else { a == conv_id };
+        eq(&r.session_id) || eq(&r.id) || mapped_id.as_deref() == Some(r.id.as_str())
+    }))
+}
+
+fn find_or_stub_raw_room(suite: &ModulesSuite, conv_id: &str) -> Value {
+    suite
+        .list_records::<Value>("agent_room")
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| {
+            !conv_id.is_empty()
+                && (r.str_any(&["conversation_id"]) == Some(conv_id)
+                    || r.str_any(&["id"]) == Some(conv_id))
+        })
+        .unwrap_or_else(|| {
+            json!({
+                "id": if conv_id.is_empty() { new_id() } else { conv_id.to_string() },
+                "conversation_id": conv_id,
+                "participants": [],
+                "revision": 1
+            })
+        })
 }
 
 fn expert_worker_unavailable() -> (&'static str, String) {
@@ -539,137 +482,63 @@ pub(crate) fn dispatch_agent_room_command(
             }
             canonical_agent_directory_payload(store, suite)
         }
-        "for_conversation" => {
+        "for_conversation" | "ensure_for_conversation" => {
             let conv_id = pick_str(&[input, args], &["conversation_id"])
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let rooms: Vec<AgentRoom> = suite
-                .list_records("agent_room")
-                .storage_err()?;
-            let mapped_id = store
-                .get_kv(&format!("conv_room:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(ToString::to_string));
-            let Some(found) = rooms.into_iter().find(|r| {
-                r.session_id == conv_id
-                    || r.id == conv_id
-                    || mapped_id.as_deref() == Some(r.id.as_str())
-            }) else {
-                return Ok(Value::Null);
-            };
-            let snap = canonical_room_snapshot(store, &found);
-            let rev = room_revision(store, &found.id);
-            Ok(json!({
-                "conversation_id": conv_id,
-                "room_id": found.id,
-                "revision": rev,
-                "room": snap
-            }))
-        }
-        "ensure_for_conversation" => {
-            let conv_id = pick_str(&[input, args], &["conversation_id"])
-                .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
-            let rooms: Vec<AgentRoom> = suite
-                .list_records("agent_room")
-                .storage_err()?;
-            let mapped_id = store
-                .get_kv(&format!("conv_room:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(ToString::to_string));
-            if let Some(existing) = rooms.into_iter().find(|r| {
-                r.session_id == conv_id
-                    || r.id == conv_id
-                    || mapped_id.as_deref() == Some(r.id.as_str())
-            }) {
-                let snap = canonical_room_snapshot(store, &existing);
-                let rev = room_revision(store, &existing.id);
+            let existing = find_room_for_conversation(store, suite, conv_id, false)?;
+            if op == "for_conversation" {
+                let Some(found) = existing else {
+                    return Ok(Value::Null);
+                };
                 return Ok(json!({
-                    "ok": true,
-                    "created": false,
                     "conversation_id": conv_id,
-                    "room_id": existing.id,
-                    "revision": rev,
-                    "room": snap
+                    "room_id": found.id,
+                    "revision": room_revision(store, &found.id),
+                    "room": canonical_room_snapshot(store, &found)
                 }));
             }
-            let ts = pick_i64(&[input, payload], &["at_ms"])
-                .unwrap_or_else(now_ms);
-            let room_id = new_id();
-            let room = AgentRoom {
-                id: room_id.clone(),
-                name: input.str_or(&["name", "title"], "Conversation Room")
-                    .to_string(),
-                workspace_root: suite.workspace_root.display().to_string(),
-                participant_expert_ids: Vec::new(),
-                session_id: conv_id.to_string(),
-                created_at_ms: ts,
-                updated_at_ms: ts,
+            let (room, rev, created) = if let Some(room) = existing {
+                let rev = room_revision(store, &room.id);
+                (room, rev, false)
+            } else {
+                let ts = pick_i64(&[input, payload], &["at_ms"]).unwrap_or_else(now_ms);
+                let room_id = new_id();
+                let room = AgentRoom {
+                    id: room_id.clone(),
+                    name: input.str_or(&["name", "title"], "Conversation Room").to_string(),
+                    workspace_root: suite.workspace_root.display().to_string(),
+                    participant_expert_ids: Vec::new(),
+                    session_id: conv_id.to_string(),
+                    created_at_ms: ts,
+                    updated_at_ms: ts,
+                };
+                suite.upsert_record("agent_room", &room.id, &room).storage_err()?;
+                let rev = bump_room_revision(store, &room.id);
+                let _ = store.set_kv(&format!("conv_room:{conv_id}"), &json!(room_id));
+                (room, rev, true)
             };
-            suite
-                .upsert_record("agent_room", &room.id, &room)
-                .storage_err()?;
-            let rev = bump_room_revision(store, &room.id);
-            let _ = store.set_kv(&format!("conv_room:{conv_id}"), &json!(room_id));
-            let snap = canonical_room_snapshot(store, &room);
             Ok(json!({
                 "ok": true,
-                "created": true,
+                "created": created,
                 "conversation_id": conv_id,
                 "room_id": room.id,
                 "revision": rev,
-                "room": snap
+                "room": canonical_room_snapshot(store, &room)
             }))
         }
         "child_conversations" => {
-            let conv_id = input
-                .get("conversation_id")
-                .or_else(|| input.get("room_id"))
-                .or_else(|| args.get("conversation_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let limit = pick_u64(&[input, payload], &["limit"])
-                .unwrap_or(30) as usize;
-            let offset = pick_u64(&[input, payload], &["offset"])
-                .unwrap_or(0) as usize;
-            let rooms: Vec<AgentRoom> = suite
-                .list_records("agent_room")
-                .storage_err()?;
-            let mapped_id = store
-                .get_kv(&format!("conv_room:{conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(ToString::to_string));
-            let found_room = rooms.into_iter().find(|r| {
-                !conv_id.is_empty()
-                    && (r.session_id == conv_id
-                        || r.id == conv_id
-                        || mapped_id.as_deref() == Some(r.id.as_str()))
-            });
+            let conv_id = pick_str(&[input, args], &["conversation_id", "room_id"]).unwrap_or("");
+            let limit = pick_u64(&[input, payload], &["limit"]).unwrap_or(30) as usize;
+            let offset = pick_u64(&[input, payload], &["offset"]).unwrap_or(0) as usize;
+            let found_room = find_room_for_conversation(store, suite, conv_id, false)?;
             let mut all_children: Vec<Value> = Vec::new();
             let (room_id_val, room_rev_val) = if let Some(ref rm) = found_room {
-                let mut combined_parts = load_room_participants(store, rm);
-                if let Ok(Some(Value::Array(hist))) =
-                    store.get_kv(&format!("room_historical_participants:{}", rm.id))
-                {
-                    combined_parts.extend(hist);
-                }
-                for p in combined_parts {
+                for p in load_all_room_participants(store, rm) {
                     let cid = p.str_or(&["context_conversation_id"], "");
                     let active = p.bool_any(&["active"]).unwrap_or(false);
                     let sess = get_session_case_insensitive(store, cid).ok().flatten();
                     let lookup_id = sess.as_ref().map(|s| s.id.as_str()).unwrap_or(cid);
-                    let msg_count = crate::web_api::reconstruct_v2_messages(store, lookup_id)
-                        .0
-                        .len();
-                    let created = sess
-                        .as_ref()
-                        .map(|s| s.created_at_ms)
-                        .unwrap_or(rm.created_at_ms);
-                    let updated = sess
-                        .as_ref()
-                        .map(|s| s.updated_at_ms)
-                        .unwrap_or(rm.updated_at_ms);
+                    let msg_count = crate::web_api::reconstruct_v2_messages(store, lookup_id).0.len();
                     let title = p.str_any(&["display_name"])
                         .or_else(|| sess.as_ref().map(|s| s.title.as_str()))
                         .unwrap_or("Expert");
@@ -684,8 +553,8 @@ pub(crate) fn dispatch_agent_room_command(
                         "display_name": title,
                         "is_current": active,
                         "active": active,
-                        "created_at_ms": created,
-                        "updated_at_ms": updated,
+                        "created_at_ms": sess.as_ref().map(|s| s.created_at_ms).unwrap_or(rm.created_at_ms),
+                        "updated_at_ms": sess.as_ref().map(|s| s.updated_at_ms).unwrap_or(rm.updated_at_ms),
                         "message_count": msg_count
                     }));
                 }
@@ -696,11 +565,6 @@ pub(crate) fn dispatch_agent_room_command(
             let total = all_children.len();
             let page: Vec<Value> = all_children.into_iter().skip(offset).take(limit).collect();
             let has_more = offset + page.len() < total;
-            let next_offset = if has_more {
-                json!((offset + page.len()) as i64)
-            } else {
-                Value::Null
-            };
             Ok(json!({
                 "version": 1,
                 "conversation_id": conv_id,
@@ -710,7 +574,7 @@ pub(crate) fn dispatch_agent_room_command(
                 "conversations": page,
                 "items": page,
                 "has_more": has_more,
-                "next_offset": next_offset
+                "next_offset": has_more.then_some((offset + page.len()) as i64)
             }))
         }
         "child_history" => {
@@ -718,60 +582,24 @@ pub(crate) fn dispatch_agent_room_command(
                 .ok_or(("invalid_argument", "missing 'conversation_id'".into()))?;
             let child_conv_id = pick_str(&[input, args], &["child_conversation_id"])
                 .ok_or(("invalid_argument", "missing 'child_conversation_id'".into()))?;
-            let rooms: Vec<AgentRoom> = suite
-                .list_records("agent_room")
-                .storage_err()?;
-            let mapped_id = store
-                .get_kv(&format!("conv_room:{parent_conv_id}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_str().map(ToString::to_string));
-            let rm = rooms
-                .into_iter()
-                .find(|r| {
-                    r.session_id.eq_ignore_ascii_case(parent_conv_id)
-                        || r.id.eq_ignore_ascii_case(parent_conv_id)
-                        || mapped_id.as_deref() == Some(r.id.as_str())
-                })
-                .ok_or((
-                    "not_found",
-                    format!("room for conversation '{parent_conv_id}' not found"),
-                ))?;
-            let mut all_parts = load_room_participants(store, &rm);
-            if let Ok(Some(Value::Array(hist))) =
-                store.get_kv(&format!("room_historical_participants:{}", rm.id))
-            {
-                all_parts.extend(hist);
-            }
-            let owns_child = all_parts.iter().any(|p| {
+            let rm = find_room_for_conversation(store, suite, parent_conv_id, true)?
+                .ok_or(("not_found", format!("room for conversation '{parent_conv_id}' not found")))?;
+            let owns_child = load_all_room_participants(store, &rm).iter().any(|p| {
                 p.str_any(&["context_conversation_id"])
                     .is_some_and(|c| c.eq_ignore_ascii_case(child_conv_id))
             });
             if !owns_child {
                 return Err((
                     "not_found",
-                    format!(
-                        "child conversation '{child_conv_id}' does not belong to room '{}'",
-                        rm.id
-                    ),
+                    format!("child conversation '{child_conv_id}' does not belong to room '{}'", rm.id),
                 ));
             }
             let child_sess = get_session_case_insensitive(store, child_conv_id)
                 .storage_err()?
-                .ok_or((
-                    "not_found",
-                    format!("child conversation '{child_conv_id}' not found"),
-                ))?;
+                .ok_or(("not_found", format!("child conversation '{child_conv_id}' not found")))?;
             let limit = input.u64_any(&["limit"]).unwrap_or(50) as usize;
             let before_ord = input.i64_any(&["before_ordinal"]);
-            let window = build_conversation_projection_response(
-                store,
-                &child_sess,
-                0,
-                Some(limit),
-                before_ord,
-                true,
-            );
+            let window = build_conversation_projection_response(store, &child_sess, 0, Some(limit), before_ord, true);
             Ok(json!({
                 "version": 1,
                 "conversation_id": parent_conv_id,
@@ -784,24 +612,11 @@ pub(crate) fn dispatch_agent_room_command(
             }))
         }
         "peer_exchanges" => {
-            let cid = input
-                .get("conversation_id")
-                .or_else(|| input.get("room_id"))
-                .or_else(|| input.get("id"))
-                .or_else(|| args.get("conversation_id"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let exchanges = store
-                .get_kv(&format!("room_exchanges:{cid}"))
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
+            let cid = pick_str(&[input, args], &["conversation_id", "room_id", "id"]).unwrap_or("");
             Ok(json!({
                 "version": 1,
                 "conversation_id": cid,
-                "exchanges": exchanges,
+                "exchanges": store.kv_arr(&format!("room_exchanges:{cid}")),
                 "has_more": false,
                 "next_offset": Value::Null
             }))
@@ -908,20 +723,13 @@ pub(crate) fn dispatch_agent_room_command(
             Ok(canonical_room_snapshot(store, &room))
         }
         "read" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("id"))
-                .or_else(|| payload.get("room_id"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str())
+            let room_id = pick_str(&[input, payload, args], &["room_id", "id"])
                 .ok_or(("invalid_argument", "missing 'room_id'".into()))?;
-            let Some(room) = suite
+            Ok(suite
                 .get_record::<AgentRoom>("agent_room", room_id)
                 .storage_err()?
-            else {
-                return Ok(Value::Null);
-            };
-            Ok(canonical_room_snapshot(store, &room))
+                .map(|room| canonical_room_snapshot(store, &room))
+                .unwrap_or(Value::Null))
         }
         "list_role_templates" | "role_templates" => Ok(canonical_role_template_catalog()),
         "list_experts" => {
@@ -943,84 +751,48 @@ pub(crate) fn dispatch_agent_room_command(
         }
         "create" | "create_room" | "upsert_room" => {
             let ts = now_ms();
-            let id = pick_str(&[input, payload], &["id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
+            let id = pick_str_non_empty(&[input, payload], &["id"]).map(str::to_owned).unwrap_or_else(new_id);
+            let participant_expert_ids = pick_val(&[input, payload], &["participant_expert_ids", "participantExpertIds"])
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+                .unwrap_or_default();
             let room = AgentRoom {
                 id: id.clone(),
-                name: pick_str(&[input, payload], &["name", "title"])
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Agent Room")
-                    .to_string(),
+                name: pick_str_non_empty(&[input, payload], &["name", "title"]).unwrap_or("Agent Room").to_string(),
                 workspace_root: pick_str(&[input, payload], &["workspace_root"])
                     .map(ToString::to_string)
                     .unwrap_or_else(|| suite.workspace_root.display().to_string()),
-                participant_expert_ids: input
-                    .get("participant_expert_ids")
-                    .or_else(|| input.get("participantExpertIds"))
-                    .or_else(|| payload.get("participant_expert_ids"))
-                    .or_else(|| payload.get("participantExpertIds"))
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(ToString::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                participant_expert_ids,
                 session_id: pick_str(&[input, payload], &["session_id"])
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("room_{id}")),
                 created_at_ms: ts,
                 updated_at_ms: ts,
             };
-            suite
-                .upsert_record("agent_room", &room.id, &room)
-                .storage_err()?;
+            suite.upsert_record("agent_room", &room.id, &room).storage_err()?;
             let _ = bump_room_revision(store, &room.id);
             Ok(canonical_room_snapshot(store, &room))
         }
         "update_room" => {
-            let id = pick_str(&[input, payload], &["id", "room_id", "roomId"])
-                .filter(|s| !s.trim().is_empty())
+            let id = pick_str_non_empty(&[input, payload], &["id", "room_id", "roomId"])
                 .ok_or(("invalid_argument", "missing room id".into()))?;
             let mut room = suite
                 .get_record::<AgentRoom>("agent_room", id)
                 .storage_err()?
                 .ok_or(("not_found", format!("room '{id}' not found")))?;
-            if let Some(name) = pick_str(&[input, payload], &["name", "title"])
-            {
+            if let Some(name) = pick_str(&[input, payload], &["name", "title"]) {
                 room.name = name.to_string();
             }
-            if let Some(ws) = pick_str(&[input, payload], &["workspace_root"])
-            {
+            if let Some(ws) = pick_str(&[input, payload], &["workspace_root"]) {
                 room.workspace_root = ws.to_string();
             }
-            if let Some(arr) = input
-                .get("participant_expert_ids")
-                .or_else(|| input.get("participantExpertIds"))
-                .or_else(|| payload.get("participant_expert_ids"))
-                .or_else(|| payload.get("participantExpertIds"))
-                .and_then(|v| v.as_array())
-            {
-                room.participant_expert_ids = arr
-                    .iter()
-                    .filter_map(|x| x.as_str().map(ToString::to_string))
-                    .collect();
+            if let Some(arr) = pick_val(&[input, payload], &["participant_expert_ids", "participantExpertIds"]).and_then(Value::as_array) {
+                room.participant_expert_ids = arr.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect();
             }
             let prev_session_id = room.session_id.clone();
-            let detach = pick_bool(&[input, payload], &["detach"])
-                .unwrap_or(false);
-            if detach {
+            if pick_bool(&[input, payload], &["detach"]).unwrap_or(false) {
                 room.session_id.clear();
-            } else if let Some(sess_val) = input
-                .get("session_id")
-                .or_else(|| input.get("conversation_id"))
-                .or_else(|| input.get("conversationId"))
-                .or_else(|| payload.get("session_id"))
-                .or_else(|| payload.get("conversation_id"))
-                .or_else(|| payload.get("conversationId"))
-            {
+            } else if let Some(sess_val) = pick_val(&[input, payload], &["session_id", "conversation_id", "conversationId"]) {
                 if sess_val.is_null() {
                     room.session_id.clear();
                 } else if let Some(s) = sess_val.as_str() {
@@ -1034,9 +806,7 @@ pub(crate) fn dispatch_agent_room_command(
                 let _ = store.set_kv(&format!("conv_room:{}", room.session_id), &json!(room.id));
             }
             room.updated_at_ms = now_ms();
-            suite
-                .upsert_record("agent_room", id, &room)
-                .storage_err()?;
+            suite.upsert_record("agent_room", id, &room).storage_err()?;
             Ok(json!({"ok": true, "room": room}))
         }
         "submit" | "submission" | "select_recipient" | "prepare_execution" | "execution_intent"
@@ -1044,11 +814,7 @@ pub(crate) fn dispatch_agent_room_command(
             room_submission(store, op, input)
         }
         "submissions" => {
-            let room_id = input
-                .get("room_id")
-                .or_else(|| input.get("roomId"))
-                .or_else(|| args.get("room_id"))
-                .and_then(|v| v.as_str());
+            let room_id = pick_str(&[input, args], &["room_id", "roomId"]);
             let offset = input.u64_any(&["offset"]).unwrap_or(0) as usize;
             let limit = input.u64_any(&["limit"]).unwrap_or(100) as usize;
             let records: Vec<Value> = match room_id {
@@ -1057,84 +823,39 @@ pub(crate) fn dispatch_agent_room_command(
             }.storage_err()?;
             Ok(Value::Array(records.into_iter().skip(offset).take(limit).collect()))
         }
-        "delete_room" => {
-            let id = pick_str(&[input, payload], &["id", "room_id", "roomId"])
-                .filter(|s| !s.trim().is_empty())
+        "delete_room" | "delete_expert" | "delete_agent" => {
+            let keys: &[&str] = if op == "delete_room" {
+                &["id", "room_id", "roomId"]
+            } else {
+                &["id", "expert_id", "agent_id"]
+            };
+            let id = pick_str_non_empty(&[input, payload], keys)
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let deleted = suite
-                .delete_record("agent_room", id)
-                .storage_err()?;
-            Ok(json!({"ok": true, "deleted": deleted, "id": id}))
-        }
-        "delete_expert" | "delete_agent" => {
-            let id = pick_str(&[input, payload], &["id", "expert_id", "agent_id"])
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(("invalid_argument", "missing 'id'".into()))?;
-            let deleted = delete_expert_and_prune_rooms(store, id).storage_err()?;
+            let deleted = if op == "delete_room" {
+                suite.delete_record("agent_room", id).storage_err()?
+            } else {
+                delete_expert_and_prune_rooms(store, id).storage_err()?
+            };
             Ok(json!({"ok": true, "deleted": deleted, "id": id}))
         }
         "parent" => {
-            let conv_id = pick_str(&[input, payload], &["conversation_id"])
-                .unwrap_or("");
-            let room = suite
-                .list_records::<Value>("agent_room")
-                .unwrap_or_default()
-                .into_iter()
-                .find(|r| {
-                    !conv_id.is_empty()
-                        && (r.str_any(&["conversation_id"]) == Some(conv_id)
-                            || r.str_any(&["id"]) == Some(conv_id))
-                })
-                .unwrap_or_else(|| {
-                    json!({
-                        "id": if conv_id.is_empty() { new_id() } else { conv_id.to_string() },
-                        "conversation_id": conv_id,
-                        "participants": [],
-                        "revision": 1
-                    })
-                });
+            let conv_id = pick_str(&[input, payload], &["conversation_id"]).unwrap_or("");
             Ok(json!({
                 "ok": true,
                 "operation": "parent",
                 "conversation_id": conv_id,
-                "room": room
+                "room": find_or_stub_raw_room(suite, conv_id)
             }))
         }
         "admit" => {
-            let conv_id = pick_str(&[input, payload], &["conversation_id"])
-                .unwrap_or("");
-            let msg_id = input
-                .get("message_id")
-                .or_else(|| input.get("user_message_id"))
-                .or_else(|| payload.get("message_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let room = suite
-                .list_records::<Value>("agent_room")
-                .unwrap_or_default()
-                .into_iter()
-                .find(|r| {
-                    !conv_id.is_empty()
-                        && (r.str_any(&["conversation_id"]) == Some(conv_id)
-                            || r.str_any(&["id"]) == Some(conv_id))
-                })
-                .unwrap_or_else(|| {
-                    json!({
-                        "id": if conv_id.is_empty() { new_id() } else { conv_id.to_string() },
-                        "conversation_id": conv_id,
-                        "participants": [],
-                        "revision": 1
-                    })
-                });
-            let entries = input.arr_any(&["selected_participants", "participants"])
-                .cloned()
-                .unwrap_or_default();
+            let conv_id = pick_str(&[input, payload], &["conversation_id"]).unwrap_or("");
+            let msg_id = pick_str(&[input, payload], &["message_id", "user_message_id"]).unwrap_or("");
             let manifest = json!({
                 "version": 1,
                 "conversation_id": conv_id,
                 "message_id": msg_id,
                 "input": input,
-                "entries": entries
+                "entries": input.arr_any(&["selected_participants", "participants"]).cloned().unwrap_or_default()
             });
             if !conv_id.is_empty() && !msg_id.is_empty() {
                 let _ = store.set_kv(&format!("expert_manifest:{conv_id}:{msg_id}"), &manifest);
@@ -1144,21 +865,15 @@ pub(crate) fn dispatch_agent_room_command(
                 "operation": "admit",
                 "conversation_id": conv_id,
                 "message_id": msg_id,
-                "room": room,
+                "room": find_or_stub_raw_room(suite, conv_id),
                 "manifest": manifest
             }))
         }
         "manifest" | "load_manifest" => {
-            let conv_id = pick_str(&[input, payload], &["conversation_id"])
-                .unwrap_or("");
-            let msg_id = pick_str(&[input, payload], &["message_id"])
-                .unwrap_or("");
+            let conv_id = pick_str(&[input, payload], &["conversation_id"]).unwrap_or("");
+            let msg_id = pick_str(&[input, payload], &["message_id"]).unwrap_or("");
             let manifest = if !conv_id.is_empty() && !msg_id.is_empty() {
-                store
-                    .get_kv(&format!("expert_manifest:{conv_id}:{msg_id}"))
-                    .ok()
-                    .flatten()
-                    .unwrap_or(Value::Null)
+                store.kv_opt(&format!("expert_manifest:{conv_id}:{msg_id}")).unwrap_or(Value::Null)
             } else {
                 Value::Null
             };
@@ -1227,125 +942,70 @@ pub(super) fn dispatch_expert_template_command(
 
     match op {
         "load_manifest" => {
-            let conv_id = pick_str(&[payload, args], &["conversation_id"])
-                .unwrap_or("");
-            let msg_id = payload.val_any(&["message_id", "user_message_id"])
-                .or_else(|| args.get("message_id"))
-                .or_else(|| args.get("user_message_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let found = if !conv_id.is_empty() && !msg_id.is_empty() {
-                suite
-                    .store
-                    .get_kv(&format!("expert_manifest:{conv_id}:{msg_id}"))
-                    .ok()
-                    .flatten()
+            let conv_id = pick_str(&[payload, args], &["conversation_id"]).unwrap_or("");
+            let msg_id = pick_str(&[payload, args], &["message_id", "user_message_id"]).unwrap_or("");
+            Ok(if !conv_id.is_empty() && !msg_id.is_empty() {
+                suite.store.kv_opt(&format!("expert_manifest:{conv_id}:{msg_id}")).unwrap_or(Value::Null)
             } else {
-                None
-            };
-            Ok(found.unwrap_or(Value::Null))
+                Value::Null
+            })
         }
-        "readable_templates" => {
-            let custom: Vec<Value> = suite
-                .list_records::<Value>("expert_template")
-                .unwrap_or_default()
-                .into_iter()
-                .map(|v| sanitize_template_record(&v))
-                .collect();
-            builtins.extend(custom);
-            let rev = builtins
-                .iter()
-                .filter_map(|t| t.i64_any(&["revision"]))
-                .max()
-                .unwrap_or(1)
-                .max(1);
-            Ok(json!({
-                "revision": rev,
-                "templates": builtins
-            }))
+        "readable_templates" | "list" | "list_templates" => {
+            builtins.extend(
+                suite.list_records::<Value>("expert_template")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|v| sanitize_template_record(&v)),
+            );
+            if op == "readable_templates" {
+                let rev = builtins.iter().filter_map(|t| t.i64_any(&["revision"])).max().unwrap_or(1).max(1);
+                Ok(json!({"revision": rev, "templates": builtins}))
+            } else {
+                Ok(json!({"templates": builtins, "items": builtins}))
+            }
         }
         "load_prepared_resend" => {
-            let conv_id = pick_str(&[payload, args], &["conversation_id"])
-                .unwrap_or("");
+            let conv_id = pick_str(&[payload, args], &["conversation_id"]).unwrap_or("");
             if conv_id.is_empty() {
                 return Ok(Value::Null);
             }
-            let found = suite
-                .store
-                .get_kv(&format!("prepared_expert_resend:{conv_id}"))
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    suite
-                        .store
-                        .get_kv(&format!("prepared_edited_resend:{conv_id}"))
-                        .ok()
-                        .flatten()
-                });
-            Ok(found.unwrap_or(Value::Null))
+            Ok(suite.store.kv_opt(&format!("prepared_expert_resend:{conv_id}"))
+                .or_else(|| suite.store.kv_opt(&format!("prepared_edited_resend:{conv_id}")))
+                .unwrap_or(Value::Null))
         }
         "prepare_edited_resend" => {
             let input = payload.get("input").unwrap_or(payload);
             let source_conv = input.str_or(&["source_conversation_id", "conversation_id"], "");
-            let target_conv = input.req_str(&["target_conversation_id", "conversation_id", "source_conversation_id"], "invalid_argument", "missing target_conversation_id")?;
-            let source_msg = input.str_or(&["source_message_id"], "");
-            let op_id = input.str_any(&["operation_id"])
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
-            let room_id = suite
-                .store
-                .get_kv(&format!("conv_room_assoc:{source_conv}"))
-                .ok()
-                .flatten()
-                .and_then(|v| {
-                    v.str_any(&["room_id"])
-                        .map(ToString::to_string)
-                })
+            let target_conv = input.req_str(
+                &["target_conversation_id", "conversation_id", "source_conversation_id"],
+                "invalid_argument",
+                "missing target_conversation_id",
+            )?;
+            let op_id = input.str_non_empty(&["operation_id"]).map(str::to_owned).unwrap_or_else(new_id);
+            let room_id = suite.store.kv_opt(&format!("conv_room_assoc:{source_conv}"))
+                .and_then(|v| v.str_any(&["room_id"]).map(str::to_owned))
                 .unwrap_or_else(|| format!("room-{source_conv}"));
             let prepared_expert = json!({
                 "input": input,
                 "source_submission_id": op_id,
                 "room_id": room_id,
-                "parent_message_id": source_msg,
+                "parent_message_id": input.str_or(&["source_message_id"], ""),
                 "entries": []
             });
-            suite
-                .store
-                .set_kv(
-                    &format!("prepared_expert_resend:{target_conv}"),
-                    &prepared_expert,
-                )
-                .storage_err()?;
+            suite.store.set_kv(&format!("prepared_expert_resend:{target_conv}"), &prepared_expert).storage_err()?;
             Ok(prepared_expert)
         }
         "load_child_instructions" => {
-            let conv_id = pick_str(&[payload, args], &["conversation_id"])
-                .unwrap_or("");
-            let run_id = payload.val_any(&["expected_run_id", "run_id"])
-                .or_else(|| args.get("expected_run_id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let conv_id = pick_str(&[payload, args], &["conversation_id"]).unwrap_or("");
             if conv_id.is_empty() {
                 return Ok(Value::Null);
             }
-            let found = if !run_id.is_empty() {
-                suite
-                    .store
-                    .get_kv(&format!("expert_child_instructions:{conv_id}:{run_id}"))
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            }
-            .or_else(|| {
-                suite
-                    .store
-                    .get_kv(&format!("expert_child_instructions:{conv_id}"))
-                    .ok()
-                    .flatten()
-            });
-            Ok(found.unwrap_or(Value::Null))
+            let run_id = pick_str(&[payload, args], &["expected_run_id", "run_id"]).unwrap_or("");
+            Ok((!run_id.is_empty())
+                .then(|| suite.store.kv_opt(&format!("expert_child_instructions:{conv_id}:{run_id}")))
+                .flatten()
+                .or_else(|| suite.store.kv_opt(&format!("expert_child_instructions:{conv_id}")))
+                .unwrap_or(Value::Null))
         }
         "derive_peer_authority" => {
             if let Some(auth) = payload.get("authority").filter(|v| v.is_object()) {
@@ -1569,36 +1229,17 @@ pub(super) fn dispatch_expert_template_command(
             "requires_main_agent_turn",
             "requires_main_agent_turn: direct expert fanout requires a main agent turn".into(),
         )),
-        "list" | "list_templates" => {
-            let custom: Vec<Value> = suite
-                .list_records::<Value>("expert_template")
-                .unwrap_or_default()
-                .into_iter()
-                .map(|v| sanitize_template_record(&v))
-                .collect();
-            builtins.extend(custom);
-            Ok(json!({"templates": builtins, "items": builtins}))
-        }
         "get" => {
             let id = pick_str(&[payload, args], &["id"])
                 .ok_or(("invalid_argument", "missing 'id'".into()))?;
             if let Ok(Some(custom)) = suite.get_record::<Value>("expert_template", id) {
                 return Ok(sanitize_template_record(&custom));
             }
-            let found = builtins
-                .into_iter()
-                .find(|t| t.str_any(&["id"]) == Some(id));
-            Ok(found.unwrap_or(Value::Null))
+            Ok(builtins.into_iter().find(|t| t.str_any(&["id"]) == Some(id)).unwrap_or(Value::Null))
         }
         "upsert" | "create" | "update" => {
             let src = payload.get("template").unwrap_or(payload);
-            let id = src
-                .get("id")
-                .or_else(|| payload.get("id"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(new_id);
+            let id = pick_str_non_empty(&[src, payload], &["id"]).map(str::to_owned).unwrap_or_else(new_id);
             let prev_rev = suite
                 .get_record::<Value>("expert_template", &id)
                 .ok()
@@ -1608,16 +1249,12 @@ pub(super) fn dispatch_expert_template_command(
             let mut rec = sanitize_template_record(src);
             if let Some(obj) = rec.as_object_mut() {
                 obj.insert("id".into(), json!(id));
-                if !obj.contains_key("name") {
-                    obj.insert("name".into(), json!(id));
-                }
+                obj.entry("name").or_insert_with(|| json!(id));
                 obj.insert("revision".into(), json!(prev_rev + 1));
                 obj.insert("builtin".into(), json!(false));
                 obj.insert("updated_at_ms".into(), json!(now_ms()));
             }
-            suite
-                .upsert_record("expert_template", &id, &rec)
-                .storage_err()?;
+            suite.upsert_record("expert_template", &id, &rec).storage_err()?;
             Ok(json!({"ok": true, "id": id, "template": rec}))
         }
         "delete" => {

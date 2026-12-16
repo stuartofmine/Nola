@@ -346,21 +346,6 @@ class ScheduledActionWorker @AssistedInject constructor(
                             eventsJson = executionJournalJson(sessionId = sessionId, state = "running", traceEvents = traceEvents),
                         ))
                     }
-                    is DeviceAgentCoordinatorEvent.Trace -> {
-                        traceEvents += event.event
-                        agentTraceRepository.append(event.event)
-                        scheduledActionRepo.recordResult(
-                            runningResult.copy(
-                                fetchedAt = source?.contract?.observedAt,
-                                llmSummaryText = journalText.takeIf(String::isNotBlank),
-                                eventsJson = executionJournalJson(
-                                    sessionId = sessionId,
-                                    state = "running",
-                                    traceEvents = traceEvents,
-                                ),
-                            ),
-                        )
-                    }
                     is DeviceAgentCoordinatorEvent.Completed -> Unit
                     else -> Unit
                 }

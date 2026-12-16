@@ -299,14 +299,6 @@ extension ChatManager {
             execution.permissionCommittedModes[conversationID] = mode
             permissionConfigurationRunIDs[conversationID] = policyOwner.runID
         }
-        if let coordinator = executionForConversation(conversationID)?.deviceAgentCoordinator {
-            do { try await coordinator.refreshPermissionPolicy() }
-            catch {
-                logger.log(.warn, "ChatManager", "Permissions saved; the active Run has not confirmed the update", metadata: [
-                    "conversationId": conversationID.uuidString, "error": error.localizedDescription,
-                ])
-            }
-        }
     }
 
     func observeRemotePermissionPolicy(conversationID: UUID, execution: ChatManager,
@@ -337,49 +329,9 @@ extension ChatManager {
     }
 
 
-    func applyChildPermissionEvent(_ event: IOSChildPermissionEvent) async {
-        switch event {
-        case .requested(let request, let coordinator):
-            guard let fresh = try? await coordinator.currentPermissionRequest(requestId: request.requestId),
-                  fresh.childOwner == request.childOwner, fresh.presentationID == request.presentationID else { return }
-            guard isConversationExecution, let owner = request.childOwner,
-                  owner.parentConversationID == currentConversationId?.uuidString,
-                  childPermissionCoordinators[owner] == nil || childPermissionCoordinators[owner] === coordinator else { return }
-            childPermissionCoordinators[owner] = coordinator
-            enqueueLocalAgentPermission(fresh)
-        case .removed(let owner, let coreRequestID, let coordinator):
-            guard childPermissionCoordinators[owner] === coordinator,
-                  let request = localAgentPermissionQueue.first(where: { $0.childOwner == owner && $0.requestId == coreRequestID }) else { return }
-            removeLocalAgentPermission(requestId: request.presentationID)
-            if localAgentScopedResourceRequest?.presentationID == request.presentationID { localAgentScopedResourceRequest = nil }
-            if !localAgentPermissionQueue.contains(where: { $0.childOwner == owner }) {
-                childPermissionCoordinators.removeValue(forKey: owner)
-            }
-        }
-    }
-
-    func permissionCoordinator(for request: IOSAgentPermissionRequest) -> DeviceAgentCoordinator? {
-        if let owner = request.childOwner { return childPermissionCoordinators[owner] }
-        return deviceAgentCoordinator
-    }
-
-    func ownsPermission(_ request: IOSAgentPermissionRequest, coordinator: DeviceAgentCoordinator) -> Bool {
-        permissionCoordinator(for: request) === coordinator
-            && localAgentPermissionRequest?.presentationID == request.presentationID
-    }
-
     public func provideLocalAgentPermissionInstruction(requestId: String, _ instruction: String) {
         if !isConversationExecution { selectedExecution?.provideLocalAgentPermissionInstruction(requestId: requestId, instruction); return }
-        guard let request = localAgentPermissionRequest, request.presentationID == requestId,
-              case .provideInstruction(let text)? = HostAgentPermissionDecision.validatedInstruction(instruction, requestID: request.requestId, existing: request.permissionInstructions),
-              let coordinator = permissionCoordinator(for: request) else { return }
-        Task { [weak self] in
-            do {
-                try await coordinator.providePermissionInstruction(requestId: request.requestId, instruction: text)
-                guard let self, self.permissionCoordinator(for: request) === coordinator else { return }
-                self.removeLocalAgentPermission(requestId: request.presentationID)
-            } catch { self?.logger.log(.warn, "ChatManager", "Permission instruction failed", metadata: ["error": error.localizedDescription]) }
-        }
+        _ = (requestId, instruction)
     }
 
     public func resolveLocalAgentPermission(requestId: String, _ decision: AgentCorePermissionDecision) {
@@ -389,31 +341,6 @@ extension ChatManager {
             removeLocalAgentPermission(requestId: requestId)
             continuation.resume(returning: decision)
             return
-        }
-        guard let request = localAgentPermissionRequest, request.presentationID == requestId,
-              let coordinator = permissionCoordinator(for: request) else { return }
-        localAgentPermissionDecisions[request.presentationID] = decision
-        if pendingHostPermissionRequest == nil { hostPermissionSubmissionError = nil }
-        Task { [weak self] in
-            guard let self, self.ownsPermission(request, coordinator: coordinator) else { return }
-            if decision == .deny {
-                await self.dispatchLocalAgentPermission(request: request, decision: .deny, grant: nil, coordinator: coordinator)
-                return
-            }
-            do {
-                let fresh = try await coordinator.currentPermissionRequest(requestId: request.requestId)
-                guard self.ownsPermission(request, coordinator: coordinator), fresh.childOwner == request.childOwner else { return }
-                let outcome = await self.agentCorePermissionBroker.resolve(fresh, userApproved: true)
-                guard self.ownsPermission(request, coordinator: coordinator) else { return }
-                await self.applyLocalAgentPermissionOutcome(outcome, request: fresh, coordinator: coordinator)
-            } catch {
-                // A stale/unknown receiver is not a denial. Keep the pending
-                // question available for exact recovery rather than inventing consent.
-                if self.ownsPermission(request, coordinator: coordinator), self.pendingHostPermissionRequest == nil {
-                    self.hostPermissionSubmissionError = error.localizedDescription
-                }
-                self.logger.log(.warn, "ChatManager", "Permission refresh failed", metadata: ["error": error.localizedDescription])
-            }
         }
     }
 
@@ -427,17 +354,6 @@ extension ChatManager {
             if case .scopedResourceGranted(_, let grant) = outcome { continuation.resume(returning: grant) }
             else { continuation.resume(returning: nil) }
             return
-        }
-        guard let coordinator = permissionCoordinator(for: request) else { return }
-        Task { [weak self] in
-            guard let self, self.ownsPermission(request, coordinator: coordinator) else { return }
-            do {
-                let fresh = try await coordinator.currentPermissionRequest(requestId: request.requestId)
-                guard self.ownsPermission(request, coordinator: coordinator), fresh.childOwner == request.childOwner,
-                      self.localAgentScopedResourceRequest == request else { return }
-                let outcome = self.agentCorePermissionBroker.scopedResourceWasSelected(for: fresh, url: url)
-                await self.applyLocalAgentPermissionOutcome(outcome, request: fresh, coordinator: coordinator)
-            } catch { self.logger.log(.warn, "ChatManager", "Permission scope refresh failed", metadata: ["error": error.localizedDescription]) }
         }
     }
 
@@ -548,43 +464,6 @@ extension ChatManager {
             "output": output,
             "error": result.isError,
         ]
-    }
-
-    func applyLocalAgentPermissionOutcome(_ outcome: IOSAgentPermissionOutcome,
-        request: IOSAgentPermissionRequest, coordinator: DeviceAgentCoordinator) async {
-        guard ownsPermission(request, coordinator: coordinator) else { return }
-        switch outcome {
-        case .decision(let requestID, let decision):
-            guard requestID == request.requestId else { return }
-            await dispatchLocalAgentPermission(request: request,
-                decision: decision == .deny ? .deny : (localAgentPermissionDecisions[request.presentationID] ?? .deny),
-                grant: nil, coordinator: coordinator)
-        case .scopedResourceGranted(let requestID, let grant):
-            guard requestID == request.requestId else { return }
-            await dispatchLocalAgentPermission(request: request,
-                decision: localAgentPermissionDecisions[request.presentationID] ?? .deny, grant: grant, coordinator: coordinator)
-        case .requiresScopedResource: localAgentScopedResourceRequest = request
-        case .unavailable(_, let reason):
-            hostPermissionSubmissionError = reason
-            logger.log(.warn, "ChatManager", "Local agent capability unavailable", metadata: ["reason": reason])
-            // Broker unavailability is not a user denial and must remain retryable.
-        }
-    }
-
-    func dispatchLocalAgentPermission(request: IOSAgentPermissionRequest,
-        decision: AgentCorePermissionDecision, grant: AgentCoreJSONValue?, coordinator: DeviceAgentCoordinator) async {
-        guard ownsPermission(request, coordinator: coordinator) else { return }
-        hostPermissionSubmissionError = nil
-        do {
-            try await coordinator.resolvePermission(requestId: request.requestId, decision: decision, grant: grant)
-            guard permissionCoordinator(for: request) === coordinator else { return }
-            removeLocalAgentPermission(requestId: request.presentationID)
-            if localAgentScopedResourceRequest?.presentationID == request.presentationID { localAgentScopedResourceRequest = nil }
-        } catch {
-            guard permissionCoordinator(for: request) === coordinator else { return }
-            hostPermissionSubmissionError = error.localizedDescription
-            logger.log(.warn, "ChatManager", "Device agent permission resolution failed", metadata: ["error": error.localizedDescription])
-        }
     }
 
     func enqueueLocalAgentPermission(_ request: IOSAgentPermissionRequest) {

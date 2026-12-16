@@ -1078,10 +1078,12 @@ public final class DefaultContextManager {
             try Task.checkCancellation()
             let summary = receipt.output.explain ?? receipt.output.items.map { $0.text }.joined(separator: "\n")
             let reason = receipt.finishReason ?? "unknown"
+            let normalizedReason = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let outputLimited = ["length", "max_tokens", "max_output_tokens", "token_limit"].contains(normalizedReason)
             guard case .object(let decision) = try store.executeRemoteJournalCommand(.object([
                 "type": .string("evaluate_compaction_maintenance"), "facts": .object([
                     "summary": .string(summary), "target_tokens": target,
-                    "output_limited": .bool(isModelOutputLimitFinishReason(reason)), "has_tool_calls": .bool(receipt.hasToolCalls ?? true),
+                    "output_limited": .bool(outputLimited), "has_tool_calls": .bool(receipt.hasToolCalls ?? true),
                     "completed": .bool(["stop", "end_turn", "completed"].contains(reason)), "cancelled": .bool(false),
                     "continuation_count": .signedInteger(0), "rewrite_count": .signedInteger(Int64(rewrites)),
                     "can_continue": .bool(false), "can_rewrite": .bool(true)

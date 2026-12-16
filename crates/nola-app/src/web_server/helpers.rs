@@ -185,124 +185,52 @@ pub(super) fn collect_conversation_context_blocks(
     discloses_to_cloud: bool,
 ) -> Vec<FrozenSystemBlock> {
     let mut extra = Vec::new();
-
-    // 1. Agent Settings custom_system_prompt + local dev tools policy note
-    if let Some(custom_prompt) = settings.str_non_empty(&["custom_system_prompt"])
-    {
-        extra.push(FrozenSystemBlock {
-            id: "agent_custom_system_prompt".into(),
-            text: custom_prompt.to_string(),
-        });
+    if let Some(custom_prompt) = settings.str_non_empty(&["custom_system_prompt"]) {
+        extra.push(FrozenSystemBlock { id: "agent_custom_system_prompt".into(), text: custom_prompt.to_string() });
     }
-    if settings.bool_any(&["enable_local_dev_tools"])
-        == Some(false)
-    {
+    if settings.bool_any(&["enable_local_dev_tools"]) == Some(false) {
         extra.push(FrozenSystemBlock {
             id: "agent_local_dev_tools_disabled".into(),
             text: "Local development tools (shell, filesystem edits, git, code execution) are disabled by host settings.".into(),
         });
     }
-
-    // 2. Per-conversation goal (`conv_goal:{id}`)
     if let Ok(goal) = current_conversation_goal(store, conversation_id) {
         if let Some(obj) = goal.as_object() {
-            let title = obj.str_or(&["title", "name"], "")
-                .trim();
-            let desc = obj.str_or(&["description", "objective"], "")
-                .trim();
-            let status = obj.str_or(&["status"], "active");
+            let (title, desc, status) = (obj.str_or(&["title", "name"], "").trim(), obj.str_or(&["description", "objective"], "").trim(), obj.str_or(&["status"], "active"));
             if !title.is_empty() || !desc.is_empty() {
-                extra.push(FrozenSystemBlock {
-                    id: "conversation_goal".into(),
-                    text: format!("[Conversation Goal ({status})]\nTitle: {title}\n{desc}"),
-                });
+                extra.push(FrozenSystemBlock { id: "conversation_goal".into(), text: format!("[Conversation Goal ({status})]\nTitle: {title}\n{desc}") });
             }
         }
     }
-
-    // 3. Per-conversation knowledge (`conv_knowledge:{id}`)
     let knowledge = load_conversation_knowledge(store, conversation_id);
-    let summary = knowledge.str_or(&["summary"], "")
-        .trim();
-    let key_points = knowledge.str_or(&["keyPointsMarkdown"], "")
-        .trim();
-    let wiki = knowledge.str_or(&["wikiMarkdown"], "")
-        .trim();
+    let (summary, key_points, wiki) = (knowledge.str_or(&["summary"], "").trim(), knowledge.str_or(&["keyPointsMarkdown"], "").trim(), knowledge.str_or(&["wikiMarkdown"], "").trim());
     let mut k_parts = Vec::new();
-    if !summary.is_empty() {
-        k_parts.push(format!("Summary:\n{summary}"));
-    }
-    if !key_points.is_empty() && key_points != summary {
-        k_parts.push(format!("Key Points:\n{key_points}"));
-    }
-    if !wiki.is_empty() {
-        k_parts.push(format!("Knowledge Notes:\n{wiki}"));
-    }
+    if !summary.is_empty() { k_parts.push(format!("Summary:\n{summary}")); }
+    if !key_points.is_empty() && key_points != summary { k_parts.push(format!("Key Points:\n{key_points}")); }
+    if !wiki.is_empty() { k_parts.push(format!("Knowledge Notes:\n{wiki}")); }
     if !k_parts.is_empty() {
-        extra.push(FrozenSystemBlock {
-            id: "conversation_knowledge".into(),
-            text: format!("[Conversation Knowledge]\n{}", k_parts.join("\n\n")),
-        });
+        extra.push(FrozenSystemBlock { id: "conversation_knowledge".into(), text: format!("[Conversation Knowledge]\n{}", k_parts.join("\n\n")) });
     }
+    extra.extend(nola_modules::source_access::conversation_source_blocks(store, conversation_id, discloses_to_cloud));
 
-    extra.extend(nola_modules::source_access::conversation_source_blocks(
-        store, conversation_id, discloses_to_cloud,
-    ));
-
-    // 5. Active subagent-callable Experts (`expert_peer` records)
-    let all_experts: Vec<Value> = suite.list_records("expert_peer").unwrap_or_default();
-    let mut expert_lines = Vec::new();
-    for exp in &all_experts {
-        let avail = exp.str_or(&["availability"], "active");
-        if avail.eq_ignore_ascii_case("disabled") || avail.eq_ignore_ascii_case("archived") {
-            continue;
-        }
-        let callable = exp
-            .pointer("/defaults/subagentCallable")
-            .or_else(|| exp.get("subagent_callable"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        if !callable {
-            continue;
-        }
-        let eid = exp.str_or(&["id"], "").trim();
-        let name = exp.str_or(&["name"], "")
-            .trim();
-        if eid.is_empty() || name.is_empty() {
-            continue;
-        }
-        let desc = exp.str_any(&["description"])
-            .map(str::trim)
-            .unwrap_or("");
-        let tools: Vec<&str> = exp.arr_any(&["allowed_tools"])
-            .filter(|a| !a.is_empty())
-            .or_else(|| {
-                exp.pointer("/defaults/allowedTools")
-                    .and_then(|v| v.as_array())
-            })
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
-        let tool_note = if tools.is_empty() {
-            "tools: all default".to_string()
-        } else {
-            format!("tools: {}", tools.join(", "))
-        };
-        if desc.is_empty() {
-            expert_lines.push(format!("- @{name} (id={eid}; {tool_note})"));
-        } else {
-            expert_lines.push(format!("- @{name} (id={eid}; {tool_note}) — {desc}"));
-        }
-    }
+    let expert_lines: Vec<String> = suite.list_records::<Value>("expert_peer").unwrap_or_default().iter().filter_map(|exp| {
+        if matches!(exp.str_or(&["availability"], "active").to_ascii_lowercase().as_str(), "disabled" | "archived") { return None; }
+        if !exp.pointer("/defaults/subagentCallable").or_else(|| exp.get("subagent_callable")).and_then(Value::as_bool).unwrap_or(true) { return None; }
+        let (eid, name) = (exp.str_or(&["id"], "").trim(), exp.str_or(&["name"], "").trim());
+        if eid.is_empty() || name.is_empty() { return None; }
+        let desc = exp.str_any(&["description"]).map(str::trim).unwrap_or("");
+        let tools: Vec<&str> = exp.arr_any(&["allowed_tools"]).filter(|a| !a.is_empty())
+            .or_else(|| exp.pointer("/defaults/allowedTools").and_then(Value::as_array))
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let tool_note = if tools.is_empty() { "tools: all default".to_string() } else { format!("tools: {}", tools.join(", ")) };
+        Some(if desc.is_empty() { format!("- @{name} (id={eid}; {tool_note})") } else { format!("- @{name} (id={eid}; {tool_note}) — {desc}") })
+    }).collect();
     if !expert_lines.is_empty() {
         extra.push(FrozenSystemBlock {
             id: "available_subagent_experts".into(),
-            text: format!(
-                "[Available Experts (Callable as Subagents)]\nYou can directly invoke any of these saved experts as a focused subagent via `delegate_expert` or `spawn_agent(expert=...)` when delegating specialized work helps the user's request:\n{}",
-                expert_lines.join("\n")
-            ),
+            text: format!("[Available Experts (Callable as Subagents)]\nYou can directly invoke any of these saved experts as a focused subagent via `delegate_expert` or `spawn_agent(expert=...)` when delegating specialized work helps the user's request:\n{}", expert_lines.join("\n")),
         });
     }
-
     extra
 }
 
@@ -448,144 +376,63 @@ pub(super) fn parse_git_worktree_porcelain(raw: &str) -> Vec<Value> {
     out
 }
 
-pub(super) fn handle_workspace_worktrees(
-    workspace_root: &Path,
-    is_post: bool,
-    body: &Value,
-) -> (u16, Value) {
-    let raw_action = if !is_post {
-        "worktree_list"
-    } else {
-        body.str_non_empty(&["action", "operation"])
-            .unwrap_or("worktree_list")
-    };
+pub(super) fn handle_workspace_worktrees(workspace_root: &Path, is_post: bool, body: &Value) -> (u16, Value) {
+    let raw_action = if !is_post { "worktree_list" } else { body.str_non_empty(&["action", "operation"]).unwrap_or("worktree_list") };
     let git_action = match raw_action {
         "list" | "worktree_list" => "worktree_list",
         "create" | "add" | "worktree_create" => "worktree_create",
         "remove" | "delete" | "worktree_remove" => "worktree_remove",
         "integrate" | "merge" | "worktree_integrate" => "worktree_integrate",
-        other => {
-            return (
-                400,
-                json!({"ok": false, "error": "unsupported_worktree_action", "action": other}),
-            );
-        }
+        other => return (400, json!({"ok": false, "error": "unsupported_worktree_action", "action": other})),
     };
     let mut args = json!({ "action": git_action });
-    let explicit_target = body.str_non_empty(&["target", "path"]);
     let branch_opt = body.str_non_empty(&["branch"]);
     let mut generated_target: Option<String> = None;
-    if let Some(target) = explicit_target {
+    if let Some(target) = body.str_non_empty(&["target", "path"]) {
         args["target"] = json!(target);
     } else if git_action == "worktree_create" {
         if let Some(branch) = branch_opt {
-            let safe_branch: String = branch
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                        c
-                    } else {
-                        '-'
-                    }
-                })
-                .collect();
-            let safe_branch = safe_branch.trim_matches(|c| c == '.' || c == '-');
-            let folder = if safe_branch.is_empty() {
-                format!("wt-{}", &new_id()[..8])
-            } else {
-                safe_branch.to_string()
-            };
-            let wt_parent = workspace_root.join(".nola/worktrees");
-            let _ = fs::create_dir_all(&wt_parent);
+            let safe: String = branch.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+            let trimmed = safe.trim_matches(|c| c == '.' || c == '-');
+            let folder = if trimmed.is_empty() { format!("wt-{}", &new_id()[..8]) } else { trimmed.to_string() };
+            let _ = fs::create_dir_all(workspace_root.join(".nola/worktrees"));
             let rel_target = format!(".nola/worktrees/{folder}");
             args["target"] = json!(rel_target);
             generated_target = Some(rel_target);
         }
     }
-    if let Some(branch) = branch_opt {
-        args["branch"] = json!(branch);
-    }
-    if let Some(strategy) = body.str_any(&["strategy"]) {
-        args["strategy"] = json!(strategy);
-    }
+    if let Some(branch) = branch_opt { args["branch"] = json!(branch); }
+    if let Some(strategy) = body.str_any(&["strategy"]) { args["strategy"] = json!(strategy); }
     if git_action == "worktree_remove" {
-        if let Some(force) = body.bool_any(&["force"]) {
-            args["force"] = json!(force);
-        }
+        if let Some(force) = body.bool_any(&["force"]) { args["force"] = json!(force); }
     }
 
     let ctx = ToolContext::new(workspace_root);
     let res = GitTool.execute(&ctx, args);
-    let model_val = res.payload.to_model_value();
-    let summary_text = res.payload.ui_summary().to_string();
+    let (model_val, summary_text) = (res.payload.to_model_value(), res.payload.ui_summary().to_string());
     if res.is_error {
-        if git_action == "worktree_list"
-            && model_val["error"] == "git_failed"
-            && workspace_root.is_dir()
-            && !crate::web_api::workspace_is_git_repository(workspace_root)
+        if git_action == "worktree_list" && model_val["error"] == "git_failed"
+            && workspace_root.is_dir() && !crate::web_api::workspace_is_git_repository(workspace_root)
         {
             return (200, json!({"ok": true, "action": git_action, "isRepository": false, "worktrees": []}));
         }
-        return (
-            400,
-            json!({
-                "ok": false,
-                "action": git_action,
-                "error": summary_text,
-                "detail": model_val
-            }),
-        );
+        return (400, json!({"ok": false, "action": git_action, "error": summary_text, "detail": model_val}));
     }
     if git_action == "worktree_list" {
         let stdout = model_val.str_or(&["output", "stdout"], "");
-        let worktrees = parse_git_worktree_porcelain(stdout);
-        return (
-            200,
-            json!({
-                "ok": true,
-                "action": git_action,
-                "worktrees": worktrees,
-                "isRepository": true,
-                "output": stdout,
-                "summary": summary_text
-            }),
-        );
+        return (200, json!({"ok": true, "action": git_action, "worktrees": parse_git_worktree_porcelain(stdout), "isRepository": true, "output": stdout, "summary": summary_text}));
     }
-    // After create/remove/integrate, also return updated worktree list for UI convenience.
     let list_res = GitTool.execute(&ctx, json!({"action": "worktree_list"}));
     let worktrees = if !list_res.is_error {
-        let mv = list_res.payload.to_model_value();
-        let stdout = mv.str_or(&["output", "stdout"], "")
-            .to_string();
-        parse_git_worktree_porcelain(&stdout)
-    } else {
-        Vec::new()
-    };
-    let created_wt = if git_action == "worktree_create" {
-        worktrees
-            .iter()
-            .find(|w| {
-                branch_opt.is_some_and(|b| w.str_any(&["branch"]) == Some(b))
-                    || generated_target.as_deref().is_some_and(|t| {
-                        w.str_any(&["path"])
-                            .is_some_and(|p| p.ends_with(t))
-                    })
-            })
-            .cloned()
-    } else {
-        None
-    };
-    (
-        200,
-        json!({
-            "ok": true,
-            "action": git_action,
-            "result": model_val,
-            "worktree": created_wt,
-            "worktrees": worktrees,
-            "summary": summary_text
-        }),
-    )
+        parse_git_worktree_porcelain(list_res.payload.to_model_value().str_or(&["output", "stdout"], ""))
+    } else { Vec::new() };
+    let created_wt = (git_action == "worktree_create").then(|| {
+        worktrees.iter().find(|w| {
+            branch_opt.is_some_and(|b| w.str_any(&["branch"]) == Some(b))
+                || generated_target.as_deref().is_some_and(|t| w.str_any(&["path"]).is_some_and(|p| p.ends_with(t)))
+        }).cloned()
+    }).flatten();
+    (200, json!({"ok": true, "action": git_action, "result": model_val, "worktree": created_wt, "worktrees": worktrees, "summary": summary_text}))
 }
 
 fn historical_goal_is_bound(
@@ -661,172 +508,85 @@ pub(super) fn handle_conversation_goal_control(
     body: &Value,
 ) -> (u16, Value) {
     let epoch = ensure_source_store_epoch(store);
-    let key = format!("conv_goal:{conv_id}");
-    let tombstone_key = format!("conversation_tombstone:{conv_id}");
+    let (key, tombstone_key) = (format!("conv_goal:{conv_id}"), format!("conversation_tombstone:{conv_id}"));
     match store.get_kv(&tombstone_key) {
-        Ok(Some(_)) => return (410, json!({"error":"conversation_deleted"})),
-        Err(err) => return (500, json!({"error":err.to_string()})),
+        Ok(Some(_)) => return (410, json!({"error": "conversation_deleted"})),
+        Err(err) => return (500, json!({"error": err.to_string()})),
         Ok(None) => {}
     }
     let existing_kv = match store.get_kv(&key) {
         Ok(value) => value,
         Err(err) => return (500, json!({"error": err.to_string()})),
     };
-    if let Some(expected) = body.val_any(&["expectedRevision", "expected_revision"])
-    {
-        if expected.as_u64().is_none()
-            || expected.as_u64()
-                != existing_kv
-                    .as_ref()
-                    .and_then(|row| row["revision"].as_u64())
-        {
-            return (409, json!({"error":"goal_revision_conflict"}));
+    if let Some(expected) = body.val_any(&["expectedRevision", "expected_revision"]) {
+        if expected.as_u64().is_none() || expected.as_u64() != existing_kv.as_ref().and_then(|r| r["revision"].as_u64()) {
+            return (409, json!({"error": "goal_revision_conflict"}));
         }
     }
     let control_obj = body.get("control").filter(|v| v.is_object());
-    let raw_action = body.val_any(&["action", "operation"])
-        .or_else(|| control_obj.and_then(|c| c.val_any(&["action", "kind"])))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let existing_id = body.str_any(&["id", "goal_id", "goalId"])
-        .map(ToString::to_string)
-        .or_else(|| {
-            existing_kv.as_ref().and_then(|g| {
-                g.str_any(&["id"])
-                    .map(ToString::to_string)
-            })
-        });
-
-    let action = raw_action.unwrap_or_else(|| {
-        if existing_id.is_some()
-            && body.get("title").is_none()
-            && body.get("objective").is_none()
-            && body.get("description").is_none()
-        {
+    let body_or_ctrl = |b_keys: &[&str], c_keys: &[&str]| {
+        body.val_any(b_keys).or_else(|| control_obj.and_then(|c| c.val_any(c_keys)))
+    };
+    let body_or_ctrl_str = |b_keys: &[&str], c_keys: &[&str]| {
+        body_or_ctrl(b_keys, c_keys).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    };
+    let existing_id = body.str_any(&["id", "goal_id", "goalId"]).map(ToString::to_string)
+        .or_else(|| existing_kv.as_ref().and_then(|g| g.str_any(&["id"]).map(ToString::to_string)));
+    let action = body_or_ctrl_str(&["action", "operation"], &["action", "kind"]).unwrap_or_else(|| {
+        if existing_id.is_some() && body.get("title").is_none() && body.get("objective").is_none() && body.get("description").is_none() {
             "run"
-        } else if existing_kv
-            .as_ref()
-            .and_then(|v| v["id"].as_str())
-            .is_some()
-        {
+        } else if existing_kv.as_ref().and_then(|v| v["id"].as_str()).is_some() {
             "update"
         } else {
             "create"
         }
     });
-
     let now = now_ms();
-    let bound_id = existing_kv.as_ref().and_then(|value| value["id"].as_str());
+    let bound_id = existing_kv.as_ref().and_then(|v| v["id"].as_str());
     if bound_id.is_some() && existing_id.as_deref() != bound_id {
-        return (409, json!({"error":"goal_ownership_mismatch"}));
+        return (409, json!({"error": "goal_ownership_mismatch"}));
     }
-    let original = if let Some(id) = existing_id.as_deref() {
-        match store.get_module_record::<ExtendedGoalRecord>("goal", id) {
+    let original = match existing_id.as_deref() {
+        Some(id) => match store.get_module_record::<ExtendedGoalRecord>("goal", id) {
             Ok(record) => record,
-            Err(err) => return (500, json!({"error":err.to_string()})),
-        }
-    } else {
-        None
+            Err(err) => return (500, json!({"error": err.to_string()})),
+        },
+        None => None,
     };
     if let (Some(bound), Some(binding)) = (bound_id, existing_kv.as_ref()) {
         match historical_goal_is_bound(store, conv_id, bound, binding) {
             Ok(true) if original.is_some() => {}
-            Ok(_) => return (409, json!({"error":"goal_ownership_mismatch"})),
-            Err(err) => return (500, json!({"error":err.to_string()})),
+            Ok(_) => return (409, json!({"error": "goal_ownership_mismatch"})),
+            Err(err) => return (500, json!({"error": err.to_string()})),
         }
     } else if original.is_some() {
-        return (409, json!({"error":"goal_ownership_mismatch"}));
+        return (409, json!({"error": "goal_ownership_mismatch"}));
     } else if !matches!(action.to_ascii_lowercase().as_str(), "create" | "upsert" | "schedule" | "start") {
-        return (404, json!({"error":"goal_not_found"}));
+        return (404, json!({"error": "goal_not_found"}));
     }
+    let req_title = body_or_ctrl_str(&["title"], &["title"]);
+    let req_obj = body_or_ctrl_str(&["objective", "description"], &["objective", "goal"]);
     let mut record = original.clone().unwrap_or_else(|| {
-        let gid = existing_id.clone().unwrap_or_else(new_id);
-        let title = body
-            .get("title")
-            .or_else(|| control_obj.and_then(|c| c.get("title")))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                existing_kv
-                    .as_ref()
-                    .and_then(|g| g.str_any(&["title"]))
-            })
-            .unwrap_or("Conversation Goal")
-            .to_string();
-        let objective = body.val_any(&["objective", "description"])
-            .or_else(|| control_obj.and_then(|c| c.val_any(&["objective", "goal"])))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                existing_kv.as_ref().and_then(|g| {
-                    g.str_any(&["objective", "description"])
-                })
-            })
-            .unwrap_or(&title)
-            .to_string();
+        let title = req_title.or_else(|| existing_kv.as_ref().and_then(|g| g.str_any(&["title"]))).unwrap_or("Conversation Goal").to_string();
+        let objective = req_obj.or_else(|| existing_kv.as_ref().and_then(|g| g.str_any(&["objective", "description"]))).unwrap_or(&title).to_string();
         ExtendedGoalRecord {
-            id: gid,
-            title,
-            objective,
-            workspace_root: suite.workspace_root.display().to_string(),
-            status: GoalStatus::Pending,
-            progress_notes: Vec::new(),
-            created_at_ms: now,
-            updated_at_ms: now,
-            lease_until_ms: None,
-            retry_count: 0,
-            next_retry_at_ms: None,
-            needs_user_question: None,
-            acceptance_criteria: Vec::new(),
-            accepted: false,
+            id: existing_id.clone().unwrap_or_else(new_id), title, objective,
+            workspace_root: suite.workspace_root.display().to_string(), status: GoalStatus::Pending,
+            progress_notes: Vec::new(), created_at_ms: now, updated_at_ms: now, lease_until_ms: None,
+            retry_count: 0, next_retry_at_ms: None, needs_user_question: None,
+            acceptance_criteria: Vec::new(), accepted: false,
         }
     });
-
-    if let Some(t) = body
-        .get("title")
-        .or_else(|| control_obj.and_then(|c| c.get("title")))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        record.title = t.to_string();
-    }
-    if let Some(obj) = body.val_any(&["objective", "description"])
-        .or_else(|| control_obj.and_then(|c| c.val_any(&["objective", "goal"])))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        record.objective = obj.to_string();
-    }
-    if let Some(criteria) = body.arr_any(&["acceptance_criteria", "acceptanceCriteria"])
-    {
-        record.acceptance_criteria = criteria
-            .iter()
-            .filter_map(|x| {
-                x.as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-            })
-            .collect();
+    if let Some(t) = req_title { record.title = t.to_string(); }
+    if let Some(obj) = req_obj { record.objective = obj.to_string(); }
+    if let Some(criteria) = body.arr_any(&["acceptance_criteria", "acceptanceCriteria"]) {
+        record.acceptance_criteria = criteria.iter().filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)).collect();
     }
 
     let mut cancelled = false;
-    let mut wake_at_epoch_ms = body.val_any(&["wakeAtEpochMs", "wake_at_epoch_ms"])
-        .or_else(|| {
-            control_obj.and_then(|c| c.val_any(&["wakeAtEpochMs", "wake_at_epoch_ms"]))
-        })
-        .and_then(|v| v.as_i64())
-        .or_else(|| {
-            existing_kv
-                .as_ref()
-                .and_then(|g| g.i64_any(&["next_wake_at_epoch_ms"]))
-        });
+    let mut wake_at_epoch_ms = body_or_ctrl(&["wakeAtEpochMs", "wake_at_epoch_ms"], &["wakeAtEpochMs", "wake_at_epoch_ms"])
+        .and_then(Value::as_i64)
+        .or_else(|| existing_kv.as_ref().and_then(|g| g.i64_any(&["next_wake_at_epoch_ms"])));
     match action.to_ascii_lowercase().as_str() {
         "update" if record.status == GoalStatus::Paused => {}
         "create" | "upsert" | "update" => {
@@ -834,65 +594,38 @@ pub(super) fn handle_conversation_goal_control(
             record.lease_until_ms = None;
             record.next_retry_at_ms = None;
         }
-        "run" | "start" => {
+        "run" | "start" | "resume" => {
             record.status = GoalStatus::Pending;
             record.lease_until_ms = None;
             record.next_retry_at_ms = None;
             record.needs_user_question = None;
+            if action.eq_ignore_ascii_case("resume") { record.progress_notes.push("Resumed via goal control".into()); }
         }
         "schedule" => {
             record.status = GoalStatus::Pending;
             record.lease_until_ms = None;
+            wake_at_epoch_ms = Some(wake_at_epoch_ms.unwrap_or_else(|| now.saturating_add(60_000)));
             record.next_retry_at_ms = wake_at_epoch_ms;
-            if wake_at_epoch_ms.is_none() {
-                wake_at_epoch_ms = Some(now.saturating_add(60_000));
-                record.next_retry_at_ms = wake_at_epoch_ms;
-            }
-            record
-                .progress_notes
-                .push("Scheduled via goal control".into());
+            record.progress_notes.push("Scheduled via goal control".into());
         }
         "pause" => {
             record.status = GoalStatus::Paused;
             record.lease_until_ms = None;
             record.progress_notes.push("Paused via goal control".into());
         }
-        "resume" => {
-            record.status = GoalStatus::Pending;
-            record.lease_until_ms = None;
-            record.next_retry_at_ms = None;
-            record.needs_user_question = None;
-            record
-                .progress_notes
-                .push("Resumed via goal control".into());
-        }
         "cancel" | "stop" => {
             record.status = GoalStatus::Failed;
             record.lease_until_ms = None;
-            record
-                .progress_notes
-                .push("Cancelled via goal control".into());
+            record.progress_notes.push("Cancelled via goal control".into());
             cancelled = true;
         }
         "complete" | "finish" => {
             record.status = GoalStatus::Completed;
             record.lease_until_ms = None;
             record.accepted = true;
-            record
-                .progress_notes
-                .push("Completed via goal control".into());
+            record.progress_notes.push("Completed via goal control".into());
         }
-        other => {
-            return (
-                400,
-                json!({
-                    "ok": false,
-                    "error": "unknown_goal_action",
-                    "action": other,
-                    "source_host_id": host_id
-                }),
-            );
-        }
+        other => return (400, json!({"ok": false, "error": "unknown_goal_action", "action": other, "source_host_id": host_id})),
     }
     record.updated_at_ms = now;
 
@@ -902,153 +635,71 @@ pub(super) fn handle_conversation_goal_control(
         "scheduled"
     } else {
         match record.status {
-            GoalStatus::Pending => "pending",
-            GoalStatus::Running => "running",
-            GoalStatus::Paused => "paused",
-            GoalStatus::Completed => "completed",
-            GoalStatus::Failed => "failed",
+            GoalStatus::Pending => "pending", GoalStatus::Running => "running",
+            GoalStatus::Paused => "paused", GoalStatus::Completed => "completed", GoalStatus::Failed => "failed",
         }
     };
-    let prev_rev = existing_kv
-        .as_ref()
-        .and_then(|g| g.u64_any(&["revision"]))
-        .unwrap_or(0);
-    let goal_revision = prev_rev.saturating_add(1);
-    let control_token = existing_kv
-        .as_ref()
-        .and_then(|g| {
-            g.str_any(&["control_token"])
-                .map(ToString::to_string)
-        })
-        .unwrap_or_else(new_id);
-    let constraints: Vec<String> = body
-        .get("constraints")
-        .or_else(|| control_obj.and_then(|c| c.get("constraints")))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            existing_kv
-                .as_ref()
-                .and_then(|g| g.arr_any(&["constraints"]))
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(ToString::to_string))
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
+    let goal_revision = existing_kv.as_ref().and_then(|g| g.u64_any(&["revision"])).unwrap_or(0).saturating_add(1);
+    let control_token = existing_kv.as_ref().and_then(|g| g.str_any(&["control_token"]).map(ToString::to_string)).unwrap_or_else(new_id);
+    let str_vec = |v: &Value| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(ToString::to_string)).collect::<Vec<_>>());
+    let constraints = body_or_ctrl(&["constraints"], &["constraints"]).and_then(str_vec)
+        .or_else(|| existing_kv.as_ref().and_then(|g| g.get("constraints").and_then(str_vec)))
+        .unwrap_or_default();
     let mut goal_json = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
     if let Some(obj) = goal_json.as_object_mut() {
-        obj.insert(
-            "owns_record".into(),
-            json!(
-                original.is_none()
-                    || existing_kv
-                        .as_ref()
-                        .is_some_and(|g| g["owns_record"] == true)
-            ),
-        );
-        obj.insert("conversationId".into(), json!(conv_id));
-        obj.insert("conversation_id".into(), json!(conv_id));
-        obj.insert("description".into(), json!(record.objective));
-        obj.insert("controlState".into(), json!(control_state));
-        obj.insert("cancelled".into(), json!(cancelled));
-        obj.insert("revision".into(), json!(goal_revision));
-        obj.insert("control_token".into(), json!(control_token));
-        obj.insert("constraints".into(), json!(constraints));
-        obj.insert(
-            "next_wake_at_epoch_ms".into(),
-            wake_at_epoch_ms.map(|w| json!(w)).unwrap_or(Value::Null),
-        );
-        obj.insert(
-            "updatedAt".into(),
-            json!(ms_to_rfc3339(record.updated_at_ms)),
-        );
+        for (k, v) in [
+            ("owns_record", json!(original.is_none() || existing_kv.as_ref().is_some_and(|g| g["owns_record"] == true))),
+            ("conversationId", json!(conv_id)), ("conversation_id", json!(conv_id)),
+            ("description", json!(record.objective)), ("controlState", json!(control_state)),
+            ("cancelled", json!(cancelled)), ("revision", json!(goal_revision)),
+            ("control_token", json!(control_token)), ("constraints", json!(constraints)),
+            ("next_wake_at_epoch_ms", wake_at_epoch_ms.map(|w| json!(w)).unwrap_or(Value::Null)),
+            ("updatedAt", json!(ms_to_rfc3339(record.updated_at_ms))),
+        ] {
+            obj.insert(k.into(), v);
+        }
     }
 
-    let operation_id = body.val_any(&["operationId", "operation_id"])
-        .or_else(|| {
-            control_obj.and_then(|c| c.val_any(&["operationId", "operation_id"]))
-        })
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let cmd_bytes = serde_json::to_vec(control_obj.unwrap_or(body)).unwrap_or_default();
-    let command_sha256 = sha256_hex(&cmd_bytes);
+    let operation_id = body_or_ctrl_str(&["operationId", "operation_id"], &["operationId", "operation_id"])
+        .map(ToString::to_string).unwrap_or_else(new_id);
+    let command_sha256 = sha256_hex(&serde_json::to_vec(control_obj.unwrap_or(body)).unwrap_or_default());
     let ops_key = format!("conv_goal_ops:{conv_id}");
-    let saved = store.with_write_tx(|tx| {
+    match store.with_write_tx(|tx| {
         if tx.get_kv(&tombstone_key)?.is_some() || tx.get_kv(&key)? != existing_kv || tx.get_module_record::<ExtendedGoalRecord>("goal", &record.id)? != original {
             return Ok(false);
         }
         tx.put_module_record("goal", &record.id, &record)?;
         tx.set_kv(&key, &goal_json)?;
         let mut operations = tx.get_kv(&ops_key)?.unwrap_or_else(|| json!({}));
-        operations[&operation_id] = json!({"command_sha256":command_sha256,"goal_revision":goal_revision,"rejection":null});
+        operations[&operation_id] = json!({"command_sha256": command_sha256, "goal_revision": goal_revision, "rejection": null});
         tx.set_kv(&ops_key, &operations)?;
         tx.append_event(conv_id, "goal_updated", json!({
-            "action":action,"goal_id":record.id,"status":control_state,"title":record.title,"operation_id":operation_id
+            "action": action, "goal_id": record.id, "status": control_state, "title": record.title, "operation_id": operation_id
         }), 50_000)?;
         Ok(true)
-    });
-    match saved {
+    }) {
         Ok(true) => {}
-        Ok(false) => return (409, json!({"error":"goal_revision_conflict"})),
-        Err(err) => return (500, json!({"error":err.to_string()})),
+        Ok(false) => return (409, json!({"error": "goal_revision_conflict"})),
+        Err(err) => return (500, json!({"error": err.to_string()})),
     }
     let goal_projection = build_goal_projection(store, conv_id, &goal_json);
 
-    // If caller asked to "run"/"start", trigger an immediate background GoalWorker turn when a route is configured.
     if matches!(action.to_ascii_lowercase().as_str(), "run" | "start") {
         let cfg = load_active_config(store);
-        if let Ok(route) = resolve_model_route(&cfg) {
-            if let Ok(caller) = crate::config::http_model_caller(300) {
-                let suite_bg = Arc::clone(suite);
-                let gid_bg = record.id.clone();
-                let policy = EffectivePolicy::load(
-                    &suite.workspace_root,
-                    suite.user_home.as_deref(),
-                    false,
-                    Some(PermissionProfile::Cautious),
-                    true,
-                );
-                let _ = std::thread::Builder::new()
-                    .name(format!("nola-goal-run-{}", gid_bg.chars().take(8).collect::<String>()))
-                    .spawn(move || {
-                        let _ = GoalWorker::execute_goal(
-                            &suite_bg,
-                            Arc::new(caller),
-                            route,
-                            policy,
-                            &gid_bg,
-                            24,
-                            Arc::new(AtomicBool::new(false)),
-                        );
-                    });
-            }
+        if let (Ok(route), Ok(caller)) = (resolve_model_route(&cfg), crate::config::http_model_caller(300)) {
+            let (suite_bg, gid_bg) = (Arc::clone(suite), record.id.clone());
+            let policy = EffectivePolicy::load(&suite.workspace_root, suite.user_home.as_deref(), false, Some(PermissionProfile::Cautious), true);
+            let _ = std::thread::Builder::new()
+                .name(format!("nola-goal-run-{}", gid_bg.chars().take(8).collect::<String>()))
+                .spawn(move || { let _ = GoalWorker::execute_goal(&suite_bg, Arc::new(caller), route, policy, &gid_bg, 24, Arc::new(AtomicBool::new(false))); });
         }
     }
-
-    (
-        200,
-        json!({
-            "ok": true,
-            "source_host_id": host_id,
-            "source_store_epoch": epoch,
-            "conversationId": conv_id,
-            "operationId": operation_id,
-            "authoritative": true,
-            "controlPending": false,
-            "action": action,
-            "goal": goal_json,
-            "goalProjection": goal_projection
-        }),
-    )
+    (200, json!({
+        "ok": true, "source_host_id": host_id, "source_store_epoch": epoch,
+        "conversationId": conv_id, "operationId": operation_id,
+        "authoritative": true, "controlPending": false, "action": action,
+        "goal": goal_json, "goalProjection": goal_projection
+    }))
 }
 
 pub(super) fn handle_conversation_recall(store: &Store, conv_id: &str, body: &Value) -> Value {

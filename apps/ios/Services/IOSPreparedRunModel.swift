@@ -6,52 +6,6 @@ nonisolated struct IOSPreparedHostInvocation: Sendable {
     let route: AgentCoreJSONValue
     let generation: AgentCoreJSONValue
     let outputAdmission: AgentCoreJSONValue
-
-    static func skillIdentity(_ skills: [IOSAgentSkillSnapshot]) -> AgentCoreJSONValue {
-        .array(skills.sorted { $0.id < $1.id }.map { skill in
-            var fields: [String: AgentCoreJSONValue] = [
-                "id": .string(skill.id), "name": .string(skill.name), "summary": .string(skill.summary),
-                "instructions": .string(skill.instructions), "version": skill.version.map(AgentCoreJSONValue.string) ?? .null,
-                "required_tools": .array(skill.requiredTools.map(AgentCoreJSONValue.string)),
-                "validation_steps": .array(skill.validationSteps.map(AgentCoreJSONValue.string)),
-            ]
-            if let reference = skill.packageReference { fields["package_reference"] = .string(reference) }
-            return .object(fields)
-        })
-    }
-
-    static func decodeSkillIdentity(_ value: AgentCoreJSONValue) throws -> [IOSAgentSkillSnapshot] {
-        guard case .array(let values) = value else { throw IOSApplicationRuntimeError.invalidResponse }
-        var seen = Set<String>()
-        return try values.map { entry in
-            guard let fields = entry.objectFields,
-                  Set(fields.keys).subtracting(["package_reference"]) == Set(["id", "name", "summary", "instructions", "version", "required_tools", "validation_steps"]),
-                  fields["package_reference"] == nil || IOSGitHubSkillPackages.sourceURL(reference: fields["package_reference"]?.stringScalar) != nil,
-                  let id = fields["id"]?.stringScalar, !id.isEmpty, seen.insert(id).inserted,
-                  let name = fields["name"]?.stringScalar, let summary = fields["summary"]?.stringScalar,
-                  let instructions = fields["instructions"]?.stringScalar,
-                  let version = fields["version"], version == .null || version.stringScalar != nil,
-                  case .array(let required)? = fields["required_tools"],
-                  case .array(let validation)? = fields["validation_steps"],
-                  required.allSatisfy({ $0.stringScalar != nil }), validation.allSatisfy({ $0.stringScalar != nil }) else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-            return .init(id: id, name: name, summary: summary, instructions: instructions, version: version.stringScalar,
-                requiredTools: required.compactMap(\.stringScalar), validationSteps: validation.compactMap(\.stringScalar), packageReference: fields["package_reference"]?.stringScalar)
-        }
-    }
-
-    func binding(executionPolicy: AgentCoreJSONValue) throws -> AgentCoreJSONValue {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let digest = SHA256.hash(data: try encoder.encode(executionPolicy))
-            .map { String(format: "%02x", $0) }.joined()
-        return .object([
-            "version": .number(1), "primary": route, "fallbacks": .array([]),
-            "generation": generation, "output_admission": outputAdmission,
-            "execution_policy_sha256": .string(digest),
-        ])
-    }
 }
 
 /// In-memory owner for one new Run. This is not a durable recovery binding.
@@ -259,26 +213,6 @@ struct IOSPreparedRunModel {
         case .http(_, let profile): profile.model
         case .native(let id, _): ModelInfo(id: id, name: id, source: "local", isLocal: true)
         }
-    }
-
-    /// Concrete embedded delegation capability; unsupported routes remain
-    /// ordinary chat models and are never advertised as local child executors.
-    func mobileDelegationSettings(projectRoot: String, conversationID: String,
-        using store: IOSApplicationRuntime) throws -> AgentCoreJSONValue? {
-        guard supportsToolCalls, case .http(let configuration, let profile) = executionSource,
-              configuration.baseURL.query == nil else { return nil }
-        let stored = try store.executeAgentCommand(.object(["type": .string("load_conversation_settings"),
-            "conversation_id": .string(conversationID)]))
-        let agents: AgentCoreJSONValue
-        if stored == .null { agents = .object([:]) }
-        else {
-            guard let text = stored.stringScalar else { throw IOSApplicationRuntimeError.invalidResponse }
-            let settings = try JSONDecoder().decode(AgentCoreJSONValue.self, from: Data(text.utf8))
-            agents = settings.objectFields?["executionPolicy"]?.objectFields?["agents"] ?? .object([:])
-        }
-        return .object(["project_root": .string(projectRoot), "independent_model_profiles": .bool(true),
-            "selected_profile": .object(["profile_id": .string(profile.profileID),
-                "admitted_revision": .signedInteger(profile.revision)]), "agents": agents])
     }
 
     func prepareHostInvocation() throws -> IOSPreparedHostInvocation {

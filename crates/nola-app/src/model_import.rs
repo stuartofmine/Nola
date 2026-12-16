@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Unified external model configuration import (JSONC / TOML parsing, credential lookup,
-//! plan building, and commit logic shared across WebHost HTTP, CLI, and macOS bridge).
+//! and candidate extraction shared across CLI and macOS bridge).
 
 use crate::json_args::JsonValueExt;
 use std::collections::BTreeMap;
@@ -8,20 +8,12 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::config::{
-    load_active_config, read_config_file_safe, strip_jsonc,
-};
-use crate::web_api::infer_model_capabilities;
-use std::sync::Mutex;
-use nola_store::Store;
-use nola_types::{new_id, now_ms};
+use crate::config::{read_config_file_safe, strip_jsonc};
+use nola_types::new_id;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedImportModel {
     pub(crate) model_id: String,
-    pub(crate) display_name: String,
-    pub(crate) protocol: String,
-    pub(crate) context_window: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -33,7 +25,6 @@ pub(crate) struct ParsedImportCandidate {
     pub(crate) source: String,
     pub(crate) models: Vec<ParsedImportModel>,
     pub(crate) api_key: Option<String>,
-    pub(crate) api_key_env: Option<String>,
     pub(crate) issue: Option<String>,
 }
 
@@ -49,16 +40,6 @@ pub(crate) struct ExtractedImportCandidate {
     pub(crate) secret: Option<String>,
     pub(crate) credential_status: String,
     pub(crate) issue: Option<String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ImportParseMode {
-    /// Web HTTP import: skips entries missing base_url, preserves raw TOML provider ids,
-    /// errors on empty result or invalid TOML syntax.
-    Web,
-    /// CLI / macOS bridge import: keeps entries missing base_url with `issue`, prefixes TOML
-    /// provider ids with `{source}-`, detects Codex subscription-only auth and top-level fallback.
-    Cli,
 }
 
 fn strip_toml_inline_comment(line: &str) -> &str {
@@ -306,27 +287,12 @@ fn kv_str<'a>(kv: &'a BTreeMap<String, Value>, keys: &[&str]) -> Option<&'a str>
     None
 }
 
-fn kv_u64(kv: &BTreeMap<String, Value>, keys: &[&str]) -> Option<u64> {
-    for k in keys {
-        if let Some(v) = kv.get(*k) {
-            if let Some(n) = v.as_u64() {
-                return Some(n);
-            }
-            if let Some(n) = v.as_str().and_then(|s| s.trim().parse::<u64>().ok()) {
-                return Some(n);
-            }
-        }
-    }
-    None
-}
-
 fn extract_candidates_from_json(
     parsed: &Value,
     source: &str,
     cred_doc: Option<&Value>,
     include_credentials: bool,
     allow_environment: bool,
-    mode: ImportParseMode,
 ) -> Vec<ParsedImportCandidate> {
     let mut candidates = Vec::new();
     // OpenCode format: { "provider": { "<id>": { options: { baseURL, apiKey }, models: {...} } } }
@@ -342,9 +308,6 @@ fn extract_candidates_from_json(
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
-            if base_url.is_empty() && mode == ImportParseMode::Web {
-                continue;
-            }
             let wire_proto = infer_wire_protocol(
                 prov_val.str_any(&["protocol", "npm"]),
                 &base_url,
@@ -356,7 +319,7 @@ fn extract_candidates_from_json(
                 .or_else(|| prov_val.get("apiKey"))
                 .or_else(|| prov_val.get("api_key"))
                 .and_then(Value::as_str);
-            let (api_key, api_key_env) = resolve_import_secret(
+            let (api_key, _api_key_env) = resolve_import_secret(
                 raw_key,
                 None,
                 cred_doc,
@@ -370,20 +333,9 @@ fn extract_candidates_from_json(
                 .to_string();
             let mut models = Vec::new();
             if let Some(m_map) = prov_val.get("models").and_then(Value::as_object) {
-                for (mid, mval) in m_map {
-                    let m_display = mval.str_any(&["name"])
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(mid)
-                        .to_string();
-                    let ctx = mval
-                        .pointer("/limit/context")
-                        .or_else(|| mval.get("context_window"))
-                        .and_then(Value::as_u64);
+                for mid in m_map.keys() {
                     models.push(ParsedImportModel {
                         model_id: mid.clone(),
-                        display_name: m_display,
-                        protocol: wire_proto.clone(),
-                        context_window: ctx,
                     });
                 }
             } else if let Some(m_arr) = prov_val.arr_any(&["models"]) {
@@ -395,9 +347,6 @@ fn extract_candidates_from_json(
                     {
                         models.push(ParsedImportModel {
                             model_id: mid.to_string(),
-                            display_name: mid.to_string(),
-                            protocol: wire_proto.clone(),
-                            context_window: item.u64_any(&["context_window"]),
                         });
                     }
                 }
@@ -411,7 +360,6 @@ fn extract_candidates_from_json(
                 source: source.to_string(),
                 models,
                 api_key,
-                api_key_env,
                 issue,
             });
         }
@@ -423,21 +371,14 @@ fn extract_candidates_from_json(
         .and_then(Value::as_array);
     if let Some(conns) = nola_conns {
         for c in conns {
-            let cid = match c.str_any(&["id"])
+            let cid = c.str_any(&["id"])
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-            {
-                Some(id) => id,
-                None if mode == ImportParseMode::Web => continue,
-                None => "imported",
-            };
+                .unwrap_or("imported");
             let base_url = c.str_any(&["endpoint", "base_url", "baseURL"])
                 .map(str::trim)
                 .unwrap_or("")
                 .to_string();
-            if base_url.is_empty() && mode == ImportParseMode::Web {
-                continue;
-            }
             let proto_raw = c.str_any(&["protocol"]).or_else(|| {
                 c.arr_any(&["protocols"])
                     .and_then(|a| a.first())
@@ -446,7 +387,7 @@ fn extract_candidates_from_json(
             let wire_proto = infer_wire_protocol(proto_raw, &base_url, "chat_completions");
             let raw_key = c.str_any(&["api_key", "apiKey"]);
             let env_key = c.str_any(&["api_key_env"]);
-            let (api_key, api_key_env) = resolve_import_secret(
+            let (api_key, _api_key_env) = resolve_import_secret(
                 raw_key,
                 env_key,
                 cred_doc,
@@ -464,11 +405,6 @@ fn extract_candidates_from_json(
                                 .or_else(|| m.str_any(&["model_id"]))?;
                             Some(ParsedImportModel {
                                 model_id: mid.to_string(),
-                                display_name: m.str_any(&["display_name"])
-                                    .unwrap_or(mid)
-                                    .to_string(),
-                                protocol: wire_proto.clone(),
-                                context_window: m.u64_any(&["context_window"]),
                             })
                         })
                         .collect()
@@ -490,7 +426,6 @@ fn extract_candidates_from_json(
                 },
                 models,
                 api_key,
-                api_key_env,
                 issue,
             });
         }
@@ -504,7 +439,6 @@ fn extract_candidates_from_toml(
     cred_doc: Option<&Value>,
     include_credentials: bool,
     allow_environment: bool,
-    mode: ImportParseMode,
 ) -> Vec<ParsedImportCandidate> {
     let mut candidates = Vec::new();
     let src_lower = source.trim().to_ascii_lowercase();
@@ -530,14 +464,10 @@ fn extract_candidates_from_toml(
         if let Some(alias) = section.strip_prefix("models.") {
             if let Some(prov) = kv_str(kv, &["provider"]) {
                 let mid = kv_str(kv, &["model"]).unwrap_or(alias);
-                let ctx = kv_u64(kv, &["max_context_size", "context_window"]);
                 let entry = models_by_prov.entry(prov.to_string()).or_default();
                 if !entry.iter().any(|m| m.model_id == mid) {
                     entry.push(ParsedImportModel {
                         model_id: mid.to_string(),
-                        display_name: alias.to_string(),
-                        protocol: "chat_completions".to_string(),
-                        context_window: ctx,
                     });
                 }
             }
@@ -560,10 +490,7 @@ fn extract_candidates_from_toml(
         let base_url = kv_str(kv, &["base_url", "baseURL", "endpoint"])
             .unwrap_or("")
             .to_string();
-        if base_url.is_empty() && mode == ImportParseMode::Web {
-            continue;
-        }
-        let default_proto = if mode == ImportParseMode::Cli && src_lower == "codex" {
+        let default_proto = if src_lower == "codex" {
             "responses"
         } else {
             "chat_completions"
@@ -574,7 +501,7 @@ fn extract_candidates_from_toml(
             kv_str(kv, &["type", "protocol", "wire_api"])
         };
         let wire_proto = infer_wire_protocol(proto_raw, &base_url, default_proto);
-        let (api_key, api_key_env) = resolve_import_secret(
+        let (api_key, _api_key_env) = resolve_import_secret(
             kv_str(kv, &["api_key", "apiKey"]),
             kv_str(kv, &["env_key", "api_key_env"]),
             cred_doc,
@@ -583,16 +510,10 @@ fn extract_candidates_from_toml(
             allow_environment,
         );
         let mut models = models_by_prov.remove(prov_id).unwrap_or_default();
-        for m in &mut models {
-            m.protocol = wire_proto.clone();
-        }
         if let Some(mid) = kv_str(kv, &["model"]) {
             if !models.iter().any(|m| m.model_id == mid) {
                 models.push(ParsedImportModel {
                     model_id: mid.to_string(),
-                    display_name: mid.to_string(),
-                    protocol: wire_proto.clone(),
-                    context_window: None,
                 });
             }
         }
@@ -601,9 +522,6 @@ fn extract_candidates_from_toml(
                 if !models.iter().any(|m| m.model_id == *mid) {
                     models.push(ParsedImportModel {
                         model_id: mid.clone(),
-                        display_name: mid.clone(),
-                        protocol: wire_proto.clone(),
-                        context_window: None,
                     });
                 }
             }
@@ -615,11 +533,7 @@ fn extract_candidates_from_toml(
         } else {
             None
         };
-        let conn_id = if mode == ImportParseMode::Cli {
-            format!("{src_lower}-{prov_id}")
-        } else {
-            prov_id.to_string()
-        };
+        let conn_id = format!("{src_lower}-{prov_id}");
         candidates.push(ParsedImportCandidate {
             id: conn_id,
             display_name: kv_str(kv, &["name"]).unwrap_or(prov_id).to_string(),
@@ -628,19 +542,17 @@ fn extract_candidates_from_toml(
             source: source.to_string(),
             models,
             api_key,
-            api_key_env,
             issue,
         });
     }
 
     // Codex top-level fallback (CLI mode)
-    if mode == ImportParseMode::Cli
-        && candidates.is_empty()
+    if candidates.is_empty()
         && src_lower == "codex"
         && (root_model.is_some() || root_provider.is_some())
     {
         let prov_name = root_provider.unwrap_or_else(|| "openai".to_string());
-        let (api_key, api_key_env) = resolve_import_secret(
+        let (api_key, _api_key_env) = resolve_import_secret(
             None,
             Some("OPENAI_API_KEY"),
             cred_doc,
@@ -655,12 +567,7 @@ fn extract_candidates_from_toml(
         };
         let models = root_model
             .into_iter()
-            .map(|mid| ParsedImportModel {
-                display_name: mid.clone(),
-                model_id: mid,
-                protocol: "responses".to_string(),
-                context_window: None,
-            })
+            .map(|mid| ParsedImportModel { model_id: mid })
             .collect();
         candidates.push(ParsedImportCandidate {
             id: format!("codex-{prov_name}"),
@@ -674,7 +581,6 @@ fn extract_candidates_from_toml(
             source: source.to_string(),
             models,
             api_key,
-            api_key_env,
             issue,
         });
     }
@@ -682,90 +588,33 @@ fn extract_candidates_from_toml(
     candidates
 }
 
-fn parse_candidates_with_mode(
+fn parse_candidates(
     source: &str,
-    path_str: &str,
     raw: &str,
     credential_raw: Option<&str>,
     include_credentials: bool,
     allow_environment: bool,
-    mode: ImportParseMode,
 ) -> Result<Vec<ParsedImportCandidate>, String> {
     let cred_doc = credential_raw.and_then(load_credential_doc);
-    let is_toml_hint = mode == ImportParseMode::Web
-        && (matches!(source, "codex" | "kimi_code")
-            || path_str.to_ascii_lowercase().ends_with(".toml"));
 
-    if !is_toml_hint {
-        if let Ok(parsed) = serde_json::from_str::<Value>(&strip_jsonc(raw)) {
-            let candidates = extract_candidates_from_json(
-                &parsed,
-                source,
-                cred_doc.as_ref(),
-                include_credentials,
-                allow_environment,
-                mode,
-            );
-            if mode == ImportParseMode::Cli || !candidates.is_empty() {
-                return Ok(candidates);
-            }
-            return Err(
-                "no supported providers or llm.connections found in JSON config".to_string(),
-            );
-        } else if mode == ImportParseMode::Web && !path_str.to_ascii_lowercase().ends_with(".toml")
-        {
-            if let Ok(tables) = parse_simple_toml(raw, true) {
-                let toml_cands = extract_candidates_from_toml(
-                    source,
-                    &tables,
-                    cred_doc.as_ref(),
-                    include_credentials,
-                    allow_environment,
-                    mode,
-                );
-                if !toml_cands.is_empty() {
-                    return Ok(toml_cands);
-                }
-            }
-            return Err("failed to parse config file as JSON/JSONC or TOML".to_string());
-        }
+    if let Ok(parsed) = serde_json::from_str::<Value>(&strip_jsonc(raw)) {
+        return Ok(extract_candidates_from_json(
+            &parsed,
+            source,
+            cred_doc.as_ref(),
+            include_credentials,
+            allow_environment,
+        ));
     }
 
-    let tables = parse_simple_toml(raw, mode == ImportParseMode::Web)?;
-    let candidates = extract_candidates_from_toml(
+    let tables = parse_simple_toml(raw, false)?;
+    Ok(extract_candidates_from_toml(
         source,
         &tables,
         cred_doc.as_ref(),
         include_credentials,
         allow_environment,
-        mode,
-    );
-    if mode == ImportParseMode::Web && candidates.is_empty() {
-        return Err(
-            "no supported model_providers or providers tables found in TOML config".to_string(),
-        );
-    }
-    Ok(candidates)
-}
-
-/// Web HTTP / unit-test entry point for parsing external model import configs.
-pub(crate) fn parse_model_import_candidates(
-    source: &str,
-    path_str: &str,
-    raw: &str,
-    credential_raw: Option<&str>,
-    include_credentials: bool,
-    allow_environment: bool,
-) -> Result<Vec<ParsedImportCandidate>, String> {
-    parse_candidates_with_mode(
-        source,
-        path_str,
-        raw,
-        credential_raw,
-        include_credentials,
-        allow_environment,
-        ImportParseMode::Web,
-    )
+    ))
 }
 
 /// CLI / macOS bridge entry point for extracting import candidates from a local file path.
@@ -786,14 +635,12 @@ pub(crate) fn extract_import_candidates_with_options(
     } else {
         None
     };
-    let parsed = parse_candidates_with_mode(
+    let parsed = parse_candidates(
         src,
-        path_str,
         &raw,
         credential_raw.as_deref(),
         include_credentials,
         allow_environment,
-        ImportParseMode::Cli,
     )?;
     Ok(parsed
         .into_iter()
@@ -826,202 +673,4 @@ pub(crate) fn extract_import_candidates_from_path(
     src: &str,
 ) -> Result<Vec<ExtractedImportCandidate>, String> {
     extract_import_candidates_with_options(path_str, src, None, true, true)
-}
-
-// Bound private previews to this WebHost instance. Only the returned copy is public.
-#[derive(Default)]
-pub(crate) struct ImportPlans(Mutex<BTreeMap<String, (i64, BTreeMap<String, Value>)>>);
-
-/// Shared HTTP handler for `POST /api/model-import/plan`.
-pub(crate) fn handle_web_model_import_plan(
-    store: &Store,
-    plans: &ImportPlans,
-    body: &Value,
-    is_sensitive_path: fn(&Path) -> bool,
-) -> (u16, Value) {
-    let plan_id = new_id();
-    let expires_at_ms = now_ms().saturating_add(300_000);
-    let source = body.str_any(&["source"])
-        .unwrap_or("open_code");
-    let path_str = body.str_any(&["path"])
-        .unwrap_or("")
-        .trim();
-    let include_credentials = body.bool_any(&["include_credentials"])
-        .unwrap_or(false);
-    let allow_environment = body.bool_any(&["allow_environment"])
-        .unwrap_or(false);
-    let cred_path_str = body.str_any(&["credential_path"])
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if path_str.is_empty() {
-        return (
-            400,
-            json!({"error": "import_path_required", "message": "import file path is required"}),
-        );
-    }
-    let target_path = Path::new(path_str);
-    if is_sensitive_path(target_path) {
-        return (
-            403,
-            json!({"error": "forbidden_path", "message": "refusing to read sensitive local path"}),
-        );
-    }
-    let raw = match read_config_file_safe(target_path) {
-        Ok(content) => content,
-        Err(e) => return (400, json!({"error": "invalid_import_file", "message": e})),
-    };
-    let credential_raw = if include_credentials {
-        if let Some(cp) = cred_path_str {
-            let cred_path = Path::new(cp);
-            if is_sensitive_path(cred_path) {
-                return (
-                    403,
-                    json!({"error": "forbidden_path", "message": "refusing to read sensitive credential path"}),
-                );
-            }
-            match read_config_file_safe(cred_path) {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    return (
-                        400,
-                        json!({"error": "invalid_credential_file", "message": e}),
-                    );
-                }
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let parsed_candidates = match parse_model_import_candidates(
-        source,
-        path_str,
-        &raw,
-        credential_raw.as_deref(),
-        include_credentials,
-        allow_environment,
-    ) {
-        Ok(list) => list,
-        Err(e) => return (400, json!({"error": "import_parse_failed", "message": e})),
-    };
-
-    let cfg = load_active_config(store);
-    let mut existing_conn_revs: BTreeMap<String, i64> = BTreeMap::new();
-    for c in &cfg.llm.connections {
-        existing_conn_revs.insert(c.id.clone(), 1);
-    }
-    let Ok(records) = store.list_module_records::<Value>("model_connection") else {
-        return (500, json!({"error":"storage_error"}));
-    };
-    for rec in records {
-        if let Some(cid) = rec.str_any(&["id"]) {
-            let rev = rec.i64_any(&["revision"]).unwrap_or(1);
-            existing_conn_revs.insert(cid.to_string(), rev);
-        }
-    }
-
-    let mut candidates: Vec<Value> = Vec::new();
-    let mut pending = BTreeMap::new();
-    for cand in parsed_candidates {
-        let candidate_id = format!("imp-{}", cand.id);
-        let has_cred = cand.api_key.is_some() || cand.api_key_env.is_some();
-        let credential_status = if !include_credentials {
-            "not_requested"
-        } else if has_cred {
-            "available"
-        } else {
-            "unavailable"
-        };
-        let existing_revision = existing_conn_revs
-            .get(&cand.id)
-            .copied()
-            .map(|r| json!(r))
-            .unwrap_or(Value::Null);
-        let models: Vec<Value> = cand
-            .models
-            .iter()
-            .map(|m| {
-                let caps = infer_model_capabilities(&m.model_id, None);
-                let mut modalities = vec!["text".to_string()];
-                if caps.image_input {
-                    modalities.push("image".to_string());
-                }
-                json!({
-                    "model_id": m.model_id,
-                    "display_name": m.display_name,
-                    "protocol": m.protocol,
-                    "context_window": m.context_window,
-                    "modalities": modalities,
-                    "reasoning_levels": caps.supported_reasoning_levels
-                })
-            })
-            .collect();
-        let mut candidate = json!({
-            "candidate_id": candidate_id,
-            "connection": {
-                "id": cand.id,
-                "display_name": cand.display_name,
-                "base_url": cand.base_url,
-                "protocols": [cand.protocol],
-                "source": cand.source,
-                "source_id": Value::Null,
-                "account_id": Value::Null,
-                "enabled": true
-            },
-            "models": models,
-            "credential_status": credential_status,
-            "issue": Value::Null,
-            "existing_revision": existing_revision
-        });
-        candidates.push(candidate.clone());
-        candidate["api_key"] = json!(cand.api_key);
-        candidate["api_key_env"] = json!(cand.api_key_env);
-        if pending.insert(candidate_id, candidate).is_some() {
-            return (400, json!({"error":"import_parse_failed"}));
-        }
-    }
-    let mut cache = plans.0.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|_, (expires, _)| *expires > now_ms());
-    if cache.len() >= 32 { return (429, json!({"error":"rate_limited"})); }
-    cache.insert(plan_id.clone(), (expires_at_ms, pending));
-    (200, json!({"plan_id":plan_id,"expires_at_ms":expires_at_ms,"candidates":candidates}))
-}
-
-pub(crate) fn handle_web_model_import_commit(
-    store: &Store, plans: &ImportPlans, body: &Value, on_imported: fn(&Store),
-) -> (u16, Value) {
-    let id = body.str_or(&["plan_id"], "");
-    let plan = plans.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-    let Some((expires, mut candidates)) = plan else {
-        return (404, json!({"error":"import_plan_not_found"}));
-    };
-    if now_ms() >= expires { return (400, json!({"error":"import_plan_expired"})); }
-    let mut results = Vec::new();
-    let mut imported = false;
-    for sel in body.arr_any(&["selections"]).into_iter().flatten() {
-        let cid = sel.str_or(&["candidate_id"], "");
-        let Some(mut candidate) = candidates.remove(cid) else {
-            results.push(json!({"candidate_id":cid,"connection_id":null,"status":"skipped","error":"candidate_not_found"}));
-            continue;
-        };
-        let mut input = candidate["connection"].take();
-        if let Some(name) = sel.str_non_empty(&["display_name"]) { input["display_name"] = json!(name); }
-        input["provider"] = input["source"].clone();
-        input.as_object_mut().unwrap().remove("account_id");
-        let conn_id = input["id"].clone();
-        candidate["input"] = input;
-        candidate["update_existing"] = json!(sel["update_existing"] == true);
-        candidate["enable_models"] = json!(sel["enable_models"] == true);
-        let (status, error) = match crate::model_control::connections::save_import(store, &candidate) {
-            Ok(_) => { imported = true; ("imported", Value::Null) }
-            Err(("already_exists", _)) => ("skipped", json!("connection_already_exists")),
-            Err((code, _)) => ("failed", json!(code)),
-        };
-        results.push(json!({"candidate_id":cid,"connection_id":conn_id,"status":status,"error":error}));
-    }
-    if imported { on_imported(store); }
-    (200, Value::Array(results))
 }

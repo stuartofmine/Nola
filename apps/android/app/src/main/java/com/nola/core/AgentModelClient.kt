@@ -1,12 +1,6 @@
 package com.nola.core
 
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -155,82 +149,5 @@ object AgentMemoryWorkerModelExecutor {
             client = client,
             reservedOutputTokens = reservedOutputTokens.coerceIn(256, 6_144),
         )
-    }
-}
-
-
-/**
- * Coalesces rapid streaming text/reasoning deltas within a bounded time window while
- * emitting the very first delta on each channel immediately (0ms TTFT) and flushing
- * immediately on channel switches, tool calls, or stream completion.
- */
-internal fun Flow<AgentModelEvent>.coalesceQueuedTextDeltas(
-    windowMs: Long = 65L,
-    maxBufferedChars: Int = 1024,
-): Flow<AgentModelEvent> = flow {
-    coroutineScope {
-        val events = this@coalesceQueuedTextDeltas.buffer(64).produceIn(this)
-        var pending: AgentModelEvent? = null
-        var emittedFirstText = false
-        var emittedFirstReasoning = false
-        while (true) {
-            val result = if (pending == null) events.receiveCatching() else null
-            result?.exceptionOrNull()?.let { throw it }
-            val first = pending ?: result?.getOrNull() ?: break
-            pending = null
-            if (first !is AgentModelEvent.TextDelta && first !is AgentModelEvent.ReasoningDelta) {
-                emit(first)
-                continue
-            }
-            val isText = first is AgentModelEvent.TextDelta
-            val firstOnChannel = if (isText) !emittedFirstText else !emittedFirstReasoning
-            val text = StringBuilder(
-                when (first) {
-                    is AgentModelEvent.TextDelta -> first.text
-                    is AgentModelEvent.ReasoningDelta -> first.text
-                    else -> error("Unreachable text channel")
-                },
-            )
-            // Always drain any already-queued same-channel deltas synchronously first.
-            var channelSwitchedOrClosed = false
-            for (index in 0 until 63) {
-                val next = events.tryReceive().getOrNull() ?: break
-                when {
-                    isText && next is AgentModelEvent.TextDelta -> text.append(next.text)
-                    !isText && next is AgentModelEvent.ReasoningDelta -> text.append(next.text)
-                    else -> {
-                        pending = next
-                        channelSwitchedOrClosed = true
-                        break
-                    }
-                }
-            }
-            // After the instant first-token flush, batch subsequent rapid tokens over windowMs.
-            if (!firstOnChannel && !channelSwitchedOrClosed && windowMs > 0L && text.length < maxBufferedChars) {
-                val deadlineMs = System.nanoTime() / 1_000_000L + windowMs
-                while (text.length < maxBufferedChars) {
-                    val remaining = deadlineMs - (System.nanoTime() / 1_000_000L)
-                    if (remaining <= 0L) break
-                    val timed = withTimeoutOrNull(remaining) { events.receiveCatching() } ?: break
-                    timed.exceptionOrNull()?.let { throw it }
-                    val next = timed.getOrNull() ?: break
-                    when {
-                        isText && next is AgentModelEvent.TextDelta -> text.append(next.text)
-                        !isText && next is AgentModelEvent.ReasoningDelta -> text.append(next.text)
-                        else -> {
-                            pending = next
-                            break
-                        }
-                    }
-                }
-            }
-            if (isText) {
-                emittedFirstText = true
-                emit(AgentModelEvent.TextDelta(text.toString()))
-            } else {
-                emittedFirstReasoning = true
-                emit(AgentModelEvent.ReasoningDelta(text.toString()))
-            }
-        }
     }
 }

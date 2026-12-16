@@ -36,8 +36,40 @@ pub(crate) trait JsonValueExt {
         self.val_any(keys).and_then(Value::as_bool)
     }
 
+    fn f64_any(&self, keys: &[&str]) -> Option<f64> {
+        self.val_any(keys).and_then(Value::as_f64)
+    }
+
     fn arr_any(&self, keys: &[&str]) -> Option<&Vec<Value>> {
         self.val_any(keys).and_then(Value::as_array)
+    }
+
+    fn str_vec(&self, keys: &[&str]) -> Vec<String> {
+        self.arr_any(keys)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
+            .unwrap_or_default()
+    }
+
+    fn ptr_val(&self, ptrs: &[&str]) -> Option<&Value>;
+
+    fn ptr_str(&self, ptrs: &[&str]) -> Option<&str> {
+        self.ptr_val(ptrs).and_then(Value::as_str)
+    }
+
+    fn ptr_str_non_empty(&self, ptrs: &[&str]) -> Option<&str> {
+        self.ptr_str(ptrs).map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    fn ptr_u64(&self, ptrs: &[&str]) -> Option<u64> {
+        self.ptr_val(ptrs).and_then(Value::as_u64)
+    }
+
+    fn ptr_bool(&self, ptrs: &[&str]) -> Option<bool> {
+        self.ptr_val(ptrs).and_then(Value::as_bool)
+    }
+
+    fn ptr_f64(&self, ptrs: &[&str]) -> Option<f64> {
+        self.ptr_val(ptrs).and_then(Value::as_f64)
     }
 
     fn req_str(
@@ -64,11 +96,66 @@ impl JsonValueExt for Value {
     fn val_any(&self, keys: &[&str]) -> Option<&Value> {
         keys.iter().find_map(|k| self.get(*k))
     }
+
+    fn ptr_val(&self, ptrs: &[&str]) -> Option<&Value> {
+        ptrs.iter().find_map(|p| self.pointer(p))
+    }
 }
 
 impl JsonValueExt for serde_json::Map<String, Value> {
     fn val_any(&self, keys: &[&str]) -> Option<&Value> {
         keys.iter().find_map(|k| self.get(*k))
+    }
+
+    fn ptr_val(&self, ptrs: &[&str]) -> Option<&Value> {
+        ptrs.iter().find_map(|p| self.get(p.trim_start_matches('/')))
+    }
+}
+
+/// Concise KV accessors shared by `Store` and `WriteTx`.
+pub(crate) trait KvExt {
+    fn kv_get_raw(&self, key: &str) -> Result<Option<Value>, nola_store::StoreError>;
+
+    fn kv_opt(&self, key: &str) -> Option<Value> {
+        self.kv_get_raw(key).ok().flatten()
+    }
+
+    fn kv_str(&self, key: &str) -> Option<String> {
+        self.kv_opt(key).and_then(|v| v.as_str().map(ToString::to_string))
+    }
+
+    fn kv_u64(&self, key: &str, default: u64) -> u64 {
+        self.kv_opt(key).and_then(|v| v.as_u64()).unwrap_or(default)
+    }
+
+    fn kv_arr(&self, key: &str) -> Vec<Value> {
+        self.kv_opt(key)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+    }
+}
+
+impl KvExt for nola_store::Store {
+    fn kv_get_raw(&self, key: &str) -> Result<Option<Value>, nola_store::StoreError> {
+        self.get_kv(key)
+    }
+}
+
+impl KvExt for nola_store::db::StoreTx<'_> {
+    fn kv_get_raw(&self, key: &str) -> Result<Option<Value>, nola_store::StoreError> {
+        self.get_kv(key)
+    }
+}
+
+/// Copy non-null fields from `src` into `dst` when present.
+pub(crate) fn copy_non_null_fields(dst: &mut Value, src: &Value, keys: &[&str]) {
+    let Some(obj) = dst.as_object_mut() else {
+        return;
+    };
+    for &k in keys {
+        if let Some(v) = src.get(k).filter(|v| !v.is_null()) {
+            obj.insert(k.to_string(), v.clone());
+        }
     }
 }
 

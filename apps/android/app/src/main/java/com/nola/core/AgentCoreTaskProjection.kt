@@ -11,11 +11,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.put
 
 enum class AgentCoreTaskKind(val wireValue: String) {
     Agent("agent"),
@@ -48,15 +46,6 @@ enum class AgentCoreTaskState(val wireValue: String) {
 
     val isActive: Boolean get() = this in setOf(Queued, Running, Waiting, Suspended, RetryWaiting)
     val isTerminal: Boolean get() = !isActive
-
-    fun canTransitionTo(next: AgentCoreTaskState): Boolean = if (next == Sealed) !isTerminal else when (this) {
-        Queued -> true
-        Running -> next in setOf(Running, Waiting, Suspended, RetryWaiting, Completed, Failed, Cancelled)
-        Waiting -> next in setOf(Waiting, Running, Suspended, RetryWaiting, Completed, Failed, Cancelled)
-        Suspended -> next in setOf(Suspended, Running, Failed, Cancelled)
-        RetryWaiting -> next in setOf(RetryWaiting, Running, Failed, Cancelled)
-        Completed, Sealed, Failed, Cancelled -> false
-    }
 
     companion object {
         fun fromWireValue(value: String?): AgentCoreTaskState? {
@@ -190,16 +179,6 @@ internal fun JsonObject.hasValidRunResultStructure(): Boolean {
     }
 }
 
-data class AgentCoreTaskUpdate(
-    val sessionId: String,
-    val turnId: String,
-    val cursor: Long,
-    val revision: Long,
-    val taskProjectionRevision: Long,
-    val task: AgentCoreTaskHandle,
-    val guidance: AgentCoreTaskGuidanceQueue? = null,
-)
-
 data class AgentCoreTaskGuidanceMessage(
     val sequence: Long,
     val messageId: String,
@@ -222,94 +201,8 @@ data class AgentCoreTaskProjection(
     val order: List<String> = emptyList(),
     val tasks: Map<String, AgentCoreTaskHandle> = emptyMap(),
     val guidance: Map<String, AgentCoreTaskGuidanceQueue> = emptyMap(),
-    val lastCursor: Long = 0,
-    val lastRevision: Long = 0,
 ) {
     val orderedTasks: List<AgentCoreTaskHandle> get() = order.mapNotNull(tasks::get)
-}
-
-data class AgentCoreTaskReduction(
-    val projection: AgentCoreTaskProjection,
-    val applied: Boolean,
-)
-
-object AgentCoreTaskProjectionReducer {
-    fun reduce(
-        current: AgentCoreTaskProjection,
-        update: AgentCoreTaskUpdate,
-    ): AgentCoreTaskReduction {
-        val task = update.task
-        if (update.sessionId.isBlank() || update.turnId.isBlank() || task.id.isBlank()) {
-            return AgentCoreTaskReduction(current, false)
-        }
-        if (!task.hasValidResultShape || task.ownerSessionId != update.sessionId || task.ownerTurnId != update.turnId) {
-            return AgentCoreTaskReduction(current, false)
-        }
-        if (current.sessionId != null && current.sessionId != update.sessionId) {
-            return AgentCoreTaskReduction(current, false)
-        }
-        if (update.cursor <= current.lastCursor || update.revision < current.lastRevision) {
-            return AgentCoreTaskReduction(current, false)
-        }
-        if (update.taskProjectionRevision <= current.revision) {
-            return AgentCoreTaskReduction(current, false)
-        }
-        if (task.progress?.let { !it.isFinite() || it !in 0.0..1.0 } == true) {
-            return AgentCoreTaskReduction(current, false)
-        }
-        if (task.currentStep?.isBlank() == true || task.resultRef?.isBlank() == true) {
-            return AgentCoreTaskReduction(current, false)
-        }
-
-        val existing = current.tasks[task.id]
-        val guidanceChanged = update.guidance != null && current.guidance[task.id] != update.guidance
-        if (existing == null) {
-            if (!task.state.isActive) return AgentCoreTaskReduction(current, false)
-        } else if (
-            existing.ownerSessionId != task.ownerSessionId ||
-            existing.ownerTurnId != task.ownerTurnId ||
-            existing.kind != task.kind ||
-            existing.lineage != task.lineage ||
-            !existing.state.canTransitionTo(task.state) ||
-            existing.progress != null && task.progress != null && task.progress < existing.progress ||
-            existing.cancelRequested && !task.cancelRequested ||
-            existing == task && !guidanceChanged
-        ) {
-            return AgentCoreTaskReduction(current, false)
-        }
-
-        val nextOrder = if (existing == null) current.order + task.id else current.order
-        return AgentCoreTaskReduction(
-            projection = current.copy(
-                sessionId = update.sessionId,
-                revision = update.taskProjectionRevision,
-                order = nextOrder,
-                tasks = current.tasks + (task.id to task),
-                guidance = update.guidance?.let { current.guidance + (task.id to it) }
-                    ?: current.guidance,
-                lastCursor = update.cursor,
-                lastRevision = update.revision,
-            ),
-            applied = true,
-        )
-    }
-}
-
-internal fun decodeAgentCoreTaskUpdate(envelope: JsonObject): AgentCoreTaskUpdate? {
-    val event = envelope.objectValue("event") ?: return null
-    if (event.stringValue("type") != "task_updated") return null
-    val task = event.objectValue("task")?.toAgentCoreTaskHandle() ?: return null
-    return AgentCoreTaskUpdate(
-        sessionId = envelope.stringValue("session_id") ?: return null,
-        turnId = event.stringValue("turn_id")
-            ?: envelope.stringValue("turn_id")
-            ?: task.ownerTurnId,
-        cursor = envelope.objectValue("cursor")?.longValue("sequence") ?: return null,
-        revision = envelope.longValue("revision") ?: return null,
-        taskProjectionRevision = event.longValue("task_projection_revision") ?: return null,
-        task = task,
-        guidance = event.objectValue("guidance")?.toAgentCoreTaskGuidanceQueue(),
-    )
 }
 
 internal fun decodeAgentCoreTaskProjection(
@@ -385,26 +278,6 @@ internal fun decodeAgentCoreTaskProjection(
         tasks = tasks,
         guidance = guidance,
     )
-}
-
-internal fun agentCoreTaskCancellationSubmission(taskId: String): JsonObject = buildJsonObject {
-    put("type", "request_task_cancellation")
-    put("task_id", taskId)
-}
-
-internal fun agentCoreTaskGuidanceSubmission(
-    task: AgentCoreTaskHandle,
-    content: String,
-    messageId: String,
-    enqueuedAtEpochMs: Long,
-): JsonObject = buildJsonObject {
-    put("type", "queue_task_guidance")
-    put("task_id", task.id)
-    put("message_id", messageId)
-    put("parent_session_id", task.ownerSessionId)
-    put("parent_turn_id", task.ownerTurnId)
-    put("content", content)
-    put("enqueued_at_epoch_ms", enqueuedAtEpochMs)
 }
 
 private fun JsonObject.toAgentCoreTaskHandle(defaultOwnerSessionId: String = ""): AgentCoreTaskHandle? {

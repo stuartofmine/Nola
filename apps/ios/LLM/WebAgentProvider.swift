@@ -14,412 +14,153 @@ import Foundation
 import CryptoKit
 import Security
 
-/// Shared byte framing for chat and task SSE. Empty lines are protocol data,
-/// and UTF-8 scalars may span arbitrary network chunks.
-nonisolated struct WebAgentSSELineFramer {
-    private var bytes = Data()
-    mutating func append(_ byte: UInt8) -> String? {
-        guard byte == 0x0A else { bytes.append(byte); return nil }
-        defer { bytes.removeAll(keepingCapacity: true) }
-        return String(decoding: bytes, as: UTF8.self)
-    }
-    mutating func finish() -> String? {
-        guard !bytes.isEmpty else { return nil }
-        defer { bytes.removeAll(keepingCapacity: true) }
-        return String(decoding: bytes, as: UTF8.self)
-    }
+typealias WebAgentSSELineFramer = AppleSSELineFramer
+
+private func decodeLossyArray<Element: Decodable, Key: CodingKey>(_ type: Element.Type, from container: KeyedDecodingContainer<Key>, forKey key: Key) -> [Element] {
+    AppleLossyDecoding.array(type, from: container, forKey: key)
 }
-
-private struct LossyDecodedArray<Element: Decodable>: Decodable {
-    let elements: [Element]
-
-    init(from decoder: Decoder) throws {
-        var container = try decoder.unkeyedContainer()
-        var decoded: [Element] = []
-        while !container.isAtEnd {
-            if let element = try? container.decode(Element.self) {
-                decoded.append(element)
-            } else {
-                _ = try? container.decode(DiscardedDecodable.self)
-            }
-        }
-        self.elements = decoded
-    }
+private func decodeLossyStringArray<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> [String]? {
+    AppleLossyDecoding.stringArray(container, key)
 }
-
-private struct DiscardedDecodable: Decodable {}
-
-private func decodeLossyArray<Element: Decodable, Key: CodingKey>(
-    _ type: Element.Type,
-    from container: KeyedDecodingContainer<Key>,
-    forKey key: Key
-) -> [Element] {
-    (try? container.decode(LossyDecodedArray<Element>.self, forKey: key).elements) ?? []
+private func decodeString<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> String? {
+    AppleLossyDecoding.string(container, key)
 }
-
-private func decodeLossyStringArray<Key: CodingKey>(
-    _ container: KeyedDecodingContainer<Key>,
-    _ key: Key
-) -> [String]? {
-    let values = decodeLossyArray(String.self, from: container, forKey: key)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-    return values.isEmpty ? nil : values
-}
-
-private func decodeString<Key: CodingKey>(
-    _ container: KeyedDecodingContainer<Key>,
-    _ key: Key
-) -> String? {
-    if let value = try? container.decodeIfPresent(String.self, forKey: key) {
-        return value
-    }
-    if let value = try? container.decodeIfPresent(Int.self, forKey: key) {
-        return String(value)
-    }
-    if let value = try? container.decodeIfPresent(Double.self, forKey: key) {
-        return String(value)
-    }
-    if let value = try? container.decodeIfPresent(Bool.self, forKey: key) {
-        return value ? "true" : "false"
-    }
-    return nil
-}
-
-private func decodeFirstNonBlankString<Key: CodingKey>(
-    _ container: KeyedDecodingContainer<Key>,
-    _ keys: Key...
-) -> String? {
+private func decodeFirstNonBlankString<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ keys: Key...) -> String? {
     for key in keys {
-        guard let value = decodeString(container, key) else { continue }
-        if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return value
-        }
+        if let v = AppleLossyDecoding.string(container, key), !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return v }
     }
     return nil
 }
-
-private func decodeBoolish<Key: CodingKey>(
-    _ container: KeyedDecodingContainer<Key>,
-    _ key: Key
-) -> Bool? {
-    if let value = try? container.decodeIfPresent(Bool.self, forKey: key) {
-        return value
-    }
-    if let value = try? container.decodeIfPresent(Int.self, forKey: key) {
-        if value == 0 { return false }
-        if value == 1 { return true }
-        return nil
-    }
-    if let value = try? container.decodeIfPresent(Double.self, forKey: key) {
-        if value == 0 { return false }
-        if value == 1 { return true }
-        return nil
-    }
-    if let value = try? container.decodeIfPresent(String.self, forKey: key) {
-        switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "true", "1", "yes", "y", "on":
-            return true
-        case "false", "0", "no", "n", "off":
-            return false
-        default:
-            return nil
-        }
-    }
-    return nil
+private func decodeBoolish<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, _ key: Key) -> Bool? {
+    AppleLossyDecoding.boolish(container, key)
 }
 
 nonisolated public struct HostAgentToolEvent: Identifiable, Codable, Equatable, Sendable {
-    nonisolated public enum Status: String, Codable, Sendable {
-        case running
-        case succeeded
-        case failed
-        case cancelled
-        case permissionRequired
-    }
+    nonisolated public enum Status: String, Codable, Sendable { case running, succeeded, failed, cancelled, permissionRequired }
 
-    public let id: String
-    public let name: String
-    public let argsPreview: String
+    public let id, name, argsPreview, display, text: String
     public let status: Status
-    public let display: String
-    public let text: String
-    public let screenshotURL: URL?
-    public let finalURL: URL?
-    public let pageTitle: String?
-    public let downloadURL: URL?
-    public let downloadFilename: String?
-    public let screenshotWarning: String?
+    public let screenshotURL, finalURL, downloadURL: URL?
+    public let pageTitle, downloadFilename, screenshotWarning: String?
     public let sensitive: Bool
 
     public init(
-        id: String,
-        name: String,
-        argsPreview: String = "",
-        status: Status,
-        display: String = "",
-        text: String = "",
-        screenshotURL: URL? = nil,
-        finalURL: URL? = nil,
-        pageTitle: String? = nil,
-        downloadURL: URL? = nil,
-        downloadFilename: String? = nil,
-        screenshotWarning: String? = nil,
-        sensitive: Bool = false
+        id: String, name: String, argsPreview: String = "", status: Status, display: String = "", text: String = "",
+        screenshotURL: URL? = nil, finalURL: URL? = nil, pageTitle: String? = nil, downloadURL: URL? = nil,
+        downloadFilename: String? = nil, screenshotWarning: String? = nil, sensitive: Bool = false
     ) {
-        self.id = id
-        self.name = name
-        self.argsPreview = argsPreview
-        self.status = status
-        self.display = display
-        self.text = text
-        self.screenshotURL = screenshotURL
-        self.finalURL = finalURL
-        self.pageTitle = pageTitle
-        self.downloadURL = downloadURL
-        self.downloadFilename = downloadFilename
-        self.screenshotWarning = screenshotWarning
-        self.sensitive = sensitive
+        self.id = id; self.name = name; self.argsPreview = argsPreview; self.status = status
+        self.display = display; self.text = text; self.screenshotURL = screenshotURL; self.finalURL = finalURL
+        self.pageTitle = pageTitle; self.downloadURL = downloadURL; self.downloadFilename = downloadFilename
+        self.screenshotWarning = screenshotWarning; self.sensitive = sensitive
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id
-        case name
-        case argsPreview
-        case status
-        case display
-        case text
-        case screenshotURL
-        case finalURL
-        case pageTitle
-        case downloadURL
-        case downloadFilename
-        case screenshotWarning
-        case sensitive
+        case id, name, argsPreview, status, display, text, screenshotURL, finalURL, pageTitle, downloadURL, downloadFilename, screenshotWarning, sensitive
     }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decode(String.self, forKey: .id)
-        self.name = try container.decode(String.self, forKey: .name)
-        self.argsPreview = try container.decodeIfPresent(String.self, forKey: .argsPreview) ?? ""
-        self.status = try container.decode(Status.self, forKey: .status)
-        self.display = try container.decodeIfPresent(String.self, forKey: .display) ?? ""
-        self.text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
-        self.screenshotURL = try container.decodeIfPresent(URL.self, forKey: .screenshotURL)
-        self.finalURL = try container.decodeIfPresent(URL.self, forKey: .finalURL)
-        self.pageTitle = try container.decodeIfPresent(String.self, forKey: .pageTitle)
-        self.downloadURL = try container.decodeIfPresent(URL.self, forKey: .downloadURL)
-        self.downloadFilename = try container.decodeIfPresent(String.self, forKey: .downloadFilename)
-        self.screenshotWarning = try container.decodeIfPresent(String.self, forKey: .screenshotWarning)
-        self.sensitive = try container.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        argsPreview = try c.decodeIfPresent(String.self, forKey: .argsPreview) ?? ""
+        status = try c.decode(Status.self, forKey: .status)
+        display = try c.decodeIfPresent(String.self, forKey: .display) ?? ""
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        screenshotURL = try c.decodeIfPresent(URL.self, forKey: .screenshotURL)
+        finalURL = try c.decodeIfPresent(URL.self, forKey: .finalURL)
+        pageTitle = try c.decodeIfPresent(String.self, forKey: .pageTitle)
+        downloadURL = try c.decodeIfPresent(URL.self, forKey: .downloadURL)
+        downloadFilename = try c.decodeIfPresent(String.self, forKey: .downloadFilename)
+        screenshotWarning = try c.decodeIfPresent(String.self, forKey: .screenshotWarning)
+        sensitive = try c.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(id, forKey: .id)
-        try container.encode(name, forKey: .name)
-        try container.encode(argsPreview, forKey: .argsPreview)
-        try container.encode(status, forKey: .status)
-        try container.encode(display, forKey: .display)
-        try container.encode(text, forKey: .text)
-        try container.encodeIfPresent(screenshotURL, forKey: .screenshotURL)
-        try container.encodeIfPresent(finalURL, forKey: .finalURL)
-        try container.encodeIfPresent(pageTitle, forKey: .pageTitle)
-        try container.encodeIfPresent(downloadURL, forKey: .downloadURL)
-        try container.encodeIfPresent(downloadFilename, forKey: .downloadFilename)
-        try container.encodeIfPresent(screenshotWarning, forKey: .screenshotWarning)
-        if sensitive {
-            try container.encode(true, forKey: .sensitive)
-        }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(name, forKey: .name); try c.encode(argsPreview, forKey: .argsPreview)
+        try c.encode(status, forKey: .status); try c.encode(display, forKey: .display); try c.encode(text, forKey: .text)
+        try c.encodeIfPresent(screenshotURL, forKey: .screenshotURL); try c.encodeIfPresent(finalURL, forKey: .finalURL)
+        try c.encodeIfPresent(pageTitle, forKey: .pageTitle); try c.encodeIfPresent(downloadURL, forKey: .downloadURL)
+        try c.encodeIfPresent(downloadFilename, forKey: .downloadFilename); try c.encodeIfPresent(screenshotWarning, forKey: .screenshotWarning)
+        if sensitive { try c.encode(true, forKey: .sensitive) }
     }
 
-    public nonisolated var isBrowserTool: Bool {
-        name.hasPrefix("chrome_native_")
-    }
-
-    public nonisolated var isComputerTool: Bool {
-        name.hasPrefix("computer_")
-    }
+    public nonisolated var isBrowserTool: Bool { name.hasPrefix("chrome_native_") }
+    public nonisolated var isComputerTool: Bool { name.hasPrefix("computer_") }
+    public nonisolated var redactedArgsPreview: String { Self.redactSensitiveContent(argsPreview) }
+    public nonisolated var redactedDisplay: String { Self.redactSensitiveContent(display) }
+    public nonisolated var redactedText: String { Self.redactSensitiveContent(text) }
+    public nonisolated var redactedScreenshotWarning: String { Self.redactSensitiveContent(screenshotWarning ?? "") }
 
     public nonisolated var containsSensitiveData: Bool {
-        if sensitive { return true }
-        return Self.containsSensitiveData(
-            in: [
-                argsPreview,
-                display,
-                text,
-                screenshotURL?.absoluteString,
-                finalURL?.absoluteString,
-                downloadURL?.absoluteString,
-                pageTitle,
-                downloadFilename,
-                screenshotWarning,
-            ]
-                .compactMap { $0 }
-                .joined(separator: "\n")
-        )
-    }
-
-    public nonisolated var redactedArgsPreview: String {
-        Self.redactSensitiveContent(argsPreview)
-    }
-
-    public nonisolated var redactedDisplay: String {
-        Self.redactSensitiveContent(display)
-    }
-
-    public nonisolated var redactedText: String {
-        Self.redactSensitiveContent(text)
-    }
-
-    public nonisolated var redactedScreenshotWarning: String {
-        Self.redactSensitiveContent(screenshotWarning ?? "")
+        sensitive || Self.containsSensitiveData(in: [argsPreview, display, text, screenshotURL?.absoluteString, finalURL?.absoluteString, downloadURL?.absoluteString, pageTitle, downloadFilename, screenshotWarning].compactMap { $0 }.joined(separator: "\n"))
     }
 
     public nonisolated static func containsSensitiveData(in text: String) -> Bool {
         let patterns = [
-            #"(?i)client[_\s-]?secret"#,
-            #"(?i)api[_\s-]?key"#,
-            #"(?i)access[_\s-]?token"#,
-            #"(?i)refresh[_\s-]?token"#,
-            #"(?i)id[_\s-]?token"#,
-            #"(?i)"?(?:token|secret|cookie|session(?:[_\s-]?id)?|auth)"?\s*[:=]"#,
-            #"(?i)authorization"#,
-            #"(?i)password"#,
-            #"(?i)private[_\s-]?key"#,
-            #"(?i)credential"#,
-            #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"#,
-            #"sk-[A-Za-z0-9_-]{16,}"#,
-            #"GOCSPX-[A-Za-z0-9_-]+"#,
-            #"gh[pousr]_[A-Za-z0-9_]{20,}"#,
-            #"github_pat_[A-Za-z0-9_]{20,}"#,
-            #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
+            #"(?i)client[_\s-]?secret"#, #"(?i)api[_\s-]?key"#, #"(?i)access[_\s-]?token"#, #"(?i)refresh[_\s-]?token"#,
+            #"(?i)id[_\s-]?token"#, #"(?i)"?(?:token|secret|cookie|session(?:[_\s-]?id)?|auth)"?\s*[:=]"#,
+            #"(?i)authorization"#, #"(?i)password"#, #"(?i)private[_\s-]?key"#, #"(?i)credential"#,
+            #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"#, #"sk-[A-Za-z0-9_-]{16,}"#, #"GOCSPX-[A-Za-z0-9_-]+"#,
+            #"gh[pousr]_[A-Za-z0-9_]{20,}"#, #"github_pat_[A-Za-z0-9_]{20,}"#, #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#,
         ]
-        return patterns.contains { pattern in
-            text.range(of: pattern, options: .regularExpression) != nil
-        }
+        return patterns.contains { text.range(of: $0, options: .regularExpression) != nil }
     }
 
     public nonisolated static func redactSensitiveContent(_ text: String) -> String {
-        var redacted = text
         let replacements: [(String, String)] = [
             (#"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"#, "[敏感密钥已隐藏]"),
             (#"(?i)("?(?:client[_\s-]?secret|api[_\s-]?key|access[_\s-]?token|refresh[_\s-]?token|id[_\s-]?token|token|secret|cookie|session(?:[_\s-]?id)?|auth|authorization|password|private[_\s-]?key|credential)"?\s*(?::|=|\bis\b)\s*"?)((?:Bearer\s+)?[^"\s,}]+)("?)"#, "$1[已隐藏]$3"),
             (#"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"#, "Bearer [已隐藏]"),
-            (#"sk-[A-Za-z0-9_-]{16,}"#, "sk-[已隐藏]"),
-            (#"GOCSPX-[A-Za-z0-9_-]+"#, "GOCSPX-[已隐藏]"),
-            (#"gh[pousr]_[A-Za-z0-9_]{20,}"#, "gh[已隐藏]"),
-            (#"github_pat_[A-Za-z0-9_]{20,}"#, "github_pat_[已隐藏]"),
+            (#"sk-[A-Za-z0-9_-]{16,}"#, "sk-[已隐藏]"), (#"GOCSPX-[A-Za-z0-9_-]+"#, "GOCSPX-[已隐藏]"),
+            (#"gh[pousr]_[A-Za-z0-9_]{20,}"#, "gh[已隐藏]"), (#"github_pat_[A-Za-z0-9_]{20,}"#, "github_pat_[已隐藏]"),
         ]
-        for (pattern, replacement) in replacements {
-            redacted = redacted.replacingOccurrences(
-                of: pattern,
-                with: replacement,
-                options: .regularExpression
-            )
-        }
-        return redacted
+        return replacements.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }
     }
 }
 
 public struct HostAgentPermissionRequest: Identifiable, Codable, Equatable {
     public let allowConversation: Bool
-    public let supportsIntervention: Bool?
-    public var allowsIntervention: Bool { deviceBridge != true && supportsIntervention == true }
-    public let id: String
-    public let toolName: String
-    public let argsPreview: String
-    public let requiresHostReview: Bool?
-    public var canApprove: Bool {
-        if requiresHostReview != true && (hostId == nil || deviceBridge == true) { return true }
-        return !argsPreview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    public let match: String
-    public let reason: String
-    public let message: String
-    public let nonce: String?
-    public let hostId: String?
-    public let clientId: String?
-    public let sessionId: String?
-    public let canonicalRunID: String?
+    public let supportsIntervention, requiresHostReview, deviceBridge: Bool?
+    public let id, toolName, argsPreview, match, reason, message: String
+    public let nonce, hostId, clientId, sessionId, canonicalRunID, originKind, taskID, suggestedPrefix: String?
     public let expiresAt: Int64?
     public let protocolVersion: Int?
-    public let originKind: String?
-    public let deviceBridge: Bool?
-    public let taskID: String?
     public let permissionInstructions: [AgentPermissionInstruction]?
-    public let suggestedPrefix: String?
+    public var allowsIntervention: Bool { deviceBridge != true && supportsIntervention == true }
+    public var canApprove: Bool {
+        (requiresHostReview != true && (hostId == nil || deviceBridge == true)) || !argsPreview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public init(
-        id: String,
-        allowConversation: Bool,
-        supportsIntervention: Bool? = nil,
-        toolName: String,
-        argsPreview: String = "",
-        match: String = "*",
-        reason: String = "",
-        message: String = "",
-        nonce: String? = nil,
-        hostId: String? = nil,
-        clientId: String? = nil,
-        sessionId: String? = nil,
-        canonicalRunID: String? = nil,
-        expiresAt: Int64? = nil,
-        protocolVersion: Int? = nil,
-        deviceBridge: Bool = false,
-        requiresHostReview: Bool = false,
-        originKind: String? = nil,
-        taskID: String? = nil,
-        permissionInstructions: [AgentPermissionInstruction] = [],
-        suggestedPrefix: String? = nil
+        id: String, allowConversation: Bool, supportsIntervention: Bool? = nil, toolName: String, argsPreview: String = "",
+        match: String = "*", reason: String = "", message: String = "", nonce: String? = nil, hostId: String? = nil,
+        clientId: String? = nil, sessionId: String? = nil, canonicalRunID: String? = nil, expiresAt: Int64? = nil,
+        protocolVersion: Int? = nil, deviceBridge: Bool = false, requiresHostReview: Bool = false, originKind: String? = nil,
+        taskID: String? = nil, permissionInstructions: [AgentPermissionInstruction] = [], suggestedPrefix: String? = nil
     ) {
-        self.id = id
-        self.allowConversation = allowConversation
-        self.supportsIntervention = supportsIntervention
-        self.toolName = toolName
-        self.argsPreview = argsPreview
-        self.match = match
-        self.reason = reason
-        self.message = message
-        self.nonce = nonce
-        self.hostId = hostId
-        self.clientId = clientId
-        self.sessionId = sessionId
-        self.canonicalRunID = canonicalRunID
-        self.expiresAt = expiresAt
-        self.protocolVersion = protocolVersion
-        self.deviceBridge = deviceBridge
-        self.requiresHostReview = requiresHostReview
-        self.originKind = originKind
-        self.taskID = taskID
-        self.permissionInstructions = permissionInstructions
+        self.id = id; self.allowConversation = allowConversation; self.supportsIntervention = supportsIntervention
+        self.toolName = toolName; self.argsPreview = argsPreview; self.match = match; self.reason = reason
+        self.message = message; self.nonce = nonce; self.hostId = hostId; self.clientId = clientId
+        self.sessionId = sessionId; self.canonicalRunID = canonicalRunID; self.expiresAt = expiresAt
+        self.protocolVersion = protocolVersion; self.deviceBridge = deviceBridge; self.requiresHostReview = requiresHostReview
+        self.originKind = originKind; self.taskID = taskID; self.permissionInstructions = permissionInstructions
         self.suggestedPrefix = suggestedPrefix
     }
 }
 
 public enum HostAgentPermissionDecision: Equatable, Sendable {
-    case deny
-    case allowOnce
-    case allowConversation
-    case allowAlways
-    case returnToComposer
-    case provideInstruction(String)
+    case deny, allowOnce, allowConversation, allowAlways, returnToComposer, provideInstruction(String)
 
     public var isAllowed: Bool {
-        switch self {
-        case .allowOnce, .allowConversation, .allowAlways: true
-        case .deny, .returnToComposer, .provideInstruction: false
-        }
+        switch self { case .allowOnce, .allowConversation, .allowAlways: true; default: false }
     }
     public var resolutionPayload: [String: Any] {
         switch self {
-        case .provideInstruction(let instruction):
-            return ["type": "intervention", "intervention": ["type": "provide_instruction", "instruction": instruction]]
-        case .returnToComposer:
-            return ["type": "intervention", "intervention": ["type": "return_to_composer"]]
-        case .deny, .allowOnce, .allowConversation, .allowAlways:
-            return ["type": "authorization", "decision": wireValue]
+        case .provideInstruction(let instruction): return ["type": "intervention", "intervention": ["type": "provide_instruction", "instruction": instruction]]
+        case .returnToComposer: return ["type": "intervention", "intervention": ["type": "return_to_composer"]]
+        case .deny, .allowOnce, .allowConversation, .allowAlways: return ["type": "authorization", "decision": wireValue]
         }
     }
     nonisolated public static func validatedInstruction(_ text: String, requestID: String = "", existing: [AgentPermissionInstruction] = []) -> HostAgentPermissionDecision? {
@@ -431,76 +172,40 @@ public enum HostAgentPermissionDecision: Equatable, Sendable {
             bytes += record.instruction.utf8.count + record.permissionRequestId.utf8.count
             guard bytes <= 16_384 else { return nil }
         }
-        guard bytes <= 16_384 else { return nil }
-        return .provideInstruction(instruction)
+        return bytes <= 16_384 ? .provideInstruction(instruction) : nil
     }
     public var wireValue: String {
         switch self {
-        case .deny: "deny"
-        case .allowOnce: "allow_once"
-        case .allowConversation: "allow_conversation"
-        case .allowAlways: "allow_always"
-        case .returnToComposer: "return_to_composer"
-        case .provideInstruction: "provide_instruction"
+        case .deny: "deny"; case .allowOnce: "allow_once"; case .allowConversation: "allow_conversation"
+        case .allowAlways: "allow_always"; case .returnToComposer: "return_to_composer"; case .provideInstruction: "provide_instruction"
         }
     }
 }
 
 public struct HostDeviceToolRequest: Identifiable, Sendable, Equatable {
-    public let id: String
-    public let nonce: String
-    public let hostId: String
-    public let clientId: String
-    public let sessionId: String
-    public let toolName: String
-    /// Informational only. Core resolves the trusted capability from toolName.
+    public let id, nonce, hostId, clientId, sessionId, toolName, argsPreview: String
     public let capability: AgentCoreCapability?
-    public let policyDigest: String?
-    public let manifestDigest: String?
+    public let policyDigest, manifestDigest: String?
     public let manifestValidUntilMs: Int64?
     public let arguments: AgentCoreJSONValue
-    public let argsPreview: String
     public let expiresAt: Int64
     public let protocolVersion: Int
 
     public init(
-        id: String,
-        nonce: String,
-        hostId: String,
-        clientId: String,
-        sessionId: String,
-        toolName: String,
-        capability: AgentCoreCapability? = nil,
-        policyDigest: String? = nil,
-        manifestDigest: String? = nil,
-        manifestValidUntilMs: Int64? = nil,
-        arguments: AgentCoreJSONValue,
-        argsPreview: String,
-        expiresAt: Int64,
-        protocolVersion: Int
+        id: String, nonce: String, hostId: String, clientId: String, sessionId: String, toolName: String,
+        capability: AgentCoreCapability? = nil, policyDigest: String? = nil, manifestDigest: String? = nil,
+        manifestValidUntilMs: Int64? = nil, arguments: AgentCoreJSONValue, argsPreview: String, expiresAt: Int64, protocolVersion: Int
     ) {
-        self.id = id
-        self.nonce = nonce
-        self.hostId = hostId
-        self.clientId = clientId
-        self.sessionId = sessionId
-        self.toolName = toolName
-        self.capability = capability
-        self.policyDigest = policyDigest
-        self.manifestDigest = manifestDigest
-        self.manifestValidUntilMs = manifestValidUntilMs
-        self.arguments = arguments
-        self.argsPreview = argsPreview
-        self.expiresAt = expiresAt
-        self.protocolVersion = protocolVersion
+        self.id = id; self.nonce = nonce; self.hostId = hostId; self.clientId = clientId; self.sessionId = sessionId
+        self.toolName = toolName; self.capability = capability; self.policyDigest = policyDigest
+        self.manifestDigest = manifestDigest; self.manifestValidUntilMs = manifestValidUntilMs
+        self.arguments = arguments; self.argsPreview = argsPreview; self.expiresAt = expiresAt; self.protocolVersion = protocolVersion
     }
 }
 
 public enum WebAgentStreamEvent {
     case coreTurnTerminal(AgentCoreTurnTerminalEnvelope, trace: AgentTraceEvent?)
     case coreTaskUpdated(AgentCoreTaskEventEnvelope)
-    case coreSkillRuntimeUpdated(AgentCoreSkillRuntimeUpdateEnvelope)
-    case coreCapabilitiesActivated(AgentCoreCapabilityActivationEnvelope)
     case corePermissionProjectionUpdated(AgentCorePermissionProjection)
     case coreMemoryRuntimeProjectionUpdated(AgentCoreJSONValue)
     case contextUsageUpdated(HostAgentContextUsageProjection)
@@ -527,40 +232,18 @@ public enum WebAgentStreamEvent {
 }
 
 public struct HostAgentContextUsageProjection: Codable, Sendable, Equatable {
-    public let protocolVersion: Int
-    public let sessionID: String
-    public let sourceHostID: String
-    public let usedTokens: Int
-    public let contextWindowTokens: Int
-    public let promptTokenLimit: Int
-    public let reservedOutputTokens: Int
-    public let messageTokens: Int?
-    public let toolSchemaTokens: Int?
-    public let componentTokens: Int?
-    public let toolResultTokens: Int?
-    public let conversationTokens: Int?
-    public let messageCount: Int?
-    public let toolCount: Int?
+    public let protocolVersion, usedTokens, contextWindowTokens, promptTokenLimit, reservedOutputTokens: Int
+    public let sessionID, sourceHostID: String
+    public let messageTokens, toolSchemaTokens, componentTokens, toolResultTokens, conversationTokens, messageCount, toolCount: Int?
     public let breakdownStatus: String?
     public let usagePercent: Double
 
     private enum CodingKeys: String, CodingKey {
-        case protocolVersion = "protocol_version"
-        case sessionID = "session_id"
-        case sourceHostID = "source_host_id"
-        case usedTokens = "used_tokens"
-        case contextWindowTokens = "context_window_tokens"
-        case promptTokenLimit = "prompt_token_limit"
-        case reservedOutputTokens = "reserved_output_tokens"
-        case messageTokens = "message_tokens"
-        case toolSchemaTokens = "tool_schema_tokens"
-        case componentTokens = "component_tokens"
-        case toolResultTokens = "tool_result_tokens"
-        case conversationTokens = "conversation_tokens"
-        case messageCount = "message_count"
-        case toolCount = "tool_count"
-        case breakdownStatus = "breakdown_status"
-        case usagePercent = "usage_percent"
+        case protocolVersion = "protocol_version", sessionID = "session_id", sourceHostID = "source_host_id"
+        case usedTokens = "used_tokens", contextWindowTokens = "context_window_tokens", promptTokenLimit = "prompt_token_limit"
+        case reservedOutputTokens = "reserved_output_tokens", messageTokens = "message_tokens", toolSchemaTokens = "tool_schema_tokens"
+        case componentTokens = "component_tokens", toolResultTokens = "tool_result_tokens", conversationTokens = "conversation_tokens"
+        case messageCount = "message_count", toolCount = "tool_count", breakdownStatus = "breakdown_status", usagePercent = "usage_percent"
     }
 }
 
@@ -568,39 +251,25 @@ public extension HostAgentToolEvent {
     nonisolated static let conversationMetaKey = "hostToolEventsJSON"
 
     nonisolated static func encodeForConversationMeta(_ events: [HostAgentToolEvent]) -> String? {
-        let safeEvents = events.map { $0.redactedForConversationMeta() }
-        guard !events.isEmpty,
-              let data = try? JSONEncoder().encode(safeEvents) else {
-            return nil
-        }
+        guard !events.isEmpty, let data = try? JSONEncoder().encode(events.map { $0.redactedForConversationMeta() }) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     nonisolated static func decodeFromConversationMeta(_ meta: [String: String]?) -> [HostAgentToolEvent] {
-        guard let raw = meta?[conversationMetaKey],
-              let data = raw.data(using: .utf8),
-              let events = try? JSONDecoder().decode([HostAgentToolEvent].self, from: data) else {
-            return []
-        }
+        guard let raw = meta?[conversationMetaKey], let data = raw.data(using: .utf8),
+              let events = try? JSONDecoder().decode([HostAgentToolEvent].self, from: data) else { return [] }
         return events
     }
 
     nonisolated private func redactedForConversationMeta() -> HostAgentToolEvent {
-        let sensitive = containsSensitiveData
+        let s = containsSensitiveData
         return HostAgentToolEvent(
-            id: id,
-            name: name,
-            argsPreview: sensitive ? "" : Self.redactSensitiveContent(argsPreview),
-            status: status,
-            display: Self.redactSensitiveContent(display),
-            text: sensitive ? "" : Self.redactSensitiveContent(text),
-            screenshotURL: sensitive ? nil : screenshotURL,
-            finalURL: sensitive ? nil : finalURL,
-            pageTitle: sensitive ? nil : pageTitle.map(Self.redactSensitiveContent),
-            downloadURL: sensitive ? nil : downloadURL,
-            downloadFilename: sensitive ? nil : downloadFilename.map(Self.redactSensitiveContent),
-            screenshotWarning: screenshotWarning.map(Self.redactSensitiveContent),
-            sensitive: sensitive
+            id: id, name: name, argsPreview: s ? "" : Self.redactSensitiveContent(argsPreview), status: status,
+            display: Self.redactSensitiveContent(display), text: s ? "" : Self.redactSensitiveContent(text),
+            screenshotURL: s ? nil : screenshotURL, finalURL: s ? nil : finalURL,
+            pageTitle: s ? nil : pageTitle.map(Self.redactSensitiveContent), downloadURL: s ? nil : downloadURL,
+            downloadFilename: s ? nil : downloadFilename.map(Self.redactSensitiveContent),
+            screenshotWarning: screenshotWarning.map(Self.redactSensitiveContent), sensitive: s
         )
     }
 }
@@ -716,178 +385,88 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public struct HostUploadedSkill: Decodable, Equatable {
-        public let name: String
-        public let content: String
-        public let description: String?
+        public let name, content: String
+        public let description, packageReference: String?
         public let enabled: Bool?
-        public let packageReference: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case name
-            case content
-            case text
-            case description
-            case enabled
-            case instructionsRef = "instructions_ref"
-        }
-
+        private enum CodingKeys: String, CodingKey { case name, content, text, description, enabled, instructionsRef = "instructions_ref" }
         public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let name = decodeString(container, .name)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.name = name?.isEmpty == false ? name! : "Host Skill"
-            self.content = decodeFirstNonBlankString(container, .content, .text) ?? ""
-            self.description = decodeString(container, .description)
-            self.enabled = decodeBoolish(container, .enabled)
-            let reference = decodeString(container, .instructionsRef)
-            self.packageReference = IOSGitHubSkillPackages.sourceURL(reference: reference) == nil ? nil : reference
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let rawName = decodeString(c, .name)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            name = rawName?.isEmpty == false ? rawName! : "Host Skill"
+            content = decodeFirstNonBlankString(c, .content, .text) ?? ""
+            description = decodeString(c, .description); enabled = decodeBoolish(c, .enabled)
+            let ref = decodeString(c, .instructionsRef)
+            packageReference = IOSGitHubSkillPackages.sourceURL(reference: ref) == nil ? nil : ref
         }
     }
 
     public struct HostUploadedDocument: Decodable, Equatable {
-        public let name: String
-        public let content: String
-        public let description: String?
-        public let kind: String?
+        public let name, content: String
+        public let description, kind: String?
         public let enabled: Bool?
-
-        private enum CodingKeys: String, CodingKey {
-            case name
-            case content
-            case text
-            case description
-            case kind
-            case enabled
-        }
-
+        private enum CodingKeys: String, CodingKey { case name, content, text, description, kind, enabled }
         public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let name = decodeString(container, .name)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.name = name?.isEmpty == false ? name! : "Host Document"
-            self.content = decodeFirstNonBlankString(container, .content, .text) ?? ""
-            self.description = decodeString(container, .description)
-            self.kind = decodeString(container, .kind)
-            self.enabled = decodeBoolish(container, .enabled)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let rawName = decodeString(c, .name)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            name = rawName?.isEmpty == false ? rawName! : "Host Document"
+            content = decodeFirstNonBlankString(c, .content, .text) ?? ""
+            description = decodeString(c, .description); kind = decodeString(c, .kind); enabled = decodeBoolish(c, .enabled)
         }
     }
 
     public struct HostMCPServer: Decodable, Equatable {
         private struct CatalogEntry: Decodable, Equatable {}
-
-        public let name: String
-        public let serverID: String
-        public let endpoint: String
-        public let description: String?
+        public let name, serverID, endpoint: String
+        public let description, availability, protocolVersion: String?
         public let enabled: Bool?
-        public let availability: String?
-        public let protocolVersion: String?
-        public let tools: [String]
-        public let resources: [String]
-        public let resourceTemplates: [String]
-        public let prompts: [String]
-
+        public let tools, resources, resourceTemplates, prompts: [String]
         private enum CodingKeys: String, CodingKey {
-            case name
-            case displayName = "display_name"
-            case serverID = "server_id"
-            case endpoint
-            case url
-            case description
-            case enabled
-            case availability
-            case protocolVersion = "protocol_version"
-            case tools
-            case resources
-            case resourceTemplates = "resource_templates"
-            case prompts
+            case name, displayName = "display_name", serverID = "server_id", endpoint, url, description, enabled
+            case availability, protocolVersion = "protocol_version", tools, resources, resourceTemplates = "resource_templates", prompts
         }
-
         public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let name = decodeFirstNonBlankString(container, .displayName, .name, .serverID)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            self.name = name?.isEmpty == false ? name! : "MCP Server"
-            self.serverID = decodeString(container, .serverID) ?? self.name
-            self.endpoint = decodeFirstNonBlankString(container, .endpoint, .url) ?? ""
-            self.description = decodeString(container, .description)
-            self.enabled = decodeBoolish(container, .enabled)
-            self.availability = decodeString(container, .availability)
-            self.protocolVersion = decodeString(container, .protocolVersion)
-            self.tools = (try? container.decode([String: CatalogEntry].self, forKey: .tools))
-                .map { $0.keys.sorted() } ?? []
-            self.resources = (try? container.decode([String: CatalogEntry].self, forKey: .resources))
-                .map { $0.keys.sorted() } ?? []
-            self.resourceTemplates = (try? container.decode([String: CatalogEntry].self, forKey: .resourceTemplates))
-                .map { $0.keys.sorted() } ?? []
-            self.prompts = (try? container.decode([String: CatalogEntry].self, forKey: .prompts))
-                .map { $0.keys.sorted() } ?? []
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let rawName = decodeFirstNonBlankString(c, .displayName, .name, .serverID)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            name = rawName?.isEmpty == false ? rawName! : "MCP Server"
+            serverID = decodeString(c, .serverID) ?? name
+            endpoint = decodeFirstNonBlankString(c, .endpoint, .url) ?? ""
+            description = decodeString(c, .description); enabled = decodeBoolish(c, .enabled)
+            availability = decodeString(c, .availability); protocolVersion = decodeString(c, .protocolVersion)
+            tools = (try? c.decode([String: CatalogEntry].self, forKey: .tools)).map { $0.keys.sorted() } ?? []
+            resources = (try? c.decode([String: CatalogEntry].self, forKey: .resources)).map { $0.keys.sorted() } ?? []
+            resourceTemplates = (try? c.decode([String: CatalogEntry].self, forKey: .resourceTemplates)).map { $0.keys.sorted() } ?? []
+            prompts = (try? c.decode([String: CatalogEntry].self, forKey: .prompts)).map { $0.keys.sorted() } ?? []
         }
     }
 
     public struct HostComputerUseStatus: Decodable, Equatable {
-        public struct Host: Decodable, Equatable {
-            public let host_id: String
-            public let capabilities: [String]?
-            public let last_seen_age_sec: Double?
-        }
-
-        public let feature_enabled: Bool?
-        public let token_configured: Bool?
-        public let connected: Bool?
+        public struct Host: Decodable, Equatable { public let host_id: String; public let capabilities: [String]?; public let last_seen_age_sec: Double? }
+        public let feature_enabled, token_configured, connected: Bool?
         public let hosts: [Host]?
         public let tools: [String]?
-
-        private enum CodingKeys: String, CodingKey {
-            case feature_enabled
-            case token_configured
-            case connected
-            case hosts
-            case tools
-        }
-
+        private enum CodingKeys: String, CodingKey { case feature_enabled, token_configured, connected, hosts, tools }
         public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.feature_enabled = decodeBoolish(container, .feature_enabled)
-            self.token_configured = decodeBoolish(container, .token_configured)
-            self.connected = decodeBoolish(container, .connected)
-            self.hosts = decodeLossyArray(Host.self, from: container, forKey: .hosts)
-            self.tools = decodeLossyStringArray(container, .tools)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            feature_enabled = decodeBoolish(c, .feature_enabled); token_configured = decodeBoolish(c, .token_configured)
+            connected = decodeBoolish(c, .connected); hosts = decodeLossyArray(Host.self, from: c, forKey: .hosts)
+            tools = decodeLossyStringArray(c, .tools)
         }
     }
 
     public struct HostNativeBrowserStatus: Decodable, Equatable {
-        public struct Host: Decodable, Equatable {
-            public let host_id: String
-            public let capabilities: [String]?
-            public let last_seen_age_sec: Double?
-        }
-
-        public let token_configured: Bool?
-        public let connected: Bool?
-        public let structured_search: Bool?
+        public struct Host: Decodable, Equatable { public let host_id: String; public let capabilities: [String]?; public let last_seen_age_sec: Double? }
+        public let token_configured, connected, structured_search: Bool?
         public let hosts: [Host]?
         public let tools: [String]?
-        public let pending_commands: Int?
-        public let in_flight_commands: Int?
-
-        private enum CodingKeys: String, CodingKey {
-            case token_configured
-            case connected
-            case structured_search
-            case hosts
-            case tools
-            case pending_commands
-            case in_flight_commands
-        }
-
+        public let pending_commands, in_flight_commands: Int?
+        private enum CodingKeys: String, CodingKey { case token_configured, connected, structured_search, hosts, tools, pending_commands, in_flight_commands }
         public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.token_configured = decodeBoolish(container, .token_configured)
-            self.connected = decodeBoolish(container, .connected)
-            self.structured_search = decodeBoolish(container, .structured_search)
-            self.hosts = decodeLossyArray(Host.self, from: container, forKey: .hosts)
-            self.tools = decodeLossyStringArray(container, .tools)
-            self.pending_commands = try? container.decodeIfPresent(Int.self, forKey: .pending_commands)
-            self.in_flight_commands = try? container.decodeIfPresent(Int.self, forKey: .in_flight_commands)
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            token_configured = decodeBoolish(c, .token_configured); connected = decodeBoolish(c, .connected)
+            structured_search = decodeBoolish(c, .structured_search); hosts = decodeLossyArray(Host.self, from: c, forKey: .hosts)
+            tools = decodeLossyStringArray(c, .tools)
+            pending_commands = try? c.decodeIfPresent(Int.self, forKey: .pending_commands)
+            in_flight_commands = try? c.decodeIfPresent(Int.self, forKey: .in_flight_commands)
         }
     }
 
@@ -895,427 +474,169 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         public struct Messaging: Decodable, Equatable {
             public struct Worker: Decodable, Equatable {
                 public let enabled: Bool
-
-                public init(enabled: Bool) {
-                    self.enabled = enabled
-                }
-
+                public init(enabled: Bool) { self.enabled = enabled }
                 private enum CodingKeys: String, CodingKey { case enabled }
-
-                public init(from decoder: Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.enabled = decodeBoolish(container, .enabled) ?? false
-                }
+                public init(from decoder: Decoder) throws { enabled = decodeBoolish(try decoder.container(keyedBy: CodingKeys.self), .enabled) ?? false }
             }
-
             public struct Channel: Decodable, Equatable, Identifiable {
                 public var id: String { connection_id }
-                public let connection_id: String
-                public let kind: String
-                public let display_name: String?
-                public let account_id: String?
+                public let connection_id, kind, state: String
+                public let display_name, account_id, last_received_at: String?
                 public let enabled: Bool
-                public let state: String
-                public let last_received_at: String?
-
-                private enum CodingKeys: String, CodingKey {
-                    case connection_id, kind, display_name, account_id, enabled, state, last_received_at
-                }
-
+                private enum CodingKeys: String, CodingKey { case connection_id, kind, display_name, account_id, enabled, state, last_received_at }
                 public init(from decoder: Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.connection_id = try container.decode(String.self, forKey: .connection_id)
-                    self.kind = try container.decode(String.self, forKey: .kind)
-                    self.display_name = try? container.decodeIfPresent(String.self, forKey: .display_name)
-                    self.account_id = try? container.decodeIfPresent(String.self, forKey: .account_id)
-                    self.enabled = decodeBoolish(container, .enabled) ?? false
-                    self.state = (try? container.decodeIfPresent(String.self, forKey: .state)) ?? "awaiting_verification"
-                    self.last_received_at = try? container.decodeIfPresent(String.self, forKey: .last_received_at)
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    connection_id = try c.decode(String.self, forKey: .connection_id); kind = try c.decode(String.self, forKey: .kind)
+                    display_name = try? c.decodeIfPresent(String.self, forKey: .display_name); account_id = try? c.decodeIfPresent(String.self, forKey: .account_id)
+                    enabled = decodeBoolish(c, .enabled) ?? false; state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "awaiting_verification"
+                    last_received_at = try? c.decodeIfPresent(String.self, forKey: .last_received_at)
                 }
             }
-
             public let worker: Worker
             public let channels: [Channel]
-            public let error: String?
-            public let management_path: String?
-
-            private enum CodingKeys: String, CodingKey {
-                case worker, channels, error, management_path
-            }
-
+            public let error, management_path: String?
+            private enum CodingKeys: String, CodingKey { case worker, channels, error, management_path }
             public init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.worker = (try? container.decodeIfPresent(Worker.self, forKey: .worker))
-                    ?? Worker(enabled: false)
-                self.channels = decodeLossyArray(Channel.self, from: container, forKey: .channels)
-                self.error = try? container.decodeIfPresent(String.self, forKey: .error)
-                self.management_path = try? container.decodeIfPresent(String.self, forKey: .management_path)
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                worker = (try? c.decodeIfPresent(Worker.self, forKey: .worker)) ?? Worker(enabled: false)
+                channels = decodeLossyArray(Channel.self, from: c, forKey: .channels)
+                error = try? c.decodeIfPresent(String.self, forKey: .error); management_path = try? c.decodeIfPresent(String.self, forKey: .management_path)
             }
         }
 
         public struct ExecutionBackend: Decodable, Equatable, Identifiable {
-            public enum AvailabilityState: Equatable {
-                case available
-                case notInstalled
-                case signInRequired
-                case incompatible
-                case unreachable
-                case unavailable
-            }
-
-            public struct Capabilities: Decodable, Equatable {
-                public let streams_text: Bool
-                public let streams_reasoning: Bool
-                public let streams_tools: Bool
-                public let supports_resume: Bool
-                public let supports_cancel: Bool
-                public let supports_permission_bridge: Bool
-
-                private enum CodingKeys: String, CodingKey {
-                    case streams_text, streams_reasoning, streams_tools, supports_resume, supports_cancel, supports_permission_bridge
-                }
-
-                public init(
-                    streams_text: Bool = false,
-                    streams_reasoning: Bool = false,
-                    streams_tools: Bool = false,
-                    supports_resume: Bool = false,
-                    supports_cancel: Bool = false,
-                    supports_permission_bridge: Bool = false
-                ) {
-                    self.streams_text = streams_text
-                    self.streams_reasoning = streams_reasoning
-                    self.streams_tools = streams_tools
-                    self.supports_resume = supports_resume
-                    self.supports_cancel = supports_cancel
-                    self.supports_permission_bridge = supports_permission_bridge
-                }
-
-                public init(from decoder: Decoder) throws {
-                    let c = try decoder.container(keyedBy: CodingKeys.self)
-                    self.streams_text = (try? c.decodeIfPresent(Bool.self, forKey: .streams_text)) ?? false
-                    self.streams_reasoning = (try? c.decodeIfPresent(Bool.self, forKey: .streams_reasoning)) ?? false
-                    self.streams_tools = (try? c.decodeIfPresent(Bool.self, forKey: .streams_tools)) ?? false
-                    self.supports_resume = (try? c.decodeIfPresent(Bool.self, forKey: .supports_resume)) ?? false
-                    self.supports_cancel = (try? c.decodeIfPresent(Bool.self, forKey: .supports_cancel)) ?? false
-                    self.supports_permission_bridge = (try? c.decodeIfPresent(Bool.self, forKey: .supports_permission_bridge)) ?? false
-                }
-            }
-
-            public struct UsageQuota: Decodable, Equatable {
-                public let available: Bool
-                public let source: String?
-                public let planType: String?
-                public let allowed: Bool?
-                public let limitReached: Bool?
-                public let usedPercent: Int?
-                public let remainingPercent: Int?
-                public let windowSeconds: Int?
-                public let resetAfterSeconds: Int?
-                public let hasCredits: Bool?
-                public let unlimited: Bool?
-                public let creditsBalance: String?
-                public let summary: String?
-                public let error: String?
-
-                private enum CodingKeys: String, CodingKey {
-                    case available, source, allowed, unlimited, summary, error
-                    case planType = "plan_type"
-                    case limitReached = "limit_reached"
-                    case usedPercent = "used_percent"
-                    case remainingPercent = "remaining_percent"
-                    case windowSeconds = "window_seconds"
-                    case resetAfterSeconds = "reset_after_seconds"
-                    case hasCredits = "has_credits"
-                    case creditsBalance = "credits_balance"
-                }
-
-                public init(from decoder: Decoder) throws {
-                    let c = try decoder.container(keyedBy: CodingKeys.self)
-                    self.available = (try? c.decodeIfPresent(Bool.self, forKey: .available)) ?? false
-                    self.source = try? c.decodeIfPresent(String.self, forKey: .source)
-                    self.planType = try? c.decodeIfPresent(String.self, forKey: .planType)
-                    self.allowed = try? c.decodeIfPresent(Bool.self, forKey: .allowed)
-                    self.limitReached = try? c.decodeIfPresent(Bool.self, forKey: .limitReached)
-                    self.usedPercent = try? c.decodeIfPresent(Int.self, forKey: .usedPercent)
-                    self.remainingPercent = try? c.decodeIfPresent(Int.self, forKey: .remainingPercent)
-                    self.windowSeconds = try? c.decodeIfPresent(Int.self, forKey: .windowSeconds)
-                    self.resetAfterSeconds = try? c.decodeIfPresent(Int.self, forKey: .resetAfterSeconds)
-                    self.hasCredits = try? c.decodeIfPresent(Bool.self, forKey: .hasCredits)
-                    self.unlimited = try? c.decodeIfPresent(Bool.self, forKey: .unlimited)
-                    self.creditsBalance = try? c.decodeIfPresent(String.self, forKey: .creditsBalance)
-                    self.summary = try? c.decodeIfPresent(String.self, forKey: .summary)
-                    self.error = try? c.decodeIfPresent(String.self, forKey: .error)
-                }
-            }
-
-            public struct Model: Decodable, Equatable, Identifiable {
-                public let id: String
-                public let display_name: String
-                public let provider_id: String?
-                public let reasoning_efforts: [String]?
-                public let default_reasoning_effort: String?
-                public let context_window: Int?
-
-                private enum CodingKeys: String, CodingKey {
-                    case id, display_name, provider_id, reasoning_efforts, default_reasoning_effort, context_window
-                }
-
-                public init(from decoder: Decoder) throws {
-                    let c = try decoder.container(keyedBy: CodingKeys.self)
-                    let id = try c.decode(String.self, forKey: .id)
-                    self.id = id
-                    self.display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? id
-                    self.provider_id = try? c.decodeIfPresent(String.self, forKey: .provider_id)
-                    self.reasoning_efforts = try? c.decodeIfPresent([String].self, forKey: .reasoning_efforts)
-                    self.default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
-                    self.context_window = try? c.decodeIfPresent(Int.self, forKey: .context_window)
-                }
-            }
+            public enum AvailabilityState: Equatable { case available, notInstalled, signInRequired, incompatible, unreachable, unavailable }
+            public typealias Capabilities = AppleExecutionBackendCapabilities
+            public typealias UsageQuota = AppleExecutionBackendUsageQuota
+            public typealias Model = AppleExecutionBackendModel
 
             public var models: [Model]? = nil
-            public let id: String
-            public let display_name: String
-            public let availability: String
+            public let id, display_name, availability: String
             public let available: Bool?
-            public let executable_path: String?
-            public let version: String?
-            public let diagnostic: String?
+            public let executable_path, version, diagnostic, default_model_id, default_reasoning_effort: String?
             public let installCommands: [String]?
-            public let default_model_id: String?
-            public let default_reasoning_effort: String?
             public let capabilities: Capabilities
             public let usageQuota: UsageQuota?
-
             private enum CodingKeys: String, CodingKey {
                 case models, id, display_name, availability, available, executable_path, version, diagnostic
-                case installCommands = "install_commands"
-                case default_model_id, default_reasoning_effort, capabilities
-                case usageQuota = "usage_quota"
+                case installCommands = "install_commands", default_model_id, default_reasoning_effort, capabilities, usageQuota = "usage_quota"
             }
-
             public init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                let id = try c.decode(String.self, forKey: .id)
-                self.id = id
-                self.display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? id
-                let available = try? c.decodeIfPresent(Bool.self, forKey: .available)
-                self.available = available
-                self.availability = (try? c.decodeIfPresent(String.self, forKey: .availability))
-                    ?? (available == true ? "available" : "unavailable")
-                self.executable_path = try? c.decodeIfPresent(String.self, forKey: .executable_path)
-                self.version = try? c.decodeIfPresent(String.self, forKey: .version)
-                self.diagnostic = try? c.decodeIfPresent(String.self, forKey: .diagnostic)
-                self.installCommands = try? c.decodeIfPresent([String].self, forKey: .installCommands)
-                self.models = try? c.decodeIfPresent([Model].self, forKey: .models)
-                self.default_model_id = try? c.decodeIfPresent(String.self, forKey: .default_model_id)
-                self.default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
-                self.capabilities = (try? c.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? Capabilities()
-                self.usageQuota = try? c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
+                let id = try c.decode(String.self, forKey: .id); self.id = id
+                display_name = (try? c.decodeIfPresent(String.self, forKey: .display_name)) ?? id
+                let available = try? c.decodeIfPresent(Bool.self, forKey: .available); self.available = available
+                availability = (try? c.decodeIfPresent(String.self, forKey: .availability)) ?? (available == true ? "available" : "unavailable")
+                executable_path = try? c.decodeIfPresent(String.self, forKey: .executable_path); version = try? c.decodeIfPresent(String.self, forKey: .version)
+                diagnostic = try? c.decodeIfPresent(String.self, forKey: .diagnostic); installCommands = try? c.decodeIfPresent([String].self, forKey: .installCommands)
+                models = try? c.decodeIfPresent([Model].self, forKey: .models); default_model_id = try? c.decodeIfPresent(String.self, forKey: .default_model_id)
+                default_reasoning_effort = try? c.decodeIfPresent(String.self, forKey: .default_reasoning_effort)
+                capabilities = (try? c.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? Capabilities()
+                usageQuota = try? c.decodeIfPresent(UsageQuota.self, forKey: .usageQuota)
             }
-
             public var availabilityState: AvailabilityState {
                 switch availability {
-                case "available": return .available
-                case "not_installed": return .notInstalled
-                case "unauthenticated": return .signInRequired
-                case "incompatible": return .incompatible
-                case "unreachable": return .unreachable
-                default: return available == true ? .available : .unavailable
+                case "available": .available; case "not_installed": .notInstalled; case "unauthenticated": .signInRequired
+                case "incompatible": .incompatible; case "unreachable": .unreachable
+                default: available == true ? .available : .unavailable
                 }
             }
         }
 
         public struct HostIdentity: Decodable, Equatable {
             public let id: String
-            public let name: String?
-            public let display_name: String?
+            public let name, display_name: String?
             public let permission_protocol_version: Int
-
             public var effectiveDisplayName: String? {
-                if let display = display_name?.trimmingCharacters(in: .whitespacesAndNewlines), !display.isEmpty {
-                    return display
-                }
-                if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-                    return name
-                }
-                return nil
+                [display_name, name].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty })
             }
-
             private enum CodingKeys: String, CodingKey { case id, name, display_name, permission_protocol_version }
-
             public init(from decoder: Decoder) throws {
-                let values = try decoder.container(keyedBy: CodingKeys.self)
-                id = try values.decode(String.self, forKey: .id)
-                name = try? values.decodeIfPresent(String.self, forKey: .name)
-                display_name = try? values.decodeIfPresent(String.self, forKey: .display_name)
-                permission_protocol_version = try values.decode(Int.self, forKey: .permission_protocol_version)
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                id = try c.decode(String.self, forKey: .id); name = try? c.decodeIfPresent(String.self, forKey: .name)
+                display_name = try? c.decodeIfPresent(String.self, forKey: .display_name)
+                permission_protocol_version = try c.decode(Int.self, forKey: .permission_protocol_version)
                 guard permission_protocol_version == WebAgentProvider.hostPermissionProtocolVersion else {
-                    throw DecodingError.dataCorruptedError(forKey: .permission_protocol_version, in: values, debugDescription: "Unsupported host permission protocol version")
+                    throw DecodingError.dataCorruptedError(forKey: .permission_protocol_version, in: c, debugDescription: "Unsupported host permission protocol version")
                 }
             }
         }
 
         public struct HostModelProfile: Decodable, Equatable, Identifiable {
-            public let id: String
-            public let displayName: String
-            public let modelName: String
+            public let id, displayName, modelName: String
             public let provider: String?
             public let enabled: Bool
-
-            private enum CodingKeys: String, CodingKey {
-                case id
-                case profile_id
-                case display_name
-                case displayName
-                case model_name
-                case modelName
-                case modelId
-                case provider
-                case enabled
-            }
-
+            private enum CodingKeys: String, CodingKey { case id, profile_id, display_name, displayName, model_name, modelName, modelId, provider, enabled }
             public init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                let resolvedModel = decodeFirstNonBlankString(container, .model_name, .modelName, .modelId)
-                let resolvedID = decodeFirstNonBlankString(container, .id, .profile_id) ?? resolvedModel ?? UUID().uuidString
-                let resolvedDisplay = decodeFirstNonBlankString(container, .display_name, .displayName) ?? resolvedModel ?? resolvedID
-                self.id = resolvedID
-                self.modelName = resolvedModel ?? resolvedDisplay
-                self.displayName = resolvedDisplay
-                self.provider = decodeFirstNonBlankString(container, .provider)
-                self.enabled = decodeBoolish(container, .enabled) ?? true
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                let resolvedModel = decodeFirstNonBlankString(c, .model_name, .modelName, .modelId)
+                let resolvedID = decodeFirstNonBlankString(c, .id, .profile_id) ?? resolvedModel ?? UUID().uuidString
+                let resolvedDisplay = decodeFirstNonBlankString(c, .display_name, .displayName) ?? resolvedModel ?? resolvedID
+                id = resolvedID; modelName = resolvedModel ?? resolvedDisplay; displayName = resolvedDisplay
+                provider = decodeFirstNonBlankString(c, .provider); enabled = decodeBoolish(c, .enabled) ?? true
             }
         }
 
         public struct DefaultChatModelResolution: Decodable, Equatable {
-            public let kind: String?
-            public let profile_id: String?
-            public let model_id: String?
-            public let connection_id: String?
-
-            private enum CodingKeys: String, CodingKey {
-                case kind, profile_id, model_id, connection_id
-            }
-
+            public let kind, profile_id, model_id, connection_id: String?
+            private enum CodingKeys: String, CodingKey { case kind, profile_id, model_id, connection_id }
             public init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.kind = decodeFirstNonBlankString(container, .kind)
-                self.profile_id = decodeFirstNonBlankString(container, .profile_id)
-                self.model_id = decodeFirstNonBlankString(container, .model_id)
-                self.connection_id = decodeFirstNonBlankString(container, .connection_id)
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                kind = decodeFirstNonBlankString(c, .kind); profile_id = decodeFirstNonBlankString(c, .profile_id)
+                model_id = decodeFirstNonBlankString(c, .model_id); connection_id = decodeFirstNonBlankString(c, .connection_id)
             }
         }
 
         public let uploaded_skills: [HostUploadedSkill]
         public let uploaded_documents: [HostUploadedDocument]
         public let mcp_servers: [HostMCPServer]
-        public let enable_local_dev_tools: Bool?
+        public let enable_local_dev_tools, is_scratch_workspace: Bool?
         public let computer_use: HostComputerUseStatus?
         public let native_browser: HostNativeBrowserStatus?
         public let host_identity: HostIdentity?
         public let execution_backends: [ExecutionBackend]
-        public let execution_backend: String?
+        public let execution_backend, workspace_root, default_workspace_dir: String?
         public let messaging: Messaging?
         public let model_profiles: [HostModelProfile]
         public let default_chat_model_resolution: DefaultChatModelResolution?
-        public let workspace_root: String?
-        public let default_workspace_dir: String?
-        public let shared_root_dirs: [String]
-        public let is_scratch_workspace: Bool?
-        public let recent_workspaces: [String]
+        public let shared_root_dirs, recent_workspaces: [String]
 
         public var effectiveWorkspaceRoot: String? {
-            if let root = workspace_root?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
-                return root
-            }
-            if let def = default_workspace_dir?.trimmingCharacters(in: .whitespacesAndNewlines), !def.isEmpty {
-                return def
-            }
-            return nil
+            [workspace_root, default_workspace_dir].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty })
         }
-
-        public var defaultModelProfileID: String? {
-            default_chat_model_resolution?.profile_id
-        }
-
-        public var defaultModelID: String? {
-            default_chat_model_resolution?.model_id
-        }
-
+        public var defaultModelProfileID: String? { default_chat_model_resolution?.profile_id }
+        public var defaultModelID: String? { default_chat_model_resolution?.model_id }
         public func isDefaultModel(_ profile: HostModelProfile) -> Bool {
-            if let defaultPID = defaultModelProfileID, !defaultPID.isEmpty, profile.id == defaultPID {
-                return true
-            }
-            if let defaultMID = defaultModelID, !defaultMID.isEmpty, profile.modelName == defaultMID {
-                return true
-            }
+            if let pid = defaultModelProfileID, !pid.isEmpty, profile.id == pid { return true }
+            if let mid = defaultModelID, !mid.isEmpty, profile.modelName == mid { return true }
             return false
         }
 
         private enum CodingKeys: String, CodingKey {
-            case uploaded_skills
-            case uploaded_documents
-            case mcp_servers
-            case enable_local_dev_tools
-            case computer_use
-            case native_browser
-            case host_identity
-            case execution_backends
-            case execution_backend
-            case messaging
-            case model_profiles
-            case default_chat_model_resolution
-            case workspace_root
-            case workspaceRoot
-            case default_workspace_dir
-            case shared_root_dirs
-            case is_scratch_workspace
-            case recent_workspaces
+            case uploaded_skills, uploaded_documents, mcp_servers, enable_local_dev_tools, computer_use, native_browser
+            case host_identity, execution_backends, execution_backend, messaging, model_profiles, default_chat_model_resolution
+            case workspace_root, workspaceRoot, default_workspace_dir, shared_root_dirs, is_scratch_workspace, recent_workspaces
         }
 
         public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.uploaded_skills = decodeLossyArray(
-                HostUploadedSkill.self,
-                from: container,
-                forKey: .uploaded_skills
-            )
-            self.uploaded_documents = decodeLossyArray(
-                HostUploadedDocument.self,
-                from: container,
-                forKey: .uploaded_documents
-            )
-            self.mcp_servers = decodeLossyArray(
-                HostMCPServer.self,
-                from: container,
-                forKey: .mcp_servers
-            )
-            self.enable_local_dev_tools = decodeBoolish(container, .enable_local_dev_tools)
-            self.computer_use = try? container.decodeIfPresent(HostComputerUseStatus.self, forKey: .computer_use)
-            self.native_browser = try? container.decodeIfPresent(HostNativeBrowserStatus.self, forKey: .native_browser)
-            self.host_identity = try container.decodeIfPresent(HostIdentity.self, forKey: .host_identity)
-            self.execution_backends = decodeLossyArray(
-                ExecutionBackend.self,
-                from: container,
-                forKey: .execution_backends
-            )
-            self.execution_backend = try? container.decodeIfPresent(String.self, forKey: .execution_backend)
-            self.messaging = try? container.decodeIfPresent(Messaging.self, forKey: .messaging)
-            self.model_profiles = decodeLossyArray(
-                HostModelProfile.self,
-                from: container,
-                forKey: .model_profiles
-            )
-            self.default_chat_model_resolution = try? container.decodeIfPresent(
-                DefaultChatModelResolution.self,
-                forKey: .default_chat_model_resolution
-            )
-            self.workspace_root = decodeFirstNonBlankString(container, .workspace_root, .workspaceRoot)
-            self.default_workspace_dir = decodeFirstNonBlankString(container, .default_workspace_dir)
-            self.shared_root_dirs = decodeLossyStringArray(container, .shared_root_dirs) ?? []
-            self.is_scratch_workspace = decodeBoolish(container, .is_scratch_workspace)
-            self.recent_workspaces = decodeLossyStringArray(container, .recent_workspaces) ?? []
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            uploaded_skills = decodeLossyArray(HostUploadedSkill.self, from: c, forKey: .uploaded_skills)
+            uploaded_documents = decodeLossyArray(HostUploadedDocument.self, from: c, forKey: .uploaded_documents)
+            mcp_servers = decodeLossyArray(HostMCPServer.self, from: c, forKey: .mcp_servers)
+            enable_local_dev_tools = decodeBoolish(c, .enable_local_dev_tools)
+            computer_use = try? c.decodeIfPresent(HostComputerUseStatus.self, forKey: .computer_use)
+            native_browser = try? c.decodeIfPresent(HostNativeBrowserStatus.self, forKey: .native_browser)
+            host_identity = try c.decodeIfPresent(HostIdentity.self, forKey: .host_identity)
+            execution_backends = decodeLossyArray(ExecutionBackend.self, from: c, forKey: .execution_backends)
+            execution_backend = try? c.decodeIfPresent(String.self, forKey: .execution_backend)
+            messaging = try? c.decodeIfPresent(Messaging.self, forKey: .messaging)
+            model_profiles = decodeLossyArray(HostModelProfile.self, from: c, forKey: .model_profiles)
+            default_chat_model_resolution = try? c.decodeIfPresent(DefaultChatModelResolution.self, forKey: .default_chat_model_resolution)
+            workspace_root = decodeFirstNonBlankString(c, .workspace_root, .workspaceRoot)
+            default_workspace_dir = decodeFirstNonBlankString(c, .default_workspace_dir)
+            shared_root_dirs = decodeLossyStringArray(c, .shared_root_dirs) ?? []
+            is_scratch_workspace = decodeBoolish(c, .is_scratch_workspace)
+            recent_workspaces = decodeLossyStringArray(c, .recent_workspaces) ?? []
         }
     }
 
@@ -1361,45 +682,89 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
     }
 
+    private static let insecureHostMessage = "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."
+
+    private static func requireAllowedTransport(_ baseURL: URL) throws {
+        guard MobileHostTransportPolicy.allows(baseURL) else {
+            throw NolaError.llm(.invalidResponse(reason: insecureHostMessage))
+        }
+    }
+
+    private static func makeEndpoint(
+        baseURL: URL,
+        token: String,
+        pinnedCertificateSHA256: String? = nil,
+        registerPairedTailcat: Bool = true
+    ) throws -> AppleRemoteHostEndpoint {
+        try requireAllowedTransport(baseURL)
+        if registerPairedTailcat {
+            NolaTailcatTransport.register(
+                baseURL: baseURL, token: token,
+                hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
+                certificatePin: pinnedCertificateSHA256
+            )
+        }
+        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        return AppleRemoteHostEndpoint(baseURL: baseURL, token: token, clientName: "nola-ios", useMobilePrefix: false, session: session)
+    }
+
+    private func endpoint() -> AppleRemoteHostEndpoint {
+        AppleRemoteHostEndpoint(
+            baseURL: config.baseURL, token: config.token, clientName: "nola-ios", useMobilePrefix: false,
+            session: Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
+        )
+    }
+
+    private static func mapClientError(_ error: Error, baseURL: URL, useMobileProviderFailure: Bool = false) -> Error {
+        if let clientError = error as? AppleRemoteHostClientError {
+            switch clientError {
+            case .http(let status, let message):
+                if status == 401 || (!useMobileProviderFailure && status == 403) {
+                    let format = NSLocalizedString("chat.web_host.auth_failed", value: "Host authentication failed: %@", comment: "Host authentication failure message")
+                    return NolaError.llm(.invalidInput(reason: String(format: format, message)))
+                }
+                if useMobileProviderFailure {
+                    return NolaError.llm(.providerFailure(code: "http_\(status)", message: message, retryable: status >= 500))
+                }
+                return NolaError.llm(.invalidResponse(reason: message))
+            case .invalidEnvelope:
+                return NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge event"))
+            case .invalidURL:
+                return NolaError.llm(.invalidResponse(reason: "Invalid host URL"))
+            case .invalidResponse(let reason):
+                return NolaError.llm(.invalidResponse(reason: reason))
+            case .budgetExceeded(let reason):
+                return IOSApplicationRuntimeError.rejected(reason)
+            }
+        }
+        return friendlyHostError(error, baseURL: baseURL)
+    }
+
     public static func validateToken(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil,
                                      expectedHostID: String? = nil) async throws {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
+        try requireAllowedTransport(baseURL)
         let resolvedHostID = expectedHostID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let registeredTransient = (resolvedHostID?.isEmpty == false)
         if let resolvedHostID, !resolvedHostID.isEmpty {
-            NolaTailcatTransport.registerTransient(
-                origin: baseURL,
-                hostID: resolvedHostID,
-                token: token,
-                certificatePin: pinnedCertificateSHA256
-            )
+            NolaTailcatTransport.registerTransient(origin: baseURL, hostID: resolvedHostID, token: token, certificatePin: pinnedCertificateSHA256)
         } else if let pairedHostID = ModelSelectionManager.pairedWebHostIdentity(for: baseURL) {
             NolaTailcatTransport.register(baseURL: baseURL, token: token, hostID: pairedHostID, certificatePin: pinnedCertificateSHA256)
         }
-        let url = mobileURL(baseURL: baseURL, path: "me")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 50
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, registerPairedTailcat: false)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
+            let req = try AppleRemoteHostHTTP.makeRequest(
+                url: ep.url(path: "me"), method: "GET", token: token, clientName: "nola-ios",
+                timeout: 50, mobileCryptoHeader: false, clearAuthorizationHeader: true
+            )
+            _ = try await AppleRemoteHostHTTP.send(req, session: ep.session)
         } catch {
-            if registeredTransient {
-                NolaTailcatTransport.unregisterTransient(origin: baseURL)
-            }
-            throw friendlyHostError(error, baseURL: baseURL)
+            if registeredTransient { NolaTailcatTransport.unregisterTransient(origin: baseURL) }
+            throw mapClientError(error, baseURL: baseURL)
         }
     }
 
     private static func hostSettingsURL(baseURL: URL, modelsOnly: Bool) -> URL {
-        let url = mobileURL(baseURL: baseURL, path: "agent/settings")
-        return modelsOnly ? url.appending(queryItems: [.init(name: "view", value: "models")]) : url
+        AppleRemoteHostURL.hostSettingsURL(baseURL: baseURL, useMobilePrefix: false, modelsOnly: modelsOnly)
     }
 
     public static func fetchHostAgentSettings(baseURL: URL, token: String, pinnedCertificateSHA256: String? = nil,
@@ -1408,247 +773,73 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         let resolvedHostID = expectedHostID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let registeredTransient = (resolvedHostID?.isEmpty == false)
         if let resolvedHostID, !resolvedHostID.isEmpty {
-            NolaTailcatTransport.registerTransient(
-                origin: baseURL,
-                hostID: resolvedHostID,
-                token: token,
-                certificatePin: pinnedCertificateSHA256
-            )
+            NolaTailcatTransport.registerTransient(origin: baseURL, hostID: resolvedHostID, token: token, certificatePin: pinnedCertificateSHA256)
         } else {
             NolaTailcatTransport.register(baseURL: baseURL, token: token, hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL), certificatePin: pinnedCertificateSHA256)
         }
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let url = hostSettingsURL(baseURL: baseURL, modelsOnly: modelsOnly)
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 45
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, registerPairedTailcat: false)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host agent settings response"))
-            }
-            let decoded: [String: Any]
-            if object["type"] as? String == "encrypted" {
-                decoded = try decryptMobileJSON(object, token: token)
-            } else {
-                decoded = object
-            }
-            let normalized = try JSONSerialization.data(withJSONObject: decoded)
-            return try JSONDecoder().decode(HostAgentSettings.self, from: normalized)
+            let decoded = try await AppleRemoteHostAPI.fetchSettingsObject(endpoint: ep, modelsOnly: modelsOnly, timeout: 45)
+            return try JSONDecoder().decode(HostAgentSettings.self, from: JSONSerialization.data(withJSONObject: decoded))
         } catch {
-            if registeredTransient {
-                NolaTailcatTransport.unregisterTransient(origin: baseURL)
-            }
-            throw friendlyHostError(error, baseURL: baseURL)
+            if registeredTransient { NolaTailcatTransport.unregisterTransient(origin: baseURL) }
+            throw mapClientError(error, baseURL: baseURL)
         }
     }
 
     public static func requestWebManagementURL(
-        baseURL: URL,
-        token: String,
-        target: String = "/settings#channels",
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, target: String = "/settings#channels", pinnedCertificateSHA256: String? = nil
     ) async throws -> URL {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        NolaTailcatTransport.register(baseURL: baseURL, token: token, hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL), certificatePin: pinnedCertificateSHA256)
-        let url = mobileURL(baseURL: baseURL, path: "web-handoff")
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 45
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(
-            ["target": target],
-            token: token
-        ))
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid Host browser handoff response"))
-            }
-            let object = root["type"] as? String == "encrypted"
-                ? try decryptMobileJSON(root, token: token)
-                : root
-            guard let path = object["path"] as? String,
-                  let managementURL = controlPlaneURL(baseURL: baseURL, path: path) else {
-                throw NolaError.llm(.invalidResponse(reason: "Host browser handoff did not include a valid path"))
-            }
-            return managementURL
+            return try await AppleRemoteHostAPI.requestWebManagementURL(endpoint: ep, target: target, timeout: 45)
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL)
         }
     }
 
     public static func parseDocumentAttachment(
-        baseURL: URL,
-        token: String,
-        filename: String,
-        mimeType: String,
-        base64Data: String,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, filename: String, mimeType: String, base64Data: String, pinnedCertificateSHA256: String? = nil
     ) async throws -> String {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let url = mobileURL(baseURL: baseURL, path: "attachments/parse")
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        // The Host emits an SSE comment heartbeat every 15 seconds. Keep a
-        // wider idle allowance for transient LAN stalls without imposing a
-        // total duration limit on long-running Agent turns.
-        request.timeoutInterval = 120
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        let payload: [String: Any] = [
-            "filename": filename,
-            "mime_type": mimeType,
-            "data_base64": base64Data
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(payload, token: token))
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256, registerPairedTailcat: false)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host attachment parse response"))
-            }
-            let decoded: [String: Any]
-            if object["type"] as? String == "encrypted" {
-                decoded = try decryptMobileJSON(object, token: token)
-            } else {
-                decoded = object
-            }
+            let decoded = try await AppleRemoteHostHTTP.sendJSONObject(
+                endpoint: ep, url: ep.url(path: "attachments/parse"), method: "POST", timeout: 120,
+                jsonBody: ["filename": filename, "mime_type": mimeType, "data_base64": base64Data], encryptBody: true
+            )
             if let extracted = decoded["extracted"] as? Bool, !extracted {
                 throw NolaError.llm(.invalidResponse(reason: "Host parser could not extract text from this document"))
             }
-            guard let text = decoded["text"] as? String,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let text = decoded["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw NolaError.llm(.invalidResponse(reason: "Host parser returned empty text"))
             }
             return text
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL)
         }
     }
 
     public static func fetchWorkspaceDirectories(
-        baseURL: URL,
-        token: String,
-        path: String? = nil,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, path: String? = nil, pinnedCertificateSHA256: String? = nil
     ) async throws -> IOSHostWorkspaceDirectoryListing {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        var url = mobileURL(baseURL: baseURL, path: "workspace/directories")
-        if let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-            url = url.appending(queryItems: [URLQueryItem(name: "path", value: trimmed)])
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host workspace directories response"))
-            }
-            let decoded: [String: Any]
-            if object["type"] as? String == "encrypted" {
-                decoded = try decryptMobileJSON(object, token: token)
-            } else {
-                decoded = object
-            }
-            let normalized = try JSONSerialization.data(withJSONObject: decoded)
-            return try JSONDecoder().decode(IOSHostWorkspaceDirectoryListing.self, from: normalized)
+            return try await AppleRemoteHostAPI.fetchWorkspaceDirectories(endpoint: ep, path: path, timeout: 30)
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL)
         }
     }
 
     public static func updateConversationWorkspace(
-        baseURL: URL,
-        token: String,
-        conversationId: String,
-        workspaceRoot: String,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, conversationId: String, workspaceRoot: String, pinnedCertificateSHA256: String? = nil
     ) async throws -> (workspaceRoot: String, isScratch: Bool) {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let trimmedConversationId = conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedConversationId.isEmpty else {
-            throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
-        }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(trimmedConversationId)/workspace")
-        var request = URLRequest(url: url)
-        request.httpMethod = "PATCH"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(
-            ["workspace_root": workspaceRoot],
-            token: token
-        ))
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateHTTP(response: response, data: data)
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host workspace update response"))
-            }
-            let decoded: [String: Any]
-            if object["type"] as? String == "encrypted" {
-                decoded = try decryptMobileJSON(object, token: token)
-            } else {
-                decoded = object
-            }
-            let resolvedPath = (decoded["workspace_root"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let isScratch = (decoded["is_scratch_workspace"] as? Bool) ?? false
-            return (
-                workspaceRoot: (resolvedPath?.isEmpty == false ? resolvedPath! : workspaceRoot),
-                isScratch: isScratch
+            return try await AppleRemoteHostAPI.updateConversationWorkspace(
+                endpoint: ep, conversationID: conversationId, workspaceRoot: workspaceRoot, timeout: 30
             )
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL)
         }
     }
 
@@ -1713,143 +904,35 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     static func fetchExecutionBackendsUsage(
-        baseURL: URL,
-        token: String,
-        backendID: String? = nil,
-        refresh: Bool = false,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, backendID: String? = nil, refresh: Bool = false, pinnedCertificateSHA256: String? = nil
     ) async throws -> [HostAgentSettings.ExecutionBackend] {
-        struct UsageResponse: Decodable {
-            let backends: [HostAgentSettings.ExecutionBackend]
-            private enum CodingKeys: String, CodingKey { case backends }
-            init(from decoder: Decoder) throws {
-                let c = try decoder.container(keyedBy: CodingKeys.self)
-                self.backends = (try? c.decodeIfPresent([HostAgentSettings.ExecutionBackend].self, forKey: .backends)) ?? []
-            }
-        }
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        var url = mobileURL(baseURL: baseURL, path: "execution-backends/usage")
-        if var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-            var queryItems: [URLQueryItem] = []
-            if let trimmed = backendID?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                queryItems.append(URLQueryItem(name: "backend_id", value: trimmed))
-            }
-            if refresh {
-                queryItems.append(URLQueryItem(name: "refresh", value: "true"))
-            }
-            if !queryItems.isEmpty {
-                components.queryItems = queryItems
-                if let composed = components.url {
-                    url = composed
-                }
-            }
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateMobileHTTP(response: response, data: data, token: token)
-            let decodedData = try unwrapMobileResponseData(data, token: token)
-            return try JSONDecoder().decode(UsageResponse.self, from: decodedData).backends
+            return try await AppleRemoteHostAPI.fetchExecutionBackendsUsage(endpoint: ep, backendID: backendID, refresh: refresh, timeout: 30)
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
         }
     }
 
     static func fetchConversationRuntimeSnapshot(
-        baseURL: URL,
-        token: String,
-        conversationID: String,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, conversationID: String, pinnedCertificateSHA256: String? = nil
     ) async throws -> AppleConversationRuntimeSnapshot {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let trimmedConversationId = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedConversationId.isEmpty else {
-            throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
-        }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(trimmedConversationId)/runtime-snapshot")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateMobileHTTP(response: response, data: data, token: token)
-            let decodedData = try unwrapMobileResponseData(data, token: token)
-            return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
+            return try await AppleRemoteHostAPI.fetchConversationRuntimeSnapshot(endpoint: ep, conversationID: conversationID, timeout: 30)
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
         }
     }
 
     static func patchConversationControlState(
-        baseURL: URL,
-        token: String,
-        conversationID: String,
-        patch: AppleConversationControlPatch,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, conversationID: String, patch: AppleConversationControlPatch, pinnedCertificateSHA256: String? = nil
     ) async throws -> AppleConversationRuntimeSnapshot {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let trimmedConversationId = conversationID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedConversationId.isEmpty else {
-            throw NolaError.llm(.invalidResponse(reason: "Conversation identifier is required."))
-        }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        let url = mobileURL(baseURL: baseURL, path: "chat/conversations/\(trimmedConversationId)/runtime-state")
-        var request = URLRequest(url: url)
-        request.httpMethod = "PATCH"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        let patchData = try JSONEncoder().encode(patch)
-        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSONData(
-            patchData,
-            token: token
-        ))
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateMobileHTTP(response: response, data: data, token: token)
-            let decodedData = try unwrapMobileResponseData(data, token: token)
-            return try JSONDecoder().decode(AppleConversationRuntimeSnapshot.self, from: decodedData)
+            return try await AppleRemoteHostAPI.patchConversationControlState(endpoint: ep, conversationID: conversationID, patch: patch, timeout: 30)
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
         }
     }
 
@@ -1972,62 +1055,28 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public static func searchHostGitHubSkills(
-        baseURL: URL,
-        token: String,
-        query: String,
-        limit: Int = 10,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, query: String, limit: Int = 10, pinnedCertificateSHA256: String? = nil
     ) async throws -> [IOSHostGitHubSkillSearchResult] {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedQuery.isEmpty else {
-            return []
-        }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        let boundedLimit = min(max(limit, 1), 30)
-        var url = mobileURL(baseURL: baseURL, path: "mobile/skills/github/search")
-        url = url.appending(queryItems: [
+        guard !trimmedQuery.isEmpty else { return [] }
+        let url = ep.url(path: "mobile/skills/github/search").appending(queryItems: [
             URLQueryItem(name: "q", value: trimmedQuery),
-            URLQueryItem(name: "limit", value: String(boundedLimit)),
+            URLQueryItem(name: "limit", value: String(min(max(limit, 1), 30))),
         ])
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateMobileHTTP(response: response, data: data, token: token)
-            guard let decoded = try decodeMobileResponseObject(data, token: token) else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host GitHub skill search response"))
-            }
+            let decoded = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: ep, url: url, method: "GET", timeout: 30)
             if (decoded["ok"] as? Bool) == false {
-                let message = (decoded["message"] as? String)
-                    ?? (decoded["error"] as? String)
-                    ?? "GitHub skill search failed"
                 throw NolaError.llm(.providerFailure(
                     code: (decoded["error"] as? String) ?? "github_error",
-                    message: message,
+                    message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill search failed",
                     retryable: false
                 ))
             }
-            guard let resultsObj = decoded["results"] else {
-                return []
-            }
-            let resultsData = try JSONSerialization.data(withJSONObject: resultsObj)
-            return try JSONDecoder().decode([IOSHostGitHubSkillSearchResult].self, from: resultsData)
+            guard let resultsObj = decoded["results"] else { return [] }
+            return try JSONDecoder().decode([IOSHostGitHubSkillSearchResult].self, from: JSONSerialization.data(withJSONObject: resultsObj))
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
         }
     }
 
@@ -2055,65 +1104,32 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public static func installHostGitHubSkill(
-        baseURL: URL,
-        token: String,
-        source: String,
-        skillPath: String? = nil,
-        pinnedCertificateSHA256: String? = nil
+        baseURL: URL, token: String, source: String, skillPath: String? = nil, pinnedCertificateSHA256: String? = nil
     ) async throws -> IOSHostGitHubSkillInstallResult {
-        guard MobileHostTransportPolicy.allows(baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
+        let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSource.isEmpty else {
-            throw NolaError.llm(.providerFailure(
-                code: "invalid_source",
-                message: "missing 'source' (owner/repo or https://github.com/...)",
-                retryable: false
-            ))
+            throw NolaError.llm(.providerFailure(code: "invalid_source", message: "missing 'source' (owner/repo or https://github.com/...)", retryable: false))
         }
-        NolaTailcatTransport.register(
-            baseURL: baseURL,
-            token: token,
-            hostID: ModelSelectionManager.pairedWebHostIdentity(for: baseURL),
-            certificatePin: pinnedCertificateSHA256
-        )
-        let url = mobileURL(baseURL: baseURL, path: "mobile/skills/github/install")
         var payload: [String: Any] = ["source": trimmedSource]
         if let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedPath.isEmpty {
             payload["skill_path"] = trimmedPath
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 60
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        request.httpBody = try JSONSerialization.data(withJSONObject: encryptMobileJSON(payload, token: token))
-        applyMobileAuth(to: &request, token: token)
-
-        let session = makeURLSession(pinnedCertificateSHA256: Config.normalizedFingerprint(pinnedCertificateSHA256))
         do {
-            let (data, response) = try await session.data(for: request)
-            try validateMobileHTTP(response: response, data: data, token: token)
-            guard let decoded = try decodeMobileResponseObject(data, token: token) else {
-                throw NolaError.llm(.invalidResponse(reason: "Invalid host GitHub skill install response"))
-            }
+            let decoded = try await AppleRemoteHostHTTP.sendJSONObject(
+                endpoint: ep, url: ep.url(path: "mobile/skills/github/install"), method: "POST", timeout: 60, jsonBody: payload, encryptBody: true
+            )
             if (decoded["ok"] as? Bool) == false {
-                let message = (decoded["message"] as? String)
-                    ?? (decoded["error"] as? String)
-                    ?? "GitHub skill install failed"
                 throw NolaError.llm(.providerFailure(
                     code: (decoded["error"] as? String) ?? "install_error",
-                    message: message,
+                    message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill install failed",
                     retryable: false
                 ))
             }
             let installedObj = decoded["installed"] ?? decoded
-            let installedData = try JSONSerialization.data(withJSONObject: installedObj)
-            return try JSONDecoder().decode(IOSHostGitHubSkillInstallResult.self, from: installedData)
+            return try JSONDecoder().decode(IOSHostGitHubSkillInstallResult.self, from: JSONSerialization.data(withJSONObject: installedObj))
         } catch {
-            throw friendlyHostError(error, baseURL: baseURL)
+            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
         }
     }
 
@@ -2332,30 +1348,22 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             throw IOSApplicationRuntimeError.rejected("Auxiliary request requires a paired secure Host transport")
         }
         let encoded = try JSONEncoder().encode(input)
-        guard encoded.count <= 512 * 1024,
-              let payload = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
+        guard encoded.count <= 512 * 1024, let payload = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
             throw IOSApplicationRuntimeError.rejected("Invalid bounded auxiliary request")
         }
-        var request = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "mobile/auxiliary/\(path)"))
-        request.httpMethod = "POST"; request.timeoutInterval = timeout
-        request.httpBody = try JSONSerialization.data(withJSONObject: Self.encryptMobileJSON(payload, token: config.token))
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
+        let ep = endpoint()
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: ep.url(path: "mobile/auxiliary/\(path)"), method: "POST", token: config.token, clientName: "nola-ios",
+            timeout: timeout, jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
+        )
         let data: Data
         let response: URLResponse
         if let streamLoader {
             let loaded = try await streamLoader(request)
-            var collected = Data()
-            for try await byte in loaded.bytes {
-                guard collected.count < 4 * 1024 * 1024 else { throw IOSApplicationRuntimeError.rejected("Auxiliary response exceeds budget") }
-                collected.append(byte)
-            }
-            data = collected; response = loaded.response
+            data = try await AppleRemoteHostHTTP.collectBoundedBytes(loaded.bytes, limit: 4 * 1024 * 1024)
+            response = loaded.response
         } else {
-            let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await ep.session.data(for: request)
         }
         try Self.validateHTTP(response: response, data: data)
         guard data.count <= 4 * 1024 * 1024,
@@ -2601,71 +1609,36 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     public func submitHostPermissionDecision(_ payload: [String: Any]) async throws {
-        guard MobileHostTransportPolicy.allows(config.baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let conversationID = (payload["session_id"] as? String)
-            ?? (payload["conversation_id"] as? String)
-            ?? "default"
-        var request = URLRequest(
-            url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationID)/permission")
+        try Self.requireAllowedTransport(config.baseURL)
+        let conversationID = (payload["session_id"] as? String) ?? (payload["conversation_id"] as? String) ?? "default"
+        let ep = endpoint()
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: ep.url(path: "chat/conversations/\(conversationID)/permission"), method: "POST",
+            token: config.token, clientName: "nola-ios", jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
         )
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = try JSONSerialization.data(
-            withJSONObject: Self.encryptMobileJSON(payload, token: config.token)
-        )
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
-
-        let session = Self.makeURLSession(
-            pinnedCertificateSHA256: config.pinnedCertificateSHA256
-        )
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await ep.session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
     }
 
     func cancelHostGeneration(identity: IOSRemoteSubmissionIdentity) async throws {
-        guard identity.source_host_id == journalSourceHostID,
-              identity.client_id == observationClientID else {
+        guard identity.source_host_id == journalSourceHostID, identity.client_id == observationClientID else {
             throw NolaError.llm(.invalidResponse(reason: "Cancellation must retain its admitted submission owner."))
         }
-        guard MobileHostTransportPolicy.allows(config.baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        var request = URLRequest(
-            url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(identity.conversation_id)/cancel")
+        try Self.requireAllowedTransport(config.baseURL)
+        let ep = endpoint()
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: ep.url(path: "chat/conversations/\(identity.conversation_id)/cancel"), method: "POST",
+            token: config.token, clientName: "nola-ios",
+            jsonBody: try AppleRemoteCancellationRequest(identity: identity).object(),
+            encryptBody: true, clearAuthorizationHeader: true
         )
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = try JSONSerialization.data(
-            withJSONObject: Self.encryptMobileJSON(
-                try AppleRemoteCancellationRequest(identity: identity).object(),
-                token: config.token
-            )
-        )
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
-
         if let streamLoader {
             let loaded = try await streamLoader(request)
-            var data = Data()
-            for try await byte in loaded.bytes {
-                guard data.count < 64 * 1024 else { throw IOSApplicationRuntimeError.rejected("Cancellation response exceeds control limit") }
-                data.append(byte)
-            }
+            let data = try await AppleRemoteHostHTTP.collectBoundedBytes(loaded.bytes, limit: 64 * 1024)
             try Self.validateHTTP(response: loaded.response, data: data)
             return
         }
-
-        let session = Self.makeURLSession(
-            pinnedCertificateSHA256: config.pinnedCertificateSHA256
-        )
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await ep.session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
     }
 
@@ -2721,78 +1694,38 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard MobileHostTransportPolicy.allows(config.baseURL) else {
-                        throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-                    }
-                    let baseEventsURL = Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationId)/tasks/events")
+                    try Self.requireAllowedTransport(config.baseURL)
+                    let ep = endpoint()
+                    let baseEventsURL = ep.url(path: "chat/conversations/\(conversationId)/tasks/events")
                     var components = URLComponents(url: baseEventsURL, resolvingAgainstBaseURL: false)
                     components?.queryItems = [
                         URLQueryItem(name: "conversationId", value: conversationId),
                         URLQueryItem(name: "afterCursor", value: String(afterCursor)),
                         URLQueryItem(name: "timeoutMs", value: "25000"),
                     ]
-                    var request = URLRequest(url: components?.url ?? baseEventsURL)
-                    request.httpMethod = "GET"
-                    request.timeoutInterval = 35
-                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-                    Self.applyMobileAuth(to: &request, token: config.token)
-
-                    let session = Self.makeURLSession(
-                        pinnedCertificateSHA256: config.pinnedCertificateSHA256
+                    let request = try AppleRemoteHostHTTP.makeRequest(
+                        url: components?.url ?? baseEventsURL, method: "GET", token: config.token, clientName: "nola-ios",
+                        timeout: 35, accept: "text/event-stream", clearAuthorizationHeader: true
                     )
-                    let (bytes, response) = try await session.bytes(for: request)
-                    if let http = response as? HTTPURLResponse,
-                       !(200 ... 299).contains(http.statusCode) {
+                    let (bytes, response) = try await ep.session.bytes(for: request)
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                         throw IOSRunObservationTransportError.http(http.statusCode)
                     }
-
-                    var dataLines: [String] = []
-                    func flushFrame() throws {
-                        guard let raw = Self.sseFramePayload(from: dataLines) else {
-                            dataLines.removeAll()
-                            return
-                        }
-                        dataLines.removeAll()
-                        guard raw != "[DONE]",
-                              let data = raw.data(using: .utf8),
-                              let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                            return
-                        }
-                        let decoded = envelope["type"] as? String == "encrypted"
-                            ? try Self.decryptMobileJSON(envelope, token: config.token)
-                            : envelope
-                        if decoded["type"] as? String == "conversation_removed",
-                           decoded["conversationId"] as? String == conversationId {
+                    try await AppleSSEFrameParser.consumeFrames(bytes: bytes) { raw in
+                        guard let decoded = try AppleSSEFrameParser.decodeJSONFrame(raw, token: config.token) else { return false }
+                        if decoded["type"] as? String == "conversation_removed", decoded["conversationId"] as? String == conversationId {
                             throw IOSRunObservationTransportError.http(404)
                         }
-                        guard decoded["type"] as? String == "task_projection" else { return }
-                        continuation.yield(try WebAgentTaskProjectionEvent.decode(decoded, conversationID: conversationId, after: afterCursor))
-                    }
-
-                    // AsyncLineSequence omits empty lines; SSE uses them as
-                    // frame boundaries. Preserve raw framing like consumeEvents.
-                    var lineFramer = WebAgentSSELineFramer()
-                    var iterator = bytes.makeAsyncIterator()
-                    while let byte = try await IOSHTTPByteIterator.next(&iterator) {
-                        try Task.checkCancellation()
-                        if let line = lineFramer.append(byte) {
-                            if line.trimmingCharacters(in: .newlines).isEmpty {
-                                try flushFrame()
-                            } else if let value = Self.sseDataLineValue(line) {
-                                dataLines.append(value)
-                            }
+                        if decoded["type"] as? String == "task_projection" {
+                            continuation.yield(try WebAgentTaskProjectionEvent.decode(decoded, conversationID: conversationId, after: afterCursor))
                         }
+                        return false
                     }
-                    if let line = lineFramer.finish(), let value = Self.sseDataLineValue(line) {
-                        dataLines.append(value)
-                    }
-                    try flushFrame()
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    continuation.finish(throwing: Self.mapClientError(error, baseURL: config.baseURL))
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -2800,62 +1733,25 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     private func submitHostTaskPayload(path: String, payload: [String: Any]) async throws -> Data {
-        guard MobileHostTransportPolicy.allows(config.baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        var request = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: path))
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = try JSONSerialization.data(
-            withJSONObject: Self.encryptMobileJSON(payload, token: config.token)
+        try Self.requireAllowedTransport(config.baseURL)
+        let ep = endpoint()
+        let decoded = try await AppleRemoteHostHTTP.sendJSONObject(
+            endpoint: ep, url: ep.url(path: path), method: "POST", jsonBody: payload, encryptBody: true
         )
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
-
-        let session = Self.makeURLSession(
-            pinnedCertificateSHA256: config.pinnedCertificateSHA256
-        )
-        let (data, response) = try await session.data(for: request)
-        try Self.validateHTTP(response: response, data: data)
-        guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NolaError.llm(.invalidResponse(reason: "Invalid Host task response."))
-        }
-        let decoded = envelope["type"] as? String == "encrypted"
-            ? try Self.decryptMobileJSON(envelope, token: config.token)
-            : envelope
         return try JSONSerialization.data(withJSONObject: decoded)
     }
 
     public func submitDeviceToolResult(_ payload: [String: Any]) async throws {
-        guard MobileHostTransportPolicy.allows(config.baseURL) else {
-            throw NolaError.llm(.invalidResponse(reason: "Public Web Host addresses require HTTPS. HTTP is limited to this device or a private local network."))
-        }
-        let conversationID = [
-            payload["conversation_id"] as? String,
-            payload["session_id"] as? String,
-            payload["conversationId"] as? String,
-        ]
+        try Self.requireAllowedTransport(config.baseURL)
+        let conversationID = [payload["conversation_id"] as? String, payload["session_id"] as? String, payload["conversationId"] as? String]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? "default"
-        var request = URLRequest(
-            url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationID)/device-tool")
+        let ep = endpoint()
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: ep.url(path: "chat/conversations/\(conversationID)/device-tool"), method: "POST",
+            token: config.token, clientName: "nola-ios", jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
         )
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.httpBody = try JSONSerialization.data(
-            withJSONObject: Self.encryptMobileJSON(payload, token: config.token)
-        )
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
-
-        let session = Self.makeURLSession(
-            pinnedCertificateSHA256: config.pinnedCertificateSHA256
-        )
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await ep.session.data(for: request)
         try Self.validateHTTP(response: response, data: data)
     }
 
@@ -2983,39 +1879,16 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             let result: Response = try await pairedReadRequest(Request(expected_host_id: source, client_id: config.clientId, input: input),
                 path: "chat/conversations/\(input.interaction.identity.owner.conversation_id)/ui-interactions", responseByteLimit: 2 * 1024 * 1024,
                 requestByteLimit: 128 * 1024)
-            switch result.status {
-            case "committed":
-                guard let receipt = result.receipt,
-                      receipt.snapshot.identity == input.interaction.identity,
-                      receipt.snapshot.revision > input.interaction.expected_surface_revision,
-                      receipt.snapshot.revision - input.interaction.expected_surface_revision == 1,
-                      receipt.queued_submission_id == nil || receipt.queued_submission_id == input.submission_id else {
-                    return .unknown("UI receipt identity or revision changed")
-                }
-                return .committed(receipt)
-            case "rejected", "conflict": return .rejected(result.message ?? "UI interaction was rejected")
-            case "unknown": return .unknown(result.message ?? "UI interaction outcome is unknown")
-            default: return .unknown("Invalid UI interaction outcome")
-            }
+            return AppleRemoteHostAPI.evaluateUISubmissionResponse(
+                status: result.status, receipt: result.receipt, message: result.message, input: input,
+                mismatchMessage: "UI receipt identity or revision changed",
+                rejectedDefault: "UI interaction was rejected",
+                unknownDefault: result.status == "unknown" ? "UI interaction outcome is unknown" : "Invalid UI interaction outcome"
+            )
         } catch { return .unknown(error.localizedDescription) }
     }
 
-    nonisolated struct UIQueueHead: Decodable, Sendable {
-        var submission_text: String? = nil
-        let command_id: String
-        let kind: String
-        let user_message_id: String?
-        let lease_owner: String?
-        let lease_until_ms: Int64?
-
-        func validate() throws {
-            guard !command_id.isEmpty,
-                  (lease_owner == nil) == (lease_until_ms == nil),
-                  ["user_input", "active_submission", "permission_policy", "task_terminal", "task_guidance"].contains(kind) else {
-                throw IOSApplicationRuntimeError.invalidResponse
-            }
-        }
-    }
+    typealias UIQueueHead = AppleUIQueueHead
 
     nonisolated struct UIQueueState: Decodable, Sendable {
         let head: UIQueueHead?
@@ -3030,7 +1903,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             dispatch = try fields.decodeIfPresent(IOSSourceSubmissionReceipt.self, forKey: .dispatch)
         }
         func validate(hostID: String, clientID: String, conversationID: String) throws {
-            try head?.validate()
+            if let head, !head.isValid() { throw IOSApplicationRuntimeError.invalidResponse }
             guard let receipt = dispatch else { return }
             guard let head, receipt.protocol_version == 1,
                   receipt.identity.source_host_id == hostID, receipt.identity.client_id == clientID,
@@ -3118,89 +1991,40 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return surfaces
     }
 
-    private func encodeV2Body(_ body: [String: Any], onto req: inout URLRequest) throws {
-        if !config.token.isEmpty {
-            req.httpBody = try JSONSerialization.data(withJSONObject: Self.encryptMobileJSON(body, token: config.token))
-            req.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        } else {
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        Self.applyMobileAuth(to: &req, token: config.token)
-    }
-
     public func v2RespondPermission(conversationID: String, requestID: String, allow: Bool, scope: String = "once") async throws {
-        var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationID)/permission"))
-        req.httpMethod = "POST"
-        try encodeV2Body(["request_id": requestID, "allow": allow, "scope": scope], onto: &req)
-        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        let (_, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NolaError.llm(.invalidResponse(reason: "Permission response failed (\(http.statusCode))"))
+        do {
+            try await AppleRemoteHostAPI.v2RespondPermission(endpoint: endpoint(), conversationID: conversationID, requestID: requestID, allow: allow, scope: scope)
+        } catch let error as AppleRemoteHostClientError {
+            throw Self.mapClientError(error, baseURL: config.baseURL)
         }
     }
 
     public func v2RespondUserInput(conversationID: String, requestID: String, answer: String?) async throws {
-        var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationID)/user-input"))
-        req.httpMethod = "POST"
-        var body: [String: Any] = ["request_id": requestID]
-        if let answer { body["answer"] = answer }
-        try encodeV2Body(body, onto: &req)
-        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        let (_, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NolaError.llm(.invalidResponse(reason: "User input response failed (\(http.statusCode))"))
+        do {
+            try await AppleRemoteHostAPI.v2RespondUserInput(endpoint: endpoint(), conversationID: conversationID, requestID: requestID, answer: answer)
+        } catch let error as AppleRemoteHostClientError {
+            throw Self.mapClientError(error, baseURL: config.baseURL)
         }
     }
 
     @discardableResult
     public func v2SubmitUiInteraction(conversationId: String, interaction: [String: Any]) async throws -> [String: Any] {
-        var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationId)/ui-interactions"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        try encodeV2Body(interaction, onto: &req)
-        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        let (data, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NolaError.llm(.invalidResponse(reason: "UI interaction submission failed (\(http.statusCode))"))
+        do {
+            let body = try JSONSerialization.data(withJSONObject: interaction)
+            let data = try await AppleRemoteHostAPI.v2SubmitUiInteractionData(endpoint: endpoint(), conversationID: conversationId, interactionData: body)
+            return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        } catch let error as AppleRemoteHostClientError {
+            throw Self.mapClientError(error, baseURL: config.baseURL)
         }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        if object["type"] as? String == "encrypted", !config.token.isEmpty {
-            return (try? Self.decryptMobileJSON(object, token: config.token)) ?? object
-        }
-        return object
     }
 
     public func v2ListUiSurfaces(conversationId: String) async throws -> [AgentCoreJSONValue] {
-        var req = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(conversationId)/ui-surfaces"))
-        req.httpMethod = "GET"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        Self.applyMobileAuth(to: &req, token: config.token)
-        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        let (data, resp) = try await session.data(for: req)
-        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw NolaError.llm(.invalidResponse(reason: "UI surfaces fetch failed (\(http.statusCode))"))
+        do {
+            let dicts = try await AppleRemoteHostAPI.v2ListUiSurfacesRaw(endpoint: endpoint(), conversationID: conversationId)
+            return dicts.compactMap { Self.coreJSONValue(from: $0) }
+        } catch let error as AppleRemoteHostClientError {
+            throw Self.mapClientError(error, baseURL: config.baseURL)
         }
-        guard let rawObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        let object: [String: Any]
-        if rawObject["type"] as? String == "encrypted", !config.token.isEmpty {
-            object = (try? Self.decryptMobileJSON(rawObject, token: config.token)) ?? rawObject
-        } else {
-            object = rawObject
-        }
-        let rawSurfaces = (object["surfaces"] as? [Any]) ?? (object["result"] as? [Any]) ?? []
-        var result: [AgentCoreJSONValue] = []
-        for item in rawSurfaces {
-            if let dict = item as? [String: Any],
-               let phase = (dict["phase"] as? String)?.lowercased(),
-               phase == "deleted" {
-                continue
-            }
-            if let value = Self.coreJSONValue(from: item) {
-                result.append(value)
-            }
-        }
-        return result
     }
 
     func observeRun(_ input: IOSRunObservationRequest) async throws -> IOSRunObservation? {
@@ -3328,22 +2152,18 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                         throw IOSApplicationRuntimeError.rejected("Resume requires an exact recoverable paired Host Run")
                     }
                     try run.validate(conversation: run.conversation_id, client: config.clientId, previous: nil)
-                    var request = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: "chat/conversations/\(run.conversation_id)/messages"))
-                    request.httpMethod = "POST"; request.timeoutInterval = 60
-                    request.httpBody = try JSONSerialization.data(withJSONObject: Self.encryptMobileJSON([
-                        "conversation_id": run.conversation_id, "expected_run_id": run.run_id,
-                        "expected_host_id": host, "client_id": config.clientId,
-                    ], token: config.token))
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-                    Self.applyMobileAuth(to: &request, token: config.token)
+                    let ep = endpoint()
+                    let request = try AppleRemoteHostHTTP.makeRequest(
+                        url: ep.url(path: "chat/conversations/\(run.conversation_id)/messages"), method: "POST",
+                        token: config.token, clientName: "nola-ios", timeout: 60, accept: "text/event-stream",
+                        jsonBody: ["conversation_id": run.conversation_id, "expected_run_id": run.run_id, "expected_host_id": host, "client_id": config.clientId],
+                        encryptBody: true, clearAuthorizationHeader: true
+                    )
                     if let streamLoader {
                         let loaded = try await streamLoader(request)
                         try await consumeEvents(bytes: loaded.bytes, response: loaded.response, continuation: continuation)
                     } else {
-                        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-                        let (bytes, response) = try await session.bytes(for: request)
+                        let (bytes, response) = try await ep.session.bytes(for: request)
                         try await consumeEvents(bytes: bytes, response: response, continuation: continuation)
                     }
                     continuation.finish()
@@ -3365,7 +2185,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return value
     }
 
-    private enum PairedReadEnvelope: Equatable { case result, sourceProjection, goalControl, agentRooms }
+    private typealias PairedReadEnvelope = ApplePairedReadEnvelope
 
     private func pairedGetRequest<Result: Decodable & Sendable>(
         queryItems: [URLQueryItem],
@@ -3380,25 +2200,18 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         }
         let baseURL = Self.mobileURL(baseURL: config.baseURL, path: path)
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        if !queryItems.isEmpty {
-            components?.queryItems = queryItems
-        }
-        var request = URLRequest(url: components?.url ?? baseURL)
-        request.httpMethod = "GET"
-        request.timeoutInterval = timeout
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
-        return try await executePairedReadRequest(
-            request,
-            source: source,
-            envelope: responseEnvelope,
-            responseByteLimit: responseByteLimit,
-            acceptedStatusCodes: acceptedStatusCodes
+        if !queryItems.isEmpty { components?.queryItems = queryItems }
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: components?.url ?? baseURL, method: "GET", token: config.token, clientName: "nola-ios",
+            timeout: timeout, clearAuthorizationHeader: true
         )
+        return try await executePairedReadRequest(request, source: source, envelope: responseEnvelope, responseByteLimit: responseByteLimit, acceptedStatusCodes: acceptedStatusCodes)
     }
 
-    private func pairedReadRequest<Input: Encodable, Result: Decodable & Sendable>(_ input: Input, path: String, envelope responseEnvelope: PairedReadEnvelope = .result, timeout: TimeInterval = 30, responseByteLimit: Int = 512 * 1024, requestByteLimit: Int = 64 * 1024, acceptedStatusCodes: Set<Int>? = nil) async throws -> Result {
+    private func pairedReadRequest<Input: Encodable, Result: Decodable & Sendable>(
+        _ input: Input, path: String, envelope responseEnvelope: PairedReadEnvelope = .result,
+        timeout: TimeInterval = 30, responseByteLimit: Int = 512 * 1024, requestByteLimit: Int = 64 * 1024, acceptedStatusCodes: Set<Int>? = nil
+    ) async throws -> Result {
         guard let source = config.expectedHostId, MobileHostTransportPolicy.allows(config.baseURL) else {
             throw IOSApplicationRuntimeError.rejected("Journal requires a paired authenticated Host")
         }
@@ -3406,29 +2219,16 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         guard encoded.count <= requestByteLimit, let payload = try JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
             throw IOSApplicationRuntimeError.rejected("Invalid journal request budget")
         }
-        var request = URLRequest(url: Self.mobileURL(baseURL: config.baseURL, path: path))
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.httpBody = try JSONSerialization.data(withJSONObject: Self.encryptMobileJSON(payload, token: config.token))
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("aes-gcm-v1", forHTTPHeaderField: "X-Nola-Mobile-Crypto")
-        Self.applyMobileAuth(to: &request, token: config.token)
-        return try await executePairedReadRequest(
-            request,
-            source: source,
-            envelope: responseEnvelope,
-            responseByteLimit: responseByteLimit,
-            acceptedStatusCodes: acceptedStatusCodes
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: Self.mobileURL(baseURL: config.baseURL, path: path), method: "POST", token: config.token, clientName: "nola-ios",
+            timeout: timeout, jsonBody: payload, encryptBody: true, clearAuthorizationHeader: true
         )
+        return try await executePairedReadRequest(request, source: source, envelope: responseEnvelope, responseByteLimit: responseByteLimit, acceptedStatusCodes: acceptedStatusCodes)
     }
 
     private func executePairedReadRequest<Result: Decodable & Sendable>(
-        _ request: URLRequest,
-        source: String,
-        envelope responseEnvelope: PairedReadEnvelope,
-        responseByteLimit: Int,
-        acceptedStatusCodes: Set<Int>?
+        _ request: URLRequest, source: String, envelope responseEnvelope: PairedReadEnvelope,
+        responseByteLimit: Int, acceptedStatusCodes: Set<Int>?
     ) async throws -> Result {
         func collect<Bytes: AsyncSequence>(_ bytes: Bytes, response: URLResponse) async throws -> Result where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
             var data = Data()
@@ -3437,40 +2237,29 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                 guard data.count < responseByteLimit else { throw IOSApplicationRuntimeError.rejected("Paired response exceeds budget") }
                 data.append(byte)
             }
+            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 200
             if let http = response as? HTTPURLResponse,
                !(acceptedStatusCodes?.contains(http.statusCode) ?? (200...299).contains(http.statusCode)) {
                 throw IOSRunObservationTransportError.http(http.statusCode)
             }
-            guard let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any], envelope["type"] as? String == "encrypted" else {
+            do {
+                return try AppleRemoteHostHTTP.decodePairedReadResponse(
+                    data: data, httpStatusCode: statusCode, token: config.token,
+                    expectedHostID: source, envelope: responseEnvelope, acceptedStatusCodes: acceptedStatusCodes
+                )
+            } catch AppleRemoteHostClientError.invalidEnvelope {
                 throw IOSApplicationRuntimeError.rejected("Journal response is not authenticated encryption")
-            }
-            let object = try Self.decryptMobileJSON(envelope, token: config.token)
-            guard (object[responseEnvelope == .agentRooms ? "host_id" : "source_host_id"] as? String) == source else {
+            } catch AppleRemoteHostClientError.invalidResponse(let reason) where reason == "Source Host mismatch" {
                 throw IOSApplicationRuntimeError.rejected("Journal source Host changed")
+            } catch is AppleRemoteHostClientError {
+                throw IOSApplicationRuntimeError.invalidResponse
             }
-            let result: Any
-            switch responseEnvelope {
-            case .result:
-                guard let value = object["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-                result = value
-            case .sourceProjection, .agentRooms:
-                result = object
-            case .goalControl:
-                var control = object
-                if (response as? HTTPURLResponse)?.statusCode == 202 {
-                    control["controlPending"] = true
-                    control["authoritative"] = false
-                }
-                result = control
-            }
-            return try JSONDecoder().decode(Result.self, from: JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]))
         }
         if let streamLoader {
             let loaded = try await streamLoader(request)
             return try await collect(loaded.bytes, response: loaded.response)
         }
-        let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-        let (bytes, response) = try await session.bytes(for: request)
+        let (bytes, response) = try await endpoint().session.bytes(for: request)
         return try await collect(bytes, response: response)
     }
 
@@ -3646,53 +2435,31 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     private static func isLoopbackHost(_ host: String) -> Bool {
-        let normalized = host
-            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            .lowercased()
-        if normalized == "localhost" ||
-            normalized == "localhost.localdomain" ||
-            normalized.hasSuffix(".localhost") ||
-            normalized == "::1" ||
-            normalized == "0:0:0:0:0:0:0:1" {
-            return true
-        }
-        let parts = normalized.split(separator: ".")
-        guard parts.count == 4, parts.first == "127" else { return false }
-        return parts.allSatisfy { part in
-            guard let value = Int(part) else { return false }
-            return (0...255).contains(value)
-        }
+        AppleRemoteHostURL.isLoopbackHost(host.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
     }
 
     private func hostModelSettings(modelsOnly: Bool = false) async throws -> [String: Any] {
         guard MobileHostTransportPolicy.allows(config.baseURL) else {
             throw IOSApplicationRuntimeError.rejected("Host transport is not permitted")
         }
-        let url = Self.hostSettingsURL(baseURL: config.baseURL, modelsOnly: modelsOnly)
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        Self.applyMobileAuth(to: &request, token: config.token)
+        let ep = endpoint()
+        let request = try AppleRemoteHostHTTP.makeRequest(
+            url: Self.hostSettingsURL(baseURL: config.baseURL, modelsOnly: modelsOnly),
+            method: "GET", token: config.token, clientName: "nola-ios", timeout: 15,
+            mobileCryptoHeader: false, clearAuthorizationHeader: true
+        )
         let data: Data
         let response: URLResponse
         if let streamLoader {
             let loaded = try await streamLoader(request)
             var body = Data()
             for try await byte in loaded.bytes { body.append(byte) }
-            data = body
-            response = loaded.response
+            data = body; response = loaded.response
         } else {
-            let session = Self.makeURLSession(pinnedCertificateSHA256: config.pinnedCertificateSHA256)
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await ep.session.data(for: request)
         }
         try Self.validateHTTP(response: response, data: data)
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw IOSApplicationRuntimeError.invalidResponse
-        }
-        return object["type"] as? String == "encrypted"
-            ? try Self.decryptMobileJSON(object, token: config.token) : object
+        return try AppleRemoteHostHTTP.decodeMobileResponseObject(data, token: config.token)
     }
 
     /// Read the same Host contract through this owner's configured transport.
@@ -4037,18 +2804,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
                     return .error("Agent Host protocol violation: malformed Core task projection")
                 }
                 return .coreTaskUpdated(envelope)
-            case "core_skill_runtime_updated":
-                guard let value = coreJSONValue(from: object),
-                      let envelope = AgentCoreSkillRuntimeUpdateEnvelope.decode(from: value) else {
-                    return .error("Agent Host protocol violation: malformed Core Skill projection")
-                }
-                return .coreSkillRuntimeUpdated(envelope)
-            case "core_capabilities_activated":
-                guard let value = coreJSONValue(from: object),
-                      let envelope = AgentCoreCapabilityActivationEnvelope.decode(from: value) else {
-                    return .error("Agent Host protocol violation: malformed Core capability projection")
-                }
-                return .coreCapabilitiesActivated(envelope)
+            case "core_skill_runtime_updated", "core_capabilities_activated":
+                return nil
             case "core_permission_projection_updated":
                 guard let projection = object["permission_projection"],
                       JSONSerialization.isValidJSONObject(projection),
@@ -4171,21 +2928,11 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     nonisolated static func sseDataLineValue(_ line: String) -> String? {
-        let normalized = line.hasSuffix("\r") ? String(line.dropLast()) : line
-        guard normalized.hasPrefix("data:") else { return nil }
-        var value = String(normalized.dropFirst(5))
-        if value.first == " " {
-            value.removeFirst()
-        }
-        return value
+        AppleSSEFrameParser.dataLineValue(line)
     }
 
     nonisolated static func sseFramePayload(from dataLines: [String]) -> String? {
-        guard !dataLines.isEmpty else { return nil }
-        let raw = dataLines
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return raw.isEmpty ? nil : raw
+        AppleSSEFrameParser.framePayload(from: dataLines)
     }
 
     static func parseSSEPayload(_ raw: String, token: String) throws -> WebAgentStreamEvent? {
@@ -4292,66 +3039,15 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     private static func boolish(_ value: Any?) -> Bool? {
-        if let bool = value as? Bool {
-            return bool
-        }
-        if let number = value as? NSNumber {
-            if number.doubleValue == 0 {
-                return false
-            }
-            if number.doubleValue == 1 {
-                return true
-            }
-            return nil
-        }
-        if let string = value as? String {
-            switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "true", "1", "yes", "y", "on":
-                return true
-            case "false", "0", "no", "n", "off":
-                return false
-            default:
-                return nil
-            }
-        }
-        return nil
+        AppleLossyDecoding.boolish(from: value)
     }
 
     public static func mobileURL(baseURL: URL, path: String) -> URL {
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
-        var parts = (components?.path ?? baseURL.path)
-            .split(separator: "/")
-            .map(String.init)
-
-        if let apiIndex = parts.lastIndex(of: "api") {
-            parts = Array(parts.prefix(apiIndex))
-        }
-
-        components?.path = parts.isEmpty ? "" : "/" + parts.joined(separator: "/")
-        let root = components?.url ?? baseURL
-        var url = root
-            .appendingPathComponent("api")
-        for part in path.split(separator: "/") {
-            url.appendPathComponent(String(part))
-        }
-        return url
+        AppleRemoteHostURL.apiURL(baseURL: baseURL, path: path)
     }
 
     public static func controlPlaneURL(baseURL: URL, path: String) -> URL? {
-        guard var origin = URLComponents(url: baseURL, resolvingAgainstBaseURL: false),
-              origin.scheme != nil,
-              origin.host != nil else { return nil }
-        if let absolute = URL(string: path),
-           let scheme = absolute.scheme?.lowercased(),
-           scheme == "http" || scheme == "https" {
-            return absolute
-        }
-        let requested = URLComponents(string: path)
-        origin.path = "/" + (requested?.path ?? path)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        origin.query = requested?.query
-        origin.fragment = requested?.fragment
-        return origin.url
+        AppleRemoteHostURL.controlPlaneURL(baseURL: baseURL, path: path)
     }
 
     nonisolated static func encryptMobileJSON(_ payload: [String: Any], token: String) throws -> [String: Any] {
@@ -4360,89 +3056,31 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     nonisolated static func encryptMobileJSONData(_ plaintext: Data, token: String) throws -> [String: Any] {
-        let key = SymmetricKey(data: Data(SHA256.hash(data: Data(token.utf8))))
-        let nonce = AES.GCM.Nonce()
-        let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: mobileCryptoAAD)
-        return [
-            "v": 1,
-            "alg": "AES-256-GCM",
-            "nonce": base64URLEncode(Data(nonce)),
-            "ciphertext": base64URLEncode(sealed.ciphertext),
-            "tag": base64URLEncode(sealed.tag),
-        ]
+        try AppleMobileBridgeCrypto.encryptData(plaintext, token: token)
     }
 
     nonisolated static func unwrapMobileResponseData(_ data: Data, token: String) throws -> Data {
-        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw NolaError.llm(.invalidResponse(reason: "Invalid host runtime response"))
-        }
-        if object["type"] as? String == "encrypted" {
-            let decrypted = try decryptMobileJSON(object, token: token)
-            return try JSONSerialization.data(withJSONObject: decrypted)
-        }
-        return data
+        do { return try AppleMobileBridgeCrypto.unwrapResponseData(data, token: token) }
+        catch { throw NolaError.llm(.invalidResponse(reason: "Invalid host runtime response")) }
     }
 
     nonisolated static func decryptMobileJSON(_ envelope: [String: Any], token: String) throws -> [String: Any] {
-        guard (envelope["v"] as? Int) == 1,
-              (envelope["alg"] as? String) == "AES-256-GCM",
-              let nonceText = envelope["nonce"] as? String,
-              let ciphertextText = envelope["ciphertext"] as? String,
-              let tagText = envelope["tag"] as? String else {
-            throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge event"))
-        }
-        let nonceData = try base64URLDecode(nonceText)
-        let ciphertext = try base64URLDecode(ciphertextText)
-        let tag = try base64URLDecode(tagText)
-        let nonce = try AES.GCM.Nonce(data: nonceData)
-        let sealed = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
-        let key = SymmetricKey(data: Data(SHA256.hash(data: Data(token.utf8))))
-        let plaintext = try AES.GCM.open(sealed, using: key, authenticating: mobileCryptoAAD)
-        guard let object = try JSONSerialization.jsonObject(with: plaintext) as? [String: Any] else {
-            throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge JSON"))
-        }
-        return object
+        do { return try AppleMobileBridgeCrypto.decryptJSON(envelope, token: token) }
+        catch { throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge event")) }
     }
 
-    nonisolated private static let mobileCryptoAAD = Data("nola-mobile-bridge-v1".utf8)
-
     static func applyMobileAuth(to request: inout URLRequest, token: String) {
-        guard let url = request.url else { return }
-        let timestamp = UInt64(Date().timeIntervalSince1970)
-        let nonce = UUID().uuidString.lowercased()
-        let method = (request.httpMethod ?? "GET").uppercased()
-        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let path = (comps?.percentEncodedPath ?? url.path) + (comps?.percentEncodedQuery.map { "?\($0)" } ?? "")
-        let bodyDigest = SHA256.hash(data: request.httpBody ?? Data())
-            .map { String(format: "%02x", $0) }
-            .joined()
-        let message = "v1\n\(method)\n\(path)\n\(timestamp)\n\(nonce)\n\(bodyDigest)"
-        let key = SymmetricKey(data: Data(token.utf8))
-        let signature = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: key)
         request.setValue(nil, forHTTPHeaderField: "Authorization")
-        request.setValue("nola-ios", forHTTPHeaderField: "X-Nola-Client")
-        request.setValue(String(timestamp), forHTTPHeaderField: "X-Nola-Mobile-Timestamp")
-        request.setValue(nonce, forHTTPHeaderField: "X-Nola-Mobile-Nonce")
-        request.setValue(bodyDigest, forHTTPHeaderField: "X-Nola-Mobile-Body-SHA256")
-        request.setValue(base64URLEncode(Data(signature)), forHTTPHeaderField: "X-Nola-Mobile-Auth")
+        AppleMobileBridgeCrypto.applyAuthentication(to: &request, token: token, clientName: "nola-ios")
     }
 
     nonisolated private static func base64URLEncode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        AppleMobileBridgeCrypto.base64URLEncode(data)
     }
 
     nonisolated private static func base64URLDecode(_ text: String) throws -> Data {
-        var normalized = text
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        normalized += String(repeating: "=", count: (4 - normalized.count % 4) % 4)
-        guard let data = Data(base64Encoded: normalized) else {
-            throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge base64"))
-        }
-        return data
+        do { return try AppleMobileBridgeCrypto.base64URLDecode(text) }
+        catch { throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge base64")) }
     }
 
     private final class PinnedSessionCache: @unchecked Sendable {
@@ -4544,270 +3182,68 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     private static func extractErrorMessage(from data: Data) -> String? {
         guard !data.isEmpty else { return nil }
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let error = object["error"] as? String { return error }
-            if let detail = object["detail"] as? String { return detail }
-        }
-        return String(data: data.prefix(500), encoding: .utf8)
-    }
-
-    private static func decodeMobileResponseObject(_ data: Data, token: String) throws -> [String: Any]? {
-        guard !data.isEmpty,
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        if object["type"] as? String == "encrypted" {
-            return try decryptMobileJSON(object, token: token)
-        }
-        return object
-    }
-
-    private static func validateMobileHTTP(response: URLResponse, data: Data, token: String) throws {
-        guard let http = response as? HTTPURLResponse else {
-            throw NolaError.llm(.network(URLError(.badServerResponse)))
-        }
-        guard (200...299).contains(http.statusCode) else {
-            let decoded = try? decodeMobileResponseObject(data, token: token)
-            let errorCode = (decoded?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "http_\(http.statusCode)"
-            let message: String = {
-                if let msg = (decoded?["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
-                    return msg
-                }
-                if let detail = (decoded?["detail"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-                    return detail
-                }
-                if let err = (decoded?["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !err.isEmpty {
-                    return err
-                }
-                if let text = String(data: data.prefix(500), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                    return text
-                }
-                return "HTTP \(http.statusCode)"
-            }()
-            if http.statusCode == 401 {
-                let format = NSLocalizedString(
-                    "chat.web_host.auth_failed",
-                    value: "Host authentication failed: %@",
-                    comment: "Host authentication failure message"
-                )
-                throw NolaError.llm(.invalidInput(reason: String(format: format, message)))
-            }
-            throw NolaError.llm(.providerFailure(
-                code: errorCode,
-                message: message,
-                retryable: http.statusCode >= 500
-            ))
-        }
+        return AppleRemoteHostHTTP.extractOptionalErrorMessage(from: data) ?? String(data: data.prefix(500), encoding: .utf8)
     }
 
     private static func friendlyHostError(_ error: Error, baseURL: URL) -> Error {
         if let tailcatMessage = NolaTailcatTransport.userFacingErrorMessage(for: error) {
-            return NolaError.llm(.network(NSError(
-                domain: "WebAgentProvider.Tailcat",
-                code: (error as NSError).code,
-                userInfo: [NSLocalizedDescriptionKey: tailcatMessage]
-            )))
+            return NolaError.llm(.network(NSError(domain: "WebAgentProvider.Tailcat", code: (error as NSError).code, userInfo: [NSLocalizedDescriptionKey: tailcatMessage])))
         }
         if case .failed(let stage) = NolaTailcatTransport.currentTransportMode(for: baseURL),
            let stageMessage = NolaTailcatTransport.userFacingMessage(forCode: stage) {
-            return NolaError.llm(.network(NSError(
-                domain: "WebAgentProvider.Tailcat",
-                code: (error as NSError).code,
-                userInfo: [NSLocalizedDescriptionKey: stageMessage]
-            )))
+            return NolaError.llm(.network(NSError(domain: "WebAgentProvider.Tailcat", code: (error as NSError).code, userInfo: [NSLocalizedDescriptionKey: stageMessage])))
         }
-        let host = baseURL.host ?? ""
         if let urlError = error as? URLError {
             switch urlError.code {
             case .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet, .networkConnectionLost:
-                let target = host.isEmpty ? baseURL.absoluteString : host
-                let format = NSLocalizedString(
-                    "chat.web_host.connection_failed",
-                    value: "Cannot connect to host %@. Open Nola on your Mac, enable device connections, and confirm both devices are on the same network.",
-                    comment: "Host connection failure troubleshooting message"
-                )
-                return NolaError.llm(.network(NSError(
-                    domain: "WebAgentProvider",
-                    code: urlError.errorCode,
-                    userInfo: [
-                        NSLocalizedDescriptionKey: String(format: format, target)
-                    ]
-                )))
-            case .timedOut:
-                return NolaError.llm(.timeout)
-            default:
-                return error
+                let target = (baseURL.host ?? "").isEmpty ? baseURL.absoluteString : (baseURL.host ?? "")
+                let format = NSLocalizedString("chat.web_host.connection_failed", value: "Cannot connect to host %@. Open Nola on your Mac, enable device connections, and confirm both devices are on the same network.", comment: "Host connection failure troubleshooting message")
+                return NolaError.llm(.network(NSError(domain: "WebAgentProvider", code: urlError.errorCode, userInfo: [NSLocalizedDescriptionKey: String(format: format, target)])))
+            case .timedOut: return NolaError.llm(.timeout)
+            default: return error
             }
         }
         return error
     }
 }
 
-nonisolated public struct IOSHostWorkspaceDirectoryEntry: Decodable, Equatable, Identifiable, Sendable {
-    public var id: String { path }
-    public let name: String
-    public let path: String
-    public let is_root: Bool
-
-    private enum CodingKeys: String, CodingKey {
-        case name
-        case path
-        case is_root
-    }
-
-    public init(name: String, path: String, is_root: Bool) {
-        self.name = name
-        self.path = path
-        self.is_root = is_root
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.name = try container.decode(String.self, forKey: .name)
-        self.path = try container.decode(String.self, forKey: .path)
-        self.is_root = decodeBoolish(container, .is_root) ?? false
-    }
-}
-
-nonisolated public struct IOSHostWorkspaceDirectoryListing: Decodable, Equatable, Sendable {
-    public let path: String?
-    public let parent: String?
-    public let entries: [IOSHostWorkspaceDirectoryEntry]
-    public let shared_root_dirs: [String]
-    public let default_workspace_dir: String?
-    public let is_scratch_workspace: Bool
-    public let recent_workspaces: [String]
-
-    private enum CodingKeys: String, CodingKey {
-        case path
-        case parent
-        case entries
-        case shared_root_dirs
-        case default_workspace_dir
-        case is_scratch_workspace
-        case recent_workspaces
-    }
-
-    public init(
-        path: String?,
-        parent: String?,
-        entries: [IOSHostWorkspaceDirectoryEntry],
-        shared_root_dirs: [String],
-        default_workspace_dir: String?,
-        is_scratch_workspace: Bool,
-        recent_workspaces: [String]
-    ) {
-        self.path = path
-        self.parent = parent
-        self.entries = entries
-        self.shared_root_dirs = shared_root_dirs
-        self.default_workspace_dir = default_workspace_dir
-        self.is_scratch_workspace = is_scratch_workspace
-        self.recent_workspaces = recent_workspaces
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.path = decodeFirstNonBlankString(container, .path)
-        self.parent = decodeFirstNonBlankString(container, .parent)
-        self.entries = decodeLossyArray(IOSHostWorkspaceDirectoryEntry.self, from: container, forKey: .entries)
-        self.shared_root_dirs = decodeLossyStringArray(container, .shared_root_dirs) ?? []
-        self.default_workspace_dir = decodeFirstNonBlankString(container, .default_workspace_dir)
-        self.is_scratch_workspace = decodeBoolish(container, .is_scratch_workspace) ?? false
-        self.recent_workspaces = decodeLossyStringArray(container, .recent_workspaces) ?? []
-    }
-}
+public typealias IOSHostWorkspaceDirectoryEntry = AppleRemoteWorkspaceDirectoryEntry
+public typealias IOSHostWorkspaceDirectoryListing = AppleRemoteWorkspaceDirectoryListing
 
 nonisolated public struct IOSHostGitHubSkillSearchResult: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { repo }
-    public let repo: String
-    public let description: String
+    public let repo, description, url: String
     public let stars: Int
-    public let url: String
-    public let defaultBranch: String?
-    public let updatedAt: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case repo
-        case description
-        case stars
-        case url
-        case defaultBranch = "default_branch"
-        case updatedAt = "updated_at"
+    public let defaultBranch, updatedAt: String?
+    private enum CodingKeys: String, CodingKey { case repo, description, stars, url, defaultBranch = "default_branch", updatedAt = "updated_at" }
+    public init(repo: String, description: String = "", stars: Int = 0, url: String = "", defaultBranch: String? = nil, updatedAt: String? = nil) {
+        self.repo = repo; self.description = description; self.stars = stars; self.url = url; self.defaultBranch = defaultBranch; self.updatedAt = updatedAt
     }
-
-    public init(
-        repo: String,
-        description: String = "",
-        stars: Int = 0,
-        url: String = "",
-        defaultBranch: String? = nil,
-        updatedAt: String? = nil
-    ) {
-        self.repo = repo
-        self.description = description
-        self.stars = stars
-        self.url = url
-        self.defaultBranch = defaultBranch
-        self.updatedAt = updatedAt
-    }
-
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.repo = decodeString(container, .repo)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.description = decodeString(container, .description)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.stars = (try? container.decodeIfPresent(Int.self, forKey: .stars)) ?? 0
-        self.url = decodeString(container, .url)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.defaultBranch = decodeFirstNonBlankString(container, .defaultBranch)
-        self.updatedAt = decodeFirstNonBlankString(container, .updatedAt)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        repo = decodeString(c, .repo)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        description = decodeString(c, .description)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        stars = (try? c.decodeIfPresent(Int.self, forKey: .stars)) ?? 0
+        url = decodeString(c, .url)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        defaultBranch = decodeFirstNonBlankString(c, .defaultBranch); updatedAt = decodeFirstNonBlankString(c, .updatedAt)
     }
 }
 
 nonisolated public struct IOSHostGitHubSkillInstallResult: Decodable, Equatable, Sendable {
-    public let name: String
-    public let loadName: String?
-    public let description: String
-    public let repo: String
-    public let branch: String
-    public let skillPath: String
-    public let path: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case name
-        case loadName = "load_name"
-        case description
-        case repo
-        case branch
-        case skillPath = "skill_path"
-        case path
+    public let name, description, repo, branch, skillPath: String
+    public let loadName, path: String?
+    private enum CodingKeys: String, CodingKey { case name, loadName = "load_name", description, repo, branch, skillPath = "skill_path", path }
+    public init(name: String, loadName: String? = nil, description: String = "", repo: String = "", branch: String = "", skillPath: String = "", path: String? = nil) {
+        self.name = name; self.loadName = loadName; self.description = description; self.repo = repo; self.branch = branch; self.skillPath = skillPath; self.path = path
     }
-
-    public init(
-        name: String,
-        loadName: String? = nil,
-        description: String = "",
-        repo: String = "",
-        branch: String = "",
-        skillPath: String = "",
-        path: String? = nil
-    ) {
-        self.name = name
-        self.loadName = loadName
-        self.description = description
-        self.repo = repo
-        self.branch = branch
-        self.skillPath = skillPath
-        self.path = path
-    }
-
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.name = decodeString(container, .name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.loadName = decodeFirstNonBlankString(container, .loadName)
-        self.description = decodeString(container, .description)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.repo = decodeString(container, .repo)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.branch = decodeString(container, .branch)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.skillPath = decodeString(container, .skillPath)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        self.path = decodeFirstNonBlankString(container, .path)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = decodeString(c, .name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        loadName = decodeFirstNonBlankString(c, .loadName)
+        description = decodeString(c, .description)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        repo = decodeString(c, .repo)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        branch = decodeString(c, .branch)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        skillPath = decodeString(c, .skillPath)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        path = decodeFirstNonBlankString(c, .path)
     }
 }

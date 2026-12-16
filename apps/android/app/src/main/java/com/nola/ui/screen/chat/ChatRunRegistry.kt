@@ -43,7 +43,6 @@ internal class ChatRunSession(
     val taskObservation = RemoteTaskObservation()
     val observer = RemoteConversationObserver()
     val trace = AgentTraceCoordinator(traceRepository)
-    val capabilities = CapabilityActivationBuffer()
     val v2DeltaCoalescer = V2StreamDeltaCoalescer()
     var configuration: WebAgentProvider.Config? = null
     var initialKey: RemoteRunKey? = null

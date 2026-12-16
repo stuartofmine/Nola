@@ -47,19 +47,11 @@ struct IOSAgentRoomsView: View {
     }
 
     private var filteredAgents: [IOSPersistentAgent] {
-        guard !trimmedSearch.isEmpty else { return agents }
-        return agents.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmedSearch)
-                || $0.description.localizedCaseInsensitiveContains(trimmedSearch)
-        }
+        AppleExpertDirectoryFilter.filterAgents(agents, query: searchQuery)
     }
 
     private var filteredRoles: [AppleExpertRoleTemplate] {
-        guard !trimmedSearch.isEmpty else { return roles }
-        return roles.filter {
-            $0.localizedName(locale: locale).localizedCaseInsensitiveContains(trimmedSearch)
-                || $0.localizedDescription(locale: locale).localizedCaseInsensitiveContains(trimmedSearch)
-        }
+        AppleExpertDirectoryFilter.filterRoles(roles, query: searchQuery, locale: locale)
     }
 
     var body: some View {
@@ -143,33 +135,13 @@ struct IOSAgentRoomsView: View {
     }
 
     private var directorySearchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            TextField(
-                NSLocalizedString("experts.search.placeholder", value: "Search experts or role templates", comment: "Search experts placeholder"),
-                text: $searchQuery
-            )
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .font(.subheadline)
-            .accessibilityIdentifier("experts.search")
-            if !searchQuery.isEmpty {
-                Button { searchQuery = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("chat.history.search.clear"))
-                .accessibilityIdentifier("experts.search.clear")
-            }
-        }
-        .padding(.leading, 14)
-        .frame(minHeight: 44)
-        .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        AppleExpertDirectorySearchBar(
+            query: $searchQuery,
+            placeholder: NSLocalizedString("experts.search.placeholder", value: "Search experts or role templates", comment: "Search experts placeholder"),
+            clearLabel: String(localized: "chat.history.search.clear"),
+            searchIdentifier: "experts.search",
+            clearIdentifier: "experts.search.clear"
+        )
     }
 
     private var starterRolesShelf: some View {
@@ -506,74 +478,16 @@ struct IOSAgentRoomsView: View {
     }
 
     private var liveIdentityPreviewCard: some View {
-        let previewName = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayTitle = previewName.isEmpty
-            ? NSLocalizedString("experts.preview.untitled", value: "New Expert", comment: "Untitled expert preview")
-            : previewName
-        let initial = String(displayTitle.prefix(1)).uppercased()
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 12) {
-                Text(initial)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 48, height: 48)
-                    .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(DesignTokens.borderColor, lineWidth: 0.75)
-                    )
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(displayTitle)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(agentDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                         ? (selectedRole?.localizedDescription(locale: locale)
-                            ?? NSLocalizedString("experts.preview.placeholder_desc", value: "Replies in chats and group threads with a dedicated identity bubble", comment: "Preview description"))
-                         : agentDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(draftBubbleColor.fill(colorScheme), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(NSLocalizedString("experts.bubble_color.title", value: "Bubble Tint", comment: "Bubble tint color picker"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                IOSBadgeFlowLayout(spacing: 2) {
-                    ForEach(AppleExpertBubbleColor.allCases) { swatch in
-                        let isSelected = draftBubbleColor == swatch
-                        Button {
-                            draftBubbleColor = swatch
-                        } label: {
-                            Circle()
-                                .fill(swatch.fill(colorScheme))
-                                .frame(width: 28, height: 28)
-                                .overlay(
-                                    Circle()
-                                        .stroke(isSelected ? DesignTokens.actionColor : DesignTokens.borderColor, lineWidth: isSelected ? 2 : 0.75)
-                                )
-                                .overlay {
-                                    if isSelected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(DesignTokens.actionColor)
-                                    }
-                                }
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(LocalizedStringKey(swatch.localizationKey)))
-                        .accessibilityIdentifier("experts.color." + swatch.rawValue)
-                    }
-                }
-            }
-        }
+        AppleExpertLiveIdentityBanner(
+            name: agentName,
+            descriptionText: agentDescription,
+            fallbackTitle: NSLocalizedString("experts.preview.untitled", value: "New Expert", comment: "Untitled expert preview"),
+            fallbackDescription: selectedRole?.localizedDescription(locale: locale)
+                ?? NSLocalizedString("experts.preview.placeholder_desc", value: "Replies in chats and group threads with a dedicated identity bubble", comment: "Preview description"),
+            bubbleColor: $draftBubbleColor,
+            showsColorPicker: true,
+            colorPickerTitle: NSLocalizedString("experts.bubble_color.title", value: "Bubble Tint", comment: "Bubble tint color picker")
+        )
         .padding(.vertical, 4)
     }
 
@@ -631,106 +545,29 @@ struct IOSAgentRoomsView: View {
     }
 
     private var editablePromptControl: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(NSLocalizedString("experts.prompt.title", value: "System Prompt (Editable)", comment: "Editable system prompt title"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let role = selectedRole, configuration.systemPrompt != role.prompt {
-                    Button(NSLocalizedString("experts.prompt.reset_template", value: "Reset to Template", comment: "Reset prompt to template")) {
-                        configuration.systemPrompt = role.prompt
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(DesignTokens.actionColor)
-                }
-            }
-            ZStack(alignment: .topLeading) {
-                if configuration.systemPrompt.isEmpty {
-                    Text(NSLocalizedString("experts.prompt.placeholder", value: "Enter the expert's persona, guidelines, and output requirements, or tap a role chip above to prefill and customize…", comment: "Editable prompt placeholder"))
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 8)
-                        .padding(.leading, 4)
-                }
-                TextEditor(text: $configuration.systemPrompt)
-                    .font(.callout)
-                    .frame(minHeight: 112, maxHeight: 220)
-                    .scrollContentBackground(.hidden)
-                    .accessibilityIdentifier("experts.prompt")
-            }
-            .padding(8)
-            .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                    .stroke(DesignTokens.borderColor, lineWidth: 0.75)
-            )
-        }
+        AppleExpertEditablePromptEditor(
+            prompt: $configuration.systemPrompt,
+            title: NSLocalizedString("experts.prompt.title", value: "System Prompt (Editable)", comment: "Editable system prompt title"),
+            placeholder: NSLocalizedString("experts.prompt.placeholder", value: "Enter the expert's persona, guidelines, and output requirements, or tap a role chip above to prefill and customize…", comment: "Editable prompt placeholder"),
+            resetLabel: NSLocalizedString("experts.prompt.reset_template", value: "Reset to Template", comment: "Reset prompt to template"),
+            rolePrompt: selectedRole?.prompt,
+            accessibilityIdentifier: "experts.prompt"
+        )
         .padding(.vertical, 4)
     }
 
     private var toolSuitePickerControl: some View {
-        let extras = (selectedRole?.toolPack.tools ?? []) + configuration.allowedTools
-        let options = AppleExpertToolCatalog.mergedOptions(including: extras)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(configuration.allowedTools.isEmpty
-                     ? NSLocalizedString("experts.tools.all_default", value: "Current: All default tools", comment: "All default tools")
-                     : String(format: NSLocalizedString("experts.tools.selected_count", value: "%d tools selected", comment: "Selected tools count"), configuration.allowedTools.count))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !configuration.allowedTools.isEmpty {
-                    Button(NSLocalizedString("experts.tools.use_all", value: "Reset to all defaults", comment: "Reset to all default tools")) {
-                        configuration.allowedTools = []
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(DesignTokens.actionColor)
-                } else if let role = selectedRole, !role.toolPack.tools.isEmpty {
-                    Button(NSLocalizedString("experts.tools.apply_role", value: "Load template tools", comment: "Load template tools")) {
-                        configuration.allowedTools = role.toolPack.tools
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(DesignTokens.actionColor)
-                }
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), alignment: .leading)], alignment: .leading, spacing: 8) {
-                ForEach(options) { item in
-                    let isSelected = configuration.allowedTools.contains(item.id)
-                    Button {
-                        configuration.toggleTool(item.id)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : item.systemImage)
-                                .font(.caption2.weight(.semibold))
-                            Text(item.displayName())
-                                .font(.caption.weight(isSelected ? .semibold : .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isSelected ? DesignTokens.choiceSelectedForegroundColor : DesignTokens.contentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            isSelected ? DesignTokens.choiceSelectedFillColor : DesignTokens.choiceFillColor,
-                            in: Capsule()
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(isSelected ? DesignTokens.choiceSelectedBorderColor(for: colorScheme) : Color.primary.opacity(0.08), lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.nolaTactileControl)
-                    .accessibilityIdentifier("experts.tool." + item.id)
-                }
-            }
-            Text(NSLocalizedString("experts.tools.hint", value: "When none are selected, all available tools are inherited automatically; when selected, only the chosen tool suite is enabled when invoked as a Subagent.", comment: "Tool suite hint"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
+        AppleExpertToolSuitePicker(
+            allowedTools: $configuration.allowedTools,
+            roleTools: selectedRole?.toolPack.tools ?? [],
+            allDefaultSummary: NSLocalizedString("experts.tools.all_default", value: "Current: All default tools", comment: "All default tools"),
+            selectedSummary: { String(format: NSLocalizedString("experts.tools.selected_count", value: "%d tools selected", comment: "Selected tools count"), $0) },
+            resetAllLabel: NSLocalizedString("experts.tools.use_all", value: "Reset to all defaults", comment: "Reset to all default tools"),
+            loadRoleToolsLabel: NSLocalizedString("experts.tools.apply_role", value: "Load template tools", comment: "Load template tools"),
+            hintText: NSLocalizedString("experts.tools.hint", value: "When none are selected, all available tools are inherited automatically; when selected, only the chosen tool suite is enabled when invoked as a Subagent.", comment: "Tool suite hint"),
+            displayTitle: { $0.displayName() },
+            identifierPrefix: "experts.tool."
+        )
         .padding(.vertical, 4)
     }
 
@@ -744,42 +581,35 @@ struct IOSAgentRoomsView: View {
     }
 
     private var modelPicker: some View {
-        Picker("room.model", selection: $configuration.modelID) {
-            Text("experts.conversationModel").tag("")
-            ForEach(models, id: \.id) { model in
-                Text(model.name).tag(IOSConversationGenerationOverride.modelKey(for: model))
-            }
-            if !configuration.modelID.isEmpty,
-               !models.contains(where: { IOSConversationGenerationOverride.modelKey(for: $0) == configuration.modelID }) {
-                Text("experts.savedModelUnavailable").tag(configuration.modelID)
-            }
-        }.accessibilityIdentifier("experts.model")
+        AppleExpertModelPicker(
+            selectedModelID: $configuration.modelID,
+            options: models.map { .init(id: IOSConversationGenerationOverride.modelKey(for: $0), displayName: $0.name) },
+            title: "room.model",
+            defaultLabel: "experts.conversationModel",
+            unavailableLabel: { _ in String(localized: "experts.savedModelUnavailable") },
+            accessibilityIdentifier: "experts.model"
+        )
     }
 
     @ViewBuilder
     private var reasoningControl: some View {
-        if supportsExpertReasoning {
-            Picker(ReasoningEffortPresentation.title, selection: $configuration.reasoningEffort) {
-                Text("experts.reasoning.inherit").tag("automatic")
-                ForEach(reasoningEfforts, id: \.self) { effort in
-                    Text(ReasoningEffortPresentation.label(effort)).tag(effort)
-                }
-                if configuration.reasoningEffort != "automatic", !reasoningEfforts.contains(configuration.reasoningEffort) {
-                    Text(String(format: NSLocalizedString("experts.reasoning.unavailable", value: "Unavailable · %@", comment: "Unavailable saved expert reasoning"),
-                        ReasoningEffortPresentation.label(configuration.reasoningEffort)))
-                        .tag(configuration.reasoningEffort).disabled(true)
-                }
-            }.accessibilityIdentifier("experts.reasoning")
-            if reasoningEfforts.isEmpty {
-                if configuration.reasoningEffort == "automatic" {
-                    Text("experts.reasoning.unknown").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text("experts.reasoning.selectSupported").font(.footnote).foregroundStyle(.secondary)
-                }
-            }
-        } else {
-            Text("experts.configuration.unsupported").font(.footnote).foregroundStyle(.secondary)
-        }
+        AppleExpertReasoningPicker(
+            reasoningEffort: $configuration.reasoningEffort,
+            efforts: reasoningEfforts,
+            supportsExpertReasoning: supportsExpertReasoning,
+            title: ReasoningEffortPresentation.title,
+            automaticLabel: String(localized: "experts.reasoning.inherit"),
+            effortLabel: { ReasoningEffortPresentation.label($0) },
+            unavailableLabel: {
+                String(format: NSLocalizedString("experts.reasoning.unavailable", value: "Unavailable · %@", comment: "Unavailable saved expert reasoning"),
+                       ReasoningEffortPresentation.label($0))
+            },
+            emptyCaption: String(localized: configuration.reasoningEffort == "automatic"
+                ? "experts.reasoning.unknown"
+                : "experts.reasoning.selectSupported"),
+            unsupportedCaption: String(localized: "experts.configuration.unsupported"),
+            accessibilityIdentifier: "experts.reasoning"
+        )
     }
 
     @ViewBuilder
@@ -806,17 +636,8 @@ struct IOSAgentRoomsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(role.prompt).font(.body).textSelection(.enabled)
                     Text("experts.role.tools").font(.subheadline.weight(.semibold))
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), alignment: .leading)], alignment: .leading, spacing: 6) {
-                        ForEach(role.toolPack.tools, id: \.self) { tool in
-                            Text(verbatim: AppleToolDisplayName.localized(tool) ?? tool)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(DesignTokens.rowFillColor, in: Capsule())
-                                .overlay(Capsule().stroke(DesignTokens.borderColor, lineWidth: 0.75))
-                        }
+                    AppleExpertRoleToolsGrid(tools: role.toolPack.tools) {
+                        AppleToolDisplayName.localized($0) ?? $0
                     }
                     ForEach(role.skills) { skill in
                         Text(skill.localizedName(locale: locale)).font(.subheadline.weight(.semibold))
@@ -985,30 +806,26 @@ struct IOSAgentRoomsView: View {
         focusedField = nil
         do {
             let original = editing?.defaults ?? .object([:])
-            let saved = try AppleExpertConfigurationDraft(defaults: original)
-            if configuration.reasoningEffort != saved.reasoningEffort || configuration.modelID != saved.modelID {
-                if configuration.reasoningEffort != "automatic" {
-                    guard supportsExpertReasoning else {
-                        throw IOSApplicationRuntimeError.rejected(String(localized: "experts.configuration.unsupported"))
+            let nextDefaults = try AppleExpertEditorValidator.validateAndApply(
+                configuration: configuration,
+                originalDefaults: original,
+                availableModelIDs: Set(models.map { IOSConversationGenerationOverride.modelKey(for: $0) }),
+                supportsExpertReasoning: supportsExpertReasoning,
+                supportedReasoningEfforts: { reasoningEfforts },
+                isReadableTemplate: { templateID in
+                    if selectedRole != nil { return true }
+                    guard let id = UUID(uuidString: templateID), let promptService = container.promptTemplates else {
+                        return false
                     }
-                    guard reasoningEfforts.contains(configuration.reasoningEffort) else {
-                        throw IOSApplicationRuntimeError.rejected(String(localized: "experts.reasoning.selectSupported"))
-                    }
-                } else if configuration.reasoningEffort != saved.reasoningEffort && !supportsExpertReasoning {
-                    throw IOSApplicationRuntimeError.rejected(String(localized: "experts.configuration.unsupported"))
-                }
-            }
-            if configuration.modelID != saved.modelID, !configuration.modelID.isEmpty,
-               !models.contains(where: { IOSConversationGenerationOverride.modelKey(for: $0) == configuration.modelID }) {
-                throw IOSApplicationRuntimeError.rejected(String(localized: "room.select_model"))
-            }
-            if configuration.templateID != saved.templateID, !configuration.templateID.isEmpty, selectedRole == nil {
-                guard let id = UUID(uuidString: configuration.templateID), let promptService = container.promptTemplates else {
-                    throw IOSApplicationRuntimeError.rejected(String(localized: "experts.templateUnavailable"))
-                }
-                _ = try promptService.requireReadableTemplate(id: id)
-            }
-            let nextDefaults = try configuration.applying(to: original, removingModelOverrides: removedModelOverrides)
+                    _ = try promptService.requireReadableTemplate(id: id)
+                    return true
+                },
+                removingModelOverrides: removedModelOverrides,
+                unavailableModelMessage: String(localized: "room.select_model"),
+                unavailableTemplateMessage: String(localized: "experts.templateUnavailable"),
+                unsupportedReasoningMessage: String(localized: "experts.configuration.unsupported"),
+                unavailableReasoningMessage: String(localized: "experts.reasoning.selectSupported")
+            )
             let trimmedName = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedDescription = agentDescription.trimmingCharacters(in: .whitespacesAndNewlines)
             let service = self.service
@@ -1055,42 +872,7 @@ struct IOSAgentRoomsView: View {
     }
 }
 
-/// Wrapping layout: places subviews in a row and flows to the next line when out of width.
-struct IOSBadgeFlowLayout: Layout {
-    var spacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(maxWidth: proposal.width ?? .infinity, subviews: subviews).size
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let result = arrange(maxWidth: bounds.width, subviews: subviews)
-        for (index, origin) in result.origins.enumerated() {
-            subviews[index].place(at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y), proposal: .unspecified)
-        }
-    }
-
-    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint]) {
-        var origins: [CGPoint] = []
-        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, usedWidth: CGFloat = 0
-        for subview in subviews {
-            var size = subview.sizeThatFits(.unspecified)
-            if size.width > maxWidth, maxWidth.isFinite {
-                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            }
-            if x > 0, x + size.width > maxWidth {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            origins.append(CGPoint(x: x, y: y))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
-            usedWidth = max(usedWidth, x - spacing)
-        }
-        return (CGSize(width: usedWidth, height: y + rowHeight), origins)
-    }
-}
+typealias IOSBadgeFlowLayout = AppleBadgeFlowLayout
 
 private struct IOSRoomUserScrollObserver: ViewModifier {
     let began: () -> Void
@@ -1556,120 +1338,7 @@ private struct IOSAgentRoomLiveMessage: View {
 }
 
 
-/// Ordinary-chat selection only. No execution, permission or membership mutation occurs here.
-struct IOSChatExpertPicker: View {
-    let agents: [IOSPersistentAgent]
-    var allowsManagement = true
-    var remoteSource: ChatManager.ExpertRoomSource?
-    var onManagementClosed: () -> Void = {}
-    @Binding var selection: Set<String>
-    var onMention: ((IOSPersistentAgent) -> Void)? = nil
-    var embeddedInNavigationStack: Bool = false
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var query = ""
-    @State private var showingManagement = false
-
-    private var visibleAgents: [IOSPersistentAgent] {
-        agents.filter { $0.availability == "active" &&
-            (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-             $0.description.localizedCaseInsensitiveContains(query)) }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !embeddedInNavigationStack {
-                HStack {
-                    Text("chat.experts.title").font(.headline)
-                    Spacer()
-                    Button(L10n.done) { dismiss() }
-                        .frame(minHeight: 44)
-                }
-            }
-            Text("chat.experts.description")
-                .font(.callout).foregroundStyle(.secondary)
-            TextField("chat.experts.search", text: $query)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(DesignTokens.surfaceColor, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                }
-            if visibleAgents.isEmpty {
-                Text("chat.experts.empty")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.top, 8)
-            } else {
-                List(visibleAgents, id: \.id) { agent in
-                    Button {
-                        if let onMention { onMention(agent) }
-                            else if selection.contains(agent.id) { selection.remove(agent.id) }
-                        else { selection.insert(agent.id) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Text(String(agent.name.prefix(2)).uppercased())
-                                .font(.caption.bold()).frame(width: 32, height: 32)
-                                .background(DesignTokens.accentSubtleColor, in: Circle())
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(agent.name).font(.body.weight(.medium))
-                                if !agent.description.isEmpty {
-                                    Text(agent.description).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            Image(systemName: selection.contains(agent.id) ? "checkmark.circle.fill" : "circle")
-                        }.frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .listRowBackground(DesignTokens.surfaceColor)
-                        .accessibilityIdentifier("experts.select." + agent.id)
-                        .accessibilityLabel(agent.name)
-                        .accessibilityValue(selection.contains(agent.id) ? String(localized: "chat.experts.selected") : String(localized: "chat.experts.not_selected"))
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-            }
-            if allowsManagement {
-                let manageForeground = colorScheme == .dark ? Color.white : Color(red: 17 / 255, green: 17 / 255, blue: 19 / 255)
-                if embeddedInNavigationStack && remoteSource == nil {
-                    NavigationLink {
-                        IOSAgentRoomsView(embeddedInNavigationStack: true)
-                            .onDisappear { onManagementClosed() }
-                    } label: {
-                        Label("experts.manage", systemImage: "person.crop.circle.badge.gearshape")
-                            .font(.callout)
-                            .foregroundStyle(manageForeground)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("experts.manage")
-                } else {
-                    Button { showingManagement = true } label: {
-                        Label("experts.manage", systemImage: "person.crop.circle.badge.gearshape")
-                            .font(.callout)
-                            .foregroundStyle(manageForeground)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("experts.manage")
-                }
-            }
-        }.padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(DesignTokens.backgroundColor.ignoresSafeArea())
-            .presentationBackground(DesignTokens.backgroundColor)
-            .navigationTitle("chat.experts.title")
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $showingManagement, onDismiss: onManagementClosed) {
-                if let remoteSource { IOSHostExpertEditor(source: remoteSource) }
-                else { IOSAgentRoomsView() }
-            }
-    }
-}
-
-private struct IOSHostExpertEditor: View {
+struct IOSHostExpertEditor: View {
     let source: ChatManager.ExpertRoomSource
     @EnvironmentObject private var container: ServiceContainer
     @Environment(\.dismiss) private var dismiss
@@ -1868,15 +1537,15 @@ struct IOSUnifiedExpertConversation: View {
             ForEach(submission.recoverableExpertManifests.keys.sorted(), id: \.self) { messageID in
                 if let manifest = submission.recoverableExpertManifests[messageID],
                    manifest.input.conversation_id == conversationID?.uuidString {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("room.pending_expert_message").font(.caption).foregroundStyle(.secondary)
-                        Text(manifest.input.text).font(.callout).lineLimit(3)
-                        if let failure = submission.errors[manifest.input.room_id] { Text(failure).font(.caption).foregroundStyle(.red) }
-                        Button("room.resume_complete_experts") {
-                            Task { await submission.resumeCompleteExpertMessage(messageID) }
-                        }.frame(minHeight: 44)
-                            .disabled(submission.resumingExpertMessages.contains(messageID))
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
+                    AppleResumableExpertMessageCard(
+                        previewText: manifest.input.text,
+                        errorMessage: submission.errors[manifest.input.room_id],
+                        isResuming: submission.resumingExpertMessages.contains(messageID),
+                        resumeIdentifier: nil,
+                        onResume: { Task { await submission.resumeCompleteExpertMessage(messageID) } }
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
                 }
             }
             if let error = submission.expertResumeError { Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal) }
