@@ -7,6 +7,10 @@ on:
         description: "Release tag to attach Windows assets to (e.g. v0.0.2)"
         required: true
         type: string
+      build_from_main:
+        description: "Build a Windows packaging fix from the dispatch commit on main"
+        type: boolean
+        default: false
   release:
     types: [published]
 
@@ -33,7 +37,13 @@ jobs:
       - name: Checkout release ref
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.meta.outputs.tag }}
+          ref: ${{ inputs.build_from_main && github.ref == 'refs/heads/main' && github.sha || steps.meta.outputs.tag }}
+
+      - name: Verify Windows release version
+        shell: pwsh
+        run: |
+          $version = (Get-Content apps/windows/package.json -Raw | ConvertFrom-Json).version
+          if ($version -ne "${{ steps.meta.outputs.version }}") { throw "Windows version does not match release tag" }
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v4

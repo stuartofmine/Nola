@@ -15,7 +15,6 @@ use crate::json_args::{
 };
 use chrono::Utc;
 use nola_engine::{compact_session_now, load_session_plan, load_session_todos};
-#[cfg(unix)]
 use nola_llm::LlmClient;
 use nola_modules::a2ui::{
     apply_a2ui_messages, build_nodes_from_spec, catalog_digest, commit_ui_submission,
@@ -24,9 +23,7 @@ use nola_modules::a2ui::{
     UiSurfaceIdentity, UiSurfaceOwner, UiSurfaceRevisionRef, DEFAULT_CATALOG_ID,
     MAX_ACTIVE_SURFACES_PER_CONVERSATION,
 };
-#[cfg(unix)]
-use nola_modules::scheduler::spawn_host_scheduler;
-use nola_modules::scheduler::SchedulerRouteResolver;
+use nola_modules::scheduler::{spawn_host_scheduler, SchedulerRouteResolver};
 use nola_modules::{effective_mcp_servers, ModulesSuite};
 #[cfg(unix)]
 use nola_store::{default_socket_path, ServiceLock};
@@ -42,8 +39,9 @@ use std::collections::{BTreeMap, HashSet};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
