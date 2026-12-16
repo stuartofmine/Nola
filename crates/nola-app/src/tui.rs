@@ -848,6 +848,7 @@ struct ScreenRows {
     header: usize,
     viewport: usize,
     overlay: usize,
+    status: usize,
     attach: usize,
     composer: usize,
 }
@@ -856,9 +857,10 @@ fn fit_screen_rows(
     rows: usize,
     composer_want: usize,
     overlay_want: usize,
+    status_want: usize,
     attach_want: usize,
 ) -> ScreenRows {
-    // Mandatory: status bar, composer separator, one composer row.
+    // Mandatory: footer bar, composer separator, one composer row.
     let mut left = rows.saturating_sub(3);
     let mut take = |want: usize| {
         let n = want.min(left);
@@ -867,6 +869,7 @@ fn fit_screen_rows(
     };
     let viewport_min = take(1);
     let header = take(2);
+    let status = take(status_want);
     let overlay = take(overlay_want);
     let attach = take(attach_want);
     let extra_composer = take(composer_want.saturating_sub(1));
@@ -874,9 +877,22 @@ fn fit_screen_rows(
         header,
         viewport: viewport_min + left,
         overlay,
+        status,
         attach,
         composer: 1 + extra_composer,
     }
+}
+
+fn is_generic_session_title(title: &str) -> bool {
+    let t = title.trim();
+    if t.is_empty() || t == "New Conversation" || t == "新对话" || t == "新對話" {
+        return true;
+    }
+    let lower = t.trim_end_matches(['!', '！', '.', '。', '?', '？', '~', '～']).to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "hi" | "hello" | "hey" | "yo" | "test" | "ping" | "你好" | "您好" | "哈喽" | "在吗" | "在嗎" | "测试" | "測試" | "こんにちは" | "안녕"
+    )
 }
 
 fn layout_multiline_composer(
@@ -2118,6 +2134,9 @@ struct TuiApp {
     scroll_offset: usize,
     auto_follow: bool,
     last_rendered_line_count: usize,
+    last_frame_rows: Vec<String>,
+    last_frame_size: (usize, usize),
+    pending_subagent_wakeup: bool,
     composer: ComposerState,
     slash_menu_selected: usize,
     slash_menu_dismissed: bool,
@@ -2191,7 +2210,7 @@ impl TuiApp {
                 }
                 reply_rx.recv().unwrap_or(ApprovalChoice::Deny)
             } else {
-                prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason, TuiLocale::detect())
+                prompt_approval_line_mode(&spec.schema.name, &display_target, &summary, reason, locale)
             };
             apply_approval_choice(
                 choice, meta.allow_session_grant, &grants, exact_key, prefix_key,
@@ -2399,36 +2418,66 @@ impl TuiApp {
             self.sidebar_visible = true;
         }
         // Surface a crisp completion notice when a background subagent finishes while main turn is idle
-        if was_running && snap.status != TaskStatus::Running && !self.running {
-            let status_txt = match snap.status {
-                TaskStatus::Completed => self.locale.t("completed", "已完成"),
-                TaskStatus::Failed => self.locale.t("failed", "失败"),
-                TaskStatus::Stopped => self.locale.t("stopped", "已停止"),
-                TaskStatus::Interrupted => self.locale.t("interrupted", "已中断"),
-                TaskStatus::Running => self.locale.t("running", "运行中"),
-            };
-            let elapsed = format_elapsed_ms(snap.started_at_ms, snap.ended_at_ms);
-            let detail = snap
-                .error
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|e| format!(" — {e}"))
-                .or_else(|| {
-                    let first = snap
-                        .output
-                        .lines()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("")
-                        .trim();
-                    (!first.is_empty()).then(|| format!(" · {}", truncate_to_width(first, 64)))
-                })
-                .unwrap_or_default();
-            let step_unit = self.locale.t("steps", "步");
-            self.push_system(format!(
-                "↳ @{} [{}] {} ({} {step_unit} · {}){detail}",
-                snap.role, snap.task_id, status_txt, snap.steps, elapsed
-            ));
+        if was_running && snap.status != TaskStatus::Running {
+            if matches!(snap.status, TaskStatus::Completed | TaskStatus::Failed) {
+                self.pending_subagent_wakeup = true;
+            }
+            if !self.running {
+                let status_txt = match snap.status {
+                    TaskStatus::Completed => self.locale.t("completed", "已完成"),
+                    TaskStatus::Failed => self.locale.t("failed", "失败"),
+                    TaskStatus::Stopped => self.locale.t("stopped", "已停止"),
+                    TaskStatus::Interrupted => self.locale.t("interrupted", "已中断"),
+                    TaskStatus::Running => self.locale.t("running", "运行中"),
+                };
+                let elapsed = format_elapsed_ms(snap.started_at_ms, snap.ended_at_ms);
+                let detail = snap
+                    .error
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|e| format!(" — {e}"))
+                    .or_else(|| {
+                        let first = snap
+                            .output
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("")
+                            .trim();
+                        (!first.is_empty()).then(|| format!(" · {}", truncate_to_width(first, 64)))
+                    })
+                    .unwrap_or_default();
+                let step_unit = self.locale.t("steps", "步");
+                self.push_system(format!(
+                    "↳ @{} [{}] {} ({} {step_unit} · {}){detail}",
+                    snap.role, snap.task_id, status_txt, snap.steps, elapsed
+                ));
+            }
         }
+    }
+
+    fn maybe_trigger_subagent_wakeup(&mut self) -> bool {
+        if !self.interactive
+            || !self.pending_subagent_wakeup
+            || self.running
+            || self.has_running_subagents()
+            || self.active_modal.is_some()
+        {
+            return false;
+        }
+        self.pending_subagent_wakeup = false;
+        let prompt = self.locale.pick([
+            "All background subagents have completed. Summarize their findings and results concisely for the user.",
+            "所有后台子任务均已完成。请综合各子任务的执行结果，简明清晰地向用户汇报结论。",
+            "所有背景子任務均已完成。請綜合各子任務的執行結果，簡明清晰地向使用者回報結論。",
+            "バックグラウンドのサブエージェントがすべて完了しました。結果を簡潔にまとめてユーザーに報告してください。",
+            "모든 백그라운드 서브에이전트가 완료되었습니다. 결과를 간결하게 정리하여 사용자에게 보고해 주세요.",
+            "Alle Hintergrund-Subagenten sind abgeschlossen. Fasse ihre Ergebnisse prägnant für den Benutzer zusammen.",
+            "Todos los subagentes en segundo plano han finalizado. Resume sus resultados de forma concisa para el usuario.",
+            "Tous les sous-agents en arrière-plan sont terminés. Résume leurs résultats de manière concise pour l'utilisateur.",
+            "Все фоновые субагенты завершены. Кратко обобщи их результаты для пользователя.",
+        ]).to_string();
+        self.submit_turn_inner(prompt, None, false);
+        true
     }
 
     fn session_subagents(&self) -> Vec<&SubagentTaskSnapshot> {
@@ -2786,6 +2835,8 @@ impl TuiApp {
                 .set_parent_inbox_for(next, self.session_inbox.clone());
             self.session_grants = Arc::new(Mutex::new(BTreeSet::new()));
             self.active_expert = None;
+            self.pending_subagent_wakeup = false;
+            self.last_frame_rows.clear();
         }
     }
 
@@ -3016,7 +3067,11 @@ impl TuiApp {
         }
     }
 
-    fn submit_turn(&mut self, raw_prompt: String, edit: Option<(i64,i64)>) {
+    fn submit_turn(&mut self, raw_prompt: String, edit: Option<(i64, i64)>) {
+        self.submit_turn_inner(raw_prompt, edit, true);
+    }
+
+    fn submit_turn_inner(&mut self, raw_prompt: String, edit: Option<(i64, i64)>, show_user_bubble: bool) {
         self.sync_workspace_from_store();
         match crate::runtime_state::permission_profile_for_turn(&self.store, &self.session_id, self.permission_profile) {
             Ok(profile) if profile != self.permission_profile => self.sync_permission_profile(profile, false),
@@ -3085,10 +3140,20 @@ impl TuiApp {
         }
 
         let user_header = if attached_labels.is_empty() { "you".into() } else { format!("you [{}]", attached_labels.join(", ")) };
-        self.push_entry(TranscriptKind::User, user_header, raw_prompt.clone());
-        if self.session_title.as_deref().is_none_or(|t| t.trim().is_empty() || t == "New Conversation" || t == "新对话") {
-            if let Some(first_line) = raw_prompt.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
-                self.session_title = Some(truncate_with_ellipsis(first_line, 48));
+        self.pending_subagent_wakeup = false;
+        if show_user_bubble {
+            self.push_entry(TranscriptKind::User, user_header, raw_prompt.clone());
+            if self.session_title.as_deref().is_none_or(is_generic_session_title) {
+                if let Some(first_line) = raw_prompt.lines().next().map(str::trim).filter(|s| !s.is_empty()) {
+                    let next_title = truncate_with_ellipsis(first_line, 48);
+                    self.session_title = Some(next_title.clone());
+                    if let Ok(Some(mut sess)) = self.store.get_session(&self.session_id) {
+                        if is_generic_session_title(&sess.title) && !is_generic_session_title(&next_title) {
+                            sess.title = next_title;
+                            let _ = self.store.upsert_session(&sess);
+                        }
+                    }
+                }
             }
         }
 
@@ -5765,6 +5830,7 @@ impl TuiApp {
         let plan_badge = if self.current_plan_mode() { " [PLAN]" } else { "" };
         let expert_badge = self.active_expert.as_ref().map(|e| format!(" · @{}", e.role)).unwrap_or_default();
         let (active_subagents, tasks_count) = (self.active_subagent_count(), self.active_background_count());
+        let is_compacting = self.compacting.load(Ordering::Relaxed);
 
         let show_sidebar = self.sidebar_visible && cols >= 80;
         let sidebar_width = if show_sidebar { ((cols * 32) / 100).clamp(28, 42) } else { 0 };
@@ -5780,67 +5846,53 @@ impl TuiApp {
         let mut multiline_composer_layout = (self.active_modal.is_none() && !self.composer.buffer.is_empty())
             .then(|| layout_multiline_composer(&self.composer.buffer, self.composer.cursor, avail, 6));
         let composer_want = multiline_composer_layout.as_ref().map_or(1, |l| l.lines.len().clamp(1, 6));
+        let status_want = usize::from(self.running || active_subagents > 0 || is_compacting);
         let attach_want = !self.pending_attachments.is_empty() && self.active_modal.is_none();
 
-        let overlay_budget = fit_screen_rows(rows, composer_want, usize::MAX / 4, usize::from(attach_want)).overlay;
+        let overlay_budget = fit_screen_rows(rows, composer_want, usize::MAX / 4, status_want, usize::from(attach_want)).overlay;
         let mut overlay_lines = if self.active_modal.is_some() { self.build_modal_lines(cols, overlay_budget) } else { self.build_slash_menu_lines(cols, overlay_budget) };
-        let fit = fit_screen_rows(rows, composer_want, overlay_lines.len(), usize::from(attach_want));
+        let fit = fit_screen_rows(rows, composer_want, overlay_lines.len(), status_want, usize::from(attach_want));
         overlay_lines.truncate(fit.overlay);
+        let show_status_bar = fit.status > 0;
         let show_attach_bar = fit.attach > 0;
         if fit.composer < composer_want {
             multiline_composer_layout = Some(layout_multiline_composer(&self.composer.buffer, self.composer.cursor, avail, fit.composer));
         }
         let (header_height, viewport_height) = (fit.header, fit.viewport);
 
-        let all_lines = self.render_transcript_lines(main_pane_cols.saturating_sub(3), header_height > 0);
+        let all_lines = self.render_transcript_lines(main_pane_cols.saturating_sub(3), show_status_bar);
         let max_scroll = all_lines.len().saturating_sub(viewport_height);
         self.reconcile_scroll_anchor(all_lines.len(), viewport_height);
         let end_idx = all_lines.len().saturating_sub(self.scroll_offset);
         let start_idx = end_idx.saturating_sub(viewport_height);
         let sidebar_lines = if show_sidebar { self.build_sidebar_lines(sidebar_width, viewport_height) } else { Vec::new() };
 
-        let mut out = io::stdout().lock();
-        let _ = write!(out, "\x1b[?2026h");
-        out.queue(Hide)?;
+        // Build full logical frame first and diff row-by-row so unchanged historical lines
+        // never emit Clear(CurrentLine) / redraws and never flicker during streaming.
+        let mut frame_rows: Vec<String> = Vec::with_capacity(rows);
 
         if header_height >= 1 {
-            out.queue(MoveTo(0, 0))?.queue(Clear(ClearType::CurrentLine))?;
             let short_sid: String = self.session_id.chars().take(8).collect();
             let session_badge = match self.session_title.as_deref() {
                 Some(title) => format!(" · #{short_sid} {}", truncate_to_width(&title.replace('\n', " "), 24)),
                 None => format!(" · #{short_sid}"),
             };
             let left_header = format!("  \x1b[1mnola\x1b[0m  \x1b[38;5;246m{ws_name}{branch_badge}\x1b[0m\x1b[38;5;242m{session_badge}{plan_badge}{expert_badge}\x1b[0m");
-            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
-            let phase_label = if !self.active_tools.is_empty() {
-                self.locale.pick(["Running tools", "工具执行中", "工具執行中", "ツール実行中", "도구 실행 중", "Tools laufen", "Ejecutando", "Outils actifs", "Инструменты"])
-            } else if !self.streaming_text.is_empty() {
-                self.locale.pick(["Responding", "输出中", "輸出中", "応答中", "응답 중", "Antwortet", "Respondiendo", "Réponse", "Отвечает"])
+            let right_header = if cols >= 80 {
+                format!("\x1b[38;5;244m{} · {}\x1b[0m  ", truncate_to_width(&route.model, 24), self.locale.permission_label(self.permission_profile))
             } else {
-                self.locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает"])
-            };
-            let ready_label = self.locale.pick(["Ready", "就绪", "就緒", "準備完了", "준비됨", "Bereit", "Listo", "Prêt", "Готово"]);
-            let meta_prefix = if cols >= 96 {
-                format!("\x1b[38;5;244m{} · {}\x1b[0m \x1b[38;5;238m│\x1b[0m ", truncate_to_width(&route.model, 24), self.locale.permission_label(self.permission_profile))
-            } else { String::new() };
-            let elapsed = self.turn_started_at.map(|t| format!("{:.1}s", t.elapsed().as_secs_f32())).unwrap_or_default();
-            let right_header = match (self.running, active_subagents > 0) {
-                (true, true) => format!("{meta_prefix}\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;250m{phase_label}\x1b[0m \x1b[38;5;244m{elapsed} · {active_subagents} {}\x1b[0m  ", self.locale.t("agents", "子任务")),
-                (true, false) => format!("{meta_prefix}\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;250m{phase_label}\x1b[0m \x1b[38;5;244m{elapsed}\x1b[0m  "),
-                (false, true) => format!("{meta_prefix}\x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m  ", self.locale.t("agents", "子任务")),
-                (false, false) => format!("{meta_prefix}\x1b[38;5;78m●\x1b[0m \x1b[38;5;244m{ready_label}\x1b[0m  "),
+                String::new()
             };
             let rw = str_display_width(&right_header);
             let clipped_left = truncate_to_width(&left_header, cols.saturating_sub(rw + 1));
-            write!(out, "{clipped_left}{}{right_header}", " ".repeat(cols.saturating_sub(str_display_width(&clipped_left) + rw)))?;
+            frame_rows.push(format!("{clipped_left}{}{right_header}", " ".repeat(cols.saturating_sub(str_display_width(&clipped_left) + rw))));
         }
 
         if header_height >= 2 {
-            out.queue(MoveTo(0, 1))?.queue(Clear(ClearType::CurrentLine))?;
             if show_sidebar {
-                write!(out, "\x1b[38;5;238m{}┬{}\x1b[0m", "─".repeat(main_pane_cols), "─".repeat(sidebar_width))?;
+                frame_rows.push(format!("\x1b[38;5;238m{}┬{}\x1b[0m", "─".repeat(main_pane_cols), "─".repeat(sidebar_width)));
             } else {
-                write!(out, "\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols))?;
+                frame_rows.push(format!("\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols)));
             }
         }
 
@@ -5851,54 +5903,108 @@ impl TuiApp {
         } else { 0 };
         let left_text_budget = main_pane_cols.saturating_sub(if needs_scrollbar { 2 } else { 1 });
         for row_idx in 0..viewport_height {
-            let y = (header_height + row_idx) as u16;
-            out.queue(MoveTo(0, y))?.queue(Clear(ClearType::CurrentLine))?;
             let raw_left = all_lines.get(start_idx + row_idx).map_or("", String::as_str);
             let sb_glyph = if row_idx >= thumb_top && row_idx < thumb_top + thumb_len { "\x1b[38;5;244m┃\x1b[0m" } else { "\x1b[38;5;236m│\x1b[0m" };
             if show_sidebar {
                 let padded_left = pad_ansi_to_width(raw_left, left_text_budget);
                 let padded_right = pad_ansi_to_width(sidebar_lines.get(row_idx).map_or("", String::as_str), sidebar_width);
-                write!(out, " {padded_left}{}\x1b[38;5;238m│\x1b[0m{padded_right}\x1b[0m", if needs_scrollbar { sb_glyph } else { "" })?;
+                frame_rows.push(format!(" {padded_left}{}\x1b[38;5;238m│\x1b[0m{padded_right}\x1b[0m", if needs_scrollbar { sb_glyph } else { "" }));
+            } else if needs_scrollbar {
+                let padded_left = pad_ansi_to_width(raw_left, left_text_budget);
+                frame_rows.push(format!(" {padded_left}{sb_glyph}"));
+            } else if !raw_left.is_empty() {
+                frame_rows.push(format!(" {raw_left}\x1b[0m"));
             } else {
-                if !raw_left.is_empty() { write!(out, " {raw_left}\x1b[0m")?; }
-                if needs_scrollbar { out.queue(MoveTo((cols - 1) as u16, y))?; write!(out, "{sb_glyph}")?; }
+                frame_rows.push(String::new());
             }
         }
 
-        let mut cursor_y = (header_height + viewport_height) as u16;
         for oline in &overlay_lines {
-            out.queue(MoveTo(0, cursor_y))?.queue(Clear(ClearType::CurrentLine))?;
-            write!(out, "{oline}\x1b[0m")?;
-            cursor_y += 1;
-        }
-        if show_attach_bar {
-            out.queue(MoveTo(0, cursor_y))?.queue(Clear(ClearType::CurrentLine))?;
-            let names: Vec<&str> = self.pending_attachments.iter().map(|a| a.display_name.as_str()).collect();
-            let bar_text = format!("  \x1b[36m+\x1b[0m \x1b[2m{}\x1b[0m {}  \x1b[2m(/attach clear)\x1b[0m", self.locale.t("Attached:", "已附加:"), names.join(" · "));
-            write!(out, "{}\x1b[0m", truncate_with_ellipsis(&bar_text, cols.saturating_sub(1)))?;
-            cursor_y += 1;
+            frame_rows.push(format!("{oline}\x1b[0m"));
         }
 
-        out.queue(MoveTo(0, cursor_y))?.queue(Clear(ClearType::CurrentLine))?;
+        if show_status_bar {
+            let spinner = SPINNER_FRAMES[self.spinner_idx % SPINNER_FRAMES.len()];
+            let phase_label = if is_compacting {
+                self.locale.pick(["Compacting context", "正在压缩上下文", "正在壓縮上下文", "コンテキスト圧縮中", "컨텍스트 압축 중", "Kontext wird komprimiert", "Compactando contexto", "Compression du contexte", "Сжатие контекста"])
+            } else if !self.active_tools.is_empty() {
+                self.locale.pick(["Running tools", "工具执行中", "工具執行中", "ツール実行中", "도구 실행 중", "Tools laufen", "Ejecutando", "Outils actifs", "Инструменты"])
+            } else if !self.streaming_text.is_empty() {
+                self.locale.pick(["Responding", "输出中", "輸出中", "応答中", "응답 중", "Antwortet", "Respondiendo", "Réponse", "Отвечает"])
+            } else {
+                self.locale.pick(["Thinking", "思考中", "思考中", "思考中", "생각 중", "Denkt nach", "Pensando", "Réflexion", "Думает"])
+            };
+            let elapsed = self.turn_started_at.map(|t| format!(" · {:.1}s", t.elapsed().as_secs_f32())).unwrap_or_default();
+            let tool_suffix = if let Some(call) = self.active_tools.last() {
+                let lbl = self.locale.tool_label(&call.name);
+                if call.preview.is_empty() {
+                    format!(" · {lbl}")
+                } else {
+                    format!(" · {lbl}: {}", truncate_with_ellipsis(&call.preview, 28))
+                }
+            } else {
+                String::new()
+            };
+            let subagent_suffix = if active_subagents > 0 {
+                format!(" · {active_subagents} {}", self.locale.t("agents", "子任务"))
+            } else {
+                String::new()
+            };
+            let status_left = if self.running || is_compacting {
+                format!("  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;250m{phase_label}\x1b[0m\x1b[38;5;244m{elapsed}{tool_suffix}{subagent_suffix}\x1b[0m")
+            } else {
+                format!(
+                    "  \x1b[38;5;110m{spinner}\x1b[0m \x1b[38;5;246m{active_subagents} {} · ^B\x1b[0m",
+                    self.locale.pick([
+                        "agents running", "个后台子任务运行中", "個背景子任務執行中",
+                        "件のバックグラウンドタスク実行中", "개 백그라운드 작업 실행 중",
+                        "Hintergrund-Agenten aktiv", "agentes en segundo plano",
+                        "agents en arrière-plan", "фоновых агентов активно",
+                    ])
+                )
+            };
+            let hint_right = if self.running {
+                format!(
+                    "\x1b[38;5;240m{}\x1b[0m  ",
+                    self.locale.pick([
+                        "Esc stop", "Esc 停止", "Esc 停止", "Esc 停止", "Esc 중지",
+                        "Esc Stopp", "Esc detener", "Esc arrêter", "Esc стоп",
+                    ])
+                )
+            } else {
+                String::new()
+            };
+            let hrw = str_display_width(&hint_right);
+            let clipped_sl = truncate_with_ellipsis(&status_left, cols.saturating_sub(hrw + 1));
+            frame_rows.push(format!("{clipped_sl}{}{hint_right}", " ".repeat(cols.saturating_sub(str_display_width(&clipped_sl) + hrw))));
+        }
+
+        if show_attach_bar {
+            let names: Vec<&str> = self.pending_attachments.iter().map(|a| a.display_name.as_str()).collect();
+            let bar_text = format!("  \x1b[36m+\x1b[0m \x1b[2m{}\x1b[0m {}  \x1b[2m(/attach clear)\x1b[0m", self.locale.t("Attached:", "已附加:"), names.join(" · "));
+            frame_rows.push(format!("{}\x1b[0m", truncate_with_ellipsis(&bar_text, cols.saturating_sub(1))));
+        }
+
         if self.scroll_offset > 0 {
             let pill = truncate_to_width(&self.locale.format_scrollback_pill(self.scroll_offset), cols.saturating_sub(6));
             let pw = str_display_width(&pill);
             let left_d = cols.saturating_sub(pw) / 2;
-            write!(out, "\x1b[38;5;238m{}\x1b[33m{pill}\x1b[38;5;238m{}\x1b[0m", "─".repeat(left_d), "─".repeat(cols.saturating_sub(pw + left_d)))?;
-        } else if show_sidebar && overlay_lines.is_empty() && !show_attach_bar {
-            write!(out, "\x1b[38;5;238m{}┴{}\x1b[0m", "─".repeat(main_pane_cols), "─".repeat(sidebar_width))?;
+            frame_rows.push(format!("\x1b[38;5;238m{}\x1b[33m{pill}\x1b[38;5;238m{}\x1b[0m", "─".repeat(left_d), "─".repeat(cols.saturating_sub(pw + left_d))));
+        } else if show_sidebar && overlay_lines.is_empty() && !show_status_bar && !show_attach_bar {
+            frame_rows.push(format!("\x1b[38;5;238m{}┴{}\x1b[0m", "─".repeat(main_pane_cols), "─".repeat(sidebar_width)));
         } else {
-            write!(out, "\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols))?;
+            frame_rows.push(format!("\x1b[38;5;238m{}\x1b[0m", "─".repeat(cols)));
         }
-        cursor_y += 1;
 
-        let composer_y = cursor_y;
+        let composer_y = frame_rows.len() as u16;
         let mut cursor_pos_xy: Option<(u16, u16)> = None;
         if let Some(ref ml) = multiline_composer_layout {
             for (row_idx, line) in ml.lines.iter().enumerate() {
-                out.queue(MoveTo(0, cursor_y))?.queue(Clear(ClearType::CurrentLine))?;
-                if row_idx == 0 { write!(out, "\x1b[1;38;5;110m{prompt_prefix}\x1b[0m{line}")?; } else { write!(out, "\x1b[38;5;240m  · \x1b[0m{line}")?; }
-                cursor_y += 1;
+                if row_idx == 0 {
+                    frame_rows.push(format!("\x1b[1;38;5;110m{prompt_prefix}\x1b[0m{line}"));
+                } else {
+                    frame_rows.push(format!("\x1b[38;5;240m  · \x1b[0m{line}"));
+                }
             }
             cursor_pos_xy = Some(((prompt_w + ml.cursor_col.min(avail)) as u16, composer_y + ml.cursor_row as u16));
         } else {
@@ -5907,8 +6013,7 @@ impl TuiApp {
                 Some(ActiveModal::Picker(picker)) => &picker.filter,
                 _ => &self.composer,
             };
-            out.queue(MoveTo(0, composer_y))?.queue(Clear(ClearType::CurrentLine))?;
-            write!(out, "\x1b[1;38;5;110m{prompt_prefix}\x1b[0m")?;
+            let mut row = format!("\x1b[1;38;5;110m{prompt_prefix}\x1b[0m");
             let mut slice_start = 0usize;
             if active_composer.buffer.is_empty() {
                 let (sgr, ph) = match self.active_modal.as_ref() {
@@ -5918,9 +6023,9 @@ impl TuiApp {
                     Some(ActiveModal::AskUser { .. }) => ("\x1b[2m", self.locale.t("Type option number or answer...", "输入选项编号或回答...")),
                     Some(ActiveModal::Approval { .. }) => ("\x1b[2m", self.locale.t("↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/2/3/n shortcuts", "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · 1/2/3/n 快捷响应")),
                 };
-                write!(out, "{sgr}{}\x1b[0m", truncate_to_width(ph, avail))?;
+                row.push_str(&format!("{sgr}{}\x1b[0m", truncate_to_width(ph, avail)));
             } else if str_display_width(&active_composer.buffer) <= avail {
-                write!(out, "{}", sanitize_display_text(&active_composer.buffer))?;
+                row.push_str(&sanitize_display_text(&active_composer.buffer));
             } else {
                 let inner_avail = avail.saturating_sub(2).max(6);
                 while slice_start < active_composer.cursor
@@ -5932,16 +6037,15 @@ impl TuiApp {
                 let sliced = truncate_to_width(&active_composer.buffer[slice_start..], inner_avail);
                 let lmark = if slice_start > 0 { "\x1b[2m‹\x1b[0m" } else { "" };
                 let rmark = if slice_start + sliced.len() < active_composer.buffer.len() { "\x1b[2m›\x1b[0m" } else { "" };
-                write!(out, "{lmark}{sliced}{rmark}")?;
+                row.push_str(&format!("{lmark}{sliced}{rmark}"));
             }
+            frame_rows.push(row);
             if !matches!(self.active_modal, Some(ActiveModal::Approval { .. })) {
                 let col_in_view = usize::from(slice_start > 0) + str_display_width(&active_composer.buffer[slice_start..active_composer.cursor]);
                 cursor_pos_xy = Some(((prompt_w + col_in_view.min(avail)) as u16, composer_y));
             }
-            cursor_y += 1;
         }
 
-        out.queue(MoveTo(0, cursor_y))?.queue(Clear(ClearType::CurrentLine))?;
         let mut left_parts = vec![
             route.model.clone(),
             self.locale.permission_label(self.permission_profile).to_string(),
@@ -5969,15 +6073,37 @@ impl TuiApp {
         let right_status_plain = format!("{cache_plain} · {ctx_plain}");
         let rsw = str_display_width(&right_status_plain);
         if rsw >= cols {
-            write!(out, "\x1b[38;5;242m{}\x1b[0m", truncate_with_ellipsis(&right_status_plain, cols))?;
+            frame_rows.push(format!("\x1b[38;5;242m{}\x1b[0m", truncate_with_ellipsis(&right_status_plain, cols)));
         } else {
             let clipped_ls = truncate_with_ellipsis(&left_status, cols.saturating_sub(rsw + 1));
-            write!(out, "\x1b[38;5;242m{clipped_ls}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m", " ".repeat(cols.saturating_sub(str_display_width(&clipped_ls) + rsw)))?;
+            frame_rows.push(format!("\x1b[38;5;242m{clipped_ls}\x1b[0m{}{cache_styled}\x1b[38;5;240m · \x1b[0m{ctx_sgr}{ctx_plain}\x1b[0m", " ".repeat(cols.saturating_sub(str_display_width(&clipped_ls) + rsw))));
         }
-        if (cursor_y as usize + 1) < rows { out.queue(MoveTo(0, cursor_y + 1))?.queue(Clear(ClearType::FromCursorDown))?; }
+
+        frame_rows.truncate(rows);
+        while frame_rows.len() < rows {
+            frame_rows.push(String::new());
+        }
+
+        let size_changed = self.last_frame_size != (cols, rows);
+        let mut out = io::stdout().lock();
+        let _ = write!(out, "\x1b[?2026h");
+        out.queue(Hide)?;
+        for (y, line) in frame_rows.iter().enumerate() {
+            if !size_changed && self.last_frame_rows.get(y).map(String::as_str) == Some(line.as_str()) {
+                continue;
+            }
+            out.queue(MoveTo(0, y as u16))?;
+            if !line.is_empty() {
+                write!(out, "{line}\x1b[0m")?;
+            }
+            out.queue(Clear(ClearType::UntilNewLine))?;
+        }
         if let Some((cx, cy)) = cursor_pos_xy { out.queue(MoveTo(cx, cy))?.queue(Show)?; }
         let _ = write!(out, "\x1b[?2026l");
-        out.flush()
+        out.flush()?;
+        self.last_frame_rows = frame_rows;
+        self.last_frame_size = (cols, rows);
+        Ok(())
     }
 
     fn build_modal_lines(&self, cols: usize, max_rows: usize) -> Vec<String> {
@@ -5993,12 +6119,19 @@ impl TuiApp {
                     "↑↓ Select · Enter Confirm · PgUp/PgDn Scroll · 1/y 2/a 3/r/Esc 4/n 5/s",
                     "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · 快捷键 1/y 2/a 3/r/Esc 4/n 5/s",
                 );
+                let tool_label = self.locale.tool_label(tool_name);
+                let localized_tool = if tool_label == tool_name {
+                    tool_name.clone()
+                } else {
+                    format!("{tool_label} ({tool_name})")
+                };
+                let localized_reason = self.locale.localize_approval_reason(reason);
                 let mut body = Vec::new();
                 for (lbl, val, max_l, bold) in [
-                    (self.locale.t("Tool", "工具"), tool_name.as_str(), 1, true),
+                    (self.locale.t("Tool", "工具"), localized_tool.as_str(), 1, true),
                     (self.locale.t("Target", "目标"), target_key.as_str(), 3, false),
                     (self.locale.t("Detail", "详情"), summary.as_str(), 4, false),
-                    (self.locale.t("Reason", "原因"), reason.as_str(), 3, false),
+                    (self.locale.t("Reason", "原因"), localized_reason.as_str(), 3, false),
                 ] { body.extend(wrap_modal_labeled_field(lbl, val, inner_w, max_l, bold)); }
                 body.push(String::new());
                 let options = [
@@ -6589,7 +6722,8 @@ pub fn run_tui(store: Store, suite: Arc<ModulesSuite>, workspace: &Path, launch:
         pending_questions, session_inbox, active_expert: None, pending_attachments: Vec::new(), session_drafts: HashMap::new(),
         verbose_tools: false, locale, running: false, turn_started_at: None, active_tools: Vec::new(), spinner_idx: 0,
         transcript: Vec::new(), entry_render_cache: Vec::new(), streaming_text: String::new(), streaming_reasoning: String::new(),
-        scroll_offset: 0, auto_follow: true, last_rendered_line_count: 0, composer: ComposerState::default(),
+        scroll_offset: 0, auto_follow: true, last_rendered_line_count: 0, last_frame_rows: Vec::new(), last_frame_size: (0, 0),
+        pending_subagent_wakeup: false, composer: ComposerState::default(),
         slash_menu_selected: 0, slash_menu_dismissed: false, completion_hint: None, active_modal: None,
         pending_modals: VecDeque::new(), worker_tx, worker_rx, last_usage: None, last_reply_usage: None,
         session_usage: initial_session_usage, cached_plan_mode: initial_plan_mode, compacting: Arc::new(AtomicBool::new(false)),
@@ -6649,6 +6783,9 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
         if app.drain_worker_messages() {
             dirty = true;
         }
+        if app.maybe_trigger_subagent_wakeup() {
+            dirty = true;
+        }
 
         // Slash commands may contain credentials and are never saved as a draft.
         let visible_draft = if let Some((_, _, draft)) = &app.editing_turn { draft.as_str() } else if app.composer.buffer.starts_with('/') {
@@ -6675,7 +6812,7 @@ fn run_interactive_loop(app: &mut TuiApp) -> Result<(), String> {
             }
             draft_changed_at = None;
         }
-        let any_active = app.running || app.has_running_subagents();
+        let any_active = app.running || app.has_running_subagents() || app.compacting.load(Ordering::Relaxed);
         if any_active && last_tick.elapsed() >= Duration::from_millis(100) {
             app.spinner_idx = app.spinner_idx.wrapping_add(1);
             last_tick = Instant::now();
@@ -6915,14 +7052,21 @@ fn prompt_approval_line_mode(
     reason: &str,
     locale: TuiLocale,
 ) -> ApprovalChoice {
+    let tool_lbl = locale.tool_label(tool_name);
+    let localized_tool = if tool_lbl == tool_name {
+        tool_name.to_string()
+    } else {
+        format!("{tool_lbl} ({tool_name})")
+    };
+    let localized_reason = locale.localize_approval_reason(reason);
     eprintln!(
         "\n┌─ {} ─────────────────────────",
         locale.t("Permission Approval", "权限审批")
     );
-    eprintln!("│ {}:    {tool_name}", locale.t("Tool", "工具"));
+    eprintln!("│ {}:    {localized_tool}", locale.t("Tool", "工具"));
     eprintln!("│ {}:  {target_key}", locale.t("Target", "目标"));
     eprintln!("│ {}: {summary}", locale.t("Summary", "摘要"));
-    eprintln!("│ {}:  {reason}", locale.t("Reason", "原因"));
+    eprintln!("│ {}:  {localized_reason}", locale.t("Reason", "原因"));
     eprint!(
         "└─ [1] {} / [2] {} / [3] {} / [n] {} / [5/s] {} > ",
         locale.t("Allow once", "允许一次"),
