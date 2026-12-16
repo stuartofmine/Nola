@@ -1,0 +1,41 @@
+{
+  "name": "nola-cli",
+  "version": "0.1.0",
+  "description": "Local-first personal AI assistant CLI, TUI, and Web host",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/stuartofmine/Nola",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stuartofmine/Nola.git"
+  },
+  "bugs": {
+    "url": "https://github.com/stuartofmine/Nola/issues"
+  },
+  "keywords": [
+    "nola",
+    "ai",
+    "agent",
+    "cli",
+    "tui",
+    "assistant",
+    "local-first",
+    "mcp"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "nola": "bin/nola.js",
+    "nola-cli": "bin/nola.js"
+  },
+  "scripts": {
+    "postinstall": "node lib/install.js --postinstall"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "manifest.json",
+    "README.md",
+    "LICENSE"
+  ]
+}
