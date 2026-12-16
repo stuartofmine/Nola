@@ -9,12 +9,6 @@ import Foundation
 import Observation
 import UserNotifications
 
-extension Notification.Name {
-    static let nolaMacAutomationDataContextsDidChange = Notification.Name(
-        "nola.mac.automationDataContextsDidChange"
-    )
-}
-
 enum MacDataAuthorization: String, Sendable {
     case available
     case notDetermined
@@ -155,15 +149,6 @@ final class MacPlatformDataService {
                 .joined()
             let previousFingerprint = defaults.string(forKey: fingerprintKey)
             defaults.set(fingerprint, forKey: fingerprintKey)
-            // Do not initialize MacAutomationStore from the platform-data
-            // singleton. Both services are touched during app startup and a
-            // direct shared-singleton call can re-enter Swift's once token.
-            // An initialized automation store observes this event; a store
-            // initialized later performs its normal initial synchronization.
-            NotificationCenter.default.post(
-                name: .nolaMacAutomationDataContextsDidChange,
-                object: nil
-            )
             if let previousFingerprint, previousFingerprint != fingerprint {
                 MacAutomationStore.triggerDataChangeAutomations(for: .personalData)
             }

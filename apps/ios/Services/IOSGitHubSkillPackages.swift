@@ -51,7 +51,7 @@ actor IOSGitHubSkillPackages {
         let skills = try runtime.listSkills()
         if let previous = skills.first(where: { $0.instructionsRef == reference }) {
             guard !skills.contains(where: { $0.id != previous.id && $0.displayName == previous.displayName }),
-                  previous.source == "user", let editor = try runtime.skillEditor(id: previous.id),
+                  previous.source == .user, let editor = try runtime.skillEditor(id: previous.id),
                   editor.record.instructionsRef == reference else {
                 throw IOSApplicationRuntimeError.rejected("This Skill conflicts with another installed Skill.")
             }
@@ -62,7 +62,7 @@ actor IOSGitHubSkillPackages {
         guard !skills.contains(where: { $0.displayName == name || $0.id == name }) else {
             throw IOSApplicationRuntimeError.rejected("A Skill named \(name) is already installed from another source or revision.")
         }
-        _ = try runtime.createUserSkill(.init(id: UUID().uuidString.lowercased(), source: "user", version: version,
+        _ = try runtime.createUserSkill(.init(id: UUID().uuidString.lowercased(), source: .user, version: version,
             displayName: name, summary: summary, category: "custom", instructionsRef: reference,
             instructionsText: content, requiredTools: [], defaultMode: .inline, enabled: true,
             createdAtMs: now, updatedAtMs: now, deletedAtMs: nil))

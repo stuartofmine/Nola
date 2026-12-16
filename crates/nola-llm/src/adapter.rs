@@ -334,6 +334,12 @@ impl From<LlmError> for nola_types::CanonicalError {
     }
 }
 
+pub(crate) fn allows_sampling(route: &nola_types::ModelRouteConfig) -> bool {
+    let caps = &route.capabilities;
+    caps.sampling_parameters && (!caps.sampling_requires_no_reasoning || !caps.reasoning
+        || normalized_wire_reasoning_effort(route.reasoning_effort.as_deref()).is_some_and(|e| e == "none"))
+}
+
 /// Normalize a route's `reasoning_effort` for wire transmission.
 ///
 /// Returns `None` for `None`, blank strings, `"auto"`, `"automatic"`, and `"default"`
@@ -1394,5 +1400,39 @@ pub fn finalize_response(
         stop_reason,
         usage,
         continuation,
+    }
+}
+
+/// Translate the admitted tool choice only when the request includes the catalog.
+pub(crate) fn apply_tool_choice(body: &mut serde_json::Map<String, Value>, params: &GenerationParams, protocol: ModelProtocol) {
+    use nola_types::ToolChoice::*;
+    use serde_json::json;
+    if protocol == ModelProtocol::AnthropicMessages {
+        let mut choice = match &params.tool_choice {
+            Some(Disabled) => json!({"type": "none"}),
+            Some(Required) => json!({"type": "any"}),
+            Some(Named(name)) => json!({"type": "tool", "name": name}),
+            Some(Auto) => json!({"type": "auto"}),
+            None if params.parallel_tool_calls == Some(false) => json!({"type": "auto"}),
+            None => return,
+        };
+        if params.parallel_tool_calls == Some(false) && choice["type"] != "none" {
+            choice["disable_parallel_tool_use"] = json!(true);
+        }
+        body.insert("tool_choice".into(), choice);
+        return;
+    }
+    if let Some(parallel) = params.parallel_tool_calls {
+        body.insert("parallel_tool_calls".into(), json!(parallel));
+    }
+    if let Some(mode) = &params.tool_choice {
+        let choice = match mode {
+            Disabled => json!("none"),
+            Auto => json!("auto"),
+            Required => json!("required"),
+            Named(name) if protocol == ModelProtocol::OpenAiChat => json!({"type":"function","function":{"name":name}}),
+            Named(name) => json!({"type":"function","name":name}),
+        };
+        body.insert("tool_choice".into(), choice);
     }
 }

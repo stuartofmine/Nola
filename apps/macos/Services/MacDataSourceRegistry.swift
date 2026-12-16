@@ -47,12 +47,6 @@ nonisolated enum MacDataSourceReadMethod: String, Codable, Hashable, Sendable {
     case mcpTool
     case hostTool
     case custom
-
-    /// Preserve the historical persisted value while emitting Core's serde
-    /// camelCase spelling at the FFI contract boundary.
-    nonisolated var coreRawValue: String {
-        rawValue
-    }
 }
 
 nonisolated struct MacDataSourceReadRecipe: Codable, Hashable, Sendable {
@@ -153,52 +147,16 @@ nonisolated struct MacDataSourceContract: Identifiable, Codable, Hashable, Senda
         case recordCount, maximumAgeMinutes, validationState, validatedAt, observedAt
         case errorMessage
     }
-    var isUsable: Bool {
-        MacCoreDataSourceResolver.resolve(
-            MacCoreDataSourceResolutionInput(
-                sourceID: sourceID,
-                policy: MacDataSourceAccessPolicy.defaultEnabled.rawValue,
-                conversationOverride: nil,
-                contract: coreContractJSON,
-                now: Self.coreDateString(.now)
-            )
-        )?.usable == true
-    }
+    var isUsable: Bool { coreUsable }
+}
 
-    nonisolated var coreContractJSON: [String: MacCoreDataSourceJSON] {
-        let outputSchema = readRecipe
-            .flatMap { $0.outputSchemaJSON.data(using: .utf8) }
-            .flatMap { try? JSONDecoder().decode(MacCoreDataSourceJSON.self, from: $0) }
-            ?? .object(["type": .string("object")])
-        let recipe: MacCoreDataSourceJSON = readRecipe.map {
-            .object([
-                "method": .string($0.method.coreRawValue),
-                "operationId": .string($0.operationID),
-                "configurationKeys": .array($0.configurationKeys.map(MacCoreDataSourceJSON.string)),
-                "outputSchema": outputSchema
-            ])
-        } ?? .object([:])
-        return [
-            "sourceId": .string(sourceID),
-            "connectorId": .string(connectorID),
-            "connectorVersion": .number(Double(connectorVersion)),
-            "readerDescription": .string(readerDescription),
-            "readRecipe": recipe,
-            "schemaFields": .array(schemaFields.map(MacCoreDataSourceJSON.string)),
-            "redactedSample": .string(redactedSample),
-            "recordCount": .number(Double(recordCount)),
-            "maximumAgeMinutes": .number(Double(maximumAgeMinutes)),
-            "validationState": .string(validationState.rawValue),
-            "validatedAt": .string(Self.coreDateString(validatedAt)),
-            "observedAt": observedAt.map { .string(Self.coreDateString($0)) } ?? .null
-        ]
-    }
+extension MacDataSourceReadRecipe: AppleSourceRecipe {
+    var coreMethod: String { method.rawValue }
+}
 
-    nonisolated fileprivate static func coreDateString(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
-    }
+extension MacDataSourceContract: AppleSourceContract {
+    var coreSourceID: String { sourceID }
+    var coreValidationState: String { validationState.rawValue }
 }
 
 struct MacDataSourceUsageRecord: Identifiable, Codable, Hashable, Sendable {
@@ -368,7 +326,7 @@ final class MacDataSourceRegistry {
     func ensureOwnedResource(_ sourceID: String, persist: Bool = true) -> MacDataSourceAccessRecord {
         if let existing = accessRecords[sourceID] { return existing }
         let record = MacDataSourceAccessRecord(
-            ownerID: MacCoreResourceAccess.localPrincipal(),
+            ownerID: AgentCoreResourceAccess.localPrincipal().id,
             revision: 1
         )
         accessRecords[sourceID] = record
@@ -378,11 +336,11 @@ final class MacDataSourceRegistry {
         return record
     }
 
-    func canAccess(_ sourceID: String, permission: MacCoreResourcePermission) -> Bool {
+    func canAccess(_ sourceID: String, permission: AgentCoreResourcePermission) -> Bool {
         // Checking a newly discovered source must never create or rewrite it.
         guard let source = try? dataSourceClient?.dataSource(id: sourceID) else { return false }
         let record = metadata(from: source)?.accessRecord
-        return MacCoreResourceAccess.evaluate(
+        return AgentCoreResourceAccess.evaluate(
             resourceID: sourceID,
             kind: .dataSource,
             ownerID: record?.ownerID,
@@ -396,7 +354,7 @@ final class MacDataSourceRegistry {
         guard canAccess(sourceID, permission: .editContent) else { return false }
         guard let source = try? dataSourceClient?.dataSource(id: sourceID) else { return false }
         var record = metadata(from: source)?.accessRecord
-            ?? MacDataSourceAccessRecord(ownerID: MacCoreResourceAccess.localPrincipal(), revision: 1)
+            ?? MacDataSourceAccessRecord(ownerID: AgentCoreResourceAccess.localPrincipal().id, revision: 1)
         record.revision = record.revision == UInt64.max ? UInt64.max : max(1, record.revision) + 1
         accessRecords[sourceID] = record
         persistSourceSafely(sourceID)

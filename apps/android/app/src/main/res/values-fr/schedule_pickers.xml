@@ -8,7 +8,7 @@
     <string name="scheduled_pick_zone">Fuseau horaire : %1$s</string>
     <string name="scheduled_not_selected">Choisir…</string>
     <string name="scheduled_zone_wall_time">Changer de fuseau horaire conserve la date et l’heure affichées. L’instant réel d’exécution change.</string>
-    <string name="scheduled_recurring_dst">Répétition à cette heure locale. Lors d’un changement d’heure, une heure inexistante est décalée vers l’avant de la durée du changement ; une heure répétée est exécutée à sa première occurrence.</string>
+    <string name="scheduled_recurring_dst">La planification suit l’heure locale. Lors du changement d’heure, les heures inexistantes sont ignorées et les heures répétées sont programmées deux fois.</string>
     <string name="scheduled_dst_gap">Cette heure locale n’existe pas en raison du passage à l’heure d’été. Choisissez une autre heure.</string>
     <string name="scheduled_dst_overlap">Le recul de l’horloge fait apparaître cette heure deux fois. Choisissez l’occurrence à utiliser.</string>
     <string name="scheduled_dst_first">Première occurrence — avant le changement d’heure (%1$s)</string>

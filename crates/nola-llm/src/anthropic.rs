@@ -340,7 +340,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
             }
         }
 
-        if !explicit_thinking_enabled && route.capabilities.sampling_parameters {
+        if !explicit_thinking_enabled && crate::adapter::allows_sampling(route) {
             // Claude 4.x rejects requests specifying both temperature and top_p simultaneously.
             if let Some(t) = route.temperature {
                 body.insert("temperature".into(), json!(t));
@@ -370,6 +370,7 @@ impl ProviderWireAdapter for AnthropicMessagesAdapter {
                 last.insert("cache_control".into(), cache_ctrl);
             }
             body.insert("tools".into(), Value::Array(tools));
+            crate::adapter::apply_tool_choice(&mut body, params, route.protocol);
         }
 
         let key = route.api_key.trim();

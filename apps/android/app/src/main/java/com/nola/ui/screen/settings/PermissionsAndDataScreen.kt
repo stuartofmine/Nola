@@ -69,6 +69,8 @@ import com.nola.ui.components.NolaSectionTitle
 import com.nola.ui.components.NolaSpacing
 import com.nola.ui.components.NolaSwitch
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -100,12 +102,7 @@ enum class AndroidDataTrustTier(
         "strict_isolated",
         R.string.permissions_tier_strict_isolated,
         R.string.permissions_tier_strict_isolated_detail,
-    );
-
-    companion object {
-        fun fromWire(raw: String?): AndroidDataTrustTier =
-            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: ControlledCloud
-    }
+    )
 }
 
 enum class AndroidPiiRedactionMode(
@@ -114,12 +111,7 @@ enum class AndroidPiiRedactionMode(
 ) {
     Auto("auto", R.string.permissions_pii_auto),
     Always("always", R.string.permissions_pii_always),
-    Never("never", R.string.permissions_pii_never);
-
-    companion object {
-        fun fromWire(raw: String?): AndroidPiiRedactionMode =
-            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: Auto
-    }
+    Never("never", R.string.permissions_pii_never)
 }
 
 enum class AndroidUnifiedPermissionProfile(
@@ -155,12 +147,7 @@ enum class AndroidToolDomainDecision(
 ) {
     Allow("allow", R.string.permissions_decision_allow),
     Ask("ask", R.string.permissions_decision_ask),
-    Deny("deny", R.string.permissions_decision_deny);
-
-    companion object {
-        fun fromWire(raw: String?): AndroidToolDomainDecision =
-            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: Ask
-    }
+    Deny("deny", R.string.permissions_decision_deny)
 }
 
 enum class AndroidToolCapabilityDomain(
@@ -244,20 +231,13 @@ data class AndroidSecurityPolicyState(
         AndroidToolCapabilityDomain.BrowserDesktop to AndroidToolDomainDecision.Ask,
         AndroidToolCapabilityDomain.ExternalAgents to AndroidToolDomainDecision.Allow,
     ),
-    val connections: List<AndroidSecurityConnectionTrustEntry> = defaultExternalConnections(),
+    val connections: List<AndroidSecurityConnectionTrustEntry> = emptyList(),
     val dataSources: List<AndroidSecurityDataSourceDisclosure> = emptyList(),
     val savedRules: List<AndroidSavedPermissionRule> = emptyList(),
     val bashPrefixes: List<String> = emptyList(),
     val usingLocalFallback: Boolean = false,
 ) {
     companion object {
-        fun defaultExternalConnections(): List<AndroidSecurityConnectionTrustEntry> = listOf(
-            AndroidSecurityConnectionTrustEntry("external:codex", "Codex", trustTier = AndroidDataTrustTier.ControlledCloud),
-            AndroidSecurityConnectionTrustEntry("external:claude_code", "Claude Code", trustTier = AndroidDataTrustTier.ControlledCloud),
-            AndroidSecurityConnectionTrustEntry("external:antigravity", "Antigravity", trustTier = AndroidDataTrustTier.ControlledCloud),
-            AndroidSecurityConnectionTrustEntry("external:opencode", "OpenCode", trustTier = AndroidDataTrustTier.ControlledCloud),
-        )
-
         fun localFallback(
             permissionProfileWire: String? = null,
         ): AndroidSecurityPolicyState = AndroidSecurityPolicyState(
@@ -272,46 +252,28 @@ object AndroidSecurityPolicyCodec {
 
     fun decode(element: JsonElement): AndroidSecurityPolicyState? {
         val root = element as? JsonObject ?: return null
-        val dataBoundary = root["data_boundary"] as? JsonObject
-        val toolPolicy = root["tool_policy"] as? JsonObject
-        val savedRulesObj = root["saved_rules"] as? JsonObject
+        if (root.stringOrNull("schema_version") != "1") return null
+        val dataBoundary = root["data_boundary"] as? JsonObject ?: return null
+        val toolPolicy = root["tool_policy"] as? JsonObject ?: return null
+        val savedRulesObj = root["saved_rules"] as? JsonObject ?: return null
+        val piiMode = AndroidPiiRedactionMode.entries.firstOrNull {
+            it.wireValue == dataBoundary.stringOrNull("pii_redaction_mode")
+        } ?: return null
+        val autoRecall = dataBoundary.boolOrNull("auto_recall_memory_default") ?: return null
+        val retrieval = dataBoundary["retrieval_default"] as? JsonObject ?: return null
+        val retrievalEnabled = retrieval.stringOrNull("mode")?.trim()?.lowercase()?.let {
+            it !in setOf("off", "disabled", "never")
+        } ?: retrieval.boolOrNull("enabled") ?: true
 
-        val piiMode = AndroidPiiRedactionMode.fromWire(
-            dataBoundary?.stringOrNull("pii_redaction_mode") ?: root.stringOrNull("pii_redaction_mode"),
-        )
-        val autoRecall = dataBoundary?.boolOrNull("auto_recall_memory_default")
-            ?: root.boolOrNull("auto_recall_memory_default")
-            ?: false
-        val retrievalRaw = dataBoundary?.get("retrieval_default")
-            ?: dataBoundary?.get("assistant_retrieval_default")
-            ?: root["retrieval_default"]
-            ?: root["assistant_retrieval_default"]
-        val retrievalEnabled = when (retrievalRaw) {
-            is JsonPrimitive -> retrievalRaw.booleanOrNull ?: true
-            is JsonObject -> {
-                val mode = retrievalRaw.stringOrNull("mode")?.trim()?.lowercase()
-                if (mode != null) {
-                    mode != "off" && mode != "disabled" && mode != "never"
-                } else {
-                    retrievalRaw.boolOrNull("enabled") ?: true
-                }
-            }
-            else -> true
-        }
-
-        val tierOverrides = (dataBoundary?.get("connection_trust_tiers") as? JsonObject)
-            ?.mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to AndroidDataTrustTier.fromWire(it) } }
-            ?.toMap()
-            .orEmpty()
-
-        val decodedConnections = (dataBoundary?.get("connections") as? JsonArray)?.mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val connections = (dataBoundary["connections"] as? JsonArray ?: return null).map { item ->
+            val obj = item as? JsonObject ?: return null
+            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return null
             val name = obj.stringOrNull("display_name")?.takeIf { it.isNotBlank() } ?: id
             val endpoint = obj.stringOrNull("endpoint").orEmpty()
             val isLocal = obj.boolOrNull("is_local_or_lan") ?: false
-            val tier = tierOverrides[id]
-                ?: AndroidDataTrustTier.fromWire(obj.stringOrNull("trust_tier"))
+            val tier = AndroidDataTrustTier.entries.firstOrNull {
+                it.wireValue == obj.stringOrNull("trust_tier")
+            } ?: return null
             AndroidSecurityConnectionTrustEntry(
                 id = id,
                 displayName = name,
@@ -319,19 +281,11 @@ object AndroidSecurityPolicyCodec {
                 isLocalOrLan = isLocal,
                 trustTier = tier,
             )
-        }.orEmpty()
-
-        val connections = if (decodedConnections.isNotEmpty()) {
-            decodedConnections
-        } else {
-            AndroidSecurityPolicyState.defaultExternalConnections().map { entry ->
-                entry.copy(trustTier = tierOverrides[entry.id] ?: entry.trustTier)
-            }
         }
 
-        val dataSources = (dataBoundary?.get("data_sources") as? JsonArray)?.mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val dataSources = (dataBoundary["data_sources"] as? JsonArray ?: return null).map { item ->
+            val obj = item as? JsonObject ?: return null
+            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return null
             val name = obj.stringOrNull("name")?.takeIf { it.isNotBlank() } ?: id
             val kind = obj.stringOrNull("kind").orEmpty().ifBlank { "http" }
             val privacy = obj.stringOrNull("privacy").orEmpty()
@@ -341,36 +295,24 @@ object AndroidSecurityPolicyCodec {
                 kind = kind,
                 allowCloudContext = privacy.equals("allow-cloud-context", ignoreCase = true),
             )
-        }.orEmpty()
-
-        val profile = AndroidUnifiedPermissionProfile.fromWire(
-            toolPolicy?.stringOrNull("default_permission_profile")
-                ?: root.stringOrNull("default_permission_profile"),
-        )
-        val localDevTools = toolPolicy?.boolOrNull("enable_local_dev_tools")
-            ?: root.boolOrNull("enable_local_dev_tools")
-            ?: true
-
-        val rawDomains = (toolPolicy?.get("domain_policies") as? JsonObject)
-            ?: (root["domain_policies"] as? JsonObject)
-        val domainDecisions = AndroidToolCapabilityDomain.entries.associateWith { domain ->
-            val raw = rawDomains?.stringOrNull(domain.wireKey)
-            if (raw != null) {
-                AndroidToolDomainDecision.fromWire(raw)
-            } else {
-                when (domain) {
-                    AndroidToolCapabilityDomain.Network,
-                    AndroidToolCapabilityDomain.ExternalAgents -> AndroidToolDomainDecision.Allow
-                    else -> AndroidToolDomainDecision.Ask
-                }
-            }
         }
 
-        val savedRules = (savedRulesObj?.get("permission_rules") as? JsonArray)?.mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val toolPattern = obj.stringOrNull("tool_pattern")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val action = obj.stringOrNull("action").orEmpty().ifBlank { "allow" }
+        val profile = AndroidUnifiedPermissionProfile.entries.firstOrNull {
+            it.wireValue == toolPolicy.stringOrNull("default_permission_profile")
+        } ?: return null
+        val localDevTools = toolPolicy.boolOrNull("enable_local_dev_tools") ?: return null
+        val rawDomains = toolPolicy["domain_policies"] as? JsonObject ?: return null
+        val domainDecisions = AndroidToolCapabilityDomain.entries.associateWith { domain ->
+            AndroidToolDomainDecision.entries.firstOrNull {
+                it.wireValue == rawDomains.stringOrNull(domain.wireKey)
+            } ?: return null
+        }
+
+        val savedRules = (savedRulesObj["permission_rules"] as? JsonArray ?: return null).map { item ->
+            val obj = item as? JsonObject ?: return null
+            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return null
+            val toolPattern = obj.stringOrNull("tool_pattern")?.takeIf { it.isNotBlank() } ?: return null
+            val action = obj.stringOrNull("action") ?: return null
             val resourcePattern = obj.stringOrNull("resource_pattern")?.takeIf { it.isNotBlank() }
             val source = obj.stringOrNull("source")?.takeIf { it.isNotBlank() }
             AndroidSavedPermissionRule(
@@ -380,7 +322,7 @@ object AndroidSecurityPolicyCodec {
                 resourcePattern = resourcePattern,
                 source = source,
             )
-        }.orEmpty()
+        }
 
         val bashPrefixes = (savedRulesObj?.get("bash_prefixes") as? JsonArray)
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
@@ -404,9 +346,6 @@ object AndroidSecurityPolicyCodec {
     fun patchCommand(patch: JsonObject): JsonObject = buildJsonObject {
         put("type", "security_policy_patch")
         put("input", patch)
-        for ((k, v) in patch) {
-            put(k, v)
-        }
     }
 
     fun revokeRuleCommand(ruleId: String?): JsonObject = buildJsonObject {
@@ -437,40 +376,42 @@ fun PermissionsAndDataSection(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var newBashPrefix by rememberSaveable { mutableStateOf("") }
 
-    fun reload() {
+    // Serialize reads and writes. Build list edits from the last acknowledged
+    // snapshot so rapid prefix edits cannot overwrite each other.
+    val commands = remember { Mutex() }
+    fun submit(refresh: Boolean = false, command: suspend () -> Result<AndroidSecurityPolicyState>) {
         scope.launch {
-            isLoading = true
-            onLoadPolicy()
-                .onSuccess {
-                    policy = it
-                    errorMessage = null
+            commands.withLock {
+                if (!refresh && policy.usingLocalFallback) return@withLock
+                isLoading = true
+                try {
+                    command().onSuccess {
+                        policy = it
+                        errorMessage = null
+                    }.onFailure { failure ->
+                        errorMessage = failure.localizedMessage ?: failure::class.java.simpleName
+                        policy = if (refresh) AndroidSecurityPolicyState.localFallback()
+                            else onLoadPolicy().getOrElse { AndroidSecurityPolicyState.localFallback() }
+                    }
+                } finally {
+                    isLoading = false
                 }
-                .onFailure { failure ->
-                    policy = AndroidSecurityPolicyState.localFallback()
-                    errorMessage = failure.localizedMessage ?: failure.message ?: failure::class.java.simpleName
-                }
-            isLoading = false
+            }
         }
     }
 
-    fun applyPatch(optimistic: (AndroidSecurityPolicyState) -> AndroidSecurityPolicyState, patch: JsonObject) {
-        val previous = policy
-        policy = optimistic(policy)
-        scope.launch {
-            onPatchPolicy(patch)
-                .onSuccess {
-                    policy = it
-                    errorMessage = null
-                }
-                .onFailure { err ->
-                    errorMessage = err.localizedMessage ?: err.message ?: err::class.java.simpleName
-                    onLoadPolicy()
-                        .onSuccess { reloaded -> policy = reloaded }
-                        .onFailure { policy = previous }
-                }
+    fun patch(key: String, value: JsonElement) {
+        submit { onPatchPolicy(buildJsonObject { put(key, value) }) }
+    }
+
+    fun editPrefixes(edit: (List<String>) -> List<String>) {
+        submit {
+            val prefixes = edit(policy.bashPrefixes)
+            onPatchPolicy(buildJsonObject { put("bash_prefixes", JsonArray(prefixes.map(::JsonPrimitive))) })
         }
     }
 
+    fun reload() = submit(refresh = true, command = onLoadPolicy)
     LaunchedEffect(Unit) { reload() }
 
     Column(
@@ -546,153 +487,44 @@ fun PermissionsAndDataSection(
             )
         }
 
+        if (policy.usingLocalFallback) return@Column
         when (selectedTab) {
             0 -> DataBoundaryTab(
                 policy = policy,
-                onSelectPiiMode = { mode ->
-                    applyPatch(
-                        optimistic = { it.copy(piiRedactionMode = mode) },
-                        patch = buildJsonObject { put("pii_redaction_mode", mode.wireValue) },
-                    )
-                },
-                onToggleAutoRecall = { enabled ->
-                    applyPatch(
-                        optimistic = { it.copy(autoRecallMemoryDefault = enabled) },
-                        patch = buildJsonObject { put("auto_recall_memory_default", enabled) },
-                    )
-                },
+                onSelectPiiMode = { patch("pii_redaction_mode", JsonPrimitive(it.wireValue)) },
+                onToggleAutoRecall = { patch("auto_recall_memory_default", JsonPrimitive(it)) },
                 onToggleRetrieval = { enabled ->
-                    applyPatch(
-                        optimistic = { it.copy(retrievalDefaultEnabled = enabled) },
-                        patch = buildJsonObject {
-                            put("retrieval_default", buildJsonObject { put("mode", if (enabled) "auto" else "off") })
-                        },
-                    )
+                    patch("retrieval_default", buildJsonObject { put("mode", if (enabled) "auto" else "off") })
                 },
                 onSelectConnectionTier = { id, tier ->
-                    val nextConnections = policy.connections.map {
-                        if (it.id == id) it.copy(trustTier = tier) else it
-                    }
-                    applyPatch(
-                        optimistic = { it.copy(connections = nextConnections) },
-                        patch = buildJsonObject {
-                            put(
-                                "connection_trust_tiers",
-                                buildJsonObject {
-                                    nextConnections.forEach { put(it.id, it.trustTier.wireValue) }
-                                },
-                            )
-                        },
-                    )
+                    patch("connection_trust_tiers", buildJsonObject { put(id, tier.wireValue) })
                 },
                 onToggleDataSourceCloud = { id, allowCloud ->
-                    val nextSources = policy.dataSources.map {
-                        if (it.id == id) it.copy(allowCloudContext = allowCloud) else it
-                    }
-                    applyPatch(
-                        optimistic = { it.copy(dataSources = nextSources) },
-                        patch = buildJsonObject {
-                            put(
-                                "data_source_privacy",
-                                buildJsonObject {
-                                    put(id, if (allowCloud) "allow-cloud-context" else "local-only")
-                                },
-                            )
-                        },
-                    )
+                    patch("data_source_privacy", buildJsonObject {
+                        put(id, if (allowCloud) "allow-cloud-context" else "local-only")
+                    })
                 },
             )
             1 -> ToolPermissionsTab(
                 policy = policy,
-                onSelectProfile = { profile ->
-                    applyPatch(
-                        optimistic = { it.copy(defaultPermissionProfile = profile) },
-                        patch = buildJsonObject { put("default_permission_profile", profile.wireValue) },
-                    )
-                },
-                onToggleLocalDevTools = { enabled ->
-                    applyPatch(
-                        optimistic = { it.copy(enableLocalDevTools = enabled) },
-                        patch = buildJsonObject { put("enable_local_dev_tools", enabled) },
-                    )
-                },
+                onSelectProfile = { patch("default_permission_profile", JsonPrimitive(it.wireValue)) },
+                onToggleLocalDevTools = { patch("enable_local_dev_tools", JsonPrimitive(it)) },
                 onSelectDomainDecision = { domain, decision ->
-                    val nextDomains = policy.domainDecisions.toMutableMap().apply {
-                        put(domain, decision)
-                    }
-                    applyPatch(
-                        optimistic = { it.copy(domainDecisions = nextDomains) },
-                        patch = buildJsonObject {
-                            put(
-                                "domain_policies",
-                                buildJsonObject { put(domain.wireKey, decision.wireValue) },
-                            )
-                        },
-                    )
+                    patch("domain_policies", buildJsonObject { put(domain.wireKey, decision.wireValue) })
                 },
             )
             else -> SavedRulesTab(
                 policy = policy,
                 newBashPrefix = newBashPrefix,
                 onNewBashPrefixChange = { newBashPrefix = it },
-                onRevokeRule = { ruleId ->
-                    val previous = policy
-                    policy = policy.copy(savedRules = policy.savedRules.filterNot { it.id == ruleId })
-                    scope.launch {
-                        onRevokeRule(ruleId)
-                            .onSuccess {
-                                policy = it
-                                errorMessage = null
-                            }
-                            .onFailure { err ->
-                                errorMessage = err.localizedMessage ?: err.message ?: err::class.java.simpleName
-                                onLoadPolicy()
-                                    .onSuccess { reloaded -> policy = reloaded }
-                                    .onFailure { policy = previous }
-                            }
-                    }
-                },
-                onClearAllRules = {
-                    val previous = policy
-                    policy = policy.copy(savedRules = emptyList())
-                    scope.launch {
-                        onRevokeRule(null)
-                            .onSuccess {
-                                policy = it
-                                errorMessage = null
-                            }
-                            .onFailure { err ->
-                                errorMessage = err.localizedMessage ?: err.message ?: err::class.java.simpleName
-                                onLoadPolicy()
-                                    .onSuccess { reloaded -> policy = reloaded }
-                                    .onFailure { policy = previous }
-                            }
-                    }
-                },
+                onRevokeRule = { id -> submit { onRevokeRule(id) } },
+                onClearAllRules = { submit { onRevokeRule(null) } },
                 onAddBashPrefix = {
                     val trimmed = newBashPrefix.trim()
-                    if (trimmed.isNotEmpty() && trimmed !in policy.bashPrefixes) {
-                        val nextPrefixes = policy.bashPrefixes + trimmed
-                        newBashPrefix = ""
-                        applyPatch(
-                            optimistic = { it.copy(bashPrefixes = nextPrefixes) },
-                            patch = buildJsonObject {
-                                put("bash_prefixes", JsonArray(nextPrefixes.map(::JsonPrimitive)))
-                            },
-                        )
-                    } else {
-                        newBashPrefix = ""
-                    }
+                    if (trimmed.isNotEmpty()) editPrefixes { (it + trimmed).distinct() }
+                    newBashPrefix = ""
                 },
-                onRemoveBashPrefix = { prefix ->
-                    val nextPrefixes = policy.bashPrefixes.filterNot { it == prefix }
-                    applyPatch(
-                        optimistic = { it.copy(bashPrefixes = nextPrefixes) },
-                        patch = buildJsonObject {
-                            put("bash_prefixes", JsonArray(nextPrefixes.map(::JsonPrimitive)))
-                        },
-                    )
-                },
+                onRemoveBashPrefix = { prefix -> editPrefixes { it.filterNot { item -> item == prefix } } },
             )
         }
     }
@@ -808,8 +640,7 @@ private fun DataBoundaryTab(
             )
         }
 
-        // Data Trust Tiers per Connection / External Agent
-        NolaCard(plain = true) {
+        if (policy.connections.isNotEmpty()) NolaCard(plain = true) {
             NolaSectionTitle(title = stringResource(R.string.permissions_section_trust_tiers))
             Text(
                 text = stringResource(R.string.permissions_trust_tiers_desc),

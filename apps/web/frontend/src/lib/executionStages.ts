@@ -1,3 +1,4 @@
+import { backendStages, toolStages } from './corePresentationPolicy';
 import type { V2ToolCall } from './v2Chat';
 import { t, type Locale } from './i18n';
 
@@ -13,6 +14,7 @@ export type ExecutionStageKind =
     | 'command'
     | 'web'
     | 'memory'
+    | 'skill'
     | 'savingMemory'
     | 'delegating'
     | 'compacting'
@@ -30,206 +32,33 @@ export interface ToolCallStageGroup {
     runningCount: number;
 }
 
-export interface StageCountSummary {
-    stage: ExecutionStageKind;
-    count: number;
+function stageIndex(rows: readonly string[]) {
+    const index = new Map<string, number>();
+    const stages = rows.map((row, rank) => {
+        for (const alias of row.toLowerCase().split(' ')) index.set(alias, rank);
+        const name = row.split(' ', 1)[0];
+        return name === 'toolLookup' ? 'searching' : name as ExecutionStageKind;
+    });
+    return (raw: string, useSegments: boolean): ExecutionStageKind | null => {
+        const parts = raw.trim().toLowerCase().split(/[_.:/\s-]+/);
+        let rank = index.get(parts.join('_'));
+        if (rank === undefined && useSegments) {
+            const suffix = parts.length > 2 ? index.get(parts.slice(-2).join('_')) : undefined;
+            if (suffix !== undefined) return stages[suffix];
+            for (const part of parts) {
+                const candidate = index.get(part);
+                if (candidate !== undefined && (rank === undefined || candidate < rank)) rank = candidate;
+            }
+        }
+        return rank === undefined ? null : stages[rank];
+    };
 }
 
-const COMPACTING_EXACT = new Set([
-    'context.compacted',
-    'context_compacted',
-    'compact',
-    'compact_context',
-    'compaction',
-]);
+const lookupTool = stageIndex(toolStages);
+const lookupBackend = stageIndex(backendStages);
 
-const READING_EXACT = new Set([
-    'read',
-    'read_file',
-    'view',
-    'view_file',
-    'view_file_outline',
-    'view_code_item',
-    'inspect',
-    'inspect_file',
-    'read_document',
-    'read_pdf',
-    'lsp',
-]);
-
-const SEARCHING_EXACT = new Set([
-    'grep',
-    'grep_search',
-    'ripgrep',
-    'glob',
-    'glob_files',
-    'list_dir',
-    'list_files',
-    'find',
-    'find_by_name',
-    'find_files',
-    'search',
-    'search_files',
-    'code_search',
-]);
-
-const EDITING_EXACT = new Set([
-    'edit_file',
-    'write_file',
-    'create_file',
-    'delete_file',
-    'patch_file',
-    'apply_patch',
-    'multi_edit',
-    'replace_file_content',
-    'multi_replace_file_content',
-    'rename_file',
-    'move_file',
-]);
-
-const GIT_EXACT = new Set([
-    'git',
-    'diff',
-    'status',
-    'commit',
-    'git_status',
-    'git_diff',
-    'git_log',
-    'git_commit',
-    'workspace_diff',
-    'workspace_review',
-]);
-
-const COMMAND_EXACT = new Set([
-    'run_command',
-    'bash',
-    'pty_exec',
-    'shell',
-    'exec',
-    'terminal',
-    'run_tests',
-    'test',
-    'build',
-    'code_exec',
-    'quickjs',
-    'execute_code',
-]);
-
-const WEB_EXACT = new Set([
-    'web_search',
-    'search_web',
-    'web_fetch',
-    'fetch_url',
-    'open_url',
-    'read_url',
-]);
-
-const MEMORY_EXACT = new Set([
-    'search_memory',
-    'save_memory',
-    'read_memory',
-    'update_memory',
-    'delete_memory',
-    'document_search',
-    'recall',
-    'recall_messages',
-]);
-
-const DELEGATING_EXACT = new Set([
-    'spawn_agent',
-    'delegate_expert',
-    'task_control',
-    'invoke_subagent',
-    'define_subagent',
-    'manage_subagents',
-    'send_message',
-]);
-
-/**
- * Classifies a tool call into a concrete semantic execution stage using strictly
- * its canonical tool name (never user prompt keywords).
- */
 export function classifyToolStage(toolName: string): ExecutionStageKind {
-    const raw = (toolName || '').trim().toLowerCase();
-    const normalized = raw.includes(':') ? raw.slice(raw.lastIndexOf(':') + 1) : raw;
-
-    if (COMPACTING_EXACT.has(normalized) || normalized.includes('compact')) {
-        return 'compacting';
-    }
-    if (normalized === 'computer' || normalized.startsWith('computer_')) {
-        return 'desktop';
-    }
-    if (
-        WEB_EXACT.has(normalized) ||
-        normalized.startsWith('browser_') ||
-        normalized.startsWith('cdp_') ||
-        normalized.startsWith('web_')
-    ) {
-        return 'web';
-    }
-    if (normalized === 'memory_save' || normalized === 'save_memory') return 'savingMemory';
-    if (
-        MEMORY_EXACT.has(normalized) ||
-        normalized.startsWith('memory_') ||
-        normalized.startsWith('recall_') ||
-        normalized.startsWith('knowledge_') ||
-        normalized.startsWith('data_source_') ||
-        normalized.startsWith('skill_')
-    ) {
-        return 'memory';
-    }
-    if (
-        DELEGATING_EXACT.has(normalized) ||
-        normalized.startsWith('subagent_') ||
-        normalized.startsWith('room_') ||
-        normalized.startsWith('agent_')
-    ) {
-        return 'delegating';
-    }
-    if (
-        GIT_EXACT.has(normalized) ||
-        normalized.startsWith('git_') ||
-        normalized.startsWith('git.')
-    ) {
-        return 'git';
-    }
-    if (
-        EDITING_EXACT.has(normalized) ||
-        normalized.startsWith('edit_') ||
-        normalized.startsWith('write_') ||
-        normalized.startsWith('delete_') ||
-        normalized.startsWith('patch_')
-    ) {
-        return 'editing';
-    }
-    if (
-        COMMAND_EXACT.has(normalized) ||
-        normalized.startsWith('pty_') ||
-        normalized.startsWith('shell_') ||
-        normalized.startsWith('run_')
-    ) {
-        return 'command';
-    }
-    if (
-        SEARCHING_EXACT.has(normalized) ||
-        normalized.startsWith('grep_') ||
-        normalized.startsWith('glob_') ||
-        normalized.startsWith('find_') ||
-        normalized.startsWith('list_')
-    ) {
-        return 'searching';
-    }
-    if (
-        READING_EXACT.has(normalized) ||
-        normalized.startsWith('lsp_') ||
-        normalized.startsWith('lsp.') ||
-        normalized.startsWith('inspect_') ||
-        normalized.startsWith('view_') ||
-        normalized.startsWith('read_')
-    ) {
-        return 'reading';
-    }
-    return 'working';
+    return lookupTool(toolName || '', true) ?? 'working';
 }
 
 export function classifyToolCallStage(tc: V2ToolCall): ExecutionStageKind {
@@ -267,71 +96,7 @@ export function classifyToolCallStage(tc: V2ToolCall): ExecutionStageKind {
 }
 
 export function normalizeBackendStage(stage: string | null | undefined): ExecutionStageKind | null {
-    if (!stage || typeof stage !== 'string') return null;
-    const normalized = stage.trim().toLowerCase().replace(/[\s.-]+/g, '_');
-    switch (normalized) {
-        case 'reading':
-        case 'inspecting':
-            return 'reading';
-        case 'searching':
-        case 'exploring':
-        case 'exploring_codebase':
-            return 'searching';
-        case 'editing':
-        case 'editing_files':
-        case 'writing':
-            return 'editing';
-        case 'git':
-        case 'diff':
-        case 'reviewing_diff':
-            return 'git';
-        case 'command':
-        case 'running_command':
-        case 'running':
-        case 'executing':
-            return 'command';
-        case 'building':
-        case 'build':
-            return 'building';
-        case 'testing':
-        case 'test':
-            return 'testing';
-        case 'inspecting_device':
-        case 'device':
-            return 'inspectingDevice';
-        case 'controlling_desktop':
-        case 'desktop':
-        case 'computer':
-            return 'desktop';
-        case 'web':
-        case 'searching_web':
-        case 'browsing':
-        case 'fetching':
-            return 'web';
-        case 'memory':
-        case 'consulting_memory':
-        case 'recalling':
-            return 'memory';
-        case 'delegating':
-        case 'delegating_subtask':
-        case 'subagent':
-            return 'delegating';
-        case 'compacting':
-        case 'compact':
-        case 'context_compacted':
-            return 'compacting';
-        case 'analyzing':
-        case 'planning':
-        case 'thinking':
-        case 'reasoning':
-        case 'synthesizing':
-            return 'analyzing';
-        case 'working':
-        case 'processing':
-            return 'working';
-        default:
-            return null;
-    }
+    return typeof stage === 'string' ? lookupBackend(stage, false) : null;
 }
 
 /**
@@ -411,33 +176,6 @@ export function groupToolCallsByStage(toolCalls: readonly V2ToolCall[]): ToolCal
         }
     }
     return groups;
-}
-
-/**
- * Summarizes stage counts in encounter order. When `maxItems` truncates the list,
- * `'compacting'` is always preserved so context compaction is never hidden.
- */
-export function summarizeStageCounts(
-    toolCalls: readonly V2ToolCall[],
-    maxItems = 3,
-): StageCountSummary[] {
-    const counts = new Map<ExecutionStageKind, number>();
-    for (const tc of toolCalls) {
-        const stage = classifyToolCallStage(tc);
-        // Waiting for or polling a delegated task does not create another task.
-        if (stage === 'delegating' && tc.name === 'task_control') continue;
-        counts.set(stage, (counts.get(stage) ?? 0) + 1);
-    }
-    const all = [...counts.entries()].map(([stage, count]) => ({ stage, count }));
-    if (!Number.isFinite(maxItems) || maxItems <= 0 || all.length <= maxItems) {
-        return all;
-    }
-    const head = all.slice(0, maxItems);
-    const compactingEntry = all.find(item => item.stage === 'compacting');
-    if (compactingEntry && !head.some(item => item.stage === 'compacting')) {
-        return [...all.slice(0, Math.max(0, maxItems - 1)), compactingEntry];
-    }
-    return head;
 }
 
 export function formatElapsedDuration(durationMs: number): string {
@@ -567,6 +305,8 @@ export function formatConcreteToolTitle(tc: V2ToolCall | null | undefined, loc: 
     const rawName = (tc.name || '').trim().toLowerCase();
     const name = rawName.includes(':') ? rawName.slice(rawName.lastIndexOf(':') + 1) : rawName;
     switch (name) {
+        case 'skill_load':
+            return clipText(str('name'), 52);
         case 'read_file': {
             const p = str('path') || str('file_path');
             return p ? `${v('actionRead')} ${basenameOf(p)}` : '';

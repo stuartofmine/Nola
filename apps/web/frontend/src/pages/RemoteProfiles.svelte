@@ -7,7 +7,7 @@
     import { untrack, tick, getContext } from 'svelte';
     const hostedInToolbar = getContext<boolean>('nola.modelCenterToolbar') === true;
     import { dismissibleDisclosure } from '../lib/dismissibleDisclosure';
-    import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { ModelValidationError, modelValidationText, type ModelValidationIssue } from '../lib/modelValidation';
     import { importExecutionCapabilities, executionParameterValidationError, groupedProfiles, parameterChanges, reasoningDraft, reasoningChanges, metadataDraft, metadataChanges, reasoningOptions, reasoningValidationError, reasoningExecutionValidationError } from '../lib/modelProfiles';
     import type { RemoteProfile } from '../lib/modelProfiles';
@@ -259,7 +259,10 @@
             else if (result.credentialCleanupPending) catalogWarning = 'remote.credential_cleanup_pending';
             else selectionNotice = t($locale, 'remote.saved');
             return null;
-        } catch (cause) { return modelValidationText($locale, errorMessage(cause)); }
+        } catch (cause) {
+            if (cause instanceof ApiError && cause.status === 409) return t($locale, 'remote.catalog_conflict');
+            return modelValidationText($locale, errorMessage(cause));
+        }
         finally { busy = false; }
     }
     async function createModel(profile: RemoteProfile, apiKey?: string): Promise<string | null> {
@@ -281,7 +284,7 @@
 
 <svelte:window onbeforeunload={beforeUnload} />
 <ConfirmationDialog bind:this={confirmation} />
-<ModelEndpointEditor bind:this={endpointEditor} onSaved={next => { onSelectionSaved(next); window.dispatchEvent(new CustomEvent('nola:models-updated')); }} onBusyChange={value => busy = value}
+<ModelEndpointEditor bind:this={endpointEditor}
     onStage={(id, changes) => { selectionNotice = ''; draftCatalog = stageEndpoint(draftCatalog, id, changes); }} />
 <EndpointCredentialEditor bind:this={credentialEditor} onBusyChange={value => busy = value}
     onChanged={endpointID => {

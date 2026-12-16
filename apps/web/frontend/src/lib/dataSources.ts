@@ -15,6 +15,7 @@ export type DataSourceContract = {
 };
 export type DataSource = {
     id: string; name: string; kind: string; location: string; accessPolicy: string;
+    revision: number; maximumAgeMinutes: number;
     validationContract?: DataSourceContract | null; lastError?: string; updatedAt?: string;
     metadata?: Record<string, unknown>;
 };
@@ -38,6 +39,7 @@ function object(value: unknown): Record<string, unknown> {
 export function parseSource(value: unknown): DataSource {
     const source = object(value);
     if (!['id', 'name', 'kind', 'location', 'accessPolicy'].every(key => typeof source[key] === 'string') || !source.id) throw new DataSourceError('data_sources.error.response');
+    if (!Number.isSafeInteger(source.revision) || Number(source.revision) < 1 || !Number.isSafeInteger(source.maximumAgeMinutes)) throw new DataSourceError('data_sources.error.response');
     if (source.validationContract != null) {
         const contract = object(source.validationContract);
         if (contract.sourceId !== source.id || !['readerDescription', 'redactedSample', 'validationState', 'validatedAt'].every(key => typeof contract[key] === 'string')
@@ -48,9 +50,9 @@ export function parseSource(value: unknown): DataSource {
     return structuredClone(source) as DataSource;
 }
 export function parseSources(value: unknown): DataSource[] {
-    const rows = object(value).sources;
+    const rows = object(value).data_sources;
     if (!Array.isArray(rows)) throw new DataSourceError('data_sources.error.response');
-    const sources = rows.map(row => parseSource(object(row).source));
+    const sources = rows.map(parseSource);
     if (new Set(sources.map(source => source.id)).size !== sources.length) throw new DataSourceError('data_sources.error.response');
     return sources;
 }
@@ -72,7 +74,7 @@ export function sourceDraft(source?: DataSource): SourceDraft {
         kind: source?.kind ?? 'localFile',
         location: source?.location ?? '',
         accessPolicy: source?.accessPolicy ?? 'conversationOptIn',
-        maximumAgeMinutes: String(source?.validationContract?.maximumAgeMinutes ?? 60),
+        maximumAgeMinutes: String(source?.maximumAgeMinutes ?? 60),
         imapUsername: typeof meta.username === 'string' ? meta.username : '',
         imapPassword: '',
         imapMailbox: typeof meta.mailbox === 'string' && meta.mailbox.trim() ? meta.mailbox : 'INBOX',

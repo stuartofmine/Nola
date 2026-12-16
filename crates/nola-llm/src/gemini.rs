@@ -310,7 +310,7 @@ impl ProviderWireAdapter for GeminiAdapter {
 
         let mut gen_cfg = serde_json::Map::new();
         gen_cfg.insert("maxOutputTokens".into(), json!(req.max_output_tokens));
-        if route.capabilities.sampling_parameters {
+        if crate::adapter::allows_sampling(route) {
             if let Some(t) = route.temperature {
                 gen_cfg.insert("temperature".into(), json!(t));
             }

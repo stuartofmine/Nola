@@ -877,32 +877,12 @@ pub fn select_local_model(
         if let Some(m) = existing.models.iter_mut().find(|m| m.id == model_name) {
             apply_local_parameters_to_model_entry(m, saved_params);
         } else {
-            let mut entry = ModelEntry {
-                id: model_name.clone(),
-                context_window: None,
-                compact_threshold_tokens: None,
-                max_output_tokens: None,
-                temperature: None,
-                top_p: None,
-                top_k: None,
-                reasoning_effort: None,
-                capabilities: None,
-            };
+            let mut entry = ModelEntry { id: model_name.clone(), ..Default::default() };
             apply_local_parameters_to_model_entry(&mut entry, saved_params);
             existing.models.push(entry);
         }
     } else {
-        let mut entry = ModelEntry {
-            id: model_name.clone(),
-            context_window: None,
-            compact_threshold_tokens: None,
-            max_output_tokens: None,
-            temperature: None,
-            top_p: None,
-            top_k: None,
-            reasoning_effort: None,
-            capabilities: None,
-        };
+        let mut entry = ModelEntry { id: model_name.clone(), ..Default::default() };
         apply_local_parameters_to_model_entry(&mut entry, saved_params);
         cfg.llm.connections.push(ConnectionConfig {
             id: conn_id.clone(),

@@ -289,7 +289,7 @@ struct MacMessageView: View {
             return !journalActivityCoverage.contains(identity: identity, partID: partID)
         }
     }
-    private var uncoveredTaskHandles: [MacCoreTaskHandle] {
+    private var uncoveredTaskHandles: [AgentCoreTaskHandle] {
         (message.presentation?.renderedTaskHandles ?? []).filter { task in
             guard let identity = message.journalReference?.cursor.identity else { return true }
             return !journalActivityCoverage.containsTask(identity: identity, taskID: task.id)
@@ -1067,8 +1067,8 @@ private struct MacMessageTextSelectionView: View {
 }
 
 private struct MacAssistantTaskList: View {
-    let tasks: [MacCoreTaskHandle]
-    let guidance: [String: MacCoreTaskGuidanceQueue]
+    let tasks: [AgentCoreTaskHandle]
+    let guidance: [String: AgentCoreTaskGuidanceQueue]
     var canControlTasks = true
     let onSendGuidance: (String, String) -> Void
     let onRequestCancellation: (String) -> Void
@@ -1089,8 +1089,8 @@ private struct MacAssistantTaskList: View {
 }
 
 private struct MacAssistantTaskCard: View {
-    let task: MacCoreTaskHandle
-    let guidance: MacCoreTaskGuidanceQueue?
+    let task: AgentCoreTaskHandle
+    let guidance: AgentCoreTaskGuidanceQueue?
     var canControlTasks = true
     let onSendGuidance: (String) -> Void
     let onRequestCancellation: () -> Void
@@ -1557,7 +1557,7 @@ private struct MacCanonicalPartFlowView: View {
     let canonical: MacCanonicalConversationProjectionV1.Message
     let historicalDetails: [MacHistoricalPartSelection]
     let isStreaming: Bool
-    let guidance: [String: MacCoreTaskGuidanceQueue]
+    let guidance: [String: AgentCoreTaskGuidanceQueue]
     var canControlTasks = true
     let onSendGuidance: (String, String) -> Void
     let onRequestCancellation: (String) -> Void

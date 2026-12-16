@@ -143,10 +143,6 @@
 "model.test.output" = "出力";
 "model.test.empty" = "モデルをテストすると、ここに応答が表示されます。";
 "model.test.close" = "閉じる";
-"notification.about_summary.desc" = "要約はカレンダー、ToDo、健康データなどから生成され、1日の計画を助けます。";
-"notification.about_summary.title" = "スマート要約について";
-"notification.ai_summary.desc" = "この要約はAIによって生成され、スケジュール、リマインダー、その他のデータに基づいています";
-"notification.ai_summary.title" = "AIスマート要約";
 "notification.cancelled" = "通知がキャンセルされました";
 "notification.content.removed" = "このコンテンツは削除されたか、一時的に利用できません";
 "notification.content.unavailable" = "コンテンツが利用できません";
@@ -157,10 +153,7 @@
 "notification.notes.title" = "メモ";
 "notification.open.raw" = "生コンテンツを開く";
 "notification.pending.title" = "保留中の通知";
-"notification.priority" = "優先度";
 "notification.scheduled.notice" = "この通知はスケジュールされており、指定された時間に送信されます。早期に処理済みとしてマークして配信をキャンセルできます。";
-"notification.suggested_actions" = "提案されたアクション";
-"notification.tap_summary_action" = "要約をタップして関連アクションを実行";
 "notification.undo" = "元に戻す";
 "notification.view_in_browser" = "ブラウザで完全なコンテンツを表示";
 "onboarding.complete" = "準備完了";
@@ -231,11 +224,6 @@
 "urlsources.delete.title" = "データソースを削除";
 "urlsources.detected_format" = "検出: %1$@";
 
-"background_refresh.section.title" = "バックグラウンド更新";
-"background_refresh.disabled.message" = "バックグラウンドApp更新が無効または制限されています。定時アクションがバックグラウンドで実行されない場合があります。";
-"background_refresh.open_settings" = "システム設定を開く";
-"background_refresh.hint" = "設定 > 一般 > Appのバックグラウンド更新 で有効化（全体 + このApp）。必要に応じて低電力モードをオフにしてください。";
-"background_refresh.low_power_mode_note" = "低電力モードが有効です。iOS がバックグラウンド動作をさらに制限する可能性があります。";
 
 "urlsources.format.auto_detect" = "自動";
 "urlsources.data_type.title" = "データ形式";
@@ -245,9 +233,8 @@
 "urlsources.validation.ready_note" = "準備完了。保存して使用できます。";
 "urlsources.validation.failure_note" = "URL またはネットワーク接続を確認してください。";
 "urlsources.max_limit_reached" = "許可された最大数の URL データソースに到達しました（%1$@）。さらに必要な場合はサポートに連絡してください。";
-"urlsources.usage_format" = "%1$d/%2$d";
 "urlsources.validate" = "URL を検証";
-"urlsources.validate.success" = "検証成功：%d 件のイベントを検出";
+"urlsources.validate.success" = "検証済み · %d 件";
 "urlsources.validating" = "検証中...";
 
 /* Missing keys (added by audit) */
@@ -272,7 +259,6 @@
 
 "settings.clear_all_data.warning" = "これによりすべてのローカルデータが完全に削除されます。";
 
-"urlsources.delete.message" = "\"%1$@\" とその履歴を削除します。";
 
 "data_source_detail.open_system_settings" = "システム設定を開く";
 "data_source_detail.refreshing" = "更新中…";
@@ -284,19 +270,8 @@
 "data_source_detail.permission_alert.message_format" = "%1$@ へのアクセス権限が必要です。";
 "data_source_detail.error_alert.title" = "エラー";
 "data_source_detail.error.fetch_failed_format" = "データ取得に失敗しました: %1$@";
-"data_source_detail.status.disabled" = "無効";
-"data_source_detail.status.ok" = "正常";
-"data_source_detail.status.insufficient" = "権限不足";
-"data_source_detail.status.denied" = "権限が拒否されました";
-"data_source_detail.status.needs_auth" = "認可が必要";
 "data_source_detail.stat.permission_status" = "権限";
-"data_source_detail.stat.source" = "ソース";
-"data_source_detail.stat.enabled" = "有効";
-"data_source_detail.stat.disabled" = "無効";
-"data_source_detail.stat.event_count" = "イベント";
 "data_source_detail.last_updated_prefix_format" = "最終更新: %1$@";
-"data_source_detail.permission.access_title" = "アクセス権限";
-"data_source_detail.permission.request_button" = "許可を要求";
 "health.dashboard.today" = "今日";
 "health.dashboard.steps" = "歩数";
 "health.dashboard.distance" = "距離";
@@ -315,35 +290,14 @@
 "health.dashboard.value_bpm_format" = "%@ bpm";
 "health.dashboard.value_hours_format" = "%@ 時間";
 "health.dashboard.value_minutes_format" = "%@ 分";
-"chat.host_tool.name.command" = "コマンドを実行";
-"chat.host_tool.name.read_file" = "ファイルを読む";
-"chat.host_tool.name.write_file" = "ファイルを書く";
-"chat.host_tool.name.edit_file" = "ファイルを編集";
-"chat.host_tool.name.delete_file" = "ファイルを削除";
-"chat.host_tool.name.list_folder" = "フォルダを表示";
-"chat.host_tool.name.search_files" = "ファイルを検索";
-"chat.host_tool.name.workspace" = "ワークスペースを確認";
-"chat.host_tool.name.changes" = "変更を確認";
-"chat.host_tool.name.project_overview" = "プロジェクト概要を確認";
-"chat.host_tool.name.web_search" = "Web を検索";
-"chat.host_tool.name.web_read" = "Web ページを読む";
 "chat.host_tool.name.read_output" = "ツール出力を読む";
 "chat.host_tool.name.search_tools" = "ツールを検索";
-"chat.host_tool.name.memory" = "メモリを管理";
-"chat.host_tool.name.subtask" = "サブタスクを実行";
-"chat.host_tool.name.plan" = "計画を更新";
-"chat.host_tool.name.time" = "システム時刻を読む";
 "chat.host_tool.name.browser" = "ブラウザを操作";
 "chat.host_tool.name.computer" = "コンピューターを操作";
-"chat.host_tool.name.find_skill" = "GitHub のスキルを検索";
 "chat.host_tool.name.install_skill" = "スキルをインストールして有効にする";
-"chat.host_tool.name.read_skill_resource" = "スキルのリソースを読む";
 "chat.host_tool.name.skill" = "スキルを使用";
 "chat.host_tool.name.mcp" = "MCP を呼び出す";
 "chat.host_tool.name.background" = "バックグラウンドタスク";
-"chat.host_tool.name.clipboard" = "クリップボードを使用";
-"chat.host_tool.name.calendar" = "カレンダーを使用";
-"chat.host_tool.name.location" = "位置情報を読む";
 "chat.host_tool.name.generic" = "ツール";
 "chat.host_tool.name.unknown_format" = "ツール · %@";
 "health.dashboard.value_energy_date_format" = "%1$@ kcal · %2$@";
@@ -391,12 +345,7 @@
 "scheduled_actions.overview.status.failed" = "失敗";
 "scheduled_actions.run_now" = "今すぐ実行";
 "scheduled_actions.running" = "実行中…";
-"scheduled_actions.run_now.no_actions" = "スケジュールされたアクションが設定されていません";
 "scheduled_actions.run_now.completed" = "実行完了";
-"scheduled_actions.run_now.completed.message" = "結果は通知で届き、実行履歴に保存されます。";
-"scheduled_actions.run_now.result.failed.message" = "モデル/プロバイダー設定を確認して再試行してください。詳細は実行履歴に保存されます。";
-"scheduled_actions.run_now.result.partial.message" = "実行は一部成功しました。詳細は実行履歴に保存されます。";
-"scheduled_actions.run_now.result.skipped.message" = "ポリシー（例：サイレント時間またはイベントなし）によりスキップされました。詳細は実行履歴に保存されます。";
 "scheduled_actions.runs.title" = "実行履歴";
 "scheduled_actions.runs.empty" = "実行記録はまだありません。";
 
@@ -452,9 +401,6 @@
 
 "home.data_source.local_storage" = "データは端末内に保存";
 "home.data_source.privacy_description" = "Nola は許可されたデータソースを組み合わせて、今日の要約と提案を作成します。可能な限り、データは端末内で処理・保存されます。";
-"home.priority.high" = "高";
-"home.priority.low" = "低";
-"home.priority.medium" = "中";
 "home.priority.percent_format" = "%d%%";
 
 "mlx.test.logs_title" = "ログ";
@@ -473,9 +419,6 @@
 "notification.ai_explain.title" = "AIの説明";
 "notification.complete_item" = "完了";
 "notification.detail.title" = "詳細";
-"notification.related_event" = "関連イベント";
-"notification.summary_detail.title" = "要約の詳細";
-"notification.view_detail" = "詳細を見る";
 
 "scheduled_actions.latest_run.failed" = "直近のスケジュール実行: 失敗";
 "scheduled_actions.latest_run.partial" = "直近のスケジュール実行: 一部成功";
@@ -850,7 +793,6 @@
 "model.parameters.stop_sequences.hint" = "最大 8 つの停止シーケンスが使用されます。空のシードは非決定的なサンプリングを意味します。";
 "scheduled.runs.path.server" = "サーバ";
 "scheduled.runs.path.local" = "地元";
-"scheduled.runs.events_count" = "%d アイテム";
 "scheduled.run_detail.status.trigger" = "トリガー";
 "scheduled.run_detail.status.path" = "実行パス";
 "scheduled.run_detail.trigger.manual" = "今すぐ手動で実行";
@@ -863,7 +805,6 @@
 "scheduled.run_detail.source.section" = "ソース";
 "scheduled.run_detail.source.name" = "名前";
 "scheduled.run_detail.source.url" = "URL";
-"scheduled.run_detail.events_count" = "%d アイテム";
 "chat.topbar.accessibility.summary" = "%@, %@";
 "scheduled.run_detail.error.section" = "エラー・注意事項";
 "scheduled.run_detail.processing.section" = "処理";
@@ -1024,7 +965,6 @@
 "privacy.disclosure.principle.2" = "明示的に設定した API リクエストだけが選択したエンドポイントに送信されます。";
 "privacy.disclosure.principle.3" = "ローカルデータは設定からいつでも消去できます。";
 "privacy.disclosure.principles.header" = "原則";
-"scheduled.actions.ai_only.empty.body" = "AI チャットで自然文を使って作成できます。例: 「この RSS フィードを毎週月曜 8:00 に要約して」。リマインダーは自動化一覧ではなくローカルタスクに入ります。";
 "scheduled.actions.ai_only.empty.title" = "自動化はまだありません";
 "scheduled.actions.badge.paused" = "一時停止";
 "scheduled.actions.frequency.once" = "1 回";
@@ -1117,8 +1057,8 @@
 
 "scheduled.timeline.next" = "次の自動化";
 "scheduled.timeline.none" = "予定はありません";
-"scheduled.timeline.create.detail" = "チャットでルーティンを説明すると、Nolaがスケジュールします。";
-"scheduled.timeline.create" = "チャットで作成";
+"scheduled.timeline.create.detail" = "データソースを選択または追加して、実行頻度を設定します。";
+"scheduled.timeline.create" = "自動化を作成";
 "scheduled.timeline.history" = "実行履歴";
 
 /* Web Host and hybrid device UI */
@@ -1568,11 +1508,6 @@
 "data_source.policy.summary.conversation_opt_in" = "会話設定で選択した場合にのみ使用されます。";
 "data_source.policy.summary.ask_when_relevant" = "このソースが必要になったとき、Nola が使用前に確認します。";
 "data_source.policy.summary.blocked" = "会話やオートメーションには提供されません。";
-"chat.host_tool.name.search_calendar" = "カレンダーを検索";
-"chat.host_tool.name.create_calendar_event" = "カレンダー予定を作成";
-"chat.host_tool.name.search_reminders" = "リマインダーを検索";
-"chat.host_tool.name.create_reminder" = "リマインダーを作成";
-"chat.host_tool.name.update_reminder" = "リマインダーを更新";
 "personal.capabilities.gateway.summary" = "%d件のスキル · %d件のMCP";
 "prompt.templates.discard.action" = "変更を破棄";
 "prompt.templates.discard.title" = "未保存の変更を破棄しますか？";
@@ -1825,8 +1760,8 @@
 "Unknown startup error" = "不明な起動エラー";
 "移除未执行的表单操作" = "未実行のフォーム操作を削除";
 "chat.context.compact.completed" = "コンテキストの整理が完了しました。";
-"chat.context.host.compacted" = "Hostのコンテキストを整理しました（%lld件をアーカイブ）。";
-"chat.context.host.no_history" = "Hostには整理できる完全な過去のターンがありません。";
+"chat.context.host.compacted" = "コンテキストを圧縮しました。";
+"chat.context.host.no_history" = "容量を削減できなかったため、会話をそのまま保持しました。";
 "chat.context.host.unconfirmed" = "Hostのコンテキスト整理を確認できませんでした。再試行する前にHostの状態を再読み込みしてください。";
 "chat.history.awaiting_permission" = "承認待ち";
 "chat.history.create_failed" = "会話を作成できませんでした。もう一度お試しください。";
@@ -2282,10 +2217,6 @@
 
 "run.blocked.inputBudget" = "モデルの入力上限を超えています。会話や添付を短くする、ツールを減らす、またはコンテキストの大きいモデルを選んでください。";
 "chat.task.state.retry_waiting" = "再試行待ち";
-"chat.host_tool.name.goal_complete" = "目標を完了";
-"chat.host_tool.name.ask_user" = "ユーザー入力を要求";
-"chat.host_tool.name.mcp_list" = "MCP リソース一覧";
-"chat.host_tool.name.mcp_read" = "MCP リソースを読み取る";
 "chat.conversations.rename" = "会話名を変更";
 "chat.conversations.title_field" = "タイトル";
 "a2ui.history.readOnly" = "履歴フォームは読み取り専用です。";
@@ -3057,3 +2988,8 @@
 "skills.builtin.deep-research" = "複数の情報源を調査し、結果をまとめて引用を検証します。";
 "skills.builtin.writing-polish" = "文書やメッセージを簡潔でわかりやすく整え、語調を調整します。";
 "skills.builtin.meeting-summary" = "メモや議論から決定事項、担当者、次の作業を整理します。";
+
+"chat.execution.stage.skill.active" = "スキルを読み込み中…";
+"chat.execution.stage.skill.group" = "スキル";
+"chat.execution.stage.desktop.active" = "デスクトップアプリを操作中…";
+"chat.execution.stage.desktop.group" = "デスクトップ操作";

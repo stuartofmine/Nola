@@ -324,11 +324,11 @@ final class MacRealWorkflowExpertsRecoveryLifecycleE2ETests: XCTestCase {
         let roomService = MacAgentRoomService(runtime: port1)
         let directory = try roomService.directory()
         _ = try roomService.createAgent(
+            id: "expert-leijun",
             name: "雷军",
             description: "小米创始人雷军，强调专注、极致、口碑、快，回复中必须包含口头禅「Are you OK」。",
             defaults: .object(["role": .string("产品与商业战略专家")]),
-            directory: directory,
-            id: "expert-leijun"
+            directory: directory
         )
 
         wm1.newConversation()

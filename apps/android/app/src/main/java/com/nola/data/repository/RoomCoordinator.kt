@@ -101,22 +101,15 @@ class RoomCoordinator @Inject constructor(
         val certificate = prefs.webHostCertificateSha256.first()
         require(base.isNotBlank() && token.isNotBlank() && host.isNotBlank() && host == remoteHost)
         val operation = submission.input.submissionId.lowercase()
-        suspend fun call(action: String, input: JsonObject): JsonObject = api.auxiliaryCommand(base, token, action, input, certificate).also {
-            require(it["source_host_id"]?.jsonPrimitive?.content == host)
-        }
-        val profile = call("prepare", buildJsonObject { put("expected_host_id", host); put("profile_id", JsonNull) })
+        val source = com.nola.llm.provider.AuxiliaryHost(api, base, token, host, certificate)
+        source.prepare()
         val modelInput = buildJsonObject {
             put("message", submission.input.text)
             put("candidates", JsonArray(room.room.participants.filter { it.active }.map { participant -> buildJsonObject {
                 put("participant_id", participant.id); put("name", participant.displayName); put("agent_id", participant.agentId); put("description", participant.description)
             } }))
         }
-        val request = buildJsonObject {
-            put("expected_host_id", host); put("operation_id", operation); put("attempt_id", "$operation:physical")
-            put("profile_id", requireNotNull(profile["profile_id"])); put("expected_profile_revision", requireNotNull(profile["revision"]))
-            put("scenario", "room_routing"); put("input_json", modelInput.toString()); put("maximum_duration_ms", 60_000)
-        }
-        suspend fun observe(response: JsonObject) {
+        source.invoke(operation, "room_routing", modelInput, 60_000) { response ->
             withContext(Dispatchers.IO) { runtime.execute(buildJsonObject {
                 put("type", "auxiliary_invocation"); put("command", buildJsonObject {
                     put("type", "observe_source"); put("local_owner", buildJsonObject { put("kind", "room"); put("room_id", room.room.id) })
@@ -124,16 +117,6 @@ class RoomCoordinator @Inject constructor(
                 })
             }) }
         }
-        observe(call("admit", request))
-        // Never blindly retry an invoke after transport uncertainty. Inspect the
-        // same ledger identity; running/unknown remains unconfirmed.
-        val response = try { call("invoke", request) } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { call("inspect", buildJsonObject {
-                put("expected_host_id", host); put("operation_id", operation); put("attempt_id", "$operation:physical")
-            }) }
-        observe(response)
-        val attempt = response["receipt"]?.jsonObject?.get("attempt")?.jsonObject
-        require(attempt?.get("state")?.jsonPrimitive?.content == "succeeded")
         return requireNotNull(reconcile(host)) {"Room routing result is not committed"}
     }
 }

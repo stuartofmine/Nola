@@ -51,127 +51,22 @@ enum MacToolPresentationPolicy {
             .replacingOccurrences(of: "-", with: "_")
             .replacingOccurrences(of: " ", with: "_")
             .lowercased()
-        let target = primaryTarget(in: arguments, toolName: normalized)
-        let presentation: (key: String, fallback: String, includesTarget: Bool)?
-        switch normalized {
-        case "workspace_access":
-            presentation = ("chat.host_tool.name.workspace_access", "Authorize folder access", false)
-        case "bash", "shell", "run_command", "execute_command", "bash_command_review", "terminal_input":
-            presentation = ("chat.host_tool.name.command", "Run command", true)
-        case "bash_background_status":
-            presentation = ("chat.host_tool.name.bash_background_status", "Check background command", false)
-        case "bash_background_wait":
-            presentation = ("chat.host_tool.name.bash_background_wait", "Wait for background command", false)
-        case "bash_background_stop":
-            presentation = ("chat.host_tool.name.bash_background_stop", "Stop background command", false)
-        case "pty_exec":
-            presentation = ("chat.host_tool.name.pty_exec", "Run terminal command", true)
-        case "pty_write":
-            presentation = ("chat.host_tool.name.pty_write", "Write to terminal", false)
-        case "pty_screenshot":
-            presentation = ("chat.host_tool.name.pty_screenshot", "Capture terminal", false)
-        case "pty_close":
-            presentation = ("chat.host_tool.name.pty_close", "Close terminal", false)
-        case "read_file", "read_text_file", "read_many_files", "notebook_read", "file_outline", "read_symbol":
-            presentation = ("chat.host_tool.name.read_file", "Read file", true)
-        case "write_file", "create_file", "append_file":
-            presentation = ("chat.host_tool.name.write_file", "Write file", true)
-        case "edit_file", "edit_file_lines", "multi_edit_file", "notebook_edit", "apply_patch", "replace_text",
-             "replace_symbol_body", "replace_in_files", "rename_symbol", "format_files", "move_file":
-            presentation = ("chat.host_tool.name.edit_file", "Edit file", true)
-        case "delete_file", "remove_file":
-            presentation = ("chat.host_tool.name.delete_file", "Delete file", true)
-        case "list_dir", "list_directory", "file_tree", "find_files", "find_up":
-            presentation = ("chat.host_tool.name.list_folder", "List folder", true)
-        case "project_overview", "repo_map":
-            presentation = ("chat.host_tool.name.project_overview", "Inspect project overview", true)
-        case "codebase_search", "codebase_text_search", "codebase_trace", "codebase_read_symbol":
-            presentation = ("chat.host_tool.name.search_files", "Search files", true)
-        case "codebase_index", "codebase_index_status", "codebase_projects", "codebase_architecture",
-             "codebase_query", "codebase_schema", "codebase_check_coverage", "codebase_changed_impact",
-             "codebase_delete_index", "codebase_adr", "codebase_ingest_traces":
-            presentation = ("chat.host_tool.name.workspace", "Inspect workspace", true)
-        case "grep", "glob", "search_files", "ripgrep", "code_search", "workspace_symbols", "symbol_search",
-             "implementation_search", "code_navigation", "language_service_query", "language_service_list", "call_graph", "failure_context", "failure_triage",
-             "file_dependencies", "related_files", "document_search":
-            presentation = ("chat.host_tool.name.search_files", "Search files", true)
-        case "workspace_status", "code_diagnostics", "coding_conventions", "instruction_context", "skill_context",
-             "agent_context", "command_context", "agent_config_context", "ci_context", "context_pack", "focused_context",
-             "impact_analysis", "validation_plan", "test_context", "format_plan",
-             "verification_review", "handoff_context", "workspace_checkpoint":
-            presentation = ("chat.host_tool.name.workspace", "Inspect workspace", false)
-        case "git_diff", "change_review", "diff_review", "changed_symbols", "git_history", "git_blame", "git_show":
-            presentation = ("chat.host_tool.name.changes", "Inspect changes", false)
-        case "web_search":
-            presentation = ("chat.host_tool.name.web_search", "Search web", true)
-        case "web_fetch", "fetch_url":
-            presentation = ("chat.host_tool.name.web_read", "Read webpage", true)
-        case "tool_search":
-            presentation = ("chat.host_tool.name.search_tools", "Search tools", false)
-        case "tool_output", "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find":
-            presentation = ("chat.host_tool.name.read_output", "Read tool output", false)
-        case _ where appleCoreToolPresentationMeta(normalized)?.displayCategory == "read_output":
-            presentation = ("chat.host_tool.name.read_output", "Read tool output", false)
-        case _ where appleCoreToolPresentationMeta(normalized)?.displayCategory == "search_tools":
-            presentation = ("chat.host_tool.name.search_tools", "Search tools", false)
-        case "skill":
-            presentation = ("chat.host_tool.name.skill", "Use skill", false)
-        case "sop", "sop_invoke", "sop_run_update":
-            presentation = ("chat.host_tool.name.sop", "Run procedure", false)
-        case "memory_save", "memory_search":
-            presentation = ("chat.host_tool.name.memory", "Manage memory", false)
-        case "search_calendar_events":
-            presentation = ("chat.host_tool.name.search_calendar", "Search calendar", false)
-        case "create_calendar_event":
-            presentation = ("chat.host_tool.name.create_calendar_event", "Create calendar event", false)
-        case "search_reminders":
-            presentation = ("chat.host_tool.name.search_reminders", "Search reminders", false)
-        case "create_reminder":
-            presentation = ("chat.host_tool.name.create_reminder", "Create reminder", false)
-        case "update_reminder":
-            presentation = ("chat.host_tool.name.update_reminder", "Update reminder", false)
-        case "spawn_agent", "nola_orchestrate":
-            presentation = ("chat.host_tool.name.subtask", "Run subtask", false)
-        case "list_tasks", "read_task", "wait_task", "stop_task":
-            presentation = ("chat.host_tool.name.background", "Background task", false)
-        case "propose_agent_plan", "update_agent_todos", "agent_plan_file":
-            presentation = ("chat.host_tool.name.plan", "Update plan", false)
-        case "system_time":
-            presentation = ("chat.host_tool.name.time", "Read system time", false)
-        case "mcp_connect":
+        if normalized == "mcp_connect" {
             if let server = mcpConnectServerTitle(in: arguments) {
                 let connectVerb = NSLocalizedString("chat.host_tool.action.connect", value: "Connect", comment: "Connect MCP server verb")
                 return "\(server) · \(connectVerb)"
             }
-            presentation = ("chat.host_tool.name.mcp_connect", "Connect MCP server", false)
-        case "chrome_native_status":
-            presentation = ("chat.host_tool.name.browser_status", "Check browser connection", false)
-        case "chrome_native_list_pages":
-            presentation = ("chat.host_tool.name.browser_tabs", "List browser tabs", false)
-        case "chrome_native_switch_page":
-            presentation = ("chat.host_tool.name.browser_switch", "Switch browser tab", true)
-        case "chrome_native_open_page":
-            presentation = ("chat.host_tool.name.browser_open", "Open webpage", true)
-        case "chrome_native_inspect", "chrome_native_dom_snapshot", "chrome_native_accessibility_snapshot":
-            presentation = ("chat.host_tool.name.browser_inspect", "Inspect webpage", true)
-        case "chrome_native_screenshot":
-            presentation = ("chat.host_tool.name.browser_capture", "Capture webpage", true)
-        case "chrome_native_click":
-            presentation = ("chat.host_tool.name.browser_click", "Click webpage", true)
-        case "chrome_native_hover":
-            presentation = ("chat.host_tool.name.browser_hover", "Hover on webpage", true)
-        case "chrome_native_drag":
-            presentation = ("chat.host_tool.name.browser_drag", "Drag on webpage", true)
-        case "chrome_native_type_text":
-            presentation = ("chat.host_tool.name.browser_type", "Type on webpage", true)
-        case "chrome_native_select_option", "chrome_native_set_checked":
-            presentation = ("chat.host_tool.name.browser_form", "Update webpage form", true)
-        case "chrome_native_press_key", "chrome_native_scroll":
-            presentation = ("chat.host_tool.name.browser_navigate", "Navigate webpage", true)
-        case "chrome_native_assert", "chrome_native_wait_for":
-            presentation = ("chat.host_tool.name.browser_verify", "Verify webpage", true)
-        case "chrome_native_console_logs", "chrome_native_network_events", "chrome_native_storage_state":
-            presentation = ("chat.host_tool.name.browser_diagnostics", "Read browser diagnostics", true)
+        }
+        if let title = AppleToolDisplayName.localized(normalized) {
+            guard Self.toolsDisplayingTarget.contains(normalized) else { return title }
+            return actionTitle(title, target: primaryTarget(in: arguments, toolName: normalized))
+        }
+        let presentation: (key: String, fallback: String, includesTarget: Bool)?
+        switch appleCoreToolPresentationMeta(normalized)?.displayCategory {
+        case "read_output":
+            presentation = ("chat.host_tool.name.read_output", "Read tool output", false)
+        case "search_tools":
+            presentation = ("chat.host_tool.name.search_tools", "Search tools", false)
         default:
             if normalized.hasPrefix("chrome_") || normalized.hasPrefix("browser_") {
                 presentation = ("chat.host_tool.name.browser", "Use browser", true)
@@ -199,15 +94,37 @@ enum MacToolPresentationPolicy {
             }
             // Host traces may already contain a localized presentation title.
             // Preserve it instead of producing “Unknown tool · Read file”.
-            return AppleToolDisplayName.localized(rawTitle) ?? trimmed
+            return trimmed
         }
-        let title = AppleToolDisplayName.localized(rawTitle) ?? NSLocalizedString(
+        let title = NSLocalizedString(
             presentation.key,
             value: presentation.fallback,
             comment: "Localized Agent Host tool title"
         )
-        return presentation.includesTarget ? actionTitle(title, target: target) : title
+        return presentation.includesTarget ? actionTitle(title, target: primaryTarget(in: arguments, toolName: normalized)) : title
     }
+
+    private static let toolsDisplayingTarget: Set<String> = [
+        "bash", "shell", "run_command", "execute_command", "bash_command_review", "terminal_input", "pty_exec",
+        "read_file", "read_text_file", "read_many_files", "notebook_read", "file_outline", "read_symbol",
+        "write_file", "create_file", "append_file", "edit_file", "edit_file_lines", "multi_edit_file",
+        "notebook_edit", "apply_patch", "replace_text", "replace_symbol_body", "replace_in_files",
+        "rename_symbol", "format_files", "move_file", "delete_file", "remove_file", "list_dir",
+        "list_directory", "file_tree", "find_files", "find_up", "project_overview", "repo_map",
+        "codebase_search", "codebase_text_search", "codebase_trace", "codebase_read_symbol", "codebase_index",
+        "codebase_index_status", "codebase_projects", "codebase_architecture", "codebase_query",
+        "codebase_schema", "codebase_check_coverage", "codebase_changed_impact", "codebase_delete_index",
+        "codebase_adr", "codebase_ingest_traces", "grep", "glob", "search_files", "ripgrep", "code_search",
+        "workspace_symbols", "symbol_search", "implementation_search", "code_navigation",
+        "language_service_query", "language_service_list", "call_graph", "failure_context", "failure_triage",
+        "file_dependencies", "related_files", "document_search", "web_search", "web_fetch", "fetch_url",
+        "chrome_native_switch_page", "chrome_native_open_page", "chrome_native_inspect",
+        "chrome_native_dom_snapshot", "chrome_native_accessibility_snapshot", "chrome_native_screenshot",
+        "chrome_native_click", "chrome_native_hover", "chrome_native_drag", "chrome_native_type_text",
+        "chrome_native_select_option", "chrome_native_set_checked", "chrome_native_press_key",
+        "chrome_native_scroll", "chrome_native_assert", "chrome_native_wait_for", "chrome_native_console_logs",
+        "chrome_native_network_events", "chrome_native_storage_state",
+    ]
 
     private static func actionTitle(_ action: String, target: String?) -> String {
         guard let target, !target.isEmpty else { return action }

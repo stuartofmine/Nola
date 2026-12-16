@@ -763,16 +763,18 @@ pub(super) fn execute_agent_turn(
         turn_policy.enable_local_dev_tools,
     );
 
-    let fallbacks = resolve_fallback_routes(&cfg);
+    let fallbacks = fallback_resolver(&cfg);
+
     let show_cli_retry_notice =
         !opts.json_mode && !opts.host_request_stdin && io::stderr().is_terminal();
     let mut http_caller = crate::config::http_model_caller(300)
         .map_err(|e| e.user_friendly_message())?
         .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
-        .with_fallbacks(fallbacks);
+        .with_fallbacks(fallbacks.clone());
     if show_cli_retry_notice {
-        http_caller = http_caller.with_retry_notice(|notice| {
-            eprintln!("\x1b[2m↻ {}\x1b[0m", notice.display_message());
+        let retry_locale = crate::tui::tool_locale(opts.lang.as_deref());
+        http_caller = http_caller.with_retry_notice(move |notice| {
+            eprintln!("\x1b[2m↻ {}\x1b[0m", notice.display_message(retry_locale));
         });
     }
     let caller: Arc<dyn ModelCaller> = Arc::new(http_caller);
@@ -794,8 +796,12 @@ pub(super) fn execute_agent_turn(
     let mut registry = if opts.no_tools {
         ToolRegistry::default()
     } else {
-        let mut r = ToolRegistry::with_builtin_tools();
-        suite.register_tools(&mut r);
+        let mut r = suite.tool_registry();
+        if opts.no_skills {
+            for name in ["skill_load", "skill_skip", "github_skill"] {
+                r.unregister(name);
+            }
+        }
         crate::orchestrator::tools::register_orchestration_tools(&mut r, store.clone());
         r
     };
@@ -806,7 +812,6 @@ pub(super) fn execute_agent_turn(
     let hooks = HookRunner::load(workspace, home.as_deref(), workspace_trusted);
 
     if opts.debug {
-        let fallback_count = resolve_fallback_routes(&cfg).len();
         eprintln!(
             "[nola:debug] connection={} model={} protocol={} endpoint={} reasoning_effort={:?} profile={:?} tools={} fallbacks={} session={:?} resume={}",
             route.connection_id,
@@ -816,7 +821,7 @@ pub(super) fn execute_agent_turn(
             route.reasoning_effort,
             profile,
             !opts.no_tools,
-            fallback_count,
+            fallbacks.as_ref().map_or(0, |resolve| resolve(&route).len()),
             effective_session_id,
             resume
         );
@@ -1267,19 +1272,7 @@ pub(super) fn execute_agent_turn(
     if !opts.no_tools {
         register_planning_tools(store.clone(), &planning, &mut registry);
 
-        let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
-        if let Ok(servers) = effective_mcp_servers(&store, workspace) {
-            let vault = Vault::open(default_vault_path(db_path)).ok().map(Arc::new);
-            let mcp = Arc::new(McpManager::new(vault));
-            for srv in servers.into_iter().filter(|s| s.enabled) {
-                if let Ok(tools) = mcp.discover_tools(&srv) {
-                    for t in tools {
-                        discovered_mcp_tools.push(Arc::clone(&t));
-                        registry.register(t);
-                    }
-                }
-            }
-        }
+        let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path);
 
         let mut subagents_builder = SubagentManager::new(store.clone(), Arc::clone(&caller))
             .with_source_delivery_check(crate::check_source_delivery);
@@ -1360,7 +1353,7 @@ pub(super) fn execute_agent_turn(
     );
     append_expert_and_host_context_blocks(
         store, prompt, overrides.as_ref(), &mut frozen_blocks, &mut input,
-    );
+    )?;
     if !opts.allowed_dirs.is_empty()
         || !opts.skill_dirs.is_empty()
         || opts.no_skills
@@ -2309,116 +2302,10 @@ pub(super) fn append_expert_and_host_context_blocks(
     overrides: Option<&HostRunOverrides>,
     frozen_blocks: &mut Vec<nola_types::FrozenSystemBlock>,
     input: &mut crate::turn_attachments::TurnAttachments,
-) {
-    let raw_experts: Vec<Value> = store
-        .list_module_records::<Value>("expert_peer")
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|v| {
-            v.str_any(&["availability"])
-                .is_none_or(|a| !a.eq_ignore_ascii_case("disabled"))
-        })
-        .collect();
-
-    if !raw_experts.is_empty() {
-        let mut lines = vec!["Saved Nola experts:".to_string()];
-        for rec in raw_experts.iter().take(32) {
-            let name = rec.str_or(&["name"], "");
-            let id = rec.str_or(&["id"], "");
-            let role = rec.str_or(&["role"], "specialist");
-            let desc = rec.str_any(&["description"])
-                .map(str::trim)
-                .unwrap_or("");
-            if !name.is_empty() {
-                if desc.is_empty() {
-                    lines.push(format!("- {name} (id={id}, role={role})"));
-                } else {
-                    lines.push(format!("- {name} (id={id}, role={role}): {desc}"));
-                }
-            }
-        }
-        frozen_blocks.push(nola_types::FrozenSystemBlock {
-            id: "saved_experts_directory".into(),
-            text: lines.join("\n"),
-        });
-
-        // Resolve explicitly selected experts (from macOS composer) AND @mentions in prompt text.
-        let mut target_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut target_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-        if let Some(ov) = overrides {
-            for sel in &ov.selected_experts {
-                if let Some(id) = sel.str_non_empty(&["agent_id", "agentId", "id"])
-                {
-                    target_ids.insert(id.to_string());
-                }
-                if let Some(n) = sel.str_non_empty(&["name"])
-                {
-                    target_names.insert(n.to_lowercase());
-                }
-            }
-            for m in &ov.expert_mentions {
-                if let Some(id) = m.str_non_empty(&["agent_id", "agentId", "id"])
-                {
-                    target_ids.insert(id.to_string());
-                }
-                if let Some(n) = m.str_any(&["name", "display_name", "label"])
-                    .map(|s| s.trim().trim_start_matches('@'))
-                    .filter(|s| !s.is_empty())
-                {
-                    target_names.insert(n.to_lowercase());
-                }
-            }
-        }
-        for mention in nola_modules::parse_expert_mentions(prompt) {
-            let clean = mention.trim().trim_start_matches('@');
-            if !clean.is_empty() {
-                target_names.insert(clean.to_lowercase());
-            }
-        }
-
-        let matched: Vec<&Value> = raw_experts
-            .iter()
-            .filter(|rec| {
-                let id = rec.str_or(&["id"], "");
-                let name = rec.str_or(&["name"], "");
-                (!id.is_empty() && target_ids.contains(id))
-                    || (!name.is_empty() && target_names.contains(&name.to_lowercase()))
-            })
-            .collect();
-
-        if !matched.is_empty() {
-            let mut active_lines = vec![
-                "The user addressed the following saved experts. Use their supplied persona instructions. If specialized work needs delegation and delegate_expert is available, you may call it:".to_string(),
-            ];
-            for rec in matched {
-                let name = rec.str_or(&["name"], "Expert");
-                let id = rec.str_or(&["id"], "");
-                let role = rec.str_or(&["role"], "specialist");
-                let desc = rec.str_any(&["description"])
-                    .map(str::trim)
-                    .unwrap_or("");
-                let sys = rec.str_any(&["system_prompt"])
-                    .map(str::trim)
-                    .unwrap_or("");
-                let mut entry = format!("### Expert: {name} (id={id}, role={role})");
-                if !desc.is_empty() {
-                    entry.push_str(&format!("\nResponsibilities: {desc}"));
-                }
-                if !sys.is_empty() && sys != desc {
-                    entry.push_str(&format!("\nPersona instructions: {sys}"));
-                }
-                active_lines.push(entry);
-            }
-            frozen_blocks.push(nola_types::FrozenSystemBlock {
-                id: "active_expert_mentions".into(),
-                text: active_lines.join("\n"),
-            });
-        }
-    }
-
-    let Some(ov) = overrides else {
-        return;
-    };
+) -> Result<(), String> {
+    let selections = overrides.into_iter().flat_map(|ov| ov.selected_experts.iter().chain(&ov.expert_mentions));
+    frozen_blocks.extend(crate::turn_context::expert_blocks(store, selections, prompt, true)?);
+    let Some(ov) = overrides else { return Ok(()) };
 
     if !ov.context_components.is_empty() {
         let mut ctx_parts: Vec<String> = Vec::new();
@@ -2473,6 +2360,7 @@ pub(super) fn append_expert_and_host_context_blocks(
             });
         }
     }
+    Ok(())
 }
 
 pub(super) fn format_user_facing_run_error(raw: &str, endpoint: &str) -> String {
@@ -2510,259 +2398,36 @@ pub(super) fn resolve_route_with_overrides(
     opts: &CliOptions,
     overrides: Option<&HostRunOverrides>,
 ) -> Result<ModelRouteConfig, String> {
-    let ov_connection_id = overrides
-        .and_then(|o| o.connection_id.clone())
-        .filter(|s| !s.trim().is_empty());
-    let ov_endpoint = overrides
-        .and_then(|o| o.endpoint.clone())
-        .or_else(|| opts.endpoint.clone())
-        .filter(|s| !s.trim().is_empty());
-    let ov_model = overrides
-        .and_then(|o| o.model_id.clone())
-        .or_else(|| opts.model.clone())
-        .filter(|s| !s.trim().is_empty());
-    let ov_api_key = overrides.and_then(|o| o.api_key.clone());
-    let ov_protocol = overrides
-        .and_then(|o| o.protocol.as_deref())
-        .and_then(ModelProtocol::parse);
-    let ov_reasoning_effort = overrides
-        .and_then(|o| o.reasoning_effort.clone())
-        .or_else(|| opts.reasoning_effort.clone())
-        .filter(|s| !s.trim().is_empty());
-
-    // Apply explicit overrides BEFORE falling back to cfg.llm.default_model!
-    if let (Some(ep), Some(m)) = (ov_endpoint.clone(), ov_model.clone()) {
-        let matched_conn = ov_connection_id
-            .as_deref()
-            .and_then(|cid| cfg.llm.connections.iter().find(|c| c.id == cid))
-            .or_else(|| {
-                cfg.llm
-                    .connections
-                    .iter()
-                    .find(|c| c.endpoint.trim_end_matches('/') == ep.trim_end_matches('/'))
-            });
-        let matched_entry = matched_conn.and_then(|c| c.models.iter().find(|e| e.id == m));
-        let protocol = ov_protocol
-            .or_else(|| {
-                matched_conn
-                    .and_then(|c| c.protocol.as_deref().or(c.provider.as_deref()))
-                    .and_then(ModelProtocol::parse)
-            })
-            .unwrap_or(ModelProtocol::OpenAiChat);
-        let api_key = ov_api_key
-            .or_else(|| matched_conn.and_then(|c| c.api_key.clone()))
-            .or_else(|| {
-                matched_conn
-                    .and_then(|c| c.api_key_env.as_deref())
-                    .and_then(|env_k| std::env::var(env_k).ok())
-            })
-            .or_else(|| std::env::var("NOLA_API_KEY").ok())
-            .or_else(|| std::env::var("OPENAI_API_KEY").ok())
-            .unwrap_or_default();
-        let effective_reasoning_effort =
-            ov_reasoning_effort.or_else(|| matched_entry.and_then(|e| e.reasoning_effort.clone()));
-        let mut capabilities = matched_entry
-            .and_then(|e| e.capabilities.clone())
-            .unwrap_or_default();
-        let entry_temp = matched_entry.and_then(|e| e.temperature);
-        let entry_top_p = matched_entry.and_then(|e| e.top_p);
-        let entry_top_k = matched_entry.and_then(|e| e.top_k);
-        capabilities.sampling_parameters =
-            crate::model_catalog::resolve_sampling_parameters_capability(
-                matched_entry.and_then(|e| e.capabilities.as_ref()),
-                &ep,
-                &m,
-                entry_temp.is_some() || entry_top_p.is_some() || entry_top_k.is_some(),
-                cfg.network_policy.as_deref() != Some("deny"),
-            );
-        if nola_llm::normalized_wire_reasoning_effort(effective_reasoning_effort.as_deref())
-            .is_some()
-        {
-            capabilities.reasoning = true;
-        }
-        let resolved_ctx = crate::model_catalog::resolve_model_context_window(
-            matched_entry.and_then(|e| e.context_window),
-            &ep,
-            &m,
-            cfg.network_policy.as_deref() != Some("deny"),
-        );
-        return Ok(ModelRouteConfig {
-            connection_id: ov_connection_id
-                .or_else(|| matched_conn.map(|c| c.id.clone()))
-                .unwrap_or_else(|| "host".into()),
-            endpoint: ep,
-            protocol,
-            model: m,
-            api_key,
-            context_window: resolved_ctx,
-            compact_threshold_tokens: matched_entry.and_then(|e| e.compact_threshold_tokens),
-            max_output_tokens: matched_entry.and_then(|e| e.max_output_tokens),
-            temperature: entry_temp,
-            top_p: entry_top_p,
-            top_k: entry_top_k,
-            capabilities,
-            reasoning_effort: effective_reasoning_effort,
-            prompt_cache_key: Some("nola-v2-host".into()),
-        });
-    }
-
-    // If `--profile <conn_id>` names a configured model connection (and not a permission profile),
-    // use that connection as the base selection.
-    let base_cfg = if let Some(ref prof_name) = opts.profile {
-        if PermissionProfile::parse(prof_name).is_none() {
-            if let Some(conn) = cfg
-                .llm
-                .connections
-                .iter()
-                .find(|c| c.id == *prof_name)
-                .or_else(|| {
-                    cfg.connection_extras
-                        .iter()
-                        .find(|(_, ex)| ex.name.as_deref() == Some(prof_name.as_str()))
-                        .and_then(|(cid, _)| cfg.llm.connections.iter().find(|c| c.id == *cid))
-                })
-            {
-                let mut cloned = cfg.clone();
-                let chosen_model = ov_model
-                    .clone()
-                    .or_else(|| conn.models.first().map(|m| m.id.clone()))
-                    .unwrap_or_default();
-                cloned.llm.default_model = Some(DefaultModelSelection {
-                    connection: conn.id.clone(),
-                    model: chosen_model,
-                });
-                Some(cloned)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
+    let profile = opts.profile.as_deref().filter(|name| PermissionProfile::parse(name).is_none())
+        .and_then(|name| cfg.connection(name).or_else(|| {
+            cfg.connection_extras.iter().find(|(_, ex)| ex.name.as_deref() == Some(name))
+                .and_then(|(id, _)| cfg.connection(id))
+        }));
+    let connection = overrides.and_then(|o| o.connection_id.as_deref()).filter(|v| !v.trim().is_empty())
+        .or_else(|| profile.map(|c| c.id.as_str()));
+    let model = overrides.and_then(|o| o.model_id.as_deref()).or(opts.model.as_deref())
+        .map(str::trim).filter(|m| !m.is_empty());
+    let endpoint = overrides.and_then(|o| o.endpoint.as_deref()).or(opts.endpoint.as_deref())
+        .map(str::trim).filter(|ep| !ep.is_empty());
+    let mut route = match (endpoint, model) {
+        (Some(ep), Some(name)) => cfg.endpoint_route(ep, name, connection),
+        (Some(ep), None) => cfg.endpoint_route(ep, &cfg.selected_route(connection, None)?.model, connection),
+        (None, _) => cfg.selected_route(connection, model)?,
     };
-    let connection_pinned = base_cfg.is_some();
-    let effective_cfg = base_cfg.as_ref().unwrap_or(cfg);
-
-    if ov_connection_id.is_some()
-        || ov_endpoint.is_some()
-        || ov_model.is_some()
-        || ov_api_key.is_some()
-        || ov_protocol.is_some()
-        || ov_reasoning_effort.is_some()
-    {
-        let mut selected_cfg: Option<AppliedConfig> = None;
-        let mut model_resolved_by_connection = false;
-        if ov_endpoint.is_none() {
-            if let Some(ref m) = ov_model {
-                if let Some((conn_id, resolved_model)) = select_connection_for_model(
-                    effective_cfg,
-                    ov_connection_id.as_deref(),
-                    m,
-                    connection_pinned,
-                ) {
-                    let mut cloned = effective_cfg.clone();
-                    cloned.llm.default_model = Some(DefaultModelSelection {
-                        connection: conn_id,
-                        model: resolved_model,
-                    });
-                    selected_cfg = Some(cloned);
-                    model_resolved_by_connection = true;
-                }
-            } else if let Some(ref cid) = ov_connection_id {
-                if let Some(conn) = effective_cfg.llm.connections.iter().find(|c| c.id == *cid) {
-                    let mut cloned = effective_cfg.clone();
-                    let chosen_model = conn
-                        .models
-                        .first()
-                        .map(|m| m.id.clone())
-                        .unwrap_or_default();
-                    cloned.llm.default_model = Some(DefaultModelSelection {
-                        connection: conn.id.clone(),
-                        model: chosen_model,
-                    });
-                    selected_cfg = Some(cloned);
-                }
-            }
-        }
-
-        let route_cfg = selected_cfg.as_ref().unwrap_or(effective_cfg);
-        let mut route = resolve_model_route(route_cfg)?;
-        if let Some(ep) = ov_endpoint {
-            route.endpoint = ep;
-        }
-        if !model_resolved_by_connection {
-            if let Some(m) = ov_model {
-                route.model = m;
-            }
-        }
-        if let Some(k) = ov_api_key {
-            route.api_key = k;
-        }
-        if let Some(p) = ov_protocol {
-            route.protocol = p;
-        }
-        if let Some(effort) = ov_reasoning_effort {
-            if nola_llm::normalized_wire_reasoning_effort(Some(&effort)).is_some() {
-                route.capabilities.reasoning = true;
-            }
-            route.reasoning_effort = Some(effort);
-        }
-        return Ok(route);
+    if let Some(key) = overrides.and_then(|o| o.api_key.as_ref()) {
+        route.api_key.clone_from(key);
     }
-
-    resolve_model_route(effective_cfg)
-}
-
-fn select_connection_for_model(
-    cfg: &AppliedConfig,
-    ov_connection_id: Option<&str>,
-    model_spec: &str,
-    connection_pinned: bool,
-) -> Option<(String, String)> {
-    // 1. Honor explicit connection_id override first.
-    if let Some(cid) = ov_connection_id {
-        if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == cid) {
-            let model_name = model_spec
-                .split_once(':')
-                .filter(|(prefix, rest)| *prefix == conn.id && !rest.is_empty())
-                .map(|(_, rest)| rest)
-                .unwrap_or(model_spec);
-            return Some((conn.id.clone(), model_name.to_string()));
-        }
+    if let Some(protocol) = overrides.and_then(|o| o.protocol.as_deref()).and_then(ModelProtocol::parse) {
+        route.protocol = protocol;
     }
-
-    // 2. Check `conn_id:model_id` ONLY when `conn_id` matches a real configured connection ID
-    //    (so model names like `llama3:8b` are never split incorrectly).
-    if let Some((conn_id, model_name)) = model_spec.split_once(':') {
-        if !model_name.is_empty() && cfg.llm.connections.iter().any(|c| c.id == conn_id) {
-            return Some((conn_id.to_string(), model_name.to_string()));
-        }
+    if let Some(effort) = overrides.and_then(|o| o.reasoning_effort.as_deref())
+        .or(opts.reasoning_effort.as_deref()).filter(|v| !v.trim().is_empty()) {
+        route.reasoning_effort = Some(effort.to_owned());
     }
-
-    // 3. Search configured connections owning `model_spec` unless `--profile <conn_id>` pinned one.
-    if !connection_pinned {
-        if let Some(sel) = &cfg.llm.default_model {
-            if let Some(conn) = cfg
-                .llm
-                .connections
-                .iter()
-                .find(|c| c.id == sel.connection && c.models.iter().any(|m| m.id == model_spec))
-            {
-                return Some((conn.id.clone(), model_spec.to_string()));
-            }
-        }
-        if let Some(conn) = cfg
-            .llm
-            .connections
-            .iter()
-            .find(|c| c.models.iter().any(|m| m.id == model_spec))
-        {
-            return Some((conn.id.clone(), model_spec.to_string()));
-        }
+    if nola_llm::normalized_wire_reasoning_effort(route.reasoning_effort.as_deref()).is_some() {
+        route.capabilities.reasoning = true;
     }
-
-    None
+    Ok(route)
 }
 
 /// Build the committed `context_usage` notification frame emitted on stdout after a turn

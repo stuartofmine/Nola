@@ -19,10 +19,6 @@ enum AppleMermaidV11Support {
             ?? Bundle.main.url(forResource: "mermaid.min", withExtension: "js", subdirectory: "Resources")
     }
 
-    static var isAvailable: Bool {
-        bundledScriptURL != nil
-    }
-
     /// Strips model-hardcoded `classDef`, `style`, `linkStyle`, and `class` directives so
     /// Nola's Mermaid v11 Neo light/dark tech theme always styles nodes cohesively.
     static func stripHardcodedStyles(_ source: String) -> String {
@@ -62,7 +58,7 @@ enum AppleMermaidV11Support {
         <style>
         *{box-sizing:border-box}
         html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background-color:\(bg);background-image:radial-gradient(\(dot) 1px,transparent 1px);background-size:18px 18px;color:\(fg);font:13.5px -apple-system,BlinkMacSystemFont,"PingFang SC","SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none}
-        #viewport{position:fixed;inset:0;overflow:hidden;cursor:grab;touch-action:none}
+        #viewport{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none}
         #viewport.dragging{cursor:grabbing}
         #canvas{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
         #diagram{display:inline-block;line-height:0}
@@ -88,7 +84,6 @@ enum AppleMermaidV11Support {
 
         let intrinsicW = 0, intrinsicH = 0;
         let scale = 1.0, fitScale = 1.0, tx = 0, ty = 0;
-        let hasReportedReady = false;
         let userInteracted = false;
         let zoomPostScheduled = false;
 
@@ -300,7 +295,7 @@ enum AppleMermaidV11Support {
           }
         }, { passive: false });
 
-        window.addEventListener('resize', () => {
+        new ResizeObserver(() => {
           if (intrinsicW <= 0 || intrinsicH <= 0) return;
           const vpW = viewport.clientWidth || window.innerWidth || 600;
           const vpH = viewport.clientHeight || window.innerHeight || 360;
@@ -310,7 +305,7 @@ enum AppleMermaidV11Support {
           } else {
             applyTransform(true);
           }
-        });
+        }).observe(viewport);
 
         try {
           mermaid.initialize({
@@ -326,37 +321,34 @@ enum AppleMermaidV11Support {
           mermaid.render('nola-m11', source).then(result => {
             diagram.innerHTML = result.svg;
             const svg = diagram.querySelector('svg');
-            if (svg) {
-              svg.removeAttribute('style');
-              const vb = svg.viewBox && svg.viewBox.baseVal;
-              if (vb && vb.width > 0 && vb.height > 0) {
-                intrinsicW = vb.width;
-                intrinsicH = vb.height;
-              } else {
-                const r = svg.getBoundingClientRect();
-                intrinsicW = r.width || 640;
-                intrinsicH = r.height || 320;
-                svg.setAttribute('viewBox', `0 0 ${intrinsicW} ${intrinsicH}`);
-              }
-              svg.setAttribute('width', String(Math.ceil(intrinsicW)));
-              svg.setAttribute('height', String(Math.ceil(intrinsicH)));
-              svg.style.width = Math.ceil(intrinsicW) + 'px';
-              svg.style.height = Math.ceil(intrinsicH) + 'px';
+            if (!svg) throw new Error('Missing SVG');
+            svg.removeAttribute('style');
+            const vb = svg.viewBox && svg.viewBox.baseVal;
+            if (vb && vb.width > 0 && vb.height > 0) {
+              intrinsicW = vb.width;
+              intrinsicH = vb.height;
+            } else {
+              const r = svg.getBoundingClientRect();
+              intrinsicW = r.width || 640;
+              intrinsicH = r.height || 320;
+              svg.setAttribute('viewBox', `0 0 ${intrinsicW} ${intrinsicH}`);
             }
-            requestAnimationFrame(() => {
-              const vpW = viewport.clientWidth || window.innerWidth || 680;
-              if (!isModal && !hasReportedReady) {
-                hasReportedReady = true;
-                const widthFit = Math.min(1.0, Math.max(240, vpW - 56) / Math.max(1, intrinsicW));
-                const idealH = Math.min(540, Math.max(240, Math.ceil(intrinsicH * widthFit) + 48));
-                postMessage({
-                  status: 'ready',
-                  width: Math.ceil(intrinsicW),
-                  height: idealH
-                });
-              }
-              fitToViewport(true);
-            });
+            svg.setAttribute('width', String(Math.ceil(intrinsicW)));
+            svg.setAttribute('height', String(Math.ceil(intrinsicH)));
+            svg.style.width = Math.ceil(intrinsicW) + 'px';
+            svg.style.height = Math.ceil(intrinsicH) + 'px';
+            // A newly mounted or occluded web view can defer its first animation frame.
+            // Position the diagram before reporting its size to SwiftUI.
+            fitToViewport();
+            if (!isModal) {
+              const width = viewport.clientWidth || window.innerWidth || 680;
+              const widthFit = Math.min(1, Math.max(240, width - 56) / Math.max(1, intrinsicW));
+              postMessage({
+                status: 'ready',
+                width: Math.ceil(intrinsicW),
+                height: Math.min(540, Math.max(240, Math.ceil(intrinsicH * widthFit) + 48))
+              });
+            }
           }).catch(() => postMessage({ status: 'failed', width: 0, height: 0 }));
         } catch {
           postMessage({ status: 'failed', width: 0, height: 0 });
@@ -405,94 +397,38 @@ private final class InteractiveMermaidWKWebView: WKWebView {
     }
 }
 
-private struct AppleMermaidV11WebView: NSViewRepresentable {
+private typealias MermaidRepresentable = NSViewRepresentable
+#else
+private typealias MermaidRepresentable = UIViewRepresentable
+#endif
+
+private struct AppleMermaidV11WebView: MermaidRepresentable {
     let html: String
     let baseURL: URL?
     let isModal: Bool
     let command: MermaidViewportCommand?
     let onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
 
+    #if os(macOS)
     func makeNSView(context: Context) -> InteractiveMermaidWKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "nolaMermaid")
         let webView = InteractiveMermaidWKWebView(frame: .zero, configuration: config)
-        webView.isModalViewport = isModal
         webView.setValue(false, forKey: "drawsBackground")
         webView.navigationDelegate = context.coordinator
-        context.coordinator.lastHTML = html
-        context.coordinator.lastCommandID = command?.id
-        webView.loadHTMLString(html, baseURL: baseURL)
+        updateNSView(webView, context: context)
         return webView
     }
 
     func updateNSView(_ webView: InteractiveMermaidWKWebView, context: Context) {
         webView.isModalViewport = isModal
-        context.coordinator.onStatus = onStatus
-        if context.coordinator.lastHTML != html {
-            context.coordinator.lastHTML = html
-            context.coordinator.lastCommandID = command?.id
-            webView.loadHTMLString(html, baseURL: baseURL)
-        } else if let cmd = command, context.coordinator.lastCommandID != cmd.id {
-            context.coordinator.lastCommandID = cmd.id
-            let js: String
-            switch cmd.action {
-            case .zoomIn:
-                js = "window.__zoomStep && window.__zoomStep(1.25);"
-            case .zoomOut:
-                js = "window.__zoomStep && window.__zoomStep(0.8);"
-            case .fit:
-                js = "window.__fit && window.__fit();"
-            case .actualSize:
-                js = "window.__actualSize && window.__actualSize();"
-            }
-            webView.evaluateJavaScript(js, completionHandler: nil)
-        }
+        update(webView, context: context)
     }
 
     static func dismantleNSView(_ webView: InteractiveMermaidWKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "nolaMermaid")
-        webView.stopLoading()
+        dismantle(webView)
     }
-
-    func makeCoordinator() -> Coordinator { Coordinator(onStatus: onStatus) }
-
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        var lastHTML = ""
-        var lastCommandID: UUID?
-        var onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
-        init(onStatus: @escaping @MainActor (String, CGFloat, CGFloat, Int) -> Void) {
-            self.onStatus = onStatus
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let body = message.body as? [String: Any],
-                  let status = body["status"] as? String else { return }
-            let w = (body["width"] as? NSNumber)?.doubleValue ?? 0
-            let h = (body["height"] as? NSNumber)?.doubleValue ?? 0
-            let scalePct = (body["scale"] as? NSNumber)?.intValue ?? 0
-            let callback = onStatus
-            Task { @MainActor in
-                callback(status, CGFloat(w), CGFloat(h), scalePct)
-            }
-        }
-
-        func webView(
-            _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
-        ) {
-            decisionHandler(navigationAction.navigationType == .other ? .allow : .cancel)
-        }
-    }
-}
-#elseif os(iOS)
-private struct AppleMermaidV11WebView: UIViewRepresentable {
-    let html: String
-    let baseURL: URL?
-    let isModal: Bool
-    let command: MermaidViewportCommand?
-    let onStatus: @MainActor (String, CGFloat, CGFloat, Int) -> Void
-
+    #else
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(context.coordinator, name: "nolaMermaid")
@@ -502,13 +438,20 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
         webView.scrollView.isScrollEnabled = false
         webView.scrollView.bouncesZoom = false
         webView.navigationDelegate = context.coordinator
-        context.coordinator.lastHTML = html
-        context.coordinator.lastCommandID = command?.id
-        webView.loadHTMLString(html, baseURL: baseURL)
+        update(webView, context: context)
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        update(webView, context: context)
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        dismantle(webView)
+    }
+    #endif
+
+    private func update(_ webView: WKWebView, context: Context) {
         context.coordinator.onStatus = onStatus
         if context.coordinator.lastHTML != html {
             context.coordinator.lastHTML = html
@@ -531,7 +474,7 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    private static func dismantle(_ webView: WKWebView) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "nolaMermaid")
         webView.stopLoading()
     }
@@ -567,13 +510,12 @@ private struct AppleMermaidV11WebView: UIViewRepresentable {
         }
     }
 }
-#endif
 
 struct AppleMermaidV11DiagramView: View {
     let source: String
     @Environment(\.colorScheme) private var colorScheme
     @State private var measuredHeight: CGFloat = 320
-    @State private var failed = false
+    @State private var failedSource: String?
     @State private var inlineZoomPercent: Int = 100
     @State private var modalZoomPercent: Int = 100
     @State private var inlineCommand: MermaidViewportCommand?
@@ -720,7 +662,7 @@ struct AppleMermaidV11DiagramView: View {
     }
 
     var body: some View {
-        if failed {
+        if baseURL == nil || failedSource == source {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Label {
@@ -874,7 +816,7 @@ struct AppleMermaidV11DiagramView: View {
                     command: inlineCommand,
                     onStatus: { status, _, h, scalePct in
                         if status == "failed" {
-                            failed = true
+                            failedSource = source
                         } else if status == "ready", h > 0 {
                             if abs(measuredHeight - h) > 2 {
                                 measuredHeight = h
@@ -894,7 +836,7 @@ struct AppleMermaidV11DiagramView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .onChange(of: source) { _, _ in
-                failed = false
+                failedSource = nil
                 inlineZoomPercent = 100
                 inlineCommand = nil
             }

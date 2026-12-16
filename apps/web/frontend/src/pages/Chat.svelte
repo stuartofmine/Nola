@@ -69,14 +69,12 @@
         getV2ConversationPlan,
         getV2ConversationRuntimeSnapshot,
         getV2ExecutionBackendsUsage,
-        hasConfiguredChatModel,
         isActiveConversationPhase,
         isActiveBackgroundTask,
         listV2Conversations,
         listV2ModelChoices,
         listV2WorkspaceDirectories,
         loadV2MessagesWithUsage,
-        mergeV2TokenUsage,
         messageRenderKey,
         normalizeV2PermissionProfile,
         normalizeV2ReasoningEffort,
@@ -384,7 +382,7 @@
 
     // Model, external agent runtime, 3-tier permission profile, and reasoning effort
     let modelChoices = $state<V2ModelChoice[]>([]);
-    let modelChoicesLoaded = $state(false);
+    let hostNeedsModel = $state(false);
     let selectedModelId = $state('');
     let externalBackends = $state<V2ExecutionBackendUsageItem[]>([]);
     let selectedExecutionBackend = $state<string>(readWebPreferences().defaultExecutionBackend);
@@ -575,7 +573,10 @@
 
     async function refreshHostIdentity() {
         try {
-            const res = await api<Record<string, unknown>>('/api/agent/settings');
+            const res = await api<Record<string, unknown> & {
+                default_chat_model_resolution?: { status: string };
+            }>('/api/agent/settings');
+            hostNeedsModel = res.default_chat_model_resolution?.status === 'no_automatic_candidate';
             hostOnline = true;
             const identity = res.host_identity && typeof res.host_identity === 'object'
                 ? (res.host_identity as Record<string, unknown>)
@@ -1273,10 +1274,7 @@
         try {
             const list = await listV2ModelChoices();
             modelChoices = list;
-            const needsFallback = selectedModelId
-                ? !list.some(model => model.id === selectedModelId)
-                : !active || list.length === 1;
-            if (needsFallback) {
+            if (!active && !list.some(model => model.id === selectedModelId)) {
                 selectedModelId = fallbackModelId(list);
             }
             if (list.length > 0) {
@@ -1284,8 +1282,6 @@
             }
         } catch {
             // Optional toolbar metadata.
-        } finally {
-            modelChoicesLoaded = true;
         }
     }
 
@@ -1348,17 +1344,6 @@
         return idx >= 0
             ? existing.map((s, i) => (i === idx ? surface : s))
             : [...existing, surface];
-    }
-
-    function recordTurnUsage(usage: V2TokenUsage) {
-        sessionUsage = mergeV2TokenUsage(sessionUsage, usage);
-        if (runtimeSnapshot) {
-            runtimeSnapshot = {
-                ...runtimeSnapshot,
-                conversation_cache_usage: sessionUsage,
-                cache_hit_rate: sessionUsage.input_tokens > 0 ? sessionUsage.cache_hit_rate : null,
-            };
-        }
     }
 
     function createLiveTurnStreamCallbacks(options: {
@@ -1713,13 +1698,10 @@
                             void scrollToBottom(false);
                         },
                         ...liveStream.callbacks,
-                        onTurnCompleted: (_finalText, turnUsage, outcome) => {
+                        onTurnCompleted: (_finalText, _turnUsage, outcome) => {
                             if (serial !== generation) return;
                             liveStream.flushDeltas();
                             if (outcome) liveStream.updateMessage(m => ({ ...m, outcome }));
-                            if (turnUsage) {
-                                recordTurnUsage(turnUsage);
-                            }
                             streaming = false;
                             cancellationNotice = null;
                         },
@@ -2001,7 +1983,7 @@
     function resolveModelSource(modelId: string): string {
         if (!modelId) return '';
         const choice = modelChoices.find(m => m.id === modelId);
-        if (!choice) return '';
+        if (!choice) return active?.selectedModelId === modelId ? active.selectedModelSource ?? '' : '';
         if (choice.source === 'local') return 'local';
         return choice.endpointId || '';
     }
@@ -2017,21 +1999,11 @@
                 selectedModelId: nextModelId,
                 selectedModelSource: nextModelSource,
             });
-            const snap = await patchV2ConversationRuntimeState(targetId, {
-                model_override: nextModelId || null,
-            }).catch(() => null);
-            if (active?.conversationId === targetId) {
-                active = {
-                    ...active,
-                    selectedModelId: nextModelId,
-                    selectedModelSource: nextModelSource,
-                };
-                if (snap) {
-                    runtimeSnapshot = snap;
-                }
+            if (active?.conversationId === targetId && selectedModelId === nextModelId) {
+                active = { ...active, selectedModelId: nextModelId, selectedModelSource: nextModelSource };
             }
         } catch (cause) {
-            if (active?.conversationId === targetId) {
+            if (active?.conversationId === targetId && selectedModelId === nextModelId) {
                 selectedModelId = prevModelId;
                 error = errorMessage(cause);
             }
@@ -2071,9 +2043,7 @@
     function applyHistoryUsage(page: HistoryPage) {
         rememberHistory(page);
         sessionUsage = page.usage;
-        if (page.contextBreakdown) {
-            sessionContextBreakdown = page.contextBreakdown;
-        }
+        sessionContextBreakdown = page.contextBreakdown ?? null;
     }
 
     // Ordinals only address a single projection. Never join pages across a rewind.
@@ -2219,7 +2189,8 @@
         const serial = generation;
         isPinnedToBottom = true;
         lastScrollTop = 0;
-        selectedModelId = conv.selectedModelId ?? '';
+        const initialModel = conv.selectedModelId ?? '';
+        selectedModelId = initialModel;
         if (!preserveTab) {
             contentTabs = selectContentTab(contentTabs, conversationTabKey);
             syncUrl(conv.conversationId, null);
@@ -2254,7 +2225,11 @@
             if (cfgResult.status === 'fulfilled') {
                 permissionProfile = cfgResult.value.permissionProfile;
                 reasoningEffort = cfgResult.value.reasoningEffort;
-                selectedModelId = cfgResult.value.selectedModelId ?? '';
+            }
+            if (selectedModelId === initialModel) {
+                selectedModelId = (runtimeResult.status === 'fulfilled' ? runtimeResult.value.control.model_override : null)
+                    ?? (cfgResult.status === 'fulfilled' ? cfgResult.value.selectedModelId : null)
+                    ?? initialModel;
             }
             if (cfgResult.status === 'rejected' && runtimeResult.status === 'rejected' && !error) {
                 error = errorMessage(cfgResult.reason);
@@ -2267,7 +2242,6 @@
                 if (cfgResult.status === 'rejected') {
                     permissionProfile = snap.control.permission_profile;
                     reasoningEffort = normalizeV2ReasoningEffort(snap.control.reasoning_effort);
-                    selectedModelId = snap.control.model_override ?? conv.selectedModelId ?? '';
                 }
                 const extracted = extractPendingInteractionsFromSnapshot(snap);
                 for (const p of extracted.permissions) {
@@ -2576,14 +2550,15 @@
                 try {
                     const res = await compactV2Conversation(convId);
                     if (serial !== generation || active?.conversationId !== convId) return;
-                    setStatusNotice(res.summary || t($locale, 'chatPage.compactionRecord'));
-                    isPinnedToBottom = true;
-            pendingForceScroll = true;
-            if (!preserveDraft) {
+                    setStatusNotice(t($locale, res.compacted ? 'chatInspector.compacted' : 'chatInspector.noCompactionNeeded'));
+                    if (!preserveDraft) {
                         draft = '';
                         conversationDrafts.set(convId, { text: '', attachments: [], experts: [] });
                         persistDraftToRuntime(convId, '', true);
                     }
+                    if (!res.compacted) return;
+                    isPinnedToBottom = true;
+                    pendingForceScroll = true;
                     await reloadActiveConversation(convId, serial).catch(() => {});
                 } catch (cause) {
                     if (serial === generation && active?.conversationId === convId) {
@@ -2631,20 +2606,7 @@
                 return;
             }
 
-            if (modelChoices.length === 0) {
-                try {
-                    const modelReady = await hasConfiguredChatModel();
-                    if (serial !== generation) return;
-                    if (!modelReady) {
-                        needsModelConfig = true;
-                        return;
-                    }
-                } catch {
-                    if (serial !== generation) return;
-                    // Let the host decide if model catalog check fails transiently.
-                }
-            }
-
+            // The host resolves environment and external routes even when the picker is empty.
             let conv: ChatConversation | null;
             try {
                 conv = await ensureActiveConversation(serial);
@@ -2759,7 +2721,7 @@
                             }
                         },
                         ...liveStream.callbacks,
-                        onTurnCompleted: (finalText, turnUsage, outcome) => {
+                        onTurnCompleted: (finalText, _turnUsage, outcome) => {
                             if (serial !== generation) return;
                             sawTerminalEvent = true;
                             lastFailedPrompt = null;
@@ -2774,9 +2736,6 @@
                                     }
                                     return m;
                                 });
-                            }
-                            if (turnUsage) {
-                                recordTurnUsage(turnUsage);
                             }
                             streaming = false;
                         },
@@ -3305,6 +3264,7 @@
             }
         };
         const handleModelsUpdated = () => {
+            void refreshHostIdentity();
             void refreshModelChoices();
         };
         const handleOpenChatWithPrompt = (event: Event) => {
@@ -4002,7 +3962,7 @@
                         {:else if messages.length === 0}
                             <ChatEmptyState
                                 hasActiveConversation={Boolean(active)}
-                                showConfigureModel={(modelChoicesLoaded && modelChoices.length === 0) || needsModelConfig}
+                                showConfigureModel={(hostNeedsModel && modelChoices.length === 0) || needsModelConfig}
                                 onconfigureModel={() => openManagementTab('/models')}
                                 onselectPrompt={handleSelectWelcomePrompt}
                             />
@@ -4080,7 +4040,7 @@
                     </div>
 
                     <footer class="composer-wrap">
-                        {#if needsModelConfig}
+                        {#if needsModelConfig && messages.length > 0}
                             <div class="notice" role="status">
                                 <a
                                     href="/models"
@@ -4325,7 +4285,6 @@
                             conversationId={active?.conversationId ?? null}
                             messages={inspectorPrefix.length ? [...inspectorPrefix, ...messages] : messages}
                             usage={sessionUsage}
-                            {runtimeSnapshot}
                             contextBreakdown={sessionContextBreakdown}
                             {streaming}
                             width={inspectorOverlay ? undefined : panelLayout.inspector}
@@ -4339,8 +4298,7 @@
                             ontabchange={next => (inspectorTab = next)}
                             onopenPage={openManagementTab}
                             onplanchange={next => (conversationPlan = next)}
-                            oncompacted={summary => {
-                                setStatusNotice(summary);
+                            oncompacted={() => {
                                 if (active) {
                                     void reloadActiveConversation(active.conversationId, generation).catch(() => {});
                                 }

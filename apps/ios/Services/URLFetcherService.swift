@@ -109,50 +109,7 @@ public struct URLDataSourceValidationContract: Codable, Hashable {
     public var observedAt: Date?
 
     public var isUsable: Bool {
-        validationState != .failed
-            && connectorVersion > 0
-            && !connectorID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !readerDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && readRecipe?.isUsable == true
-            && !schemaFields.isEmpty
-    }
-
-    var coreContractJSON: [String: AgentCoreDataSourceJSON] {
-        let outputSchema = readRecipe
-            .flatMap { $0.outputSchemaJSON.data(using: .utf8) }
-            .flatMap { try? JSONDecoder().decode(AgentCoreDataSourceJSON.self, from: $0) }
-            ?? .object(["type": .string("object")])
-        let recipe: AgentCoreDataSourceJSON = readRecipe.map {
-            let method = $0.method == .platformAPI ? "platformApi" : $0.method.rawValue
-            return .object([
-                "method": .string(method),
-                "operationId": .string($0.operationID),
-                "configurationKeys": .array(
-                    $0.configurationKeys.map(AgentCoreDataSourceJSON.string)
-                ),
-                "outputSchema": outputSchema
-            ])
-        } ?? .object([:])
-        return [
-            "sourceId": .string(sourceID.uuidString),
-            "connectorId": .string(connectorID),
-            "connectorVersion": .number(Double(connectorVersion)),
-            "readerDescription": .string(readerDescription),
-            "readRecipe": recipe,
-            "schemaFields": .array(schemaFields.map(AgentCoreDataSourceJSON.string)),
-            "redactedSample": .string(redactedSample),
-            "recordCount": .number(Double(recordCount)),
-            "maximumAgeMinutes": .number(Double(maximumAgeMinutes)),
-            "validationState": .string(validationState.rawValue),
-            "validatedAt": .string(Self.coreDateString(validatedAt)),
-            "observedAt": observedAt.map { .string(Self.coreDateString($0)) } ?? .null
-        ]
-    }
-
-    private static func coreDateString(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        readRecipe?.isUsable == true && coreUsable
     }
 
     public mutating func configureReadRecipe(
@@ -484,18 +441,51 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
     }
 }
 
+extension URLDataSourceReadRecipe: AppleSourceRecipe {
+    var coreMethod: String { method == .platformAPI ? "platformApi" : method.rawValue }
+}
+
+extension URLDataSourceValidationContract: AppleSourceContract {
+    var coreSourceID: String { sourceID.uuidString }
+    var coreValidationState: String { validationState.rawValue }
+}
+
 public extension URLDataSource {
     func isEnabledForConversation(explicitOverride: Bool?) -> Bool {
-        if accessPolicy == .blocked { return false }
-        if let explicitOverride { return explicitOverride }
-        switch accessPolicy {
-        case .defaultEnabled:
-            return true
-        case .conversationOptIn, .askWhenRelevant:
-            return false
-        case .blocked:
-            return false
+        AgentCoreDataSourceResolver.resolve(.init(
+            sourceID: id.uuidString, policy: accessPolicy.rawValue,
+            conversationOverride: explicitOverride, contract: nil
+        ))?.enabled == true
+    }
+
+    internal var recurringPlan: AppleAutomationSchedule? {
+        guard let frequency = ScheduledTimeParser.normalizeFrequency(scheduleFrequency),
+              frequency != "once", frequency != "manual" else { return nil }
+        let time = scheduledTimeISO.flatMap(ScheduledTimeParser.normalizeToHHmm)
+        if ScheduledTimeParser.frequencyRequiresTime(frequency) && time == nil { return nil }
+        return AppleAutomationSchedule(
+            frequency: frequency, time: time,
+            weekday: scheduledWeekday ?? Calendar.current.component(.weekday, from: .now), cron: scheduleCron
+        )
+    }
+
+    internal func dueOccurrence(at now: Date) -> Date? {
+        guard enabled, let frequency = ScheduledTimeParser.normalizeFrequency(scheduleFrequency) else { return nil }
+        let tolerance: TimeInterval = frequency.hasPrefix("every_") || frequency == "custom_cron" ? 0 : 300
+        let end = now.addingTimeInterval(tolerance)
+        let previous = lastFetchDate?.addingTimeInterval(tolerance) ?? .distantPast
+        if frequency == "once" {
+            guard let target = scheduledDate, target > previous, target <= end else { return nil }
+            return target
         }
+        guard let plan = recurringPlan else { return nil }
+        let window: TimeInterval = switch frequency {
+        case "monthly": 35 * 86400
+        case "hourly": 3 * 3600
+        case "every_5m", "every_15m", "every_30m": 3600
+        default: 8 * 86400
+        }
+        return plan.latest(after: max(previous, end.addingTimeInterval(-window)), through: end)
     }
 
     var hasScheduleConfiguration: Bool {
@@ -1565,130 +1555,9 @@ public final class URLFetcherService: ObservableObject {
     
     /// Check if a source should be fetched now based on its schedule
     public func shouldFetchNow(_ source: URLDataSource) -> Bool {
-        guard source.enabled else { return false }
-        guard let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) else { return false }
-        if freq == "manual" { return false }
-
-        let now = Date()
-        let calendar = Calendar.current
-        // Allow running slightly before the target (e.g. OS wakes us a few minutes early).
-        let toleranceSec: TimeInterval = 5 * 60
-
-        if freq == "once", let targetDate = source.scheduledDate {
-            guard now >= targetDate.addingTimeInterval(-toleranceSec) else { return false }
-            guard let lastFetch = source.lastFetchDate else { return true }
-            return lastFetch < targetDate.addingTimeInterval(-toleranceSec)
-        }
-
-        if freq == "custom_cron" {
-            guard let cron = source.scheduleCron,
-                  let mostRecent = ScheduledTimeParser.mostRecentCronDate(
-                      expression: cron,
-                      atOrBefore: now.addingTimeInterval(toleranceSec),
-                      calendar: calendar
-                  ) else { return false }
-            guard let lastFetch = source.lastFetchDate else { return true }
-            return lastFetch < mostRecent.addingTimeInterval(-toleranceSec)
-        }
-
-        if freq == "every_30m" || freq == "every_15m" || freq == "every_5m" {
-            let intervalMinutes: Double = freq == "every_30m" ? 30 : (freq == "every_15m" ? 15 : 5)
-            let intervalSec = intervalMinutes * 60
-            let slotStart = Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / intervalSec) * intervalSec)
-            guard let lastFetch = source.lastFetchDate else { return true }
-            return lastFetch < slotStart
-        }
-
-        // Parse scheduled time (prefer "HH:mm" but tolerate common variants)
-        guard let timeISO = source.scheduledTimeISO,
-              let hm = ScheduledTimeParser.parseHourMinute(timeISO) else { return false }
-        let scheduledHour = hm.hour
-        let scheduledMinute = hm.minute
-
-        func mostRecentDailyOccurrence() -> Date? {
-            var comps = calendar.dateComponents([.year, .month, .day], from: now)
-            comps.hour = scheduledHour
-            comps.minute = scheduledMinute
-            comps.second = 0
-            guard let today = calendar.date(from: comps) else { return nil }
-            if now >= today.addingTimeInterval(-toleranceSec) { return today }
-            return calendar.date(byAdding: .day, value: -1, to: today) ?? today
-        }
-
-        func mostRecentWeekdaysOccurrence() -> Date? {
-            for offset in 0..<7 {
-                guard let day = calendar.date(byAdding: .day, value: -offset, to: now) else { continue }
-                let wd = calendar.component(.weekday, from: day)
-                guard (2...6).contains(wd) else { continue }
-                var comps = calendar.dateComponents([.year, .month, .day], from: day)
-                comps.hour = scheduledHour
-                comps.minute = scheduledMinute
-                comps.second = 0
-                guard let candidate = calendar.date(from: comps) else { continue }
-                if now >= candidate.addingTimeInterval(-toleranceSec) { return candidate }
-            }
-            return nil
-        }
-
-        func mostRecentWeeklyOccurrence(targetWeekday: Int) -> Date? {
-            let nowWeekday = calendar.component(.weekday, from: now)
-            let daysBack = (nowWeekday - targetWeekday + 7) % 7
-            let baseDay = calendar.date(byAdding: .day, value: -daysBack, to: calendar.startOfDay(for: now)) ?? calendar.startOfDay(for: now)
-            var comps = calendar.dateComponents([.year, .month, .day], from: baseDay)
-            comps.hour = scheduledHour
-            comps.minute = scheduledMinute
-            comps.second = 0
-            guard let candidate = calendar.date(from: comps) else { return nil }
-            if now >= candidate.addingTimeInterval(-toleranceSec) { return candidate }
-            return calendar.date(byAdding: .day, value: -7, to: candidate) ?? candidate
-        }
-
-        func mostRecentMonthlyOccurrence() -> Date? {
-            var comps = calendar.dateComponents([.year, .month], from: now)
-            comps.day = 1
-            comps.hour = scheduledHour
-            comps.minute = scheduledMinute
-            comps.second = 0
-            guard let thisMonth = calendar.date(from: comps) else { return nil }
-            if now >= thisMonth.addingTimeInterval(-toleranceSec) { return thisMonth }
-            return calendar.date(byAdding: .month, value: -1, to: thisMonth)
-        }
-
-        func mostRecentHourlyOccurrence() -> Date? {
-            var comps = calendar.dateComponents([.year, .month, .day, .hour], from: now)
-            comps.minute = scheduledMinute
-            comps.second = 0
-            guard let thisHour = calendar.date(from: comps) else { return nil }
-            if now >= thisHour.addingTimeInterval(-toleranceSec) { return thisHour }
-            return calendar.date(byAdding: .hour, value: -1, to: thisHour)
-        }
-
-        let scheduledMostRecent: Date? = {
-            switch freq {
-            case "daily":
-                return mostRecentDailyOccurrence()
-            case "weekdays":
-                return mostRecentWeekdaysOccurrence()
-            case "weekly":
-                let wd = source.scheduledWeekday ?? calendar.component(.weekday, from: now)
-                return mostRecentWeeklyOccurrence(targetWeekday: wd)
-            case "monthly":
-                return mostRecentMonthlyOccurrence()
-            case "hourly":
-                return mostRecentHourlyOccurrence()
-            default:
-                return nil
-            }
-        }()
-
-        guard let scheduledMostRecent else { return false }
-        guard now >= scheduledMostRecent.addingTimeInterval(-toleranceSec) else { return false }
-
-        // One execution per scheduled occurrence; allow catch-up if we missed it.
-        guard let lastFetch = source.lastFetchDate else { return true }
-        return lastFetch < scheduledMostRecent.addingTimeInterval(-toleranceSec)
+        source.dueOccurrence(at: .now) != nil
     }
-    
+
     /// Get sources that should be fetched now based on their schedule
     public func getScheduledSources() -> [URLDataSource] {
         return sources.filter { $0.isScheduledAutomation && shouldFetchNow($0) }

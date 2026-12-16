@@ -93,15 +93,14 @@ export function newAutomationDraft(): AutomationDraft {
     };
 }
 export function parseAutomations(value: unknown): Automation[] {
-    const obj = value as { actions?: unknown; automations?: unknown; items?: unknown } | null | undefined;
-    const items = obj?.actions ?? obj?.automations ?? obj?.items;
+    const items = (value as { actions?: unknown } | null)?.actions;
     if (!Array.isArray(items)) throw new Error('automation.invalidResponse');
     const ids = new Set<string>();
     return items.map(item => {
         if (!item || ['id', 'name', 'url', 'format', 'userPrompt', 'frequency', 'time', 'timezone', 'updatedAt'].some(key => typeof item[key] !== 'string') || !item.id || typeof item.enabled !== 'boolean' || ids.has(item.id)) throw new Error('automation.invalidResponse');
         ids.add(item.id);
-        const approvedCapabilities = normalizeApprovedCapabilities(item.approvedCapabilities ?? item.approved_capabilities);
-        const authorizationApproved = item.authorizationApproved === true || item.authorization_approved === true;
+        const approvedCapabilities = normalizeApprovedCapabilities(item.approvedCapabilities);
+        const authorizationApproved = item.authorizationApproved === true;
         return {
             ...item,
             scriptApproved: item.scriptApproved === true ? true : item.scriptApproved === false ? false : null,

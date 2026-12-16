@@ -52,6 +52,7 @@ if [ -f "$STAMP_FILE" ] \
     && [ -f "${JNILIBS_ARM64}/libllama.so" ] \
     && [ -f "${JNILIBS_ARM64}/libggml.so" ] \
     && [ -f "${JNILIBS_ARM64}/libggml-base.so" ] \
+    && compgen -G "${JNILIBS_ARM64}/libggml-cpu-android_*.so" >/dev/null \
     && [ -f "${INCLUDE_OUT}/llama.h" ]; then
     exit 0
 fi
@@ -68,12 +69,11 @@ rm -rf "$EXTRACT_TMP"
 mkdir -p "$EXTRACT_TMP"
 trap 'rm -rf "$EXTRACT_TMP"' EXIT
 
-TAR_WILDCARDS=()
+TAR_ARGS=(-xzf "$TARBALL_CACHE" -C "$EXTRACT_TMP")
 if tar --version 2>/dev/null | grep -qi gnu; then
-    TAR_WILDCARDS=(--wildcards)
+    TAR_ARGS+=(--wildcards)
 fi
-tar -xzf "$TARBALL_CACHE" -C "$EXTRACT_TMP" \
-    "${TAR_WILDCARDS[@]}" \
+tar "${TAR_ARGS[@]}" \
     "llama-${LLAMA_TAG}/libllama.so" \
     "llama-${LLAMA_TAG}/libggml.so" \
     "llama-${LLAMA_TAG}/libggml-base.so" \

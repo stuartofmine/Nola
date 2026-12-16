@@ -706,6 +706,7 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
                     String(localized: "Stdio command cannot be empty.")
                 )
             }
+            payload["transport"] = "stdio"
             payload["command"] = trimmedCommand
             let args = argumentsText
                 .components(separatedBy: .newlines)
@@ -725,6 +726,9 @@ nonisolated struct MacManagedMCPServerDraft: Equatable, Sendable {
                 throw MacExtensionsServiceError.invalidDraftConfiguration(
                     String(localized: "Endpoint URL must be a valid HTTP or HTTPS URL.")
                 )
+            }
+            if payload["transport"] as? String != "server_sent_events" {
+                payload["transport"] = "streamable_http"
             }
             payload["url"] = trimmedEndpoint
             payload["endpoint"] = trimmedEndpoint
@@ -1199,9 +1203,9 @@ actor MacExtensionsService {
 
     private func authorizeManagedResource(
         _ item: MacExtensionItem,
-        permission: MacCoreResourcePermission
+        permission: AgentCoreResourcePermission
     ) throws {
-        let kind: MacCoreResourceKind
+        let kind: AgentCoreResourceKind
         switch item.kind {
         case .skill:
             kind = .skill
@@ -1210,8 +1214,8 @@ actor MacExtensionsService {
         default:
             return
         }
-        guard MacCoreResourceAccess.evaluate(
-            item: item,
+        guard AgentCoreResourceAccess.evaluate(
+            resourceID: item.id,
             kind: kind,
             permission: permission
         )?.allowed == true else {

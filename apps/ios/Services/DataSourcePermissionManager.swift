@@ -4,7 +4,6 @@
 // - Interfaces:
 //   - DataSourcePermissionManager
 //   - AuthorizationStatus
-//   - PermissionRequestResult
 //   - PermissionError
 // - APIs:
 //   - none
@@ -16,6 +15,7 @@
 //
 
 import Foundation
+import os
 import Contacts
 import EventKit
 import HealthKit
@@ -33,16 +33,27 @@ public final class DataSourcePermissionManager {
         return AuthorizationStatus(from: status)
     }
     
+    // EventKit can keep reporting notDetermined after an explicit refusal
+    // until relaunch. Never infer a grant or persist this across launches.
+    private let refused = OSAllocatedUnfairLock<Set<DataSourceType>>(initialState: [])
+
+    private func eventPermission(_ entity: EKEntityType, source: DataSourceType) -> AuthorizationStatus {
+        let status = AuthorizationStatus(from: EKEventStore.authorizationStatus(for: entity))
+        let determined = status != .notDetermined
+        return refused.withLock { denied in
+            if determined { denied.remove(source) }
+            return denied.contains(source) ? .denied : status
+        }
+    }
+
     public func checkCalendarPermission() -> AuthorizationStatus {
-        let status = EKEventStore.authorizationStatus(for: .event)
-        return AuthorizationStatus(from: status)
+        eventPermission(.event, source: .calendars)
     }
-    
+
     public func checkRemindersPermission() -> AuthorizationStatus {
-        let status = EKEventStore.authorizationStatus(for: .reminder)
-        return AuthorizationStatus(from: status)
+        eventPermission(.reminder, source: .reminders)
     }
-    
+
     public func checkHealthPermission() -> AuthorizationStatus {
         guard HKHealthStore.isHealthDataAvailable() else {
             return .unavailable
@@ -65,63 +76,33 @@ public final class DataSourcePermissionManager {
     }
     
     
-    public func requestContactsPermission() async throws -> Bool {
-        let store = CNContactStore()
-        
-        logger.log(.info, "PermissionManager", "Requesting contacts permission")
-        
+    /// Background refreshes only check permission. The permission broker and
+    /// the explicit source controls are the only callers that can prompt.
+    func requestReadPermission(for type: DataSourceType) async throws -> Bool {
+        if type == .health { return try await requestHealthPermission() }
+        let current = getPermissionStatus(for: type)
+        guard current == .notDetermined else { return current.isAuthorized }
         do {
-            let granted = try await store.requestAccess(for: .contacts)
-            logger.log(.info, "PermissionManager", "Contacts permission result", metadata: ["granted": granted ? "true" : "false"])
-            return granted
-        } catch {
-            logger.log(.error, "PermissionManager", "Contacts permission error", metadata: ["error": error.localizedDescription])
-            throw error
-        }
-    }
-    
-    public func requestCalendarPermission() async throws -> Bool {
-        let store = EKEventStore()
-        
-        logger.log(.info, "PermissionManager", "Requesting calendar permission")
-        
-        do {
-            let granted: Bool
-            if #available(iOS 17.0, *) {
-                granted = try await store.requestFullAccessToEvents()
-            } else {
-                granted = try await store.requestAccess(to: .event)
+            switch type {
+            case .contacts: _ = try await CNContactStore().requestAccess(for: .contacts)
+            case .calendars, .reminders:
+                let store = EKEventStore()
+                let granted = type == .calendars
+                    ? try await store.requestFullAccessToEvents()
+                    : try await store.requestFullAccessToReminders()
+                if !granted { refused.withLock { _ = $0.insert(type) } }
+            case .health, .url: return false
             }
-            
-            logger.log(.info, "PermissionManager", "Calendar permission result", metadata: ["granted": granted ? "true" : "false"])
-            return granted
         } catch {
-            logger.log(.error, "PermissionManager", "Calendar permission error", metadata: ["error": error.localizedDescription])
-            throw error
+            // Contacts can throw on a normal denial. Recheck before treating it as an error.
+            if getPermissionStatus(for: type) == .notDetermined { throw error }
         }
+        let status = getPermissionStatus(for: type)
+        logger.log(.info, "PermissionManager", "Read permission resolved",
+                   metadata: ["source": type.rawValue, "granted": String(status.isAuthorized)])
+        return status.isAuthorized
     }
-    
-    public func requestRemindersPermission() async throws -> Bool {
-        let store = EKEventStore()
-        
-        logger.log(.info, "PermissionManager", "Requesting reminders permission")
-        
-        do {
-            let granted: Bool
-            if #available(iOS 17.0, *) {
-                granted = try await store.requestFullAccessToReminders()
-            } else {
-                granted = try await store.requestAccess(to: .reminder)
-            }
-            
-            logger.log(.info, "PermissionManager", "Reminders permission result", metadata: ["granted": granted ? "true" : "false"])
-            return granted
-        } catch {
-            logger.log(.error, "PermissionManager", "Reminders permission error", metadata: ["error": error.localizedDescription])
-            throw error
-        }
-    }
-    
+
     public func requestHealthPermission(types: Set<HKObjectType>? = nil) async throws -> Bool {
         guard HKHealthStore.isHealthDataAvailable() else {
             logger.log(.warn, "PermissionManager", "HealthKit not available")
@@ -144,47 +125,6 @@ public final class DataSourcePermissionManager {
         }
     }
     
-    public func requestAllPermissions() async -> PermissionRequestResult {
-        var results: [DataSourceType: Bool] = [:]
-        var errors: [DataSourceType: Error] = [:]
-        
-        do {
-            results[.contacts] = try await requestContactsPermission()
-        } catch {
-            results[.contacts] = false
-            errors[.contacts] = error
-        }
-        
-        do {
-            results[.calendars] = try await requestCalendarPermission()
-        } catch {
-            results[.calendars] = false
-            errors[.calendars] = error
-        }
-        
-        do {
-            results[.reminders] = try await requestRemindersPermission()
-        } catch {
-            results[.reminders] = false
-            errors[.reminders] = error
-        }
-        
-        do {
-            results[.health] = try await requestHealthPermission()
-        } catch {
-            results[.health] = false
-            errors[.health] = error
-        }
-        
-        return PermissionRequestResult(results: results, errors: errors)
-    }
-    
-    
-    public func permissionStatusDescription(for type: DataSourceType) -> String {
-        let status = getPermissionStatus(for: type)
-        return "\(type.displayName): \(status.displayText)"
-    }
-    
     public func getPermissionStatus(for type: DataSourceType) -> AuthorizationStatus {
         switch type {
         case .contacts: return checkContactsPermission()
@@ -194,26 +134,26 @@ public final class DataSourcePermissionManager {
         case .url: return .authorized
         }
     }
-    
-    public func areAllRequiredPermissionsGranted() -> Bool {
-        let statuses = checkAllPermissions()
-        
-        let required: [DataSourceType] = [.contacts, .calendars, .reminders]
-        
-        return required.allSatisfy { type in
-            if let status = statuses[type] {
-                return status == .authorized
-            }
-            return false
+}
+
+@MainActor
+extension ServiceContainer {
+    func sourceReadPermission(_ type: DataSourceType) async -> AuthorizationStatus {
+        guard type == .health, healthDataSourceEnabled else {
+            return DataSourcePermissionManager.shared.getPermissionStatus(for: type)
+        }
+        let source = healthDataSource ?? HealthDataSource()
+        switch await source.currentReadAuthorizationState() {
+        case .authorized: return .authorized
+        case .denied: return .denied
+        case .notDetermined: return .notDetermined
+        case .unavailable: return .unavailable
         }
     }
-    
-    public func getUnauthorizedDataSources() -> [DataSourceType] {
-        let statuses = checkAllPermissions()
-        
-        return statuses.filter { _, status in
-            status == .notDetermined || status == .denied || status == .insufficient
-        }.map { $0.key }
+
+    func requestSourceReadAccess(_ type: DataSourceType) async throws -> Bool {
+        if type == .health { return await requestHealthAuthorization() }
+        return try await DataSourcePermissionManager.shared.requestReadPermission(for: type)
     }
 }
 
@@ -282,27 +222,6 @@ public enum AuthorizationStatus {
     
     public var isAuthorized: Bool {
         return self == .authorized
-    }
-}
-
-public struct PermissionRequestResult {
-    public let results: [DataSourceType: Bool]
-    public let errors: [DataSourceType: Error]
-    
-    public var allGranted: Bool {
-        return results.values.allSatisfy { $0 }
-    }
-    
-    public var grantedCount: Int {
-        return results.values.filter { $0 }.count
-    }
-    
-    public var deniedCount: Int {
-        return results.values.filter { !$0 }.count
-    }
-    
-    public var hasErrors: Bool {
-        return !errors.isEmpty
     }
 }
 

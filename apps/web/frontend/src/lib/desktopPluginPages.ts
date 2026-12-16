@@ -6,7 +6,7 @@ import type { Locale } from './i18n';
 export type PluginRenderMode = 'html' | 'dsh_cordis' | 'a2ui' | 'local_service';
 
 export type PluginSidebarMeta = {
-    default_pinned?: boolean;
+    pinned: boolean;
     order?: number;
 };
 
@@ -122,93 +122,6 @@ export function dispatchOpenChatWithPrompt(detail: OpenChatWithPromptDetail): bo
     return !window.dispatchEvent(event);
 }
 
-function normalizePageRecord(raw: unknown): DesktopPluginPage | null {
-    if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as Record<string, unknown>;
-    const id = typeof obj.id === 'string' && obj.id.trim()
-        ? obj.id.trim()
-        : typeof obj.full_id === 'string' && obj.full_id.trim()
-            ? obj.full_id.trim()
-            : '';
-    if (!id) return null;
-    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : id;
-    const pkg = typeof obj.package === 'string' && obj.package.trim()
-        ? obj.package.trim()
-        : typeof obj.plugin_id === 'string' && obj.plugin_id.trim()
-            ? obj.plugin_id.trim()
-            : 'plugin';
-    const title_i18n = obj.title_i18n && typeof obj.title_i18n === 'object' && !Array.isArray(obj.title_i18n)
-        ? Object.fromEntries(
-            Object.entries(obj.title_i18n as Record<string, unknown>)
-                .filter(([, v]) => typeof v === 'string' && v.trim().length > 0)
-                .map(([k, v]) => [k, (v as string).trim()]),
-        )
-        : undefined;
-    const sidebarRaw = obj.sidebar && typeof obj.sidebar === 'object' && !Array.isArray(obj.sidebar)
-        ? (obj.sidebar as Record<string, unknown>)
-        : undefined;
-    const sidebar: PluginSidebarMeta | undefined = sidebarRaw
-        ? {
-            default_pinned: typeof sidebarRaw.default_pinned === 'boolean' ? sidebarRaw.default_pinned : undefined,
-            order: typeof sidebarRaw.order === 'number' && Number.isFinite(sidebarRaw.order) ? sidebarRaw.order : undefined,
-        }
-        : undefined;
-    const permissions = Array.isArray(obj.permissions)
-        ? obj.permissions.filter((item): item is string => typeof item === 'string')
-        : undefined;
-
-    return {
-        id,
-        title,
-        title_i18n,
-        package: pkg,
-        plugin_id: typeof obj.plugin_id === 'string' && obj.plugin_id.trim() ? obj.plugin_id.trim() : undefined,
-        icon: typeof obj.icon === 'string' && obj.icon.trim() ? obj.icon.trim() : undefined,
-        render_mode: obj.render_mode !== undefined ? normalizeRenderMode(obj.render_mode) : undefined,
-        entry: typeof obj.entry === 'string' ? obj.entry : undefined,
-        url: typeof obj.url === 'string' ? obj.url : undefined,
-        sidebar,
-        keep_alive: typeof obj.keep_alive === 'boolean' ? obj.keep_alive : undefined,
-        permissions,
-        dsh_cli_available: typeof obj.dsh_cli_available === 'boolean' ? obj.dsh_cli_available : undefined,
-        a2ui: obj.a2ui,
-    };
-}
-
-function extractPageList(payload: unknown): DesktopPluginPage[] {
-    const rawList = Array.isArray(payload)
-        ? payload
-        : payload && typeof payload === 'object' && Array.isArray((payload as { pages?: unknown[] }).pages)
-            ? (payload as { pages: unknown[] }).pages
-            : [];
-    const result: DesktopPluginPage[] = [];
-    for (const item of rawList) {
-        const parsed = normalizePageRecord(item);
-        if (parsed) result.push(parsed);
-    }
-    return result;
-}
-
-function mergePluginPages(primary: DesktopPluginPage[], legacy: DesktopPluginPage[]): DesktopPluginPage[] {
-    const merged = new Map<string, DesktopPluginPage>();
-    for (const page of legacy) {
-        merged.set(page.id, page);
-    }
-    for (const page of primary) {
-        const existing = merged.get(page.id);
-        merged.set(page.id, existing ? { ...existing, ...page } : page);
-    }
-    return [...merged.values()].sort((a, b) => {
-        const pinnedA = a.sidebar?.default_pinned !== false ? 0 : 1;
-        const pinnedB = b.sidebar?.default_pinned !== false ? 0 : 1;
-        if (pinnedA !== pinnedB) return pinnedA - pinnedB;
-        const orderA = a.sidebar?.order ?? 1000;
-        const orderB = b.sidebar?.order ?? 1000;
-        if (orderA !== orderB) return orderA - orderB;
-        return a.title.localeCompare(b.title);
-    });
-}
-
 export const desktopPluginCatalog = readable<Catalog>({ pages: [], ready: false }, set => {
     let controller: AbortController | undefined;
     let lastFetchedAt = 0;
@@ -222,17 +135,8 @@ export const desktopPluginCatalog = readable<Catalog>({ pages: [], ready: false 
         const request = new AbortController();
         controller = request;
         try {
-            const [primaryRes, legacyRes] = await Promise.allSettled([
-                api<unknown>('/api/plugins/pages', { method: 'GET', signal: request.signal }),
-                api<unknown>('/api/desktop-plugin-pages', { method: 'POST', body: '{}', signal: request.signal }),
-            ]);
+            const { pages } = await api<{ pages: DesktopPluginPage[] }>('/api/plugins/pages', { signal: request.signal });
             if (request.signal.aborted) return;
-            if (primaryRes.status === 'rejected' && legacyRes.status === 'rejected') {
-                throw legacyRes.reason ?? primaryRes.reason;
-            }
-            const primaryPages = primaryRes.status === 'fulfilled' ? extractPageList(primaryRes.value) : [];
-            const legacyPages = legacyRes.status === 'fulfilled' ? extractPageList(legacyRes.value) : [];
-            const pages = mergePluginPages(primaryPages, legacyPages);
             set({ pages, ready: true });
         } catch (error) {
             if (!request.signal.aborted) set({ pages: [], ready: false, error: errorMessage(error) });

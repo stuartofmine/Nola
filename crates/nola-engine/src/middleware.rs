@@ -529,32 +529,26 @@ impl ToolExecutionMiddleware {
                 ))
             }
             PermissionAction::Ask => {
-                let (approved, has_callback) = match self.approval.as_ref() {
-                    Some(cb) => (cb(spec, args, &decision.reason), true),
-                    None => (false, false),
-                };
-                if approved {
+                if self.approval.as_ref().is_some_and(|cb| cb(spec, args, &decision.reason)) {
                     *approved_decision = Some(decision);
-                    None
-                } else if has_callback {
-                    Some(ToolExecutionResult::err_structured(
-                        "approval_required",
-                        format!("user approval denied or unavailable: {}", decision.reason),
-                        Some(json!({"domain": decision.domain})),
-                    ))
-                } else {
-                    Some(ToolExecutionResult::err_structured(
-                        "approval_required",
-                        format!(
-                            "user approval unavailable in non-interactive mode: {} (hint: run in an interactive TTY or pass --yes / --permission-profile allow_all)",
-                            decision.reason
-                        ),
-                        Some(json!({
-                            "domain": decision.domain,
-                            "hint": "Run in an interactive TTY or pass --yes / --permission-profile allow_all"
-                        })),
-                    ))
+                    return None;
                 }
+                let reason = if self.approval.is_some() {
+                    "user approval denied or unavailable"
+                } else {
+                    "user approval unavailable in non-interactive mode"
+                };
+                Some(ToolExecutionResult::err_structured(
+                    "approval_required",
+                    format!("{reason}: {}", decision.reason),
+                    Some(json!({
+                        "domain": decision.domain,
+                        "tool": spec.schema.name,
+                        "action": args.get("action").and_then(Value::as_str),
+                        "executed": false,
+                        "guidance": "This call did NOT run. Report that it was not performed because approval was not granted. Do not claim success, retry or bypass the decision."
+                    })),
+                ))
             }
         }
     }

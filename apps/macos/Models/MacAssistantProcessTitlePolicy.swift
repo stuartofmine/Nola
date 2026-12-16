@@ -15,6 +15,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     case running
     case desktop
     case webSearch = "web_search"
+    case skill
     case memory
     case savingMemory
     case delegating
@@ -22,168 +23,14 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
     case analyzing
     case working
 
-    /// Classifies an explicit structured stage identifier emitted by Rust Core.
-    /// Never matches user prompt text.
-    static func from(stageName: String?) -> MacExecutionStage? {
-        guard let raw = stageName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
+    static func from(capabilityID: String) -> Self {
+        let stage = CorePresentationPolicy.toolStage(capabilityID)
+        switch stage {
+        case "command": return .running
+        case "web": return .webSearch
+        case "toolLookup": return .searching
+        default: return Self(rawValue: stage) ?? .working
         }
-        let normalized = raw
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_")
-            .replacingOccurrences(of: " ", with: "_")
-            .replacingOccurrences(of: ".", with: "_")
-        switch normalized {
-        case "reading", "file_read", "inspecting", "view", "outline", "lsp":
-            return .reading
-        case "searching", "exploring", "explore", "code_search", "grep", "glob", "find":
-            return .searching
-        case "editing", "edit", "writing", "patching", "modifying", "file_write", "file_edit":
-            return .editing
-        case "git", "diff", "commit", "git_status", "git_diff":
-            return .git
-        case "running", "run", "command", "shell", "executing":
-            return .running
-        case "building", "build", "compiling":
-            return .building
-        case "testing", "test", "verifying":
-            return .testing
-        case "inspecting_device", "device", "emulator", "simulator", "adb":
-            return .inspectingDevice
-        case "desktop", "computer", "controlling_desktop", "gui", "screen":
-            return .desktop
-        case "web_search", "web", "browsing", "fetching", "browser", "search_web":
-            return .webSearch
-        case "memory", "recall", "knowledge", "context", "consulting_memory":
-            return .memory
-        case "delegating", "delegate", "subagent", "subtask", "swarm":
-            return .delegating
-        case "compacting", "compact", "context_compacted", "context_compaction":
-            return .compacting
-        case "analyzing", "thinking", "planning", "reasoning", "synthesizing":
-            return .analyzing
-        case "working", "tool", "processing":
-            return .working
-        default:
-            return nil
-        }
-    }
-
-    /// Classifies a structured tool `capability_id` or tool name into a calm semantic stage.
-    /// Operates strictly on structured tool identifiers — never user prompt text.
-    static func from(capabilityID: String) -> MacExecutionStage {
-        let normalized = capabilityID
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_")
-            .replacingOccurrences(of: ".", with: "_")
-            .replacingOccurrences(of: "/", with: "_")
-
-        if normalized.isEmpty {
-            return .working
-        }
-
-        if normalized == "context_compacted" || normalized.contains("compact") {
-            return .compacting
-        }
-
-        if normalized.contains("subagent")
-            || normalized.contains("delegate")
-            || normalized.contains("spawn")
-            || normalized.contains("swarm")
-            || normalized.contains("workflow")
-            || normalized == "task"
-            || normalized.hasSuffix("_task") {
-            return .delegating
-        }
-
-        if normalized == "memory_save" || normalized == "save_memory" { return .savingMemory }
-        if normalized.contains("memory")
-            || normalized.contains("recall")
-            || normalized.contains("knowledge")
-            || normalized.contains("skill")
-            || normalized.contains("note") {
-            return .memory
-        }
-
-        if normalized == "computer"
-            || normalized.hasPrefix("computer_")
-            || normalized.contains("desktop")
-            || normalized.contains("screenshot")
-            || normalized.contains("screen_") {
-            return .desktop
-        }
-
-        if normalized.contains("web")
-            || normalized.contains("browser")
-            || normalized.contains("fetch")
-            || normalized.contains("http")
-            || normalized.contains("url")
-            || normalized.contains("cdp") {
-            return .webSearch
-        }
-
-        if normalized == "git"
-            || normalized.hasPrefix("git_")
-            || normalized.contains("_git_")
-            || normalized.contains("diff")
-            || normalized.contains("commit")
-            || normalized == "status" {
-            return .git
-        }
-
-        if normalized.contains("edit")
-            || normalized.contains("write")
-            || normalized.contains("patch")
-            || normalized.contains("replace")
-            || normalized.contains("create_file")
-            || normalized.contains("delete_file")
-            || normalized.contains("remove_file")
-            || normalized.contains("rename")
-            || normalized.contains("apply")
-            || normalized.contains("insert")
-            || normalized.contains("append") {
-            return .editing
-        }
-
-        if normalized.contains("bash")
-            || normalized.contains("shell")
-            || normalized.contains("command")
-            || normalized.contains("terminal")
-            || normalized.contains("pty")
-            || normalized.contains("exec")
-            || normalized.contains("run_")
-            || normalized == "run"
-            || normalized.contains("test")
-            || normalized.contains("build") {
-            return .running
-        }
-
-        if normalized.contains("grep")
-            || normalized.contains("ripgrep")
-            || normalized.contains("glob")
-            || normalized.contains("find")
-            || normalized.contains("list_dir")
-            || normalized.contains("list_")
-            || normalized == "list"
-            || normalized.contains("search") {
-            return .searching
-        }
-
-        if normalized.contains("read")
-            || normalized.contains("view")
-            || normalized.contains("inspect")
-            || normalized.contains("outline")
-            || normalized.contains("lsp")
-            || normalized.contains("symbol")
-            || normalized.contains("definition")
-            || normalized.contains("reference")
-            || normalized.contains("stat")
-            || normalized.contains("tree") {
-            return .reading
-        }
-
-        return .working
     }
 
     /// Classifies a tool call into a calm semantic phase using its structured
@@ -222,6 +69,7 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
         case .running: return "terminal"
         case .desktop: return "macwindow"
         case .webSearch: return "globe"
+        case .skill: return "wand.and.stars"
         case .memory: return "brain.head.profile"
         case .savingMemory: return "bookmark"
         case .delegating: return "arrow.triangle.branch"
@@ -253,6 +101,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(localized: "process.stage.running.desktop", defaultValue: "Controlling desktop…")
         case .webSearch:
             return String(localized: "process.stage.running.web", defaultValue: "Searching web…")
+        case .skill:
+            return String(localized: "process.stage.running.skill", defaultValue: "Loading skill…")
         case .memory:
             return String(localized: "process.stage.running.memory", defaultValue: "Consulting memory…")
         case .savingMemory:
@@ -294,6 +144,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(localized: "process.stage.group.desktop", defaultValue: "Desktop actions")
         case .webSearch:
             return String(localized: "process.stage.group.web", defaultValue: "Searching web")
+        case .skill:
+            return String(localized: "Skills")
         case .memory:
             return String(localized: "process.stage.group.memory", defaultValue: "Consulting memory")
         case .savingMemory:
@@ -332,6 +184,8 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return String(format: String(localized: "process.stage.done.desktop", defaultValue: "Desktop %lld"), value)
         case .webSearch:
             return String(format: String(localized: "process.stage.done.web", defaultValue: "Searched %lld"), value)
+        case .skill:
+            return "\(String(localized: "Skills")) · \(value)"
         case .memory:
             return String(format: String(localized: "process.stage.done.memory", defaultValue: "Memory %lld"), value)
         case .savingMemory:
@@ -416,42 +270,6 @@ nonisolated enum MacExecutionStage: String, CaseIterable, Hashable, Sendable {
             return nil
         }
         return raw
-    }
-
-    /// Extracts a concise headline from live reasoning text (latest markdown heading
-    /// or first concise sentence) so thinking steps reflect actual progress.
-    static func reasoningHeadline(from text: String?) -> String? {
-        guard let raw = text?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
-        let lines = raw.components(separatedBy: .newlines)
-        var picked: String?
-        for line in lines.reversed() {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.isEmpty { continue }
-            if trimmed.hasPrefix("**") && trimmed.hasSuffix("**") && trimmed.count > 4 {
-                picked = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
-                break
-            }
-            if trimmed.hasPrefix("#") {
-                let heading = trimmed.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
-                if !heading.isEmpty {
-                    picked = heading
-                    break
-                }
-            }
-        }
-        let candidate = picked ?? (lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? "")
-        let cleaned = candidate
-            .trimmingCharacters(in: CharacterSet(charactersIn: "-*•># \t"))
-            .replacingOccurrences(of: "**", with: "")
-            .split(whereSeparator: { $0.isWhitespace })
-            .joined(separator: " ")
-        guard cleaned.count >= 3 else { return nil }
-        if cleaned.count <= 46 {
-            return cleaned
-        }
-        return String(cleaned.prefix(45)) + "…"
     }
 
     static func formattedDuration(seconds: Int) -> String? {

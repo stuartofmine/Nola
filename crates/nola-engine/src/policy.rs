@@ -3160,10 +3160,9 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
             "browser",
             &[
                 "status", "snapshot", "accessibility_snapshot", "console_logs", "network_events",
-                "network_body", "inspect_element", "wait_for", "screenshot", "tabs", "list_tabs",
-                "get_text", "get_html", "get_url", "get_title", "read",
+                "network_body", "inspect_element", "wait_for", "screenshot", "tabs",
                 "navigate", "go_back", "go_forward", "reload", "scroll", "switch_page",
-                "new_tab", "close_tab", "hover", "start", "stop", "emulate",
+                "new_tab", "hover", "start", "emulate",
             ],
         ),
         (
@@ -3188,6 +3187,9 @@ fn is_read_only_multi_action_tool(tool_name: &str, args: &Value) -> bool {
     ];
     if tool_name == "lsp" {
         return true;
+    }
+    if tool_name == "browser" && arg_bool(args, "clear") {
+        return false;
     }
     let action = arg_action_lc(args);
     let act = action.as_str();

@@ -83,9 +83,11 @@ const SENSITIVE_FILE_NAMES: &[&str] = &[
     "shadow",
     "gshadow",
     "master.passwd",
+    "mobile-access-token",
 ];
 
 const SENSITIVE_EXTENSIONS: &[&str] = &[
+    "env",
     "pem",
     "key",
     "p12",
@@ -271,8 +273,8 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
     let start = Instant::now();
     let a = Args(record);
     let kind_raw = a.str_any(&["kind", "type"]).unwrap_or("").trim();
-    let kind = kind_raw.to_ascii_lowercase();
-    let location = a.str_any(&["location", "path", "url", "endpoint"]).unwrap_or("").trim();
+    let kind = connector_kind(kind_raw);
+    let location = source_location(record);
     let fail = |error: String| {
         json!({
             "status": "failed",
@@ -288,8 +290,8 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
         return fail("missing data source location/path/url".into());
     }
 
-    match kind.as_str() {
-        "localfile" | "local_file" | "file" => {
+    match kind {
+        "localFile" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
                 return fail(format!("refused to access sensitive local path: {location}"));
@@ -320,8 +322,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 Err(e) => fail(format!("failed to open file: {e}")),
             }
         }
-        "localfolder" | "local_folder" | "localdirectory" | "local_directory" | "folder"
-        | "dir" | "directory" => {
+        "localFolder" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
                 return fail(format!("refused to access sensitive local path: {location}"));
@@ -351,7 +352,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 Err(e) => fail(format!("directory unreadable: {e}")),
             }
         }
-        "http" | "https" | "url" | "api" | "rest" | "webpage" => {
+        "http" => {
             let headers = extract_custom_http_headers(record);
             let (parsed, host, addrs) = match resolve_and_validate_public_url(location) {
                 Ok(v) => v,
@@ -406,7 +407,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 Err(e) => fail(e.to_string()),
             }
         }
-        "rss" | "atom" | "feed" => {
+        "rss" => {
             let headers = extract_custom_http_headers(record);
             match fetch_http_body_bounded(location, &headers, MAX_HTTP_INDEX_BYTES) {
                 Ok((status_code, _content_type, body)) => {
@@ -434,7 +435,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 Err(e) => fail(e),
             }
         }
-        "sqlite" | "sqlite3" | "db" | "database" => {
+        "sqlite" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
                 return fail(format!("refused to access sensitive local path: {location}"));
@@ -460,7 +461,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 Err(e) => fail(e),
             }
         }
-        "git" | "git_repo" | "gitrepo" | "repository" => {
+        "git" => {
             let path = Path::new(location);
             if is_sensitive_local_path(path) {
                 return fail(format!("refused to access sensitive local path: {location}"));
@@ -484,7 +485,7 @@ pub fn test_data_source_connection_with_secret(record: &Value, secret: Option<&s
                 Err(e) => fail(e),
             }
         }
-        "imap" | "imaps" | "gmail" | "email" => {
+        "imap" => {
             let metadata = record.get("metadata").cloned().unwrap_or_else(|| json!({}));
             match crate::imap_source::parse_imap_spec(location, &metadata, secret)
                 .and_then(|spec| crate::imap_source::probe_imap_mailbox(&spec))
@@ -900,7 +901,7 @@ fn should_skip_index_path(rel_path: &Path) -> bool {
 
 fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     match kind {
-        "localfile" | "local_file" | "file" => {
+        "localFile" => {
             if is_sensitive_local_path(location) {
                 return Err(format!(
                     "refused to index sensitive local path: {}",
@@ -920,8 +921,7 @@ fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, Path
                 .to_string();
             Ok(vec![(name, location.to_path_buf())])
         }
-        "localfolder" | "local_folder" | "localdirectory" | "local_directory" | "folder"
-        | "dir" | "directory" => {
+        "localFolder" => {
             if is_sensitive_local_path(location) {
                 return Err(format!(
                     "refused to index sensitive local path: {}",
@@ -979,26 +979,26 @@ fn collect_source_files(kind: &str, location: &Path) -> Result<Vec<(String, Path
 /// Extracts UTF-8, PDF, DOCX, and XLSX via `nola_tools::extract_document_text_from_bytes`,
 /// splits into overlapping ~1,200-char chunks, and replaces chunks atomically in `Store`.
 pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String> {
+    index_source_revision(store, source_id, None)
+}
+
+pub fn index_source_revision(store: &Store, source_id: &str, expected: Option<u64>) -> Result<usize, String> {
     let raw = store
         .get_module_record::<Value>(KIND_DATA_SOURCE, source_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("data source '{source_id}' not found"))?;
-    let is_deleted = raw
-        .get("deleted_at_ms")
-        .or_else(|| raw.get("deletedAtMs"))
-        .and_then(|v| v.as_i64())
-        .is_some_and(|ts| ts > 0)
-        || raw
-            .get("deleted")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-    if is_deleted {
+    if !raw["deleted_at_ms"].is_null() || raw["deleted"] == true {
         return Err(format!("data source '{source_id}' has been deleted"));
     }
-    let ds: DataSourceRecord = serde_json::from_value(raw.clone())
-        .map_err(|e| format!("invalid data source record '{source_id}': {e}"))?;
-    let kind_norm = ds.kind.trim().to_ascii_lowercase();
-    let location_str = ds.location.trim();
+    if expected.is_some_and(|rev| rev != raw["revision"].as_u64().unwrap_or(1)) {
+        return Err("revision_conflict".into());
+    }
+    let kind_norm = connector_kind(raw["kind"].as_str().unwrap_or_default());
+    let location_str = source_location(&raw);
+    let mut stats = serde_json::Map::new();
+    if location_str.is_empty() || (is_local_source_kind(kind_norm) && is_sensitive_local_path(Path::new(location_str))) {
+        return Err("invalid_source_location".to_owned());
+    }
     let location = Path::new(location_str);
 
     let ts = now_ms();
@@ -1025,19 +1025,17 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
         }
     };
 
-    match kind_norm.as_str() {
-        "localfile" | "local_file" | "file" | "localfolder" | "local_folder"
-        | "localdirectory" | "local_directory" | "folder" | "dir" | "directory" | "git"
-        | "git_repo" | "gitrepo" | "repository" => {
-            let walk_kind = if matches!(kind_norm.as_str(), "git" | "git_repo" | "gitrepo" | "repository") {
+    match kind_norm {
+        "localFile" | "localFolder" | "git" => {
+            let walk_kind = if kind_norm == "git" {
                 if !location.join(".git").exists() {
                     return Err(format!(
                         "directory is not a git repository (missing .git): {location_str}"
                     ));
                 }
-                "localfolder"
+                "localFolder"
             } else {
-                kind_norm.as_str()
+                kind_norm
             };
             let files = collect_source_files(walk_kind, location)?;
             for (rel_path, abs_path) in files {
@@ -1065,13 +1063,13 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
                 };
                 push_doc_chunks(rel_path, &text);
             }
-            if matches!(kind_norm.as_str(), "git" | "git_repo" | "gitrepo" | "repository") {
+            if kind_norm == "git" {
                 if let Some((rel, history_doc)) = extract_git_history_doc(location) {
                     push_doc_chunks(rel, &history_doc);
                 }
             }
         }
-        "sqlite" | "sqlite3" | "db" | "database" => {
+        "sqlite" => {
             if is_sensitive_local_path(location) {
                 return Err(format!("refused to index sensitive local path: {location_str}"));
             }
@@ -1084,7 +1082,7 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
                 push_doc_chunks(rel, &doc);
             }
         }
-        "rss" | "atom" | "feed" => {
+        "rss" => {
             let headers = extract_custom_http_headers(&raw);
             let (_status, _ct, body) =
                 fetch_http_body_bounded(location_str, &headers, MAX_HTTP_INDEX_BYTES)?;
@@ -1098,7 +1096,7 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
                 push_doc_chunks(format!("feed/item-{idx}.md"), &doc);
             }
         }
-        "http" | "https" | "url" | "api" | "rest" | "webpage" => {
+        "http" => {
             let headers = extract_custom_http_headers(&raw);
             let (_status, content_type, body) =
                 fetch_http_body_bounded(location_str, &headers, MAX_HTTP_INDEX_BYTES)?;
@@ -1116,10 +1114,10 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
             };
             push_doc_chunks(location_str.to_string(), &text);
         }
-        "imap" | "imaps" | "gmail" | "email" => {
+        "imap" => {
             let secret = load_data_source_secret_from_store(store, source_id);
             let spec =
-                crate::imap_source::parse_imap_spec(location_str, &ds.metadata, secret.as_deref())?;
+                crate::imap_source::parse_imap_spec(location_str, &raw["metadata"], secret.as_deref())?;
             let fetched = crate::imap_source::fetch_recent_imap_messages(&spec)?;
             for msg in &fetched.messages {
                 let doc = format!(
@@ -1128,18 +1126,8 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
                 );
                 push_doc_chunks(format!("email/msg-{}.md", msg.seq), &doc);
             }
-            let _ = store.update_module_record(KIND_DATA_SOURCE, source_id, |record: &mut Value| {
-                if !record.is_object() {
-                    return false;
-                }
-                if !record["metadata"].is_object() {
-                    record["metadata"] = json!({});
-                }
-                record["metadata"]["redacted_security_emails"] =
-                    json!(fetched.redacted_security_emails);
-                record["metadata"]["total_messages"] = json!(fetched.total_messages);
-                true
-            });
+            stats.insert("redacted_security_emails".into(), json!(fetched.redacted_security_emails));
+            stats.insert("total_messages".into(), json!(fetched.total_messages));
         }
         other => {
             return Err(format!(
@@ -1148,26 +1136,28 @@ pub fn index_data_source(store: &Store, source_id: &str) -> Result<usize, String
         }
     }
 
-    let chunk_count = store
-        .replace_source_chunks(source_id, &chunks)
-        .map_err(|e| e.to_string())?;
-
-    store
-        .update_module_record(KIND_DATA_SOURCE, source_id, |record: &mut Value| {
-            if !record.is_object() {
-                return false;
-            }
-            if !record["metadata"].is_object() {
-                record["metadata"] = json!({});
-            }
-            record["metadata"]["indexed_files"] = json!(indexed_files);
-            record["metadata"]["indexed_chunks"] = json!(chunk_count);
-            record["metadata"]["indexed_at_ms"] = json!(ts);
-            record["updated_at_ms"] = json!(ts);
-            true
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(chunk_count)
+    // The slow fetch stays outside SQLite. Publish content, FTS and statistics
+    // together only if the source still describes the input we fetched.
+    store.with_write_tx(|tx| {
+        let Some(mut record) = tx.get_module_record::<Value>(KIND_DATA_SOURCE, source_id)? else {
+            return Ok(None);
+        };
+        if !record["deleted_at_ms"].is_null() || record["deleted"] == true ||
+            ["revision", "created_at_ms", "kind", "configuration", "location", "metadata"]
+                .iter().any(|key| record[*key] != raw[*key]) {
+            return Ok(None);
+        }
+        let count = tx.replace_source_chunks(source_id, &chunks)?;
+        stats.insert("indexed_files".into(), json!(indexed_files));
+        stats.insert("indexed_chunks".into(), json!(count));
+        stats.insert("indexed_at_ms".into(), json!(ts));
+        match record["metadata"].as_object_mut() {
+            Some(metadata) => metadata.extend(stats),
+            None => record["metadata"] = Value::Object(stats),
+        }
+        tx.put_module_record(KIND_DATA_SOURCE, source_id, &record)?;
+        Ok(Some(count))
+    }).map_err(|e| e.to_string())?.ok_or_else(|| "revision_conflict".to_owned())
 }
 
 pub fn register_tools(suite: &Arc<ModulesSuite>, registry: &mut ToolRegistry) {
@@ -1279,14 +1269,30 @@ impl ToolHandler for DocumentSearchTool {
     }
 }
 
-fn is_local_source_kind(kind: &str) -> bool {
-    matches!(
-        kind.trim().to_ascii_lowercase().as_str(),
-        "localfile" | "local_file" | "file" | "localfolder" | "local_folder"
-            | "localdirectory" | "local_directory" | "folder" | "dir" | "directory"
-            | "sqlite" | "sqlite3" | "db" | "database"
-            | "git" | "git_repo" | "gitrepo" | "repository"
-    )
+pub fn source_location(record: &Value) -> &str {
+    record.pointer("/configuration/location").and_then(Value::as_str)
+        .or_else(|| Args(record).str_any(&["location", "path", "url", "endpoint"]))
+        .unwrap_or("").trim()
+}
+
+/// Resolve a connector once for probing, indexing, local access checks and Web projection.
+/// Preserve provider-defined names so unknown connectors never become local readers.
+pub fn connector_kind(raw: &str) -> &str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "local" | "localfile" | "local_file" | "file" => "localFile",
+        "localfolder" | "local_folder" | "local_dir" | "localdirectory" | "local_directory" | "folder"
+        | "dir" | "directory" => "localFolder",
+        "http" | "https" | "url" | "api" | "rest" | "webpage" => "http",
+        "rss" | "atom" | "feed" => "rss",
+        "sqlite" | "sqlite3" | "db" | "database" => "sqlite",
+        "git" | "git_repo" | "gitrepo" | "repository" => "git",
+        "imap" | "imaps" | "gmail" | "email" => "imap",
+        _ => raw,
+    }
+}
+
+pub fn is_local_source_kind(kind: &str) -> bool {
+    matches!(connector_kind(kind), "localFile" | "localFolder" | "sqlite" | "git")
 }
 
 struct DataSourceManageTool {
@@ -1380,7 +1386,10 @@ impl ToolHandler for DataSourceManageTool {
                         let items: Vec<DataSourceRecord> = records
                             .into_iter()
                             .filter(|r| matches!(access.disabled_reason(r), Ok(None)))
-                            .filter_map(|r| serde_json::from_value(r).ok())
+                            .filter_map(|mut r| {
+                                r["location"] = json!(source_location(&r));
+                                serde_json::from_value(r).ok()
+                            })
                             .collect();
                         let count = items.len();
                         ok_json(json!({"count": count, "data_sources": items}), format!("Listed {count} data source(s)"))
@@ -1462,14 +1471,15 @@ impl ToolHandler for DataSourceManageTool {
                     Ok(v) => v,
                     Err(e) => return e,
                 };
-                let deleted = self.suite.store.update_module_record(KIND_DATA_SOURCE, id, |r: &mut Value| {
-                    r["deleted_at_ms"] = json!(now_ms());
-                    true
-                });
-                match deleted
-                    .map(|record| record.is_some())
-                    .and_then(|found| self.suite.store.delete_source_chunks(id).map(|_| found))
-                {
+                match self.suite.store.with_write_tx(|tx| {
+                    let Some(mut record) = tx.get_module_record::<Value>(KIND_DATA_SOURCE, id)? else {
+                        return Ok(false);
+                    };
+                    record["deleted_at_ms"] = json!(now_ms());
+                    tx.put_module_record(KIND_DATA_SOURCE, id, &record)?;
+                    tx.delete_source_chunks(id)?;
+                    Ok(true)
+                }) {
                     Ok(deleted) => ok_json(json!({"id": id, "deleted": deleted}), format!("Deleted data source '{id}'")),
                     Err(e) => err_tool("ds_error", e.to_string()),
                 }

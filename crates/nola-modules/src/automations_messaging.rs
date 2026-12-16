@@ -402,8 +402,7 @@ pub fn handle_inbound_webhook_turn_with_caller(
         workspace_root.to_path_buf(),
         user_home.clone(),
     ));
-    let mut registry = ToolRegistry::with_builtin_tools();
-    suite.register_tools(&mut registry);
+    let registry = suite.tool_registry();
     let engine = AgentEngine::new(store.clone(), Arc::new(registry), caller);
 
     let policy = EffectivePolicy::load(
@@ -857,7 +856,7 @@ struct AutomationManageTool {
     suite: Arc<ModulesSuite>,
 }
 
-fn canonical_automation_capability_domain(raw: &str) -> Option<&'static str> {
+pub fn canonical_automation_capability_domain(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "files" | "file" => Some("files"),
         "shell" | "bash" => Some("shell"),
@@ -866,6 +865,27 @@ fn canonical_automation_capability_domain(raw: &str) -> Option<&'static str> {
         "browser_desktop" | "browser-desktop" | "browser" | "desktop" => Some("browser_desktop"),
         _ => None,
     }
+}
+
+pub fn default_automation_capabilities(format: &str) -> Vec<&'static str> {
+    match format {
+        "script" => vec!["shell", "files"],
+        "webhook" => vec!["network"],
+        "data_source" => vec!["files", "network"],
+        _ => vec!["files"],
+    }
+}
+
+pub fn automation_capabilities(record: &Value, format: &str) -> Vec<&'static str> {
+    let Some(raw) = record.get("approvedCapabilities").or_else(|| record.get("approved_capabilities")) else {
+        return default_automation_capabilities(format);
+    };
+    let mut out = Vec::new();
+    for domain in raw.as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter_map(canonical_automation_capability_domain) {
+        if !out.contains(&domain) { out.push(domain); }
+    }
+    out
 }
 
 fn automation_domain_tool_pattern(domain: &str) -> Option<&'static str> {
@@ -879,51 +899,41 @@ fn automation_domain_tool_pattern(domain: &str) -> Option<&'static str> {
     }
 }
 
-fn cleanup_automation_permission_grants(store: &Store, automation_id: &str) {
-    let trimmed = automation_id.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let prefix = format!("automation_grant:{trimmed}:");
-    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
-        for rec in records {
-            let Some(rec_id) = rec
-                .get("id")
-                .or_else(|| rec.get("grant_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-            else {
-                continue;
-            };
-            if rec_id.starts_with(&prefix) {
-                let _ = store.delete_module_record("permission_grant", &rec_id);
-            }
-        }
-    }
-    let _ = store.delete_kv(&format!("automation_grants_synced:{trimmed}"));
+const DOMAINS: [&str; 5] = ["files", "shell", "network", "mcp", "browser_desktop"];
+
+/// A declared capability is a request. Only a live grant for this exact task authorizes it.
+pub fn active_automation_approved_capabilities(store: &Store, id: &str, record: &Value) -> Vec<String> {
+    if record["authorizationApproved"] != true { return Vec::new(); }
+    let declared = automation_capabilities(record, record["format"].as_str().unwrap_or("agent"));
+    DOMAINS.into_iter().filter(|domain| {
+        if !declared.contains(domain) { return false; }
+        let key = format!("automation_grant:{id}:{domain}");
+        matches!(store.get_module_record::<Value>("permission_grant", &key), Ok(Some(row))
+            if row["active"] == true && row["deleted_at_ms"].is_null()
+            && row["domain"] == *domain && row["automation_id"] == id && row["decision"] == "allow")
+    }).map(str::to_owned).collect()
 }
 
-fn sync_automation_permission_grants(
-    store: &Store,
-    rec: &AutomationRecord,
-    approved_capabilities: &[String],
-    ts: i64,
-) {
-    cleanup_automation_permission_grants(store, &rec.id);
-    let _ = store.set_kv(&format!("automation_grants_synced:{}", rec.id), &json!(true));
-    let conv_id = format!("automation:{}", rec.id);
-    let resource_pattern = if rec.workspace_root.trim().is_empty() {
-        "*"
-    } else {
-        rec.workspace_root.trim()
-    };
-    for domain in approved_capabilities {
-        let Some(cap_pat) = automation_domain_tool_pattern(domain) else {
-            continue;
-        };
-        let grant_id = format!("automation_grant:{}:{domain}", rec.id);
+/// A grant belongs to a definition, so write both in the same transaction.
+/// Use full keys: the ID of one automation can be a prefix of another.
+pub fn write_automation_grants(
+    tx: &nola_store::StoreTx<'_>,
+    id: &str,
+    record: Option<&Value>,
+) -> Result<(), nola_store::StoreError> {
+    for domain in DOMAINS {
+        tx.delete_module_record("permission_grant", &format!("automation_grant:{id}:{domain}"))?;
+    }
+    let Some(record) = record else { return Ok(()); };
+    if record["authorizationApproved"] != true { return Ok(()); }
+    let conv_id = format!("automation:{id}");
+    let ts = now_ms();
+    let resource_pattern = ["/executionSpec/spec/execution_scope/root", "/execution_spec/spec/execution_scope/root",
+        "/workspace_root", "/workspaceRoot", "/scriptCwd", "/cwd"]
+        .iter().find_map(|k| record.pointer(k)?.as_str().map(str::trim).filter(|s| !s.is_empty())).unwrap_or("*");
+    for domain in automation_capabilities(record, record["format"].as_str().unwrap_or("agent")) {
+        let Some(cap_pat) = automation_domain_tool_pattern(domain) else { continue; };
+        let grant_id = format!("automation_grant:{id}:{domain}");
         let grant = json!({
             "id": grant_id,
             "grant_id": grant_id,
@@ -933,8 +943,8 @@ fn sync_automation_permission_grants(
             },
             "session_id": conv_id,
             "conversation_id": conv_id,
-            "automation_id": rec.id,
-            "automation_name": rec.name,
+            "automation_id": id,
+            "automation_name": record["name"],
             "domain": domain,
             "capability_pattern": cap_pat,
             "tool_pattern": cap_pat,
@@ -946,8 +956,9 @@ fn sync_automation_permission_grants(
             "created_at_ms": ts,
             "updated_at_ms": ts,
         });
-        let _ = store.put_module_record("permission_grant", &grant_id, &grant);
+        tx.put_module_record("permission_grant", &grant_id, &grant)?;
     }
+    Ok(())
 }
 
 impl ToolHandler for AutomationManageTool {
@@ -1010,41 +1021,21 @@ impl ToolHandler for AutomationManageTool {
                         Some(json!({"schedule": rec.schedule})),
                     );
                 }
-                let approved_capabilities: Vec<String> = match args
-                    .get("approvedCapabilities")
-                    .or_else(|| args.get("approved_capabilities"))
-                    .and_then(Value::as_array)
-                {
-                    Some(arr) => {
-                        let mut seen = std::collections::HashSet::new();
-                        let mut out = Vec::new();
-                        for item in arr {
-                            if let Some(raw_dom) = item.as_str() {
-                                if let Some(canon) = canonical_automation_capability_domain(raw_dom) {
-                                    if seen.insert(canon) {
-                                        out.push(canon.to_string());
-                                    }
-                                }
-                            }
-                        }
-                        out
+                let mut record_val = json!(rec);
+                record_val["revision"] = json!(1);
+                record_val["approvedCapabilities"] = json!(automation_capabilities(&args, "agent"));
+                record_val["authorizationApproved"] = json!(true);
+                record_val["authorizedAtMs"] = json!(ts);
+                match self.suite.store.with_write_tx(|tx| {
+                    if tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?.is_some() {
+                        return Ok(false);
                     }
-                    None => vec!["files".to_string()],
-                };
-                let mut record_val = serde_json::to_value(&rec).unwrap_or_else(|_| json!({}));
-                if let Some(obj) = record_val.as_object_mut() {
-                    obj.insert("approvedCapabilities".into(), json!(approved_capabilities));
-                    obj.insert("authorizationApproved".into(), json!(true));
-                    obj.insert("authorizedAtMs".into(), json!(ts));
-                }
-                match self.suite.upsert_record(KIND_AUTOMATION, &rec.id, &record_val) {
-                    Ok(()) => {
-                        sync_automation_permission_grants(
-                            &self.suite.store,
-                            &rec,
-                            &approved_capabilities,
-                            ts,
-                        );
+                    tx.put_module_record(KIND_AUTOMATION, &rec.id, &record_val)?;
+                    write_automation_grants(tx, &rec.id, Some(&record_val))?;
+                    Ok(true)
+                }) {
+                    Ok(false) => err_tool("revision_conflict", "automation already exists"),
+                    Ok(true) => {
                         ok_json(record_val, format!("Saved automation '{}'", rec.name))
                     }
                     Err(e) => err_tool("automation_error", e.to_string()),
@@ -1076,6 +1067,8 @@ impl ToolHandler for AutomationManageTool {
                         };
                         rec.enabled = action == "enable";
                         rec.updated_at_ms = now_ms();
+                        raw["revision"] = json!(raw["revision"].as_u64().unwrap_or(1).saturating_add(1));
+                        raw["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
                         raw["enabled"] = json!(rec.enabled);
                         raw["updated_at_ms"] = json!(rec.updated_at_ms);
                         tx.put_module_record(KIND_AUTOMATION, id, &raw)?;
@@ -1090,9 +1083,13 @@ impl ToolHandler for AutomationManageTool {
                 let Some(id) = id_arg else {
                     return err_tool("missing_param", "missing 'id'");
                 };
-                match self.suite.delete_record(KIND_AUTOMATION, id) {
+                match self.suite.store.with_write_tx(|tx| {
+                    let deleted = tx.delete_module_record(KIND_AUTOMATION, id)?;
+                    tx.delete_module_record(crate::scheduler::KIND_AUTOMATION_STATS, id)?;
+                    write_automation_grants(tx, id, None)?;
+                    Ok(deleted)
+                }) {
                     Ok(deleted) => {
-                        cleanup_automation_permission_grants(&self.suite.store, id);
                         ok_json(
                             json!({"id": id, "deleted": deleted}),
                             format!("Deleted automation '{id}'"),

@@ -145,7 +145,7 @@ public actor IOSAgentHostExecutor {
             }
             let output: AgentCoreJSONValue
             switch request.capability {
-            case .none:
+            case .none, .skillContext:
                 switch toolName {
                 case "skill_invoke":
                     output = try await invokeSkill(request)
@@ -187,12 +187,12 @@ public actor IOSAgentHostExecutor {
                         output = try await fetchNetworkResource(request)
                     }
                 case "device_github_skill_find":
-                    guard let query = request.arguments.objectValue?["query"]?.stringValue else {
+                    guard let query = request.arguments.objectFields?["query"]?.stringScalar else {
                         throw HostExecutorError.missingArgument("query")
                     }
                     output = try await IOSGitHubSkillPackages.request(["operation": "find", "query": query], runtime: githubRuntime())
                 case "device_github_skill_install":
-                    guard let url = request.arguments.objectValue?["url"]?.stringValue else {
+                    guard let url = request.arguments.objectFields?["url"]?.stringScalar else {
                         throw HostExecutorError.missingArgument("url")
                     }
                     let runtime = try githubRuntime()
@@ -265,8 +265,8 @@ public actor IOSAgentHostExecutor {
 
     private func invokeSkill(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
         guard let sessionId = request.sessionId,
-              let object = request.arguments.objectValue,
-              let requestedName = object["skill"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let object = request.arguments.objectFields,
+              let requestedName = object["skill"]?.stringScalar?.trimmingCharacters(in: .whitespacesAndNewlines),
               !requestedName.isEmpty else {
             throw HostExecutorError.missingArgument("skill")
         }
@@ -280,7 +280,7 @@ public actor IOSAgentHostExecutor {
         guard instructionsData.count <= (skill.packageReference == nil ? 256 * 1_024 : 800_000) else {
             throw HostExecutorError.outputTooLarge
         }
-        let activation = object["activation"]?.stringValue == "session" ? "session" : "turn"
+        let activation = object["activation"]?.stringScalar == "session" ? "session" : "turn"
         let declaredVersion = skill.version?.trimmingCharacters(in: .whitespacesAndNewlines)
         let version = declaredVersion?.isEmpty == false ? declaredVersion! : "local"
         var payload: [String: AgentCoreJSONValue] = [
@@ -335,8 +335,8 @@ public actor IOSAgentHostExecutor {
     }
 
     private func readSkillResource(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
-        guard let session = request.sessionId, let args = request.arguments.objectValue,
-              let name = args["skill"]?.stringValue, let path = args["path"]?.stringValue,
+        guard let session = request.sessionId, let args = request.arguments.objectFields,
+              let name = args["skill"]?.stringScalar, let path = args["path"]?.stringScalar,
               let skill = skillSnapshotsBySession[session]?.first(where: { $0.name == name }),
               let reference = skill.packageReference, activePackageSkills[session]?.contains(skill.id) == true else {
             throw HostExecutorError.unsupported("Invoke the enabled Skill before reading its resources")
@@ -351,8 +351,8 @@ public actor IOSAgentHostExecutor {
     }
 
     private func searchMemory(_ request: IOSAgentHostCall) throws -> AgentCoreJSONValue {
-        guard let object = request.arguments.objectValue,
-              let query = object["query"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let object = request.arguments.objectFields,
+              let query = object["query"]?.stringScalar?.trimmingCharacters(in: .whitespacesAndNewlines),
               !query.isEmpty else {
             throw HostExecutorError.missingArgument("query")
         }
@@ -422,8 +422,8 @@ public actor IOSAgentHostExecutor {
     }
 
     private func writeScopedFile(_ request: IOSAgentHostCall) throws -> AgentCoreJSONValue {
-        let content = request.arguments.objectValue?["content"]?.stringValue
-            ?? request.arguments.objectValue?["text"]?.stringValue
+        let content = request.arguments.objectFields?["content"]?.stringScalar
+            ?? request.arguments.objectFields?["text"]?.stringScalar
         guard let content else { throw HostExecutorError.missingArgument("content") }
         let data = Data(content.utf8)
         guard data.count <= Self.maxFileBytes else { throw HostExecutorError.outputTooLarge }
@@ -460,13 +460,13 @@ public actor IOSAgentHostExecutor {
     }
 
     private func webSearch(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
-        guard let rawQuery = request.arguments.objectValue?["query"]?.stringValue?
+        guard let rawQuery = request.arguments.objectFields?["query"]?.stringScalar?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !rawQuery.isEmpty else {
             throw HostExecutorError.missingArgument("query")
         }
         let maxResults: Int = {
-            if case .number(let n)? = request.arguments.objectValue?["max_results"] {
+            if case .number(let n)? = request.arguments.objectFields?["max_results"] {
                 return max(1, min(10, Int(n)))
             }
             return 6
@@ -540,12 +540,12 @@ public actor IOSAgentHostExecutor {
     }
 
     private func fetchNetworkResource(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
-        guard let raw = request.arguments.objectValue?["url"]?.stringValue else {
+        guard let raw = request.arguments.objectFields?["url"]?.stringScalar else {
             throw HostExecutorError.missingArgument("HTTP(S) url")
         }
         let url = try IOSMobileWebGuard.validatePublicURL(raw)
         let maxChars: Int = {
-            if case .number(let n)? = request.arguments.objectValue?["max_chars"] {
+            if case .number(let n)? = request.arguments.objectFields?["max_chars"] {
                 return max(500, min(40_000, Int(n)))
             }
             return 12_000
@@ -601,8 +601,8 @@ public actor IOSAgentHostExecutor {
     }
 
     private func accessClipboard(_ request: IOSAgentHostCall) async throws -> AgentCoreJSONValue {
-        let writeText = request.arguments.objectValue?["content"]?.stringValue
-            ?? request.arguments.objectValue?["text"]?.stringValue
+        let writeText = request.arguments.objectFields?["content"]?.stringScalar
+            ?? request.arguments.objectFields?["text"]?.stringScalar
         return try await MainActor.run {
             try request.executionPermit?.checkAdmission()
             if let writeText {
@@ -626,6 +626,9 @@ public actor IOSAgentHostExecutor {
     private func accessCalendar(_ request: IOSAgentHostCall) throws -> AgentCoreJSONValue {
         if request.toolName == "device_create_calendar_event" {
             return try createCalendarEvent(request)
+        }
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
+            throw DataSourceError.permissionDenied(source: NSLocalizedString("autogen.DataSourceTypes.2ecbc116", comment: "Calendar"))
         }
         let now = Date()
         let start = try optionalDate(request, key: "start_iso") ?? now
@@ -651,7 +654,7 @@ public actor IOSAgentHostExecutor {
     }
 
     private func createCalendarEvent(_ request: IOSAgentHostCall) throws -> AgentCoreJSONValue {
-        guard let title = request.arguments.objectValue?["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let title = request.arguments.objectFields?["title"]?.stringScalar?.trimmingCharacters(in: .whitespacesAndNewlines),
               !title.isEmpty else {
             throw HostExecutorError.missingArgument("title")
         }
@@ -669,7 +672,7 @@ public actor IOSAgentHostExecutor {
         item.title = title
         item.startDate = start
         item.endDate = end
-        item.notes = request.arguments.objectValue?["notes"]?.stringValue
+        item.notes = request.arguments.objectFields?["notes"]?.stringScalar
         try eventStore.save(item, span: .thisEvent, commit: true)
         return .object([
             "created": .bool(true),
@@ -679,7 +682,7 @@ public actor IOSAgentHostExecutor {
     }
 
     private func optionalDate(_ request: IOSAgentHostCall, key: String) throws -> Date? {
-        guard let raw = request.arguments.objectValue?[key]?.stringValue else { return nil }
+        guard let raw = request.arguments.objectFields?[key]?.stringScalar else { return nil }
         guard let date = Self.parseISODate(raw) else {
             throw HostExecutorError.invalidDate(key)
         }
@@ -705,9 +708,9 @@ public actor IOSAgentHostExecutor {
         _ request: IOSAgentHostCall,
         operation: (URL) throws -> T
     ) throws -> T {
-        guard let grant = request.grant?.objectValue else { throw HostExecutorError.missingGrant }
+        guard let grant = request.grant?.objectFields else { throw HostExecutorError.missingGrant }
         let resolvedURL: URL?
-        if let encoded = grant["bookmark"]?.stringValue,
+        if let encoded = grant["bookmark"]?.stringScalar,
            let data = Data(base64Encoded: encoded) {
             var stale = false
             resolvedURL = try? URL(
@@ -716,7 +719,7 @@ public actor IOSAgentHostExecutor {
                 relativeTo: nil,
                 bookmarkDataIsStale: &stale
             )
-        } else if let raw = grant["uri"]?.stringValue {
+        } else if let raw = grant["uri"]?.stringScalar {
             resolvedURL = URL(string: raw)
         } else {
             resolvedURL = nil
@@ -736,7 +739,7 @@ nonisolated func iosAgentFileArtifacts(
     capability: AgentCoreCapability
 ) -> [AgentCoreJSONValue] {
     guard capability == .filesRead || capability == .filesWrite,
-          let rawURI = output.objectValue?["uri"]?.stringValue,
+          let rawURI = output.objectFields?["uri"]?.stringScalar,
           let url = URL(string: rawURI),
           url.scheme != nil else {
         return []
@@ -880,18 +883,6 @@ private final class AgentExecutorLocationRequester: NSObject, CLLocationManagerD
 private func requestAgentLocation(executionPermit: IOSRunExecutionPermit?) async throws -> CLLocation {
     try executionPermit?.checkAdmission()
     return try await AgentExecutorLocationRequester().request()
-}
-
-private extension AgentCoreJSONValue {
-    nonisolated var stringValue: String? {
-        guard case .string(let value) = self else { return nil }
-        return value
-    }
-
-    nonisolated var objectValue: [String: AgentCoreJSONValue]? {
-        guard case .object(let value) = self else { return nil }
-        return value
-    }
 }
 
 /// SSRF-safe public URL validation, search-result parsing, and HTML text extraction for iOS web tools.

@@ -7,7 +7,7 @@
 //! - Clean `OutputLimit` continuation + cancellation + `--json-schema` validation.
 
 use crate::attachment_history::SavedDocument;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -22,7 +22,7 @@ use nola_types::{
     estimate_request_tokens, estimate_text_tokens, halve_context_window_on_overflow,
     is_context_overflow_message, new_id, next_context_window_on_overflow, now_ms,
     resolve_context_window, sha256_hex, ContentVersion, ContextBudget, FrozenSystemBlock, GenerationParams, HistoryMessage,
-    HookDecision, HookEvent, HostCapabilities, MediaAttachment, MemoryItem, ModelProtocol,
+    HookDecision, HookEvent, HostCapabilities, MediaAttachment, ModelProtocol,
     ModelRouteConfig, ModelStopReason, ModelStreamDelta, NormalizedModelResponse, ResourceEffect,
     ResourceOperation, RuntimeReminder, Session, StructuredModelRequest, TokenUsage,
     ToolExecutionResult, ToolModelPayload, VersionTransition, DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -35,7 +35,7 @@ use thiserror::Error;
 use crate::catalog::{ForceToolSet, ToolCatalog};
 use crate::compaction::{
     compact_history_budgeted, compact_history_force, compact_history_with_flush,
-    CompactionLoopBreaker,
+    head_tail_truncate, CompactionLoopBreaker,
 };
 use crate::hooks::HookRunner;
 use crate::loop_guard::{LoopGuard, LoopGuardVerdict};
@@ -176,12 +176,15 @@ pub type LlmClientModelCaller = HttpModelCaller;
 
 pub type ExpertRouteResolver = fn(&Store, &ModelRouteConfig, &str) -> Result<ModelRouteConfig, String>;
 
+/// Resolve retry destinations for the actual model, including expert and TUI switches.
+pub type FallbackResolver = Arc<dyn Fn(&ModelRouteConfig) -> Vec<ModelRouteConfig> + Send + Sync>;
+
 /// Production `ModelCaller` backed by `nola-llm::LlmClient`.
 pub struct HttpModelCaller {
     expert_resolver: Option<ExpertRouteResolver>,
     client: LlmClient,
     verified_local: Option<fn(&ModelRouteConfig) -> bool>,
-    fallbacks: Vec<ModelRouteConfig>,
+    fallbacks: Option<FallbackResolver>,
     generation: GenerationParams,
     on_retry: Option<Arc<dyn Fn(RetryNotice) + Send + Sync>>,
 }
@@ -196,7 +199,7 @@ impl HttpModelCaller {
             client,
             verified_local: None,
             expert_resolver: None,
-            fallbacks: Vec::new(),
+            fallbacks: None,
             generation: GenerationParams::default(),
             on_retry: None,
         }
@@ -212,9 +215,13 @@ impl HttpModelCaller {
         self
     }
 
-    pub fn with_fallbacks(mut self, fallbacks: Vec<ModelRouteConfig>) -> Self {
+    pub fn with_fallbacks(mut self, fallbacks: Option<FallbackResolver>) -> Self {
         self.fallbacks = fallbacks;
         self
+    }
+
+    fn fallback_routes(&self, route: &ModelRouteConfig) -> Vec<ModelRouteConfig> {
+        self.fallbacks.as_ref().map(|resolve| resolve(route)).unwrap_or_default()
     }
 
     pub fn with_generation(mut self, generation: GenerationParams) -> Self {
@@ -246,7 +253,7 @@ impl ModelCaller for HttpModelCaller {
 
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
         let Some(local) = self.verified_local else { return true };
-        !(local(route) && self.fallbacks.iter().all(local))
+        !(local(route) && self.fallback_routes(route).iter().all(local))
     }
 
     fn call(
@@ -258,7 +265,7 @@ impl ModelCaller for HttpModelCaller {
     ) -> Result<NormalizedModelResponse, LlmError> {
         let params = CallParams {
             generation: self.generation.clone(),
-            fallbacks: self.fallbacks.clone(),
+            fallbacks: self.fallback_routes(route),
             on_retry: self.on_retry.clone(),
             ..Default::default()
         };
@@ -275,8 +282,8 @@ impl ModelCaller for HttpModelCaller {
         on_delta: &mut dyn FnMut(ModelStreamDelta),
     ) -> Result<NormalizedModelResponse, LlmError> {
         let mut effective = call_params.clone();
-        if effective.fallbacks.is_empty() && !self.fallbacks.is_empty() {
-            effective.fallbacks = self.fallbacks.clone();
+        if effective.fallbacks.is_empty() {
+            effective.fallbacks = self.fallback_routes(route);
         }
         if effective.generation == GenerationParams::default()
             && self.generation != GenerationParams::default()
@@ -503,6 +510,8 @@ fn default_token_calibration() -> f64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedSessionState {
+    #[serde(default)]
+    accounting: SessionAccounting,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attachment_documents: Vec<SavedDocument>,
     history: Vec<HistoryMessage>,
@@ -533,6 +542,7 @@ struct PersistedSessionStateRef<'a> {
     policy: &'a EffectivePolicy,
     activated_tools: &'a [String],
     usage: &'a TokenUsage,
+    accounting: &'a SessionAccounting,
     revision: u64,
     token_calibration: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -624,6 +634,18 @@ fn build_route_budget(
         .with_explicit_compact_threshold(route.compact_threshold_tokens)
 }
 
+pub fn session_budget(store: &Store, route: Option<&ModelRouteConfig>, saved: Option<usize>, model: Option<&str>) -> ContextBudget {
+    let percent = store.get_auto_compact_percent();
+    if let Some(r) = route {
+        let window = resolve_context_window(Some(r.context_window));
+        let learned = resolve_learned_window(saved, model, &r.model, window);
+        build_route_budget(r, learned.unwrap_or(window), percent)
+    } else {
+        let window = saved.filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS).unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS);
+        ContextBudget::for_window(window, false).with_auto_compact_percent(percent)
+    }
+}
+
 fn calibrate_budget(budget: ContextBudget, calibration: f64) -> ContextBudget {
     ContextBudget {
         context_window_tokens: ((budget.context_window_tokens as f64) / calibration)
@@ -678,7 +700,22 @@ fn err_outcome(code: &str, msg: &str) -> MiddlewareOutcome {
     }
 }
 
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SessionAccounting {
+    pub reported: u64,
+    pub unreported: u64,
+    pub last: Option<PromptMeasurement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptMeasurement {
+    pub model: String,
+    pub input: Option<u64>,
+    pub components: nola_types::RequestTokens,
+}
+
 struct SessionStatePersister {
+    accounting: SessionAccounting,
     documents: Vec<SavedDocument>,
     run_id: Option<String>,
     session_id: String,
@@ -752,6 +789,7 @@ impl SessionStatePersister {
             policy,
             activated_tools,
             usage,
+            accounting: &self.accounting,
             revision: next_revision,
             token_calibration: token_calibration.clamp(1.0, 2.5),
             effective_context_window,
@@ -820,50 +858,20 @@ pub fn compact_session_now(
     session_id: &str,
 ) -> Result<Value, String> {
     let state_key = format!("session_state:{session_id}");
+    let unchanged = |count: usize, tokens: usize, revision: u64| Ok(json!({
+        "ok": true, "compacted": false, "conversation_id": session_id,
+        "before_messages": count, "after_messages": count,
+        "tokens_before": tokens, "tokens_after": tokens,
+        "summary": "", "checkpoint_revision": revision,
+    }));
     let Some(raw_state) = store.get_kv(&state_key).map_err(|e| e.to_string())? else {
-        let summary = "No persisted messages to compact.".to_string();
-        let marker = json!({
-            "conversation_id": session_id,
-            "before_messages": 0,
-            "after_messages": 0,
-            "summary": summary,
-        });
-        let _ = store.append_event(
-            session_id,
-            "compaction_marker",
-            marker.clone(),
-            DEFAULT_MAX_EVENTS_PER_SCOPE,
-        );
-        let mut resp = marker;
-        resp.as_object_mut().unwrap().insert("ok".into(), json!(true));
-        return Ok(resp);
+        return unchanged(0, 0, 0);
     };
 
     let mut state: PersistedSessionState = serde_json::from_value(raw_state)
         .map_err(|e| format!("invalid persisted session state for '{session_id}': {e}"))?;
     let before_messages = state.history.len();
-    let budget = match route {
-        Some(r) => {
-            let configured =
-                resolve_context_window((r.context_window >= 512).then_some(r.context_window));
-            let effective = resolve_learned_window(
-                state.effective_context_window,
-                state.effective_context_model.as_deref(),
-                &r.model,
-                configured,
-            )
-            .unwrap_or(configured);
-            build_route_budget(r, effective, store.get_auto_compact_percent())
-        }
-        None => ContextBudget::for_window(
-            state
-                .effective_context_window
-                .filter(|&w| w >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS)
-                .unwrap_or(DEFAULT_CONTEXT_WINDOW_TOKENS),
-            false,
-        )
-        .with_auto_compact_percent(store.get_auto_compact_percent()),
-    };
+    let budget = session_budget(store, route, state.effective_context_window, state.effective_context_model.as_deref());
 
     let report = if let (Some(client), Some(r)) = (llm, route) {
         let summarizer = |slice: &[HistoryMessage], limit| -> Option<String> {
@@ -874,14 +882,17 @@ pub fn compact_session_now(
         compact_history_force(&mut state.history, budget, 0, None)
     };
 
+    if report.saved_tokens() == 0 {
+        return unchanged(before_messages, report.tokens_before, state.revision);
+    }
     let after_messages = state.history.len();
-    let summary = extract_compacted_summary(&state.history).unwrap_or_else(|| {
-        format!(
-            "Compacted {before_messages} message(s) into {after_messages} message(s) (saved {} tokens).",
-            report.saved_tokens()
-        )
-    });
-
+    let summary = extract_compacted_summary(&state.history).unwrap_or_default();
+    if let Some(last) = state.accounting.last.as_mut() {
+        // Keep the request overhead until the provider measures the next prompt.
+        last.input = None;
+        last.components.history = report.tokens_after;
+        last.components.memory = 0;
+    }
     let expected_rev = state.revision;
     state.revision = expected_rev.saturating_add(1);
     SavedDocument::reconcile(&mut state.attachment_documents, &state.history);
@@ -896,6 +907,9 @@ pub fn compact_session_now(
         ));
     }
     let marker = json!({
+        "compacted": true,
+        "checkpoint_revision": state.revision,
+        "committed_at_ms": now_ms(),
         "conversation_id": session_id,
         "before_messages": before_messages,
         "after_messages": after_messages,
@@ -1062,6 +1076,7 @@ impl AgentEngine {
             cfg.force_tool_set,
         );
         let mut session_usage = TokenUsage::default();
+        let mut accounting = SessionAccounting::default();
         let mut state_revision: u64 = 0;
         let mut persisted_token_calibration: f64 = 1.0;
         let configured_context_window = resolve_context_window(
@@ -1080,6 +1095,8 @@ impl AgentEngine {
                         let _ = &saved.policy;
                         catalog.restore_activated(&saved.activated_tools, &self.registry);
                         session_usage = saved.usage;
+                        accounting = saved.accounting;
+                        accounting.last = None;
                         state_revision = saved.revision;
                         if saved.token_calibration.is_finite() {
                             persisted_token_calibration = saved.token_calibration.clamp(1.0, 2.5);
@@ -1117,63 +1134,39 @@ impl AgentEngine {
             Vec::new()
         };
 
-        let existing_session = self.store.get_session(&session_id)?;
-        let existing_created = existing_session
-            .as_ref()
-            .map(|s| s.created_at_ms)
-            .unwrap_or(now);
-        let is_placeholder_title = |t: &str| -> bool {
-            let trimmed = t.trim();
-            trimmed.is_empty()
-                || matches!(
-                    trimmed,
-                    "New Conversation"
-                        | "New conversation"
-                        | "新对话"
-                        | "新對話"
-                        | "新しい会話"
-                        | "새 대화"
-                        | "Neue Unterhaltung"
-                        | "Nueva conversación"
-                        | "Nouvelle conversation"
-                        | "Новый диалог"
-                )
-        };
-        let default_title = || -> String {
-            user_prompt
-                .lines()
-                .next()
-                .unwrap_or("New Session")
-                .chars()
-                .take(80)
-                .collect()
-        };
-        let title: String = if cfg.resume {
-            existing_session
-                .as_ref()
-                .map(|s| s.title.clone())
-                .filter(|t| !is_placeholder_title(t))
-                .unwrap_or_else(default_title)
-        } else {
-            default_title()
-        };
-        let workspace_root: String = if cfg.resume {
-            existing_session
-                .as_ref()
+        // Explicit expert selection exposes the deferred schema after the restored
+        // prefix. Registry restrictions, model choice and approval policy still apply.
+        if cfg.frozen_system_blocks.iter().any(|b| b.id == "active_expert_mentions") {
+            catalog.activate_tail(&["delegate_expert".into()], &self.registry);
+        }
+
+        // Offer search with admitted sources. The handler checks current permissions
+        // again for each source, including when the catalog survives a later turn.
+        if cfg.frozen_system_blocks.iter().any(|block| block.conversation_source_id().is_some()) {
+            catalog.activate_tail(&["document_search".into()], &self.registry);
+        }
+
+        self.store.with_write_tx(|tx| {
+            if tx.get_kv(&format!("conversation_tombstone:{session_id}"))?.is_some() {
+                return Err(nola_store::StoreError::Other("conversation_deleted".into()));
+            }
+            let existing = tx.get_session(&session_id)?;
+            let title = crate::conversation_title::run_title(
+                tx, &session_id, existing.as_ref().map(|s| s.title.as_str()), user_prompt,
+            )?;
+            let workspace_root = existing.as_ref()
+                .filter(|s| cfg.resume && !s.workspace_root.trim().is_empty())
                 .map(|s| s.workspace_root.clone())
-                .filter(|w| !w.trim().is_empty())
-                .unwrap_or_else(|| run_ctx.workspace_root.display().to_string())
-        } else {
-            run_ctx.workspace_root.display().to_string()
-        };
-        self.store.upsert_session(&Session {
-            id: session_id.clone(),
-            title,
-            workspace_root,
-            model_connection: Some(cfg.route.connection_id.clone()),
-            model_id: Some(cfg.route.model.clone()),
-            created_at_ms: existing_created,
-            updated_at_ms: now,
+                .unwrap_or_else(|| run_ctx.workspace_root.display().to_string());
+            tx.upsert_session(&Session {
+                id: session_id.clone(),
+                title,
+                workspace_root,
+                model_connection: Some(cfg.route.connection_id.clone()),
+                model_id: Some(cfg.route.model.clone()),
+                created_at_ms: existing.map_or(now, |s| s.created_at_ms),
+                updated_at_ms: now,
+            })
         })?;
 
         if cfg.resume {
@@ -1331,11 +1324,7 @@ impl AgentEngine {
                     exclude_sensitive,
                 );
                 if !recalled.is_empty() {
-                    let body = recalled
-                        .iter()
-                        .map(|m| format!("- [{}] {}: {}", m.namespace, m.title, m.content))
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let body = recalled.join("\n");
                     pending_reminders.push(RuntimeReminder {
                         tag: "recalled_memory".into(),
                         text: format!("Relevant persisted memories:\n{body}"),
@@ -1386,6 +1375,7 @@ impl AgentEngine {
             }
         }
         let mut persister = SessionStatePersister {
+            accounting,
             documents,
             run_id: run_id.map(str::to_owned),
             session_id: session_id.clone(),
@@ -1569,7 +1559,7 @@ impl AgentEngine {
             if steps == 1 && tools.iter().any(|schema| schema.name == "memory_search") {
                 pending_reminders.push(RuntimeReminder {
                     tag: "memory_lookup_guidance".into(),
-                    text: "For questions about the user's saved information, check memory_search before saying a detail is unknown or missing. A different language can hide lexical matches. Respect requests not to use memory.".into(),
+                    text: "For questions about the user's saved information, check memory_search before saying a detail is unknown or missing. A different language can hide lexical matches. When explicitly asked to verify with memory_search, call it even if the reminder contains a match. Respect requests not to use memory.".into(),
                 });
             }
             let step_reminders = std::mem::take(&mut pending_reminders);
@@ -1613,9 +1603,9 @@ impl AgentEngine {
                 Ok(())
             });
             restrict(&mut request)?;
-            let estimated_req_tokens = estimate_request_tokens(&request);
+            let mut components = nola_types::request_tokens(&request);
             let calibrated_est_input =
-                ((estimated_req_tokens as f64) * token_calibration).ceil() as usize;
+                ((components.total() as f64) * token_calibration).ceil() as usize;
             request.max_output_tokens = budget.clamp_output_limit_for_input(calibrated_est_input);
 
             let stream_reset_flag = Arc::new(AtomicBool::new(false));
@@ -1951,11 +1941,10 @@ impl AgentEngine {
                             &active_route.model,
                         )?;
                         request.history = history.clone();
-                        let post_est = ((estimate_request_tokens(&request) as f64)
-                            * token_calibration)
-                            .ceil() as usize;
-                        request.max_output_tokens = budget.clamp_output_limit_for_input(post_est);
                         restrict(&mut request)?;
+                        components = nola_types::request_tokens(&request);
+                        let post_est = (components.total() as f64 * token_calibration).ceil() as usize;
+                        request.max_output_tokens = budget.clamp_output_limit_for_input(post_est);
                         step_streamed_text = false;
                         step_streamed_trailing_newlines = 0;
                     }
@@ -1973,6 +1962,7 @@ impl AgentEngine {
                         checkpoint(&mut history, "", "")?;
                         request.history = history.clone();
                         restrict(&mut request)?;
+                        components = nola_types::request_tokens(&request);
                         step_streamed_text = false;
                         step_streamed_trailing_newlines = 0;
                         retried_image_fallback = true;
@@ -2032,14 +2022,16 @@ impl AgentEngine {
             // Calibrate local estimator using real server-reported input tokens.
             // Anthropic reports `input_tokens` excluding cached prompt tokens, so include
             // `cache_read_tokens` and `cache_write_tokens` for total prompt size.
-            let reported_input_tokens = if cfg.route.protocol == ModelProtocol::AnthropicMessages {
-                resp.usage
-                    .input_tokens
-                    .saturating_add(resp.usage.cache_read_tokens)
-                    .saturating_add(resp.usage.cache_write_tokens)
-            } else {
-                resp.usage.input_tokens
-            };
+            let reported_input_tokens = resp.usage.prompt_tokens(active_route.protocol == ModelProtocol::AnthropicMessages);
+            let stats = &mut persister.accounting;
+            let count = if resp.usage.usage_reported { &mut stats.reported } else { &mut stats.unreported };
+            *count = count.saturating_add(1);
+            stats.last = Some(PromptMeasurement {
+                model: active_route.model.clone(),
+                input: (resp.usage.usage_reported && reported_input_tokens > 0).then_some(reported_input_tokens),
+                components,
+            });
+            let estimated_req_tokens = components.total();
             if reported_input_tokens > 0 && estimated_req_tokens > 0 {
                 let ratio = (reported_input_tokens as f64) / (estimated_req_tokens as f64);
                 let clamped = ratio.clamp(1.0, 2.5);
@@ -2059,8 +2051,8 @@ impl AgentEngine {
                     }
                 }
             }
-            accumulate_usage(&mut total_usage, &step_usage);
-            accumulate_usage(&mut session_usage, &step_usage);
+            total_usage.accumulate(&step_usage);
+            session_usage.accumulate(&step_usage);
 
             let atif_step_idx = self.atif.as_ref().map(|atif| {
                 let extra = (resp.stop_reason == ModelStopReason::OutputLimit)
@@ -2328,7 +2320,7 @@ impl AgentEngine {
                         let names: Vec<String> = arr
                             .iter()
                             .filter_map(Value::as_str)
-                            .take(8)
+                            .take(nola_tools::MAX_TOOL_ACTIVATIONS)
                             .map(ToString::to_string)
                             .collect();
                         catalog.activate_tail(&names, &self.registry);
@@ -2877,15 +2869,6 @@ fn extract_context_aware_recall_query(prompt: &str, history: &[HistoryMessage]) 
         .join(" ")
 }
 
-fn accumulate_usage(dst: &mut TokenUsage, src: &TokenUsage) {
-    dst.input_tokens = dst.input_tokens.saturating_add(src.input_tokens);
-    dst.output_tokens = dst.output_tokens.saturating_add(src.output_tokens);
-    dst.cache_read_tokens = dst.cache_read_tokens.saturating_add(src.cache_read_tokens);
-    dst.cache_write_tokens = dst.cache_write_tokens.saturating_add(src.cache_write_tokens);
-    dst.reasoning_tokens = dst.reasoning_tokens.saturating_add(src.reasoning_tokens);
-    dst.usage_reported |= src.usage_reported;
-}
-
 /// Unified multi-factor memory recall across workspace, session, default, and intelligence namespaces:
 /// - Uses bilingual CJK 2-gram + FTS5 hybrid scoring (`store.search_memory_scored`)
 /// - Enforces minimum relevance threshold (`>= 0.20`) so weak matches never inject noise
@@ -2900,7 +2883,7 @@ fn recall_scoped_memories(
     limit: usize,
     max_tokens: usize,
     exclude_sensitive: bool,
-) -> Vec<MemoryItem> {
+) -> Vec<String> {
     let ws_ns = workspace_memory_namespace(workspace_root);
     let session_ns = format!("session:{session_id}");
     let namespaces = [
@@ -2913,202 +2896,71 @@ fn recall_scoped_memories(
         "global:reference", "global:other",
     ];
     let fetch_cap = limit.saturating_mul(6).clamp(24, 120);
-    let mut candidate_map: std::collections::HashMap<String, (MemoryItem, f64)> =
-        std::collections::HashMap::new();
-    if let Ok(scored) = store.search_memory_scored(query, Some(&namespaces), fetch_cap) {
-        for (item, rel) in scored {
-            candidate_map.insert(item.id.clone(), (item, rel));
-        }
-    }
-    if let Ok(rrf_hits) = store.hybrid_search_memories_rrf(Some(&namespaces), query, None, fetch_cap) {
-        for (item, rrf_score) in rrf_hits {
-            // Normalize RRF score (~0.015..0.04) into [0.22, 0.90] so strong semantic hits
-            // pass the relevance threshold even when lexical tokens differ.
-            let semantic_rel = (rrf_score * 22.0).clamp(0.22, 0.90);
-            candidate_map
-                .entry(item.id.clone())
-                .and_modify(|e| {
-                    if semantic_rel > e.1 {
-                        e.1 = (e.1 + semantic_rel * 0.35).min(1.0);
-                    }
-                })
-                .or_insert((item, semantic_rel));
-        }
-    }
-    if candidate_map.is_empty() {
-        return Vec::new();
-    }
-    let candidates: Vec<(MemoryItem, f64)> = candidate_map.into_values().collect();
+    let candidates = store.memory_recall_candidates(&namespaces, query, fetch_cap).unwrap_or_default();
+    use nola_types::memory::{score_memory_record, MemoryMetadata, MemorySensitivity, KIND_MEMORY_META};
     let now = now_ms();
-    let mut ranked: Vec<(MemoryItem, Value, f64)> = Vec::new();
-
+    let mut ranked = Vec::new();
     for (item, rel) in candidates {
-        if !(namespaces.contains(&item.namespace.as_str()))
-            || !item.eligible_for_context_recall() || rel < 0.20 {
-            continue;
-        }
-        if item.namespace == "code_memory" || item.tags.iter().any(|t| t == "code_memory") {
-            continue;
-        }
-        if item
-            .tags
-            .iter()
-            .any(|t| t.starts_with("ws:") && t != &ws_ns)
+        if !namespaces.contains(&item.namespace.as_str()) || !item.eligible_for_context_recall()
+            || rel < 0.20 || item.tags.iter().any(|t| t == "code_memory" || (t.starts_with("ws:") && t != &ws_ns))
         {
             continue;
         }
-
-        let meta_val = store
-            .get_module_record::<Value>("memory_meta", &item.id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| json!({}));
-        if let Some(scope) = meta_val.get("scope").and_then(Value::as_str) {
-            if scope != "global" && scope.strip_prefix("conversation:") != Some(session_id)
-                && scope.strip_prefix("workspace:") != Some(ws_ns.as_str())
-            {
-                continue;
-            }
-        }
-        // Never recall superseded/tombstoned or bi-temporally expired memories!
-        if meta_val
-            .get("superseded_by")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
-            || meta_val
-                .get("valid_until_ms")
-                .and_then(|v| v.as_i64())
-                .is_some_and(|ts| ts > 0 && ts <= now)
+        let Ok(metadata) = store.get_module_record::<MemoryMetadata>(KIND_MEMORY_META, &item.id) else {
+            continue;
+        };
+        let meta = metadata.unwrap_or_default();
+        if !meta.scope.permits_recall(session_id, &ws_ns, workspace_root)
+            || !meta.is_active_at(now) || meta.confidence < 0.35
+            || (exclude_sensitive && meta.sensitivity == MemorySensitivity::Sensitive)
         {
             continue;
         }
-        let sensitivity = meta_val
-            .get("sensitivity")
-            .and_then(|v| v.as_str())
-            .unwrap_or("normal");
-        if exclude_sensitive && sensitivity.eq_ignore_ascii_case("sensitive") {
-            continue;
-        }
-        let confidence = meta_val
-            .get("confidence")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.8)
-            .clamp(0.0, 1.0);
-        if confidence < 0.35 {
-            continue;
-        }
-        let importance = meta_val
-            .get("importance")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.55)
-            .clamp(0.0, 1.0);
-        let pinned = meta_val
-            .get("pinned")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let access_count = meta_val
-            .get("access_count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-
-        let age_days = ((now.saturating_sub(item.updated_at_ms)).max(0) as f64) / 86_400_000.0;
-        let recency = if pinned {
-            1.0
-        } else {
-            0.45 + 0.55 * 0.5_f64.powf(age_days / 45.0)
-        };
-        let ns_boost = if item.namespace == ws_ns || item.namespace == session_ns {
-            1.15
-        } else {
-            1.0
-        };
-        let access_boost = (1.0 + ((access_count as f64) + 1.0).ln() * 0.08).min(1.25);
-        let pin_boost = if pinned { 1.20 } else { 1.0 };
-        let final_score = rel
-            * recency
-            * (0.65 + 0.55 * importance)
-            * (0.55 + 0.45 * confidence)
-            * access_boost
-            * pin_boost
-            * ns_boost;
-        ranked.push((item, meta_val, final_score));
+        let boost = if item.namespace == ws_ns || item.namespace == session_ns { 1.15 } else { 1.0 };
+        let score = score_memory_record(&item, &meta, rel, now) * boost;
+        ranked.push((item, score));
     }
 
     ranked.sort_by(|a, b| {
-        b.2.partial_cmp(&a.2)
+        b.1.partial_cmp(&a.1)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms))
     });
 
     let mut out = Vec::new();
     let mut used_tokens = 0usize;
-    let mut seen = BTreeSet::new();
-    for (item, mut meta_val, _) in ranked {
+    for (item, _) in ranked {
         if out.len() >= limit {
             break;
         }
-        if !seen.insert(item.id.clone()) {
-            continue;
-        }
-        let item_tokens =
-            estimate_text_tokens(&item.title) + estimate_text_tokens(&item.content) + 12;
-        if !out.is_empty() && used_tokens.saturating_add(item_tokens) > max_tokens {
+        let line = format!("- [memory_id={}] [{}] {}: {}", item.id, item.namespace, item.title, item.content);
+        let item_tokens = estimate_text_tokens(&line) + 1;
+        if used_tokens.saturating_add(item_tokens) > max_tokens {
             continue;
         }
         used_tokens = used_tokens.saturating_add(item_tokens);
-        if let Some(obj) = meta_val.as_object_mut() {
-            let next_count = obj
-                .get("access_count")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                .saturating_add(1);
-            obj.insert("access_count".into(), json!(next_count));
-            obj.insert("last_accessed_ms".into(), json!(now));
-            let _ = store.put_module_record("memory_meta", &item.id, &meta_val);
-        }
-        out.push(item);
+        let _ = store.update_module_record(KIND_MEMORY_META, &item.id, |meta: &mut MemoryMetadata| {
+            meta.access_count = meta.access_count.saturating_add(1);
+            meta.last_accessed_ms = Some(now);
+            true
+        });
+        out.push(line);
     }
     out
 }
 
-fn format_compaction_transcript_entry(msg: &HistoryMessage, concise_retry: bool) -> String {
+fn format_compaction_transcript_entry(msg: &HistoryMessage, limit: usize) -> String {
+    let excerpt = |text: &str| head_tail_truncate(text, limit).unwrap_or_else(|| text.to_owned());
     match msg {
-        HistoryMessage::User { content, .. } => {
-            let snippet: String = content
-                .chars()
-                .take(if concise_retry { 600 } else { 1_200 })
-                .collect();
-            format!("USER: {snippet}")
+        HistoryMessage::User { content, .. } => format!("USER: {}", excerpt(content)),
+        HistoryMessage::Assistant { content, tool_calls, .. } => {
+            let names: Vec<_> = tool_calls.iter().map(|tc| tc.name.as_str()).collect();
+            let tools = if names.is_empty() { String::new() } else { format!(" [tools: {}]", names.join(", ")) };
+            format!("ASSISTANT{tools}: {}", excerpt(content))
         }
-        HistoryMessage::Assistant {
-            content,
-            tool_calls,
-            ..
-        } => {
-            let snippet: String = content
-                .chars()
-                .take(if concise_retry { 500 } else { 1_000 })
-                .collect();
-            if tool_calls.is_empty() {
-                format!("ASSISTANT: {snippet}")
-            } else {
-                let names: Vec<&str> = tool_calls.iter().map(|tc| tc.name.as_str()).collect();
-                format!("ASSISTANT [tools: {}]: {snippet}", names.join(", "))
-            }
-        }
-        HistoryMessage::Tool {
-            tool_name,
-            payload,
-            is_error,
-            ..
-        } => {
-            let snippet: String = payload
-                .to_model_string()
-                .chars()
-                .take(if concise_retry { 300 } else { 600 })
-                .collect();
+        HistoryMessage::Tool { tool_name, payload, is_error, .. } => {
             let status = if *is_error { "ERR" } else { "OK" };
-            format!("TOOL({tool_name}, {status}): {snippet}")
+            format!("TOOL({tool_name}, {status}): {}", excerpt(&payload.to_model_string()))
         }
     }
 }
@@ -3118,56 +2970,46 @@ fn build_compaction_summary_request(
     concise_retry: bool,
     limit: usize,
 ) -> StructuredModelRequest {
-    // Bidirectional head + tail sampling: preserve the earliest ~30% (original goal,
-    // prior summary, initial constraints) AND the newest ~70% (latest discoveries, edits,
-    // and errors right before the retained tail) so critical recent progress is NEVER dropped!
-    let max_transcript_chars = if concise_retry { 12_000 } else { 24_000 };
-    let entries: Vec<String> = slice
-        .iter()
-        .map(|m| format_compaction_transcript_entry(m, concise_retry))
-        .collect();
-    let total_all_chars: usize = entries.iter().map(String::len).sum();
-    let lines: Vec<String> = if total_all_chars <= max_transcript_chars {
-        entries
-    } else {
-        let head_budget = (max_transcript_chars * 30) / 100;
-        let tail_budget = max_transcript_chars.saturating_sub(head_budget);
-        let mut head_lines = Vec::new();
-        let mut head_chars = 0usize;
-        let mut head_end = 0usize;
-        for (idx, entry) in entries.iter().enumerate() {
-            if !head_lines.is_empty() && head_chars.saturating_add(entry.len()) > head_budget {
-                break;
+    // Use one character budget across roles and languages. Only format the
+    // middle of a long history if the start and the recent work both fit.
+    let budget = if concise_retry { 12_000 } else { 24_000 };
+    let mut lines = Vec::new();
+    let mut remaining: usize = budget;
+    for msg in slice {
+        let entry = format_compaction_transcript_entry(msg, budget);
+        let size = entry.chars().count() + 1;
+        if size > remaining {
+            // The full transcript does not fit. Reserve 70% for the latest work.
+            let mut head = budget * 3 / 10;
+            lines.retain_mut(|line: &mut String| {
+                if head < 256 { return false; }
+                if let Some(short) = head_tail_truncate(line, head - 64) {
+                    *line = short;
+                }
+                head = head.saturating_sub(line.chars().count() + 1);
+                true
+            });
+            if lines.is_empty() {
+                lines.push(head_tail_truncate(&entry, head - 64).unwrap_or(entry));
             }
-            head_chars = head_chars.saturating_add(entry.len());
-            head_lines.push(entry.clone());
-            head_end = idx + 1;
-        }
-
-        let mut tail_rev = Vec::new();
-        let mut tail_chars = 0usize;
-        let mut tail_start = entries.len();
-        for idx in (head_end..entries.len()).rev() {
-            let entry = &entries[idx];
-            if !tail_rev.is_empty() && tail_chars.saturating_add(entry.len()) > tail_budget {
-                break;
+            let mut pending = slice[lines.len()..].iter();
+            let mut tail = Vec::new();
+            let mut space = budget * 7 / 10;
+            while space >= 256 {
+                let Some(msg) = pending.next_back() else { break };
+                let entry = format_compaction_transcript_entry(msg, space - 128);
+                space = space.saturating_sub(entry.chars().count() + 1);
+                tail.push(entry);
             }
-            tail_chars = tail_chars.saturating_add(entry.len());
-            tail_rev.push(entry.clone());
-            tail_start = idx;
+            if pending.len() > 0 {
+                lines.push(format!("... [{} middle messages omitted] ...", pending.len()));
+            }
+            lines.extend(tail.into_iter().rev());
+            break;
         }
-        tail_rev.reverse();
-
-        let omitted = tail_start.saturating_sub(head_end);
-        let mut combined = head_lines;
-        if omitted > 0 {
-            combined.push(format!(
-                "... [{omitted} middle messages omitted for summary budget; preserve both original goal above and latest progress below] ..."
-            ));
-        }
-        combined.extend(tail_rev);
-        combined
-    };
+        remaining -= size;
+        lines.push(entry);
+    }
     let transcript = lines.join("\n");
     let sys_text = if concise_retry {
         "Previous summary exceeded output length or emitted no final text. Output ONLY a terse plain-text handoff under 400 words directly in the main response (no reasoning preamble) covering: (1) Goal & Constraints, (2) Files Modified, (3) Active Errors/output_ids, (4) Latest Progress & Next Step."
@@ -3177,7 +3019,7 @@ fn build_compaction_summary_request(
     StructuredModelRequest {
         frozen_system_prefix: vec![FrozenSystemBlock {
             id: "compaction_summarizer".into(),
-            text: format!("{sys_text} Aim to halve the entire prior request including its fixed instructions, tools and retained messages. Limit the summary to {limit} tokens."),
+            text: format!("{sys_text} Preserve exact identifiers, dates, quantities and range endpoints. Do not treat excerpts as complete lists or infer missing values. Limit the summary to {limit} tokens."),
         }],
         prefix_stable_tools: Vec::new(),
         history: vec![HistoryMessage::User {

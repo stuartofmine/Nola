@@ -101,31 +101,9 @@ public final class ContactsDataSource: DataSource, @unchecked Sendable {
     
     /// Fetch contacts with upcoming birthdays in the given range.
     public func fetchEvents(in range: DateInterval) async throws -> [RawEvent] {
-        let logger = Logger()
-        // Request access if not already authorized
-        let currentStatus = CNContactStore.authorizationStatus(for: .contacts)
-        logger.log(.debug, "ContactsDataSource", "Permission status check", metadata: ["status": String(currentStatus.rawValue)])
-        
-        if currentStatus == .notDetermined {
-            do {
-                let granted = try await store.requestAccess(for: .contacts)
-                logger.log(.debug, "ContactsDataSource", "Access request result", metadata: ["granted": granted ? "true" : "false"])
-                if !granted {
-                    throw DataSourceError.permissionDenied(source: "Contacts")
-                }
-            } catch {
-                logger.log(.error, "ContactsDataSource", "Request failed", metadata: ["error": error.localizedDescription])
-                throw DataSourceError.permissionDenied(source: "Contacts")
-            }
-        } else if currentStatus != .authorized {
-            throw DataSourceError.permissionDenied(source: "Contacts")
+        guard DataSourcePermissionManager.shared.getPermissionStatus(for: .contacts).isAuthorized else {
+            throw DataSourceError.permissionDenied(source: DataSourceType.contacts.displayName)
         }
-        
-        return try await readBirthdays(in: range)
-    }
-
-    func readBirthdays(in range: DateInterval) async throws -> [RawEvent] {
-        guard DataSourcePermissionManager.shared.checkContactsPermission().isAuthorized else { return [] }
         let logger = Logger()
         // Perform contact enumeration on background thread (blocking operation)
         // CNContactStore is safe to use off main thread
@@ -193,41 +171,10 @@ public final class CalendarsDataSource: DataSource, @unchecked Sendable {
     
     @MainActor
     public func fetchEvents(in range: DateInterval) async throws -> [RawEvent] {
-        // Create a new store instance each time to ensure we get the latest authorization status
-        let store = EKEventStore()
-        
-        // Request access if needed (iOS 17+: use requestFullAccessToEvents)
-        if #available(iOS 17.0, *) {
-            do {
-                let granted = try await store.requestFullAccessToEvents()
-                Logger().log(.debug, "CalendarsDataSource", "iOS 17+ requestFullAccessToEvents", metadata: ["granted": "\(granted)"])
-                if !granted {
-                    throw DataSourceError.permissionDenied(source: "Calendars")
-                }
-            } catch {
-                Logger().log(.error, "CalendarsDataSource", "Access request failed", metadata: ["error": "\(error)"])
-                throw DataSourceError.permissionDenied(source: "Calendars")
-            }
-        } else {
-            // iOS 16 and earlier
-            do {
-                let granted = try await store.requestAccess(to: .event)
-                Logger().log(.debug, "CalendarsDataSource", "iOS 16- requestAccess", metadata: ["granted": "\(granted)"])
-                if !granted {
-                    throw DataSourceError.permissionDenied(source: "Calendars")
-                }
-            } catch {
-                Logger().log(.error, "CalendarsDataSource", "Access request failed", metadata: ["error": "\(error)"])
-                throw DataSourceError.permissionDenied(source: "Calendars")
-            }
+        guard DataSourcePermissionManager.shared.getPermissionStatus(for: .calendars).isAuthorized else {
+            throw DataSourceError.permissionDenied(source: DataSourceType.calendars.displayName)
         }
-        
-        return readCalendarEvents(in: range, store: store)
-    }
-
-    @MainActor
-    func readCalendarEvents(in range: DateInterval, store: EKEventStore = EKEventStore()) -> [RawEvent] {
-        guard AuthorizationStatus(from: EKEventStore.authorizationStatus(for: .event)).isAuthorized else { return [] }
+        let store = EKEventStore()
         let predicate = store.predicateForEvents(withStart: range.start, end: range.end, calendars: nil)
         let ekEvents = store.events(matching: predicate)
         
@@ -256,41 +203,10 @@ public final class RemindersDataSource: DataSource, @unchecked Sendable {
     
     @MainActor
     public func fetchEvents(in range: DateInterval) async throws -> [RawEvent] {
-        // Create a new store instance each time to ensure we get the latest authorization status
-        let store = EKEventStore()
-        
-        // Request access if needed (iOS 17+: use requestFullAccessToReminders)
-        if #available(iOS 17.0, *) {
-            do {
-                let granted = try await store.requestFullAccessToReminders()
-                Logger().log(.debug, "RemindersDataSource", "iOS 17+ requestFullAccessToReminders", metadata: ["granted": "\(granted)"])
-                if !granted {
-                    throw DataSourceError.permissionDenied(source: "Reminders")
-                }
-            } catch {
-                Logger().log(.error, "RemindersDataSource", "Access request failed", metadata: ["error": "\(error)"])
-                throw DataSourceError.permissionDenied(source: "Reminders")
-            }
-        } else {
-            // iOS 16 and earlier
-            do {
-                let granted = try await store.requestAccess(to: .reminder)
-                Logger().log(.debug, "RemindersDataSource", "iOS 16- requestAccess", metadata: ["granted": "\(granted)"])
-                if !granted {
-                    throw DataSourceError.permissionDenied(source: "Reminders")
-                }
-            } catch {
-                Logger().log(.error, "RemindersDataSource", "Access request failed", metadata: ["error": "\(error)"])
-                throw DataSourceError.permissionDenied(source: "Reminders")
-            }
+        guard DataSourcePermissionManager.shared.getPermissionStatus(for: .reminders).isAuthorized else {
+            throw DataSourceError.permissionDenied(source: DataSourceType.reminders.displayName)
         }
-        
-        return try await readReminders(in: range, store: store)
-    }
-
-    @MainActor
-    func readReminders(in range: DateInterval, store: EKEventStore = EKEventStore()) async throws -> [RawEvent] {
-        guard AuthorizationStatus(from: EKEventStore.authorizationStatus(for: .reminder)).isAuthorized else { return [] }
+        let store = EKEventStore()
         let predicate = store.predicateForReminders(in: nil) // All calendars
         
         // fetchReminders callback executes on main thread

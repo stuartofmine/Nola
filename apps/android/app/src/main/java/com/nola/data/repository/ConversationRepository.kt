@@ -391,18 +391,9 @@ class ConversationRepositoryImpl @Inject constructor(
     }
 
     private fun canonicalMessages(id: String): List<ConversationMessage> {
-        val projection = applicationRuntime.loadConversationProjectionV1(id)
-        val heads = mutableListOf<JsonObject>()
-        var before: Long? = null
-        do {
-            val window = applicationRuntime.loadConversationProjectionWindowV1(id, before, 128, 16384)
-            require(window.projection.revision == projection.revision) { "Conversation changed during journal history read" }
-            heads += window.assistantJournalHeads
-            val next = if (window.hasMore) checkNotNull(window.beforeOrdinal) else null
-            require(next == null || before == null || next < before)
-            before = next
-        } while (before != null)
-        return CanonicalConversationProjector.project(assistantJournal.overlay(projection, heads))
+        val window = applicationRuntime.loadConversationProjectionWindowV1(id)
+        check(!window.hasMore)
+        return CanonicalConversationProjector.project(assistantJournal.overlay(window.projection, window.assistantJournalHeads))
     }
 
     private fun archivedMessageIDs(id: String): Set<String> = applicationRuntime

@@ -46,7 +46,7 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let source: String
     let title: String
     let summary: String?
-    let section: String?
+    let section: String
     let action_kind: String?
     let interaction_request_id: String?
     let progress_text: String?
@@ -63,29 +63,6 @@ nonisolated struct AppleActivityEntry: Decodable, Identifiable, Hashable, Sendab
     let tier: String?
     let actions: [AppleActivityAction]?
     var date: Date { Date(timeIntervalSince1970: Double(created_at_ms) / 1000) }
-
-    var resolvedSection: String {
-        if let section, !section.isEmpty { return section }
-        if needs_response || status == "failed" || status == "error" || status == "waiting" || status == "waiting_input" || status == "waiting_for_input" {
-            return "attention"
-        }
-        if status == "running" || status == "in_progress" {
-            return "running"
-        }
-        return "outcome"
-    }
-
-    var resolvedActionKind: String {
-        if let action_kind, !action_kind.isEmpty { return action_kind }
-        switch resolvedSection {
-        case "attention":
-            return (status == "failed" || status == "error") ? "retry" : "reply"
-        case "running":
-            return "inspect"
-        default:
-            return "open"
-        }
-    }
 
     var displaySummary: String {
         let candidate = (summary ?? progress_text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -3,6 +3,7 @@ package com.nola.ui.screen.chat
 import com.nola.ui.components.dismissImeOnBlankTap
 import com.nola.ui.components.normalizeLatexForMarkwon
 import com.nola.ui.components.NolaRootPageTitle
+import com.nola.ui.components.NolaSize
 import com.nola.ui.components.NolaListSearch
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -230,11 +231,12 @@ fun ConversationListScreen(
         contentWindowInsets = WindowInsets(0),
         topBar = {
             NolaRootPageTitle(stringResource(R.string.conversations_title), Modifier.padding(horizontal = nolaPageGutter())) {
+                val actionTarget = Modifier.size(NolaSize.rowCompact, NolaSize.rowStandard)
                 if (showControls) {
                     Box {
                         IconButton(
                             onClick = { focusManager.clearFocus(); filterExpanded = true },
-                            modifier = Modifier.testTag("chat.conversations.filter").semantics { selected = needsResponseOnly },
+                            modifier = actionTarget.testTag("chat.conversations.filter").semantics { selected = needsResponseOnly },
                         ) {
                             Icon(Icons.Filled.FilterList, stringResource(R.string.conversations_filter), Modifier.size(21.dp))
                         }
@@ -252,7 +254,7 @@ fun ConversationListScreen(
                         }
                     }
                 }
-                IconButton(onClick = onNewConversation, modifier = Modifier.size(48.dp).testTag("chat.conversations.new")) {
+                IconButton(onClick = onNewConversation, modifier = actionTarget.testTag("chat.conversations.new")) {
                     Icon(painterResource(R.drawable.nola_edit), stringResource(R.string.chat_new_chat))
                 }
             }

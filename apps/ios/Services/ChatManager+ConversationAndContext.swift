@@ -74,9 +74,6 @@ extension ChatManager {
                 }
                 conversationExecutions[conv.id] = session
             }
-            Task.detached { [weak self] in
-                await self?.createRemoteConversationIfNeeded(conversation: conv)
-            }
             return conv.id
         } catch {
             logger.log(.error, "ChatManager", "Failed to create conversation", metadata: ["error": error.localizedDescription])
@@ -84,38 +81,6 @@ extension ChatManager {
         }
     }
 
-    public func appendMessageToConversation(conversationId: UUID, message: ConversationMessage) throws {
-        guard let store = container.conversationStore else { return }
-        var shouldSyncTitle = false
-        if message.role == .user, let local = store as? LocalConversationStore {
-            _ = try local.refreshFirstMessageTitle(conversationId: conversationId)
-        } else if message.role == .user,
-           let conversation = try? store.getConversation(conversationId: conversationId),
-           isDefaultConversationTitle(conversation.title) {
-            let existingUserMessages = (try? store.getMessages(conversationId: conversationId, limit: 0)) ?? []
-            let hasExistingTitleCandidate = existingUserMessages.contains {
-                $0.role == .user && firstQueryTitle(from: $0.text) != nil
-            }
-            if !hasExistingTitleCandidate, let title = firstQueryTitle(from: message.text) {
-                try store.updateConversationTitle(conversationId: conversationId, title: title)
-                shouldSyncTitle = true
-            }
-        }
-        if !isRunningUnitTests,
-           shouldSyncTitle,
-           canAttemptRemoteChatSync(conversationId: conversationId),
-           let title = firstQueryTitle(from: message.text) {
-            Task.detached { [weak self] in
-                await self?.updateRemoteConversationTitleIfNeeded(conversationId: conversationId, title: title)
-            }
-        }
-        if !isRunningUnitTests, canAttemptRemoteChatSync(conversationId: message.conversationId) {
-            Task.detached { [weak self] in
-                await self?.appendRemoteMessageIfNeeded(message)
-            }
-        }
-    }
-    
     public func selectModel(_ model: ModelInfo, persistAsDefault: Bool = true) {
         self.selectedModelInfo = model
         updateCachedHostPinnedSHA256(for: currentConversationId, model: model)
@@ -185,7 +150,7 @@ extension ChatManager {
         }
         conversation.executionBackend = normalized
         conversation.lastActiveAt = Date()
-        try store.upsertConversation(conversation)
+        try store.updateConversationConfiguration(conversation)
         currentExecutionBackend = normalized
     }
 
@@ -517,7 +482,7 @@ extension ChatManager {
         conversation.knowledgePoints = knowledgePoints.trimmingCharacters(in: .whitespacesAndNewlines)
         conversation.wiki = wiki.trimmingCharacters(in: .whitespacesAndNewlines)
         conversation.lastActiveAt = Date()
-        try store.upsertConversation(conversation)
+        try store.updateConversationConfiguration(conversation)
         return convId
     }
 
@@ -538,7 +503,7 @@ extension ChatManager {
                   let store = container.conversationStore as? any ConversationRemoteTurnStore else {
                 throw IOSApplicationRuntimeError.rejected("Host context maintenance is unavailable while its execution owner is unresolved")
             }
-            let snapshot = try container.applicationRuntime.loadConversation(id: convId.uuidString)
+            let snapshot = try container.applicationRuntime.loadConversationTail(id: convId.uuidString)
             guard let owner = try store.confirmedTerminalOwner(conversationID: convId.uuidString,
                 observedMessage: snapshot?.messages.last) else {
                 throw IOSApplicationRuntimeError.rejected("Host context maintenance requires a confirmed conversation admission")
@@ -546,8 +511,8 @@ extension ChatManager {
             let receipt = try await provider.compactContext(owner: owner)
             await execution.restoreRemoteJournalIfNeeded()
             let notice = receipt.compacted
-                ? String(format: NSLocalizedString("chat.context.host.compacted", value: "Host context compacted (%lld archived items).", comment: "Authoritative Host maintenance result"), Int64(receipt.context.replaced_item_count))
-                : NSLocalizedString("chat.context.host.no_history", value: "No complete historical turn is available to compact on the Host.", comment: "Host maintenance had no eligible history")
+                ? String(localized: "chat.context.host.compacted")
+                : String(localized: "chat.context.host.no_history")
             return (convId, notice)
         }
         _ = try await ctx.compactConversation(

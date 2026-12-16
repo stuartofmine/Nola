@@ -28,7 +28,7 @@ import Observation
             return .init(execution_id: prepared.run_id, envelope: try await owner.prepareEditedRoomExecution(prepared))
         }
         if let parent = receipt.input.parentMessageID, let parentOwner = receipt.input.conversationID {
-            guard let manifest = try service.expertMessageSource(conversationID: parentOwner, messageID: parent),
+            guard let manifest = try service.expertManifest(conversationID: parentOwner, messageID: parent),
                   let entry = manifest.entries.first(where: { $0.child_submission_id == receipt.id }),
                   entry.participant.context_conversation_id == context else { throw MacEditedResendError.sourceUnavailable }
             let envelope = try owner.capturedExpertRoomEnvelope(contextID: context, text: receipt.input.text, entry: entry)
@@ -73,7 +73,7 @@ import Observation
         } else {
             var expert: AppleExpertMessageEntry<MacCanonicalJSONValue>?
             if let parent = receipt.input.parentMessageID, let parentOwner = receipt.input.conversationID {
-                guard let manifest = try repository.makeAgentRoomService().expertMessageSource(conversationID: parentOwner, messageID: parent),
+                guard let manifest = try repository.makeAgentRoomService().expertManifest(conversationID: parentOwner, messageID: parent),
                       let entry = manifest.entries.first(where: { $0.child_submission_id == receipt.id }),
                       entry.participant.context_conversation_id == contextID else { throw MacEditedResendError.sourceUnavailable }
                 expert = entry

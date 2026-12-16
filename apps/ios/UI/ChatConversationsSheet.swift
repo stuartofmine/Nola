@@ -170,23 +170,14 @@ nonisolated struct IOSConversationListPreview: Sendable {
 }
 
 nonisolated enum IOSConversationOrganizationStore {
-    static let pinnedKey = "nola.ios.pinnedConversations"
     static let archivedKey = "nola.ios.archivedConversations"
 
     static func normalizedKey(for id: UUID) -> String {
         id.uuidString.lowercased()
     }
 
-    static func loadPinned(defaults: UserDefaults = .standard) -> Set<String> {
-        Set((defaults.stringArray(forKey: pinnedKey) ?? []).map { $0.lowercased() })
-    }
-
     static func loadArchived(defaults: UserDefaults = .standard) -> Set<String> {
         Set((defaults.stringArray(forKey: archivedKey) ?? []).map { $0.lowercased() })
-    }
-
-    static func savePinned(_ ids: Set<String>, defaults: UserDefaults = .standard) {
-        defaults.set(Array(ids).sorted(), forKey: pinnedKey)
     }
 
     static func saveArchived(_ ids: Set<String>, defaults: UserDefaults = .standard) {
@@ -225,7 +216,6 @@ struct ChatConversationsList: View {
     @State private var previewRefreshRevision = 0
     @State private var needsResponseOnly = false
     @State private var persistedWaitingIDs: Set<UUID> = []
-    @State private var pinnedIDs: Set<UUID> = []
     @State private var pinReadFailure: (host: String, retryAfter: ContinuousClock.Instant)?
     @State private var hostPins: [String: WebAgentProvider.ConversationPin] = [:]
     @State private var writingIDs: Set<UUID> = []
@@ -249,21 +239,13 @@ struct ChatConversationsList: View {
         let revision: Int
     }
 
-    private var visibleConversations: [IOSConversationDirectoryEntry] {
-        let candidates = conversations.filter { !needsResponseOnly || waiting($0.id) }
-        let term = query
-        guard !term.isEmpty else { return candidates }
-        return candidates.filter {
-            title($0).localizedStandardContains(term) || previews[$0.id]?.matches(term) == true
-        }
+    private func isPinned(_ row: IOSConversationDirectoryEntry) -> Bool {
+        guard row.hostBaseURL != nil else { return row.isPinned }
+        return hostPins[row.canonicalID]?.isPinned ?? row.isPinned
     }
 
-    private func isPinned(_ id: UUID) -> Bool {
-        pinnedIDs.contains(id)
-    }
-
-    private func isArchived(_ id: UUID) -> Bool {
-        !isPinned(id) && archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: id))
+    private func isArchived(_ row: IOSConversationDirectoryEntry) -> Bool {
+        !isPinned(row) && archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id))
     }
 
     private func pairedProvider(for row: IOSConversationDirectoryEntry) -> WebAgentProvider? {
@@ -302,8 +284,8 @@ struct ChatConversationsList: View {
     private func organize(_ id: UUID, archive: Bool) {
         guard let row = conversations.first(where: { $0.id == id }), writingIDs.insert(id).inserted else { return }
         let key = IOSConversationOrganizationStore.normalizedKey(for: id)
-        let wasPinned = isPinned(id)
-        let willArchive = archive && !isArchived(id)
+        let wasPinned = isPinned(row)
+        let willArchive = archive && !isArchived(row)
         Task {
             defer { writingIDs.remove(id) }
             do {
@@ -323,25 +305,28 @@ struct ChatConversationsList: View {
 
     private func removeOrganizationState(for id: UUID) {
         let key = IOSConversationOrganizationStore.normalizedKey(for: id)
-        pinnedIDs.remove(id)
         if archivedIDs.remove(key) != nil {
             IOSConversationOrganizationStore.saveArchived(archivedIDs)
         }
     }
 
-    private var pinnedConversations: [IOSConversationDirectoryEntry] {
-        visibleConversations.filter { isPinned($0.id) && !isArchived($0.id) }
-    }
-
-    private var regularConversations: [IOSConversationDirectoryEntry] {
-        visibleConversations.filter { !isPinned($0.id) && !isArchived($0.id) }
-    }
-
-    private var archivedConversations: [IOSConversationDirectoryEntry] {
-        visibleConversations.filter { isArchived($0.id) }
+    private func sections() -> (pinned: [IOSConversationDirectoryEntry], regular: [IOSConversationDirectoryEntry], archived: [IOSConversationDirectoryEntry]) {
+        let term = query
+        var pinned = [IOSConversationDirectoryEntry]()
+        var regular = [IOSConversationDirectoryEntry]()
+        var archived = [IOSConversationDirectoryEntry]()
+        for row in conversations {
+            if needsResponseOnly && !waiting(row.id) { continue }
+            guard term.isEmpty || title(row).localizedStandardContains(term) || previews[row.id]?.matches(term) == true else { continue }
+            if isPinned(row) { pinned.append(row) }
+            else if archivedIDs.contains(IOSConversationOrganizationStore.normalizedKey(for: row.id)) { archived.append(row) }
+            else { regular.append(row) }
+        }
+        return (pinned, regular, archived)
     }
 
     var body: some View {
+        let (pinnedConversations, regularConversations, archivedConversations) = sections()
         VStack(spacing: 0) {
             pinnedTopBar
                 .padding(.horizontal, pageInset)
@@ -373,7 +358,7 @@ struct ChatConversationsList: View {
                 emptyConversationsView
                     .listRowSeparator(.hidden)
                     .listRowBackground(DesignTokens.backgroundColor)
-            } else if loadError == nil && visibleConversations.isEmpty {
+            } else if loadError == nil && pinnedConversations.isEmpty && regularConversations.isEmpty && archivedConversations.isEmpty {
                 if !query.isEmpty && !IOSConversationListPreview.missing(in: conversations, cache: previews, visit: previewRefreshRevision).isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity)
@@ -505,11 +490,10 @@ struct ChatConversationsList: View {
         }
         .alert(String(localized: "chat.conversations.rename", defaultValue: "Rename Conversation"), isPresented: Binding(
             get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }
-        )) {
+        ), presenting: renameTarget) { target in
             TextField(String(localized: "chat.conversations.title_field", defaultValue: "Title"), text: $renameDraft)
             Button(L10n.cancel, role: .cancel) { renameTarget = nil }
             Button(L10n.done) {
-                guard let target = renameTarget else { return }
                 renameTarget = nil
                 let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty, trimmed != target.baseline else { return }
@@ -598,8 +582,8 @@ struct ChatConversationsList: View {
                     if query.isEmpty { await loadPreview(conversation) }
                 }
                 .contextMenu {
-                    let pinned = isPinned(conversation.id)
-                    let archived = isArchived(conversation.id)
+                    let pinned = isPinned(conversation)
+                    let archived = isArchived(conversation)
                     Button(
                         pinned
                             ? String(localized: "chat.conversations.unpin", defaultValue: "Unpin")
@@ -654,7 +638,7 @@ struct ChatConversationsList: View {
         .listRowBackground(DesignTokens.backgroundColor)
         .listRowInsets(EdgeInsets(top: 0, leading: pageInset, bottom: 0, trailing: pageInset))
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            let pinned = isPinned(conversation.id)
+            let pinned = isPinned(conversation)
             Button {
                 togglePin(conversation.id)
             } label: {
@@ -689,7 +673,7 @@ struct ChatConversationsList: View {
                 .tint(DesignTokens.choiceSelectedFillColor)
             }
 
-            let archived = isArchived(conversation.id)
+            let archived = isArchived(conversation)
             Button {
                 toggleArchive(conversation.id)
             } label: {
@@ -704,6 +688,18 @@ struct ChatConversationsList: View {
         }
     }
 
+    private func startConversation() {
+        dismissSearchKeyboard()
+        guard let id = container.chatManager.startConversation(title: nil, language: nil) else {
+            loadError = String(localized: "chat.history.create_failed")
+            return
+        }
+        // The snapshot predates this conversation. Invalidate any older read as well.
+        directoryRequest = nil
+        directorySnapshot = nil
+        onSelect(id)
+    }
+
     private var emptyConversationsView: some View {
         VStack(spacing: 12) {
             Image(systemName: "bubble.left.and.bubble.right")
@@ -716,14 +712,7 @@ struct ChatConversationsList: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-            Button {
-                dismissSearchKeyboard()
-                if let id = container.chatManager.startConversation(title: nil, language: nil) {
-                    onSelect(id)
-                } else {
-                    loadError = String(localized: "chat.history.create_failed")
-                }
-            } label: {
+            Button(action: startConversation) {
                 Label(String(localized: "chat.history.empty.action"), systemImage: "square.and.pencil")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DesignTokens.contentColor)
@@ -760,12 +749,7 @@ struct ChatConversationsList: View {
                     .accessibilityValue(needsResponseOnly ? Text("workspace.today.needsResponse") : Text("activity.all"))
                     .accessibilityIdentifier("chat.conversations.filter")
                 }
-                Button {
-                    dismissSearchKeyboard()
-                    if let id = container.chatManager.startConversation(title: nil, language: nil) {
-                        onSelect(id)
-                    } else { loadError = String(localized: "chat.history.create_failed") }
-                } label: {
+                Button(action: startConversation) {
                     Image("nola-edit").renderingMode(.template).resizable().scaledToFit()
                         .frame(width: 17, height: 17)
                         .foregroundStyle(DesignTokens.contentColor)
@@ -891,26 +875,8 @@ struct ChatConversationsList: View {
                 directorySnapshot = snapshot
             }
             previewRefreshRevision += 1
-            var legacy = IOSConversationOrganizationStore.loadPinned()
-            var migrated = false
-            for row in conversations where row.hostBaseURL == nil && legacy.contains(row.id.uuidString.lowercased()) {
-                guard directoryRequest == request, !Task.isCancelled else { return }
-                if !row.isPinned { try await setPin(row, pinned: true) }
-                legacy.remove(row.id.uuidString.lowercased())
-                IOSConversationOrganizationStore.savePinned(legacy)
-                migrated = true
-            }
-            guard directoryRequest == request, !Task.isCancelled else { return }
-            if migrated { await refresh(); return }
             // History is local. A Host read can update pin metadata, never list membership.
             loadError = nil
-            func refreshPinnedIDs() {
-                pinnedIDs = Set(conversations.filter { row in
-                    guard row.hostBaseURL != nil else { return row.isPinned }
-                    return hostPins[row.canonicalID]?.isPinned ?? row.isPinned
-                }.map(\.id))
-            }
-            refreshPinnedIDs()
             let remote = conversations.filter { $0.hostBaseURL != nil }
             guard let first = remote.first(where: { pairedProvider(for: $0) != nil }),
                   let provider = pairedProvider(for: first), let host = provider.journalSourceHostID else { return }
@@ -931,7 +897,6 @@ struct ChatConversationsList: View {
                   provider.sameExpertConnection(as: current) else { return }
             pinReadFailure = nil
             hostPins.merge(pins) { _, latest in latest }
-            refreshPinnedIDs()
         } catch {
             if !Task.isCancelled && directoryRequest == request { loadError = error.localizedDescription }
         }

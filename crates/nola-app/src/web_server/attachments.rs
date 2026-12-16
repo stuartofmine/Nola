@@ -2,107 +2,18 @@
 //! Attachment media decoding, document payload extraction, sensitive-path guards, and data-source probing.
 
 use crate::json_args::JsonValueExt;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::Utc;
 use nola_modules::ModulesSuite;
 use serde_json::{json, Value};
 
-use crate::config::default_home_dir;
-
-pub(super) fn is_sensitive_data_source_record(suite: &ModulesSuite, record: &Value) -> bool {
-    let kind_lc = record.str_any(&["kind"])
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !matches!(
-        kind_lc.as_str(),
-        "localfile"
-            | "local_file"
-            | "file"
-            | "localfolder"
-            | "local_folder"
-            | "folder"
-            | "dir"
-            | "directory"
-    ) {
-        return false;
-    }
-    let Some(loc) = record.str_any(&["location"])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return false;
-    };
-    let candidate = if Path::new(loc).is_absolute() {
-        PathBuf::from(loc)
-    } else {
-        suite.workspace_root.join(loc)
-    };
-    is_sensitive_local_path(&candidate)
-}
-
 pub(super) fn is_sensitive_local_path(path: &Path) -> bool {
-    let check_one = |p: &Path| -> bool {
-        let home_dirs: Vec<PathBuf> = [
-            Some(default_home_dir()),
-            std::env::var("HOME").ok().map(PathBuf::from),
-            std::env::var("USERPROFILE").ok().map(PathBuf::from),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        for home in &home_dirs {
-            let home_canon = fs::canonicalize(home).unwrap_or_else(|_| home.clone());
-            for dir_name in [".nola", ".ssh", ".aws", ".gnupg"] {
-                let forbidden_raw = home.join(dir_name);
-                let forbidden_canon = home_canon.join(dir_name);
-                if p.starts_with(&forbidden_raw) || p.starts_with(&forbidden_canon) {
-                    return true;
-                }
-            }
-        }
-        for comp in p.components() {
-            let s = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
-            if matches!(s.as_str(), ".nola" | ".ssh" | ".aws" | ".gnupg") {
-                return true;
-            }
-        }
-        if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
-            let lower = fname.to_ascii_lowercase();
-            let is_env_template = matches!(
-                lower.as_str(),
-                ".env.example" | ".env.sample" | ".env.template" | ".env.dist" | ".env.schema"
-            );
-            if lower == ".env"
-                || (lower.starts_with(".env.") && !is_env_template)
-                || lower.ends_with(".env")
-                || lower == "vault.json"
-                || lower == "vault.json.key"
-                || lower.starts_with("vault.json.")
-                || lower == "mobile-access-token"
-                || lower.ends_with(".pem")
-                || lower.ends_with(".key")
-                || lower.ends_with(".p12")
-                || lower.ends_with(".pfx")
-                || lower == "id_rsa"
-                || lower == "id_ed25519"
-            {
-                return true;
-            }
-        }
-        false
-    };
-
-    if check_one(path) {
-        return true;
-    }
-    if let Ok(canon) = fs::canonicalize(path) {
-        if check_one(&canon) {
-            return true;
-        }
-    }
-    false
+    // Web and import workflows also exclude the entire private app directory.
+    let private = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".nola"));
+    nola_modules::data_sources::is_sensitive_local_path(path)
+        || private(path)
+        || path.canonicalize().is_ok_and(|p| private(&p))
 }
 
 pub(super) fn redact_secrets_in_text(input: &str) -> String {
@@ -131,8 +42,7 @@ pub(super) fn redact_secrets_in_text(input: &str) -> String {
         let mut redacted_tokens = Vec::new();
         let mut prev_was_bearer = false;
         for tok in line.split_whitespace() {
-            let stripped =
-                tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+            let stripped = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
             if prev_was_bearer {
                 redacted_tokens.push("[REDACTED]".to_string());
                 prev_was_bearer = false;
@@ -161,122 +71,14 @@ pub(super) fn redact_secrets_in_text(input: &str) -> String {
     lines_out.join("\n")
 }
 
-pub(super) fn probe_and_attach_data_source_validation(
-    suite: &ModulesSuite,
-    id: &str,
-    record: &mut Value,
-) -> (bool, Value) {
-    let mut probe_rec = record.clone();
-    let kind_lc = probe_rec.str_any(&["kind"])
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let kind = record.str_any(&["kind"])
-        .unwrap_or("unknown")
-        .to_string();
-    let max_age = record.i64_any(&["maximumAgeMinutes"])
-        .unwrap_or(60)
-        .clamp(1, 10_080);
-    let now_iso = Utc::now().to_rfc3339();
-
-    if matches!(
-        kind_lc.as_str(),
-        "localfile"
-            | "local_file"
-            | "file"
-            | "localfolder"
-            | "local_folder"
-            | "folder"
-            | "dir"
-            | "directory"
-    ) {
-        if let Some(loc) = probe_rec.str_any(&["location"]) {
-            let loc_trimmed = loc.trim();
-            if !loc_trimmed.is_empty() {
-                let candidate = if Path::new(loc_trimmed).is_absolute() {
-                    PathBuf::from(loc_trimmed)
-                } else {
-                    suite.workspace_root.join(loc_trimmed)
-                };
-                // SEC-7: Canonicalize & block sensitive local paths (~/.nola, ~/.ssh, ~/.aws, ~/.gnupg, .env, .pem, .key, vault.json.key)
-                if is_sensitive_local_path(&candidate) {
-                    let probe = json!({
-                        "ok": false,
-                        "status": "blocked",
-                        "error": "access to sensitive local path is forbidden"
-                    });
-                    record["validationContract"] = json!({
-                        "sourceId": id,
-                        "readerDescription": format!("{kind} reader"),
-                        "schemaFields": ["content"],
-                        "redactedSample": "",
-                        "recordCount": 0,
-                        "maximumAgeMinutes": max_age,
-                        "validationState": "failed",
-                        "validatedAt": now_iso,
-                        "errorMessage": "access to sensitive local path is forbidden"
-                    });
-                    record["lastError"] = json!("access to sensitive local path is forbidden");
-                    record["updatedAt"] = json!(now_iso);
-                    return (false, probe);
-                }
-                let resolved = fs::canonicalize(&candidate).unwrap_or(candidate);
-                probe_rec["location"] = json!(resolved.display().to_string());
-            }
-        }
-    }
-    let vault_secret = if matches!(kind_lc.as_str(), "imap" | "imaps" | "gmail" | "email") {
-        let vault_path = crate::config::resolve_vault_path_for_store(&suite.store);
-        nola_store::Vault::open(vault_path)
-            .ok()
-            .and_then(|v| {
-                v.get_secret(&nola_modules::data_sources::data_source_vault_key(id))
-                    .ok()
-                    .flatten()
-            })
-    } else {
-        None
-    };
-    let probe = nola_modules::data_sources::test_data_source_connection_with_secret(
-        &probe_rec,
-        vault_secret.as_deref(),
-    );
-    let ok = probe.bool_any(&["ok"]).unwrap_or(false);
-    let state = probe.str_any(&["status"])
-        .unwrap_or(if ok { "verified" } else { "failed" });
-    let raw_sample = probe.str_any(&["preview"]).unwrap_or("");
-    let sample = redact_secrets_in_text(raw_sample);
-    // A file or HTTP document is one resource regardless of its byte length.
-    let record_count = ["messageCount", "itemCount", "tableCount", "entryCount"]
-        .iter()
-        .find_map(|key| probe.get(*key)?.as_u64())
-        .unwrap_or(u64::from(ok))
-        .min(9_007_199_254_740_991);
-    let err_msg = probe.str_any(&["error"])
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mut contract = json!({
-        "sourceId": id,
-        "readerDescription": format!("{kind} reader"),
-        "schemaFields": ["content"],
-        "redactedSample": sample,
-        "recordCount": record_count,
-        "maximumAgeMinutes": max_age,
-        "validationState": state,
-        "validatedAt": now_iso
-    });
-    if let Some(err) = err_msg {
-        contract["errorMessage"] = json!(err);
-        record["lastError"] = json!(err);
-    } else if let Some(obj) = record.as_object_mut() {
-        obj.remove("lastError");
-    }
-    record["validationContract"] = contract;
-    record["updatedAt"] = json!(now_iso);
-    (ok, probe)
-}
-
-pub(super) fn parse_attachment_payload(filename: &str, mime_type: &str, bytes: &[u8], operation: Option<&str>) -> Value {
-    let mut result = nola_tools::binary_docs::parse_document_input(filename, mime_type, bytes, operation).into_json();
+pub(super) fn parse_attachment_payload(
+    filename: &str,
+    mime_type: &str,
+    bytes: &[u8],
+    operation: Option<&str>,
+) -> Value {
+    let mut result =
+        nola_tools::binary_docs::parse_document_input(filename, mime_type, bytes, operation).into_json();
     // Keep both text keys for existing Host clients. A failed parse must never
     // masquerade as a document containing a synthetic binary description.
     result["ok"] = json!(true);
@@ -291,70 +93,235 @@ pub(super) enum SourceWrite {
     Create,
     Patch(String),
     Validate(String),
+    Delete(String),
 }
 
-/// Keep the target id, path checks, credential handling and probe result identical
-/// across HTTP writes. A standalone validation never accepts request overrides.
+fn source_failure((code, detail): (&'static str, String)) -> (u16, Value) {
+    let status = match code {
+        "not_found" => 404,
+        "conflict" | "revision_conflict" => 409,
+        "invalid_argument" | "sensitive_local_path_forbidden" => 400,
+        _ => 500,
+    };
+    (status, json!({"ok":false,"error":code,"message":detail}))
+}
+
 pub(super) fn save_data_source(
     suite: &ModulesSuite,
-    store: &nola_store::Store,
     body: &Value,
     operation: SourceWrite,
 ) -> Result<(u16, Value), String> {
+    use crate::daemon::domain::{finish_source_validation, mutate_source};
     use crate::web_api::normalize_data_source_record;
+    use nola_modules::data_sources::{
+        data_source_vault_key, is_local_source_kind, test_data_source_connection_with_secret,
+    };
+    use nola_types::{new_id, now_ms};
 
-    let validate_only = matches!(operation, SourceWrite::Validate(_));
-    let mut source = match operation {
-        SourceWrite::Create => normalize_data_source_record(body),
-        SourceWrite::Patch(id) | SourceWrite::Validate(id) => {
-            let mut record = suite.get_record::<Value>("data_source", &id)
-                .map_err(|e| e.to_string())?;
-            if record.is_none() {
-                record = suite.list_records::<Value>("data_source").map_err(|e| e.to_string())?
-                    .into_iter().find(|v| v.str_any(&["id"]) == Some(id.as_str()));
-            }
-            if validate_only && record.is_none() {
-                return Ok((404, json!({"ok": false, "error": "data_source_not_found", "id": id})));
-            }
-            let mut raw = record.unwrap_or_else(|| json!({}));
-            if !validate_only {
-                if let (Some(dst), Some(src)) = (raw.as_object_mut(), body.as_object()) {
-                    for (key, value) in src {
-                        if key == "metadata" {
-                            if let (Some(Value::Object(meta)), Some(patch)) = (dst.get_mut(key), value.as_object()) {
-                                meta.extend(patch.clone());
-                                continue;
-                            }
-                        }
-                        dst.insert(key.clone(), value.clone());
-                    }
-                }
-            }
-            raw["id"] = json!(id);
-            normalize_data_source_record(&raw)
+    let store = &suite.store;
+    let (op, id) = match operation {
+        SourceWrite::Create => ("create", body.str_non_empty(&["id"]).map(str::to_owned).unwrap_or_else(new_id)),
+        SourceWrite::Patch(id) => ("update", id),
+        SourceWrite::Validate(id) => ("probe", id),
+        SourceWrite::Delete(id) => {
+            let payload = json!({"id":id,"expected_revision":body["expected_revision"]});
+            return Ok(match mutate_source(store, "delete", &payload, &Value::Null, |_| Ok(())) {
+                Ok(_) => (200, json!({"id":id,"deleted":true})),
+                Err(e) => source_failure(e),
+            });
         }
     };
-    if is_sensitive_data_source_record(suite, &source) {
-        return Ok((400, json!({
-            "ok": false, "error": "sensitive_local_path_forbidden",
-            "message": "access to sensitive local path is forbidden"
-        })));
+    let saved = suite
+        .get_record::<Value>("data_source", &id)
+        .map_err(|e| e.to_string())?
+        .filter(|r| r["deleted_at_ms"].is_null());
+    if op == "create" && saved.is_some() {
+        return Ok(source_failure(("conflict", id)));
     }
-    let id = source["id"].as_str().unwrap_or_default().to_owned();
-    if !validate_only {
-        let keys = &["secret", "password", "appPassword", "app_password"];
-        if let Some(secret) = body.str_non_empty(keys)
-            .or_else(|| body.get("metadata")?.str_non_empty(keys))
-        {
-            let path = crate::config::resolve_vault_path_for_store(store);
-            nola_store::Vault::open(path)
-                .and_then(|vault| vault.set_secret(&nola_modules::data_sources::data_source_vault_key(&id), secret))
-                .map_err(|e| e.to_string())?;
-            source["metadata"]["hasSecret"] = json!(true);
+    if op != "create" && saved.is_none() {
+        return Ok(source_failure(("not_found", id)));
+    }
+    let raw = saved.unwrap_or(Value::Null);
+    let previous = normalize_data_source_record(&raw);
+    let revision = if op == "create" { 0 } else { previous["revision"].as_u64().unwrap_or(1) };
+    if let Some(wanted) = body.get("expected_revision") {
+        if wanted.as_u64() != Some(revision) {
+            return Ok(source_failure(("revision_conflict", id)));
         }
     }
-    let (ok, probe) = probe_and_attach_data_source_validation(suite, &id, &mut source);
-    let source = normalize_data_source_record(&source);
-    suite.upsert_record("data_source", &id, &source).map_err(|e| e.to_string())?;
-    Ok((200, json!({"source": source, "tested": true, "ok": ok, "probe": probe})))
+    let mut source = previous.clone();
+    if op != "probe" {
+        for field in ["name", "kind", "accessPolicy", "maximumAgeMinutes"] {
+            if let Some(v) = body.get(field) {
+                source[field] = v.clone();
+            }
+        }
+        if let Some(path) = body.str_any(&["location", "path", "url", "endpoint"]) {
+            source["location"] = json!(path);
+        }
+        for field in ["username", "mailbox"] {
+            if let Some(v) = body["metadata"].get(field) {
+                source["metadata"][field] = v.clone();
+            }
+        }
+    }
+    let kind = nola_modules::data_sources::connector_kind(source.str_or(&["kind"], "")).to_owned();
+    let (wire, location_kind, method) = match kind.as_str() {
+        "localFile" => ("local_file", "local_path", "localFileRead"),
+        "localFolder" => ("local_folder", "local_path", "directoryList"),
+        "http" | "rss" => (kind.as_str(), "http_url", "httpGet"),
+        "sqlite" => ("sqlite", "local_path", "databaseQuery"),
+        "git" => ("git", "local_path", "hostTool"),
+        "imap" => ("imap", "opaque_reference", "hostTool"),
+        _ => return Ok(source_failure(("invalid_argument", "kind".into()))),
+    };
+    let mut location = source.str_or(&["location"], "").trim().to_owned();
+    if location.is_empty() || source.str_non_empty(&["name"]).is_none() {
+        return Ok(source_failure(("invalid_argument", "location".into())));
+    }
+    if is_local_source_kind(&kind) {
+        let candidate = suite.workspace_root.join(&location);
+        if is_sensitive_local_path(&candidate) {
+            return Ok(source_failure((
+                "sensitive_local_path_forbidden",
+                "access to sensitive local path is forbidden".into(),
+            )));
+        }
+        location = candidate.display().to_string();
+    }
+    source["location"] = json!(location);
+    if !matches!(
+        source["accessPolicy"].as_str(),
+        Some("defaultEnabled" | "askWhenRelevant" | "conversationOptIn" | "blocked")
+    ) && op != "probe"
+    {
+        return Ok(source_failure(("invalid_argument", "accessPolicy".into())));
+    }
+    let age = source.i64_any(&["maximumAgeMinutes"]).unwrap_or(60).clamp(1, 10080);
+    let mut config = raw["configuration"].clone();
+    if !config.is_object() || kind != previous["kind"] {
+        config = json!({"connector_id":format!("host.{wire}"),"location_kind":location_kind,"parameters":{},"secret_references":[]});
+    }
+    config["location"] = json!(location);
+    let mut freshness = raw["freshness_policy"].clone();
+    if !freshness.is_object() {
+        freshness = json!({"allow_stale_fallback":true});
+    }
+    freshness["maximum_age_minutes"] = json!(age);
+    let keys = ["secret", "password", "appPassword", "app_password"];
+    let supplied = if op == "probe" {
+        None
+    } else {
+        body.str_non_empty(&keys).or_else(|| body["metadata"].str_non_empty(&keys))
+    };
+    let vault_key = data_source_vault_key(&id);
+    let mut credential = None;
+    if kind == "imap" {
+        if !config["parameters"].is_object() {
+            config["parameters"] = json!({});
+        }
+        let vault = crate::config::open_vault_for_store(store)?;
+        let same_account = previous["kind"] == "imap"
+            && previous["location"] == location
+            && previous["metadata"]["username"] == source["metadata"]["username"];
+        let secret = match supplied {
+            Some(v) => Some(v.to_owned()),
+            None if same_account => vault.get_secret(&vault_key).map_err(|e| e.to_string())?,
+            None => None,
+        };
+        if !same_account && secret.is_none() {
+            return Ok(source_failure(("invalid_argument", "appPassword".into())));
+        }
+        for key in ["username", "mailbox"] {
+            if let Some(v) = source["metadata"].get(key) {
+                config["parameters"][key] = v.clone();
+            }
+        }
+        source["metadata"]["hasSecret"] = json!(secret.is_some());
+        credential = Some((vault, secret));
+    }
+    // Never pass a credential-bearing header set to a replacement endpoint.
+    let same_target = kind == previous["kind"] && previous["location"] == location;
+    if same_target && raw["metadata"]["headers"].is_object() {
+        source["metadata"]["headers"] = raw["metadata"]["headers"].clone();
+    }
+    let started = now_ms();
+    let mut probe =
+        test_data_source_connection_with_secret(&source, credential.as_ref().and_then(|(_, s)| s.as_deref()));
+    let ok = probe["ok"] == true;
+    let count = ["messageCount", "itemCount", "tableCount", "entryCount"]
+        .iter()
+        .find_map(|key| probe[*key].as_u64())
+        .unwrap_or(u64::from(ok))
+        .min(i32::MAX as u64);
+    let state = if !ok {
+        "failed"
+    } else if count == 0 {
+        "verifiedEmpty"
+    } else {
+        "verified"
+    };
+    let sample = redact_secrets_in_text(probe.str_or(&["preview"], ""));
+    if probe.get("preview").is_some() {
+        probe["preview"] = json!(sample);
+    }
+    let now = Utc::now().to_rfc3339();
+    let mut contract = json!({
+        "sourceId":id,"connectorId":config["connector_id"],"connectorVersion":1,
+        "readerDescription":format!("{kind} reader"),"schemaFields":["content"],
+        "readRecipe":{"method":method,"operationId":config["connector_id"],"configurationKeys":["location"],"outputSchema":{"type":"object"}},
+        "redactedSample":sample,"recordCount":count,"maximumAgeMinutes":age,"validationState":state,
+        "validatedAt":now,"observedAt":now
+    });
+    if !ok {
+        contract["errorMessage"] = probe["error"].clone();
+    }
+    let policy_changed = op == "create" || source["accessPolicy"] != previous["accessPolicy"];
+    let stored_kind = raw["kind"].as_str().filter(|_| kind == previous["kind"]).unwrap_or(wire);
+    let mut input =
+        json!({"name":source["name"],"kind":stored_kind,"configuration":config,"freshness_policy":freshness});
+    if policy_changed {
+        input["access_policy"] = source["accessPolicy"].clone();
+    }
+    let payload = json!({"id":id,"expected_revision":revision,"input":input});
+    let result = mutate_source(store, op, &payload, &Value::Null, |row| {
+        if row["created_at_ms"] != raw["created_at_ms"] && op != "create" && !raw["created_at_ms"].is_null() {
+            return Err(("revision_conflict", id.clone()));
+        }
+        if op != "probe" && !same_target {
+            row["metadata"] = json!({});
+        }
+        if policy_changed {
+            row["default_enabled"] = json!(source["accessPolicy"] == "defaultEnabled");
+        }
+        if op == "probe" && row["validation"]["status"] == "pending" {
+            return Err(("conflict", id.clone()));
+        }
+        row["validation"] = json!({"attempted_at_ms":started});
+        finish_source_validation(
+            row,
+            if state == "verifiedEmpty" { "verified_empty" } else { state },
+            contract,
+            probe["error"].clone(),
+            now_ms(),
+        )?;
+        if let Some((vault, _)) = credential.filter(|_| op != "probe") {
+            if let Some(secret) = supplied {
+                vault.set_secret(&vault_key, secret).map_err(|e| ("storage_error", e.to_string()))?;
+            }
+            if !row["metadata"].is_object() {
+                row["metadata"] = json!({});
+            }
+            for k in ["username", "mailbox", "hasSecret"] {
+                row["metadata"][k] = source["metadata"][k].clone();
+            }
+        }
+        Ok(())
+    });
+    Ok(match result {
+        Ok(record) => {
+            (200, json!({"source":normalize_data_source_record(&record),"tested":true,"ok":ok,"probe":probe}))
+        }
+        Err(e) => source_failure(e),
+    })
 }

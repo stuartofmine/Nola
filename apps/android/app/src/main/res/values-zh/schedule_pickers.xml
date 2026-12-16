@@ -7,7 +7,7 @@
     <string name="scheduled_pick_zone">时区：%1$s</string>
     <string name="scheduled_not_selected">请选择…</string>
     <string name="scheduled_zone_wall_time">更换时区会保留所显示的日期和钟表时间，实际执行时刻随之改变。</string>
-    <string name="scheduled_recurring_dst">按此时区的当地时间重复。夏令时调整时，不存在的时间按时钟调整幅度向后顺延；重复的时间在第一次出现时执行。</string>
+    <string name="scheduled_recurring_dst">按当地时间安排。调快时钟时跳过不存在的时刻，调慢时钟时重复的时刻会安排两次。</string>
     <string name="scheduled_dst_gap">时钟向前调整，该当地时间不存在。请选择其他时间。</string>
     <string name="scheduled_dst_overlap">时钟回拨，该时间会出现两次。请选择在哪一次执行。</string>
     <string name="scheduled_dst_first">第一次出现 · 时钟调整前（%1$s）</string>

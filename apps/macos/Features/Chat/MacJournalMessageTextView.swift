@@ -1109,7 +1109,7 @@ struct MacJournalMessageTextView: View {
     var onActivitiesLoaded: (MacAssistantJournalIdentity, Set<String>, Set<String>) -> Void = { _, _, _ in }
     var onSendTaskGuidance: (String, String) -> Void = { _, _ in }
     var onRequestTaskCancellation: (String) -> Void = { _ in }
-    var taskGuidance: [String: MacCoreTaskGuidanceQueue] = [:]
+    var taskGuidance: [String: AgentCoreTaskGuidanceQueue] = [:]
     var onReferencesLoaded: (MacAssistantJournalIdentity, Set<String>, Set<String>, Set<String>) -> Void = { _, _, _, _ in }
     var presentationOwner: MacJournalPresentationOwner?
     @State private var localOwner = MacJournalPresentationOwner()
@@ -1509,7 +1509,7 @@ private struct MacJournalTaskView: View {
     let reference: MacJournalMessageReference
     let part: MacAssistantJournalPart
     let task: MacAssistantJournalMetadata.Task
-    let guidance: MacCoreTaskGuidanceQueue?
+    let guidance: AgentCoreTaskGuidanceQueue?
     let onSendGuidance: (String, String) -> Void
     let onRequestCancellation: (String) -> Void
     @Environment(\.macTranscriptReadOnly) private var readOnly

@@ -101,7 +101,7 @@ extension ChatManager {
         ) ?? [:]
         canonicalUserMessageMeta["nola.canonicalMessageID"] = turnIdentity.userMessageID
         let submittedConversation = currentConversationId.flatMap { id in
-            try? container.applicationRuntime.loadConversation(id: id.uuidString)
+            try? container.applicationRuntime.loadConversationTail(id: id.uuidString)
         }
         let submittedConfigurationRevision = submittedConversation?.configurationRevision
         let submittedParentMessageID = submittedConversation?.messages.last?.id
@@ -337,7 +337,7 @@ extension ChatManager {
                     let coreTools: [AgentCoreJSONValue] = {
                         guard useAutomaticDeviceAgent else { return [] }
                         let identity = AgentCoreExpectedIdentity(
-                            hostId: "ios-local",
+                            hostId: AgentCoreRuntimeConfig.localHostID,
                             clientId: Bundle.main.bundleIdentifier ?? "nola-ios",
                             sessionId: convId.uuidString
                         )
@@ -352,6 +352,7 @@ extension ChatManager {
                     let payload = try await ctx.prepareOutboundPayload(
                         for: convId,
                         maxTokens: maxTokens,
+                        reservedOutputTokens: uiParams.maxOutputTokens,
                         preserveRecentMessages: 8,
                         additionalComponents: components,
                         tools: coreTools, disclosesToCloud: !model.isLocal
@@ -896,7 +897,7 @@ extension ChatManager {
                             }
                             conversation.externalExecutionSessions[backendID] = sessionID
                             conversation.lastActiveAt = Date()
-                            try store.upsertConversation(conversation)
+                            try store.updateConversationConfiguration(conversation)
                         case .v2SessionStarted(let sessionId):
                             v2SessionID = sessionId.isEmpty ? conversationID : sessionId
                             self.retrievalInProgress = false
@@ -1645,7 +1646,7 @@ extension ChatManager {
             )
         }
         let automationAdmissionSource = if automationLease != nil, let conversationId {
-            try container.applicationRuntime.loadConversation(id: conversationId.uuidString)
+            try container.applicationRuntime.loadConversationTail(id: conversationId.uuidString)
         } else { nil as IOSCanonicalConversation? }
         let mode = AgentCoreExecutionMode.deviceLocal
         let session = sessionId ?? conversationId?.uuidString ?? UUID().uuidString
@@ -1656,7 +1657,7 @@ extension ChatManager {
         let enabledSkills = enabledLocalSkillSnapshots()
         await agentCoreHostExecutor.installSkillSnapshot(enabledSkills, sessionId: session)
         let identity = AgentCoreExpectedIdentity(
-            hostId: "ios-local",
+            hostId: AgentCoreRuntimeConfig.localHostID,
             clientId: Bundle.main.bundleIdentifier ?? "nola-ios",
             sessionId: session
         )
@@ -1776,7 +1777,7 @@ extension ChatManager {
                         source: .init(platform: .ios, title: skill.name, mimeType: "text/plain"))
                 } + contextComponents
         } else { effectiveComponents = contextComponents }
-        let permissionMode = conversationId.flatMap {
+        let permissionMode: IOSPermissionMode = inputOrigin == .scheduledAction ? .cautious : conversationId.flatMap {
             try? container.conversationStore?.getConversation(conversationId: $0)?.permissionMode
         } ?? .workspaceAuto
 
@@ -1906,42 +1907,6 @@ extension ChatManager {
         return meta.isEmpty ? nil : meta
     }
 
-    func persistAssistantMessageIfNeeded(_ text: String, modelName: String, conversationId: UUID? = nil, messageID: UUID? = nil) {
-        guard let convId = conversationId ?? currentConversationId else { return }
-        var meta = ["model": modelName]
-        if let encodedSources = ChatSourceReference.encodeForConversationMeta(sourceReferences) {
-            meta[ChatSourceReference.conversationMetaKey] = encodedSources
-        }
-        if let messageID,
-           let encodedTasks = AgentCoreTaskProjectionMeta.encode(
-                agentTaskProjection,
-                assistantMessageId: messageID
-           ) {
-            meta[AgentCoreTaskProjectionMeta.conversationMetaKey] = encodedTasks
-        }
-        meta = AgentCoreSkillProjectionMetadata.encode(agentSkillRuntimeProjection, into: meta)
-        let assistantMsg = ConversationMessage(
-            id: messageID ?? UUID(),
-            conversationId: convId,
-            role: .assistant,
-            text: text,
-            createdAt: Date(),
-            meta: meta
-        )
-        do {
-            try appendMessageToConversation(conversationId: convId, message: assistantMsg)
-        } catch {
-            logger.log(.error, "ChatManager", "Failed to append assistant task acknowledgement", metadata: [
-                "error": error.localizedDescription
-            ])
-        }
-
-        Task.detached { [weak self] in
-            guard let self = self else { return }
-            await self.autoNameConversationIfNeeded(conversationId: convId)
-        }
-    }
-
     func recordPersonalIntelligenceTurn(
         conversationId: UUID,
         response: String,
@@ -1993,26 +1958,13 @@ extension ChatManager {
 
     // Keep default-titled conversations named after the first user query.
     func autoNameConversationIfNeeded(conversationId: UUID? = nil) async {
-        guard let store = container.conversationStore, let convId = conversationId ?? currentConversationId else { return }
+        guard let convId = conversationId ?? currentConversationId else { return }
+        let runtime = container.applicationRuntime
         do {
-            if let local = store as? LocalConversationStore {
-                if let title = try await Task.detached(priority: .utility, operation: {
-                    try local.refreshFirstMessageTitle(conversationId: convId)
-                }).value {
-                    NotificationCenter.default.post(name: .nolaConversationRenamed, object: convId, userInfo: ["title": title])
-                }
-                return
-            }
-            if let conv = try store.getConversation(conversationId: convId) {
-                if !isDefaultConversationTitle(conv.title) { return }
-
-                let msgs = try store.getMessages(conversationId: convId, limit: 0)
-                guard let title = msgs.lazy.compactMap({ $0.role == .user ? self.firstQueryTitle(from: $0.text) : nil }).first else { return }
-                try store.updateConversationTitle(conversationId: convId, title: title)
-                Task.detached { [weak self] in
-                    await self?.updateRemoteConversationTitleIfNeeded(conversationId: convId, title: title)
-                }
-                logger.log(.info, "ChatManager", "Named conversation from first user query", metadata: ["conversationId": convId.uuidString])
+            if let title = try await Task.detached(priority: .utility, operation: {
+                try runtime.refreshFirstMessageTitle(id: convId.uuidString)
+            }).value {
+                NotificationCenter.default.post(name: .nolaConversationRenamed, object: convId, userInfo: ["title": title])
             }
         } catch {
             logger.log(.debug, "ChatManager", "Auto-name conversation failed", metadata: ["error": error.localizedDescription])

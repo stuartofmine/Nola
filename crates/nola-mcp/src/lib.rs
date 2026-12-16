@@ -82,6 +82,7 @@ pub struct McpToolInfo {
 pub struct McpManager {
     connections: Mutex<BTreeMap<String, (String, Arc<McpConnection>)>>,
     connect_locks: KeyedLocks,
+    discovering: Mutex<BTreeSet<String>>,
     disconnected: Mutex<BTreeSet<String>>,
     oauth: Option<Arc<McpOAuthManager>>,
 }
@@ -91,6 +92,7 @@ impl McpManager {
         Self {
             connections: Mutex::new(BTreeMap::new()),
             connect_locks: KeyedLocks::new(),
+            discovering: Mutex::default(),
             disconnected: Mutex::new(BTreeSet::new()),
             oauth: vault.map(|v| Arc::new(McpOAuthManager::new(v))),
         }
@@ -267,6 +269,29 @@ impl McpManager {
     /// Create a deferred `ToolHandler` exposing MCP prompts (`list` / `get`).
     pub fn prompt_tool(self: &Arc<Self>, cfg: &McpServerConfig) -> Arc<dyn ToolHandler> {
         Arc::new(McpPromptTool::new(Arc::clone(self), cfg.clone()))
+    }
+
+    /// Limit the caller's wait. A timed-out worker keeps its slot until the transport returns.
+    pub fn discover_tools_bounded(
+        self: &Arc<Self>, server: McpServerConfig, timeout: std::time::Duration,
+    ) -> Option<Vec<Arc<dyn ToolHandler>>> {
+        struct Slot(Arc<McpManager>, String);
+        impl Drop for Slot {
+            fn drop(&mut self) {
+                self.0.discovering.lock().unwrap().remove(&self.1);
+            }
+        }
+        if !self.discovering.lock().unwrap().insert(server.id.clone()) {
+            return None;
+        }
+        let slot = Slot(Arc::clone(self), server.id.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new().spawn(move || {
+            let result = slot.0.discover_tools(&server);
+            drop(slot);
+            let _ = tx.send(result.ok());
+        }).ok()?;
+        rx.recv_timeout(timeout).ok().flatten()
     }
 
     /// List tools exposed by an MCP server and return `ToolHandler` adapters for `ToolRegistry`.

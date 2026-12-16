@@ -249,10 +249,7 @@ struct ScheduledActionRunDetailScreen: View {
                 if let count = run.eventsCount, count >= 0 {
                     LabeledContent(
                         L10n.scheduledActionRunDetailLabelEventsCount,
-                        value: String(
-                            format: NSLocalizedString("scheduled.run_detail.events_count", value: "%d 条", comment: "Run detail events count"),
-                            count
-                        )
+                        value: count.formatted()
                     )
                 }
                 journalResultContent
@@ -392,8 +389,8 @@ struct ScheduledActionRunDetailScreen: View {
     private var errorSection: some View {
         let hasReason = run.reason?.isEmpty == false
         let hasFailure = run.failureReason?.isEmpty == false || run.errorMessage?.isEmpty == false
-        let hasDetailsExtra = run.details.flatMap { ScheduledActionRunText.detailsText(for: run).isEmpty ? nil : $0 } != nil
-        if hasReason || hasFailure || hasDetailsExtra {
+        let detailsText = ScheduledActionRunText.detailsText(for: run)
+        if hasReason || hasFailure || !detailsText.isEmpty {
             Section(NSLocalizedString("scheduled.run_detail.error.section", value: "错误 / 说明", comment: "Run detail error section")) {
                 // Translated reason
                 if let reason = run.reason, !reason.isEmpty {
@@ -417,59 +414,12 @@ struct ScheduledActionRunDetailScreen: View {
                         .textSelection(.enabled)
                 }
                 // Supplemental parsed details from server diagnostics.
-                let detailsText = ScheduledActionRunText.detailsText(for: run)
                 if !detailsText.isEmpty,
                    detailsText != run.errorMessage,
                    detailsText != run.failureReason {
                     Text(detailsText)
                         .font(.caption)
                         .foregroundColor(.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    // Comment in English.
-
-    @ViewBuilder
-    private var processingSection: some View {
-        let hasTokens = run.tokensUsed != nil
-        let hasDuration = run.processingDurationSec != nil
-        let hasBytes = run.fetchedContentBytes != nil
-        let hasResultId = run.serverResultId?.isEmpty == false
-        let hasModel = run.modelUsed?.isEmpty == false
-        if hasTokens || hasDuration || hasBytes || hasResultId || hasModel {
-            Section(NSLocalizedString("scheduled.run_detail.processing.section", value: "处理信息", comment: "Run detail processing section")) {
-                if let model = run.modelUsed, !model.isEmpty {
-                    LabeledContent(L10n.scheduledActionRunDetailLabelModel, value: model)
-                }
-                if let tokens = run.tokensUsed {
-                    LabeledContent(
-                        NSLocalizedString("scheduled.run_detail.processing.tokens", value: "Token 用量", comment: "Run detail token usage label"),
-                        value: String(
-                            format: NSLocalizedString("scheduled.run_detail.processing.tokens_value", value: "%d tokens", comment: "Run detail token usage value"),
-                            tokens
-                        )
-                    )
-                }
-                if let sec = run.processingDurationSec {
-                    LabeledContent(
-                        NSLocalizedString("scheduled.run_detail.processing.network_duration", value: "网络耗时", comment: "Run detail network duration label"),
-                        value: String(
-                            format: NSLocalizedString("scheduled.run_detail.processing.network_duration_value", value: "%.1f 秒", comment: "Run detail network duration value"),
-                            sec
-                        )
-                    )
-                }
-                if let bytes = run.fetchedContentBytes {
-                    LabeledContent(
-                        NSLocalizedString("scheduled.run_detail.processing.content_size", value: "抓取内容大小", comment: "Run detail fetched content size label"),
-                        value: Self.formatBytes(bytes)
-                    )
-                }
-                if let rid = run.serverResultId, !rid.isEmpty {
-                    LabeledContent(NSLocalizedString("scheduled.run_detail.processing.result_id", value: "结果 ID", comment: "Run detail result ID label"), value: rid)
                         .textSelection(.enabled)
                 }
             }

@@ -52,5 +52,5 @@
     {#if loaded}<RemoteProfiles {profiles} {openProfileId} bind:requestedEndpointName reload={load} onSelectionSaved={applySelectionSnapshot} />{/if}
 </section>
 {/if}
-<ModelConnections {profiles} hideDuplicateConnections={true} onChanged={load} openConnectionId={profiles.find(profile => profile.id === openProfileId)?.connectionId ?? ''} />
+<ModelConnections onChanged={load} />
 <style>.profile-settings { margin-bottom: 24px; }</style>

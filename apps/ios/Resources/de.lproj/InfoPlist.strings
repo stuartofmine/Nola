@@ -1,9 +1,9 @@
 /* Localized Info.plist strings */
 "CFBundleDisplayName" = "Nola";
 "CFBundleName" = "Nola";
-"NSContactsUsageDescription" = "Nola benötigt Zugriff auf deine Kontakte, um Geburtstagsinformationen zu lesen und dich an wichtige Daten zu erinnern. Alle Daten werden lokal auf deinem Gerät verarbeitet und nie auf einen Server hochgeladen.";
-"NSCalendarsUsageDescription" = "Nola verwendet deinen Kalender für Zusammenfassungen und von dir bestätigte Aktionen. Kalenderdaten bleiben auf diesem Gerät, sofern du nicht ausdrücklich ein bestimmtes Ergebnis mit einem gekoppelten Host teilst.";
-"NSRemindersUsageDescription" = "Nola benötigt Zugriff auf deine Erinnerungen, um anstehende Aufgaben wie Rechnungszahlungen zu erkennen und sicherzustellen, dass du nichts Wichtiges verpasst. Alle Daten werden lokal auf deinem Gerät verarbeitet und nie auf einen Server hochgeladen.";
+"NSContactsUsageDescription" = "Nola sucht Kontaktdaten und Geburtstage. Wenn du diese Quelle im Chat aktivierst, können Ergebnisse an das gewählte Modell gesendet werden, auch in der Cloud.";
+"NSCalendarsFullAccessUsageDescription" = "Nola liest Termine und kann auf Wunsch Kalendereinträge hinzufügen. Wenn du diese Quelle im Chat aktivierst, können Ergebnisse an das gewählte Modell gesendet werden, auch in der Cloud.";
+"NSRemindersFullAccessUsageDescription" = "Nola sucht Aufgaben und Fälligkeitstermine. Wenn du diese Quelle im Chat aktivierst, können Ergebnisse an das gewählte Modell gesendet werden, auch in der Cloud.";
 "NSHealthShareUsageDescription" = "Nola liest die ausgewählten Gesundheitskategorien, um Aktivität und Gesundheit zusammenzufassen. Wenn du Health für eine Unterhaltung aktivierst, erhält das gewählte Modell diese Zusammenfassungen. Das gilt auch für Cloud-Modelle.";
 "NSHealthUpdateUsageDescription" = "Nola benötigt HealthKit-Schreibzugriff, um Zusammenfassungsmetriken zu speichern, damit du Trends verfolgen und Einblicke mit kompatiblen Gesundheitsdiensten teilen kannst.";
 "NSLocalNetworkUsageDescription" = "Nola verbindet sich mit deinem selbst gehosteten Webdienst im lokalen Netzwerk, wenn du ein Nola-Web-Host-Modell auswählst.";

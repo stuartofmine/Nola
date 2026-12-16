@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { onMount } from 'svelte';
+    import { onDestroy } from 'svelte';
     import { errorMessage } from '../lib/api';
     import { locale, t } from '../lib/i18n';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
@@ -21,7 +21,8 @@
     let loading = $state(false);
     let busy = $state(false);
     let error = $state('');
-    let mounted = false;
+    let mounted = true;
+    let pending: AbortController | undefined;
 
     const visibleItems = $derived.by(() => {
         if (filter === 'unread') return items.filter(i => !i.is_read);
@@ -30,26 +31,28 @@
     });
 
     async function load() {
+        pending?.abort();
+        const request = pending = new AbortController();
         loading = true;
         error = '';
         try {
-            const res = await fetchCoreNotifications({ locale: $locale, limit: 80 });
-            if (!mounted) return;
+            const res = await fetchCoreNotifications({ locale: $locale, limit: 80 }, request.signal);
+            if (request.signal.aborted) return;
             items = res.items ?? [];
             unreadCount = res.unread_count ?? 0;
         } catch (cause) {
-            if (mounted) error = errorMessage(cause);
+            if (!request.signal.aborted) error = errorMessage(cause);
         } finally {
-            if (mounted) loading = false;
+            if (!request.signal.aborted) loading = false;
         }
     }
 
-    async function markRead(id: string) {
-        if (busy) return;
+    async function mutate(action: () => Promise<unknown>) {
+        if (busy || !mounted) return;
         busy = true;
         try {
-            await markCoreNotificationsRead({ id });
-            await load();
+            await action();
+            if (mounted) await load();
         } catch (cause) {
             if (mounted) error = errorMessage(cause);
         } finally {
@@ -57,30 +60,8 @@
         }
     }
 
-    async function markAllRead() {
-        if (busy || !unreadCount) return;
-        busy = true;
-        try {
-            await markCoreNotificationsRead({ all: true });
-            await load();
-        } catch (cause) {
-            if (mounted) error = errorMessage(cause);
-        } finally {
-            if (mounted) busy = false;
-        }
-    }
-
-    async function removeItem(id: string) {
-        if (busy) return;
-        busy = true;
-        try {
-            await deleteCoreNotification(id);
-            await load();
-        } catch (cause) {
-            if (mounted) error = errorMessage(cause);
-        } finally {
-            if (mounted) busy = false;
-        }
+    function markRead(id?: string) {
+        return mutate(() => markCoreNotificationsRead(id === undefined ? { all: true } : { id }));
     }
 
     async function clearAll() {
@@ -91,16 +72,7 @@
             confirmLabel: t($locale, 'settings.notifications.clearAll'),
             destructive: true,
         });
-        if (!confirmed || !mounted) return;
-        busy = true;
-        try {
-            await clearCoreNotifications();
-            await load();
-        } catch (cause) {
-            if (mounted) error = errorMessage(cause);
-        } finally {
-            if (mounted) busy = false;
-        }
+        if (confirmed) await mutate(clearCoreNotifications);
     }
 
     function openItem(item: CoreNotificationItem) {
@@ -118,18 +90,12 @@
         return 'settings.notifications.tierDigest';
     }
 
-    onMount(() => {
-        mounted = true;
-        void load();
-        return () => {
-            mounted = false;
-        };
+    onDestroy(() => {
+        mounted = false;
+        pending?.abort();
     });
 
-    $effect(() => {
-        $locale;
-        if (mounted) void load();
-    });
+    $effect(() => { void load(); });
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />
@@ -146,7 +112,7 @@
                 {t($locale, 'rooms.refresh')}
             </button>
             {#if unreadCount > 0}
-                <button type="button" disabled={busy} onclick={() => void markAllRead()}>
+                <button type="button" disabled={busy} onclick={() => void markRead()}>
                     {t($locale, 'settings.notifications.markAllRead')}
                 </button>
             {/if}
@@ -201,7 +167,7 @@
                                     {t($locale, 'settings.notifications.markRead')}
                                 </button>
                             {/if}
-                            <button type="button" class="compact-btn" disabled={busy} onclick={() => void removeItem(item.id)}>
+                            <button type="button" class="compact-btn" disabled={busy} onclick={() => void mutate(() => deleteCoreNotification(item.id))}>
                                 {t($locale, 'chatInspector.worktreeRemove')}
                             </button>
                         </div>

@@ -133,6 +133,7 @@ enum ScheduledActionRunText {
         }
         guard let raw = run.details, !raw.isEmpty else { return "" }
         let kv = parseKeyValuePairs(raw)
+        if kv.count == 1, kv["events"] != nil { return "" }
 
         if let msg = kv["reasonMessage"], !msg.isEmpty {
             return msg

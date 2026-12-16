@@ -378,13 +378,6 @@ nonisolated struct MacAgentHostTransportGate {
     }
 }
 
-nonisolated struct MacLocalAgentSessionSummary: Sendable {
-    let id: String
-    let title: String
-    let updatedAt: Date
-    let messageCount: Int
-}
-
 nonisolated struct MacRemoteUserInputOption: Hashable, Sendable {
     let id: String
     let label: String
@@ -546,9 +539,7 @@ nonisolated struct MacLocalAgentEvent: Sendable {
     let permissionRequest: MacRemotePermissionRequest?
     let userInputRequest: MacRemoteUserInputRequest?
     let coreTurnTerminal: MacCoreTurnTerminalEnvelope?
-    let coreTaskUpdate: MacCoreTaskUpdateEnvelope?
-    let coreSkillRuntimeUpdate: MacCoreSkillRuntimeUpdateEnvelope?
-    let coreCapabilityActivation: MacCoreCapabilityActivationEnvelope?
+    let coreTaskUpdate: AgentCoreTaskEventEnvelope?
     let corePermissionProjection: MacCorePermissionProjectionEnvelope?
     let assistantJournalCursor: MacAssistantJournalCursor?
     let assistantRunTerminalSealDigest: String?
@@ -576,9 +567,7 @@ nonisolated struct MacLocalAgentEvent: Sendable {
         permissionRequest: MacRemotePermissionRequest? = nil,
         userInputRequest: MacRemoteUserInputRequest? = nil,
         coreTurnTerminal: MacCoreTurnTerminalEnvelope? = nil,
-        coreTaskUpdate: MacCoreTaskUpdateEnvelope? = nil,
-        coreSkillRuntimeUpdate: MacCoreSkillRuntimeUpdateEnvelope? = nil,
-        coreCapabilityActivation: MacCoreCapabilityActivationEnvelope? = nil,
+        coreTaskUpdate: AgentCoreTaskEventEnvelope? = nil,
         corePermissionProjection: MacCorePermissionProjectionEnvelope? = nil,
         assistantJournalCursor: MacAssistantJournalCursor? = nil,
         assistantRunTerminalSealDigest: String? = nil,
@@ -601,8 +590,6 @@ nonisolated struct MacLocalAgentEvent: Sendable {
         self.userInputRequest = userInputRequest
         self.coreTurnTerminal = coreTurnTerminal
         self.coreTaskUpdate = coreTaskUpdate
-        self.coreSkillRuntimeUpdate = coreSkillRuntimeUpdate
-        self.coreCapabilityActivation = coreCapabilityActivation
         self.corePermissionProjection = corePermissionProjection
         self.assistantJournalCursor = assistantJournalCursor
         self.assistantRunTerminalSealDigest = assistantRunTerminalSealDigest
@@ -655,8 +642,6 @@ nonisolated struct MacLocalAgentEvent: Sendable {
             userInputRequest: userInputRequest,
             coreTurnTerminal: coreTurnTerminal,
             coreTaskUpdate: coreTaskUpdate,
-            coreSkillRuntimeUpdate: coreSkillRuntimeUpdate,
-            coreCapabilityActivation: coreCapabilityActivation,
             corePermissionProjection: corePermissionProjection,
             assistantJournalCursor: assistantJournalCursor,
             assistantRunTerminalSealDigest: assistantRunTerminalSealDigest,
@@ -1028,7 +1013,6 @@ protocol MacLocalAgentRuntime: Actor {
         conversationID: String,
         requestID: String
     ) -> MacRemotePermissionRequest?
-    func listSessions() async throws -> [MacLocalAgentSessionSummary]
     func deleteSession(id: String) async throws
 }
 
@@ -1766,28 +1750,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         pendingPermissionRequests[conversationID]?.removeValue(forKey: request.id)
         if pendingPermissionRequests[conversationID]?.isEmpty == true {
             pendingPermissionRequests.removeValue(forKey: conversationID)
-        }
-    }
-
-    func listSessions() async throws -> [MacLocalAgentSessionSummary] {
-        let data = try await runCapture(arguments: ["sessions", "--json"])
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let sessions = root["sessions"] as? [[String: Any]] else {
-            return []
-        }
-        return sessions.compactMap { item in
-            guard let id = item["id"] as? String, !id.isEmpty else { return nil }
-            let title = item["title"] as? String ?? ""
-            let updated = (item["updated_at"] as? String).flatMap(Self.parseDate) ?? .distantPast
-            let count = item["message_count"] as? Int
-                ?? (item["messages"] as? Int)
-                ?? 0
-            return MacLocalAgentSessionSummary(
-                id: id,
-                title: title,
-                updatedAt: updated,
-                messageCount: count
-            )
         }
     }
 
@@ -3175,10 +3137,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             return decodeCoreTurnTerminal(object: object, conversationID: conversationID, coreSessionID: coreSessionID, type: type)
         case "core_task_updated":
             return decodeCoreTask(object: object, conversationID: conversationID, coreSessionID: coreSessionID, data: data)
-        case "core_skill_runtime_updated":
-            return decodeCoreSkillRuntime(object: object, conversationID: conversationID, coreSessionID: coreSessionID, data: data)
-        case "core_capabilities_activated":
-            return decodeCoreCapabilityActivation(object: object, conversationID: conversationID, coreSessionID: coreSessionID, data: data)
         case "core_permission_projection_updated":
             return decodeCorePermissionProjection(object: object, conversationID: conversationID, coreSessionID: coreSessionID, data: data)
         case "permission_request":
@@ -3192,10 +3150,13 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
     }
 
-    private static func decodeV2LocalEvent(
+    static func decodeV2StreamEvent(
         object: [String: Any],
         type: String,
-        conversationID: String
+        conversationID: String,
+        hostID: String = "local",
+        clientID: String = "nola-macos",
+        runID: String? = nil
     ) -> MacLocalAgentEvent? {
         switch type {
         case "session_started":
@@ -3344,8 +3305,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 allowConversation: object["allow_session_grant"] as? Bool == true,
                 protocolVersion: MacRemotePermissionRequest.supportedProtocolVersion,
                 nonce: "v2-\(requestID)",
-                hostID: "local",
-                clientID: "nola-macos",
+                hostID: hostID,
+                clientID: clientID,
                 sessionID: conversationID,
                 toolName: tool,
                 arguments: argsJSON,
@@ -3383,7 +3344,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             let userInput = MacRemoteUserInputRequest(
                 id: requestID,
                 conversationID: conversationID,
-                runID: conversationID,
+                runID: runID ?? conversationID,
                 sessionID: conversationID,
                 revision: 1,
                 schemaDigest: "",
@@ -3410,6 +3371,15 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 isError: false,
                 v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText)
             )
+        default:
+            return nil
+        }
+    }
+
+    private static func decodeV2LocalEvent(
+        object: [String: Any], type: String, conversationID: String
+    ) -> MacLocalAgentEvent? {
+        switch type {
         case "error" where object["protocol_version"] == nil,
              "turn_failed" where object["protocol_version"] == nil:
             let message = optionalString(in: object, keys: ["message", "error", "detail", "reason"])
@@ -3435,14 +3405,13 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 v2Event: .turnCancelled(reason: reason)
             )
         default:
-            return nil
+            return decodeV2StreamEvent(object: object, type: type, conversationID: conversationID)
         }
     }
 
     private static func requiresCoreSessionWitness(type: String) -> Bool {
         switch type {
-        case "core_task_updated", "core_skill_runtime_updated",
-             "core_capabilities_activated", "core_permission_projection_updated",
+        case "core_task_updated", "core_permission_projection_updated",
              "turn_completed", "turn_failed", "turn_cancelled", "user_input_wait_changed":
             return true
         default:
@@ -3527,9 +3496,9 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
 
     @inline(never)
     private static func decodeCoreTask(object: [String: Any], conversationID: String, coreSessionID: String?, data: Data) -> MacLocalAgentEvent? {
-        guard let update = try? JSONDecoder().decode(MacCoreTaskUpdateEnvelope.self, from: data),
-              update.sessionID == coreSessionID,
-              update.task.ownerSessionID == coreSessionID else {
+        guard let update = try? JSONDecoder().decode(AgentCoreTaskEventEnvelope.self, from: data),
+              update.sessionId == coreSessionID,
+              update.task.ownerSessionId == coreSessionID else {
             return protocolFailure(
                 "The Agent Host emitted an invalid Core Task update.",
                 conversationID: conversationID,
@@ -3544,50 +3513,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             isError: false,
             eventID: "core-task:\(update.taskProjectionRevision):\(update.task.id)",
             coreTaskUpdate: update
-        )
-    }
-
-    @inline(never)
-    private static func decodeCoreSkillRuntime(object: [String: Any], conversationID: String, coreSessionID: String?, data: Data) -> MacLocalAgentEvent? {
-        guard let update = try? JSONDecoder().decode(MacCoreSkillRuntimeUpdateEnvelope.self, from: data),
-              update.sessionID == coreSessionID else {
-            return protocolFailure(
-                "The Agent Host emitted an invalid Core Skill runtime update.",
-                conversationID: conversationID,
-                eventID: optionalString(in: object, keys: ["cursor"])
-            )
-        }
-        return MacLocalAgentEvent(
-            kind: .status,
-            text: "",
-            title: nil,
-            detail: nil,
-            isError: false,
-            eventID: "core-skill:\(update.cursor):\(update.skillRuntimeRevision)",
-            coreSkillRuntimeUpdate: update
-        )
-    }
-
-    @inline(never)
-    private static func decodeCoreCapabilityActivation(object: [String: Any], conversationID: String, coreSessionID: String?, data: Data) -> MacLocalAgentEvent? {
-        guard let update = try? JSONDecoder().decode(
-            MacCoreCapabilityActivationEnvelope.self,
-            from: data
-        ), update.sessionID == coreSessionID else {
-            return protocolFailure(
-                "The Agent Host emitted an invalid Core capability activation.",
-                conversationID: conversationID,
-                eventID: optionalString(in: object, keys: ["cursor"])
-            )
-        }
-        return MacLocalAgentEvent(
-            kind: .status,
-            text: "",
-            title: nil,
-            detail: nil,
-            isError: false,
-            eventID: "core-capability:\(update.cursor):\(update.source)",
-            coreCapabilityActivation: update
         )
     }
 

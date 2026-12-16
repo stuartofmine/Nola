@@ -440,30 +440,19 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     format!("{}...\n[truncated]", &s[..end])
 }
 
-fn run_verify_command(workspace: &Path, verify_cmd: &str) -> Result<String, String> {
-    let output = if cfg!(windows) {
-        Command::new("cmd")
-            .current_dir(workspace)
-            .args(["/C", verify_cmd])
-            .output()
+fn run_verify_command(workspace: &Path, command: &str, cancel: &Arc<AtomicBool>) -> Result<String, String> {
+    use nola_tools::{shell_pipeline::BashTool, ToolContext, ToolHandler};
+    let mut ctx = ToolContext::new(workspace);
+    ctx.cancel = Some(cancel.clone());
+    let result = BashTool.execute(&ctx, json!({"command": command, "timeout_secs": 300}));
+    let data = result.payload.to_model_value();
+    let output = ["stdout", "stderr"].iter().filter_map(|k| data[*k].as_str()).collect::<Vec<_>>().join("
+");
+    let combined = truncate_utf8(output.trim(), MAX_VERIFY_OUTPUT_BYTES);
+    if result.is_error {
+        Err(format!("{}\n{combined}", result.payload.ui_summary()).trim().to_owned())
     } else {
-        Command::new("sh")
-            .current_dir(workspace)
-            .args(["-lc", verify_cmd])
-            .output()
-    }
-    .map_err(|e| format!("failed to spawn verify_cmd: {e}"))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined = truncate_utf8(&format!("{stdout}\n{stderr}").trim(), MAX_VERIFY_OUTPUT_BYTES);
-    if output.status.success() {
         Ok(combined)
-    } else {
-        Err(format!(
-            "verify_cmd exited with {:?}:\n{combined}",
-            output.status.code()
-        ))
     }
 }
 
@@ -481,16 +470,87 @@ fn backend_quota_limited(backend: &str) -> Option<String> {
     None
 }
 
-fn persist_run(store: &Store, run: &OrchestrationRun) -> Result<(), String> {
-    store
-        .put_module_record(KIND_ORCHESTRATION_RUN, &run.id, run)
-        .map_err(|e| e.to_string())
+const OWNER_PREFIX: &str = "orchestration_owner:";
+
+fn persist_run(store: &Store, run: &OrchestrationRun, items: &[WorkItem]) -> Result<(), String> {
+    let key = format!("{OWNER_PREFIX}{}", run.id);
+    store.with_write_tx(|tx| {
+        if run.status == OrchestrationRunStatus::Running {
+            if tx.get_kv(&key)?.is_some() {
+                return Err(nola_store::StoreError::Other("run is still active".into()));
+            }
+            let pid = std::process::id();
+            tx.set_kv(&key, &json!({"host_worker_pid":pid, "host_worker_birth":crate::daemon::host_worker_birth(pid)}))?;
+        } else {
+            tx.delete_kv(&key)?;
+            if tx.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, &run.id)?
+                .is_some_and(|r| r.status == OrchestrationRunStatus::Cancelled) {
+                return Ok(());
+            }
+        }
+        for item in items {
+            tx.put_module_record(KIND_ORCHESTRATION_WORK_ITEM, &item.id, item)?;
+        }
+        tx.put_module_record(KIND_ORCHESTRATION_RUN, &run.id, run)
+    }).map_err(|e| e.to_string())
+}
+
+// A pending owner is committed with its work. A second host must not stop a live worker.
+pub(crate) fn recover_interrupted_runs(store: &Store) {
+    let result = store.list_kv_prefix(OWNER_PREFIX).and_then(|owners| {
+        for (key, owner) in owners {
+            if crate::daemon::host_worker_alive(&owner) == Some(false) {
+                cancel_persisted_run(store, &key[OWNER_PREFIX.len()..], Some(&owner))?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        eprintln!("nola: orchestration recovery deferred: {e}");
+    }
+}
+
+fn cancel_persisted_run(store: &Store, id: &str, expected: Option<&Value>)
+    -> Result<Option<OrchestrationRun>, nola_store::StoreError>
+{
+    store.with_write_tx(|tx| {
+        let key = format!("{OWNER_PREFIX}{id}");
+        if expected.is_some() && tx.get_kv(&key)?.as_ref() != expected {
+            return Ok(None);
+        }
+        let Some(mut run) = tx.get_module_record::<OrchestrationRun>(KIND_ORCHESTRATION_RUN, id)? else {
+            return Ok(None);
+        };
+        if run.status == OrchestrationRunStatus::Running {
+            run.updated_at_ms = now_ms();
+            run.status = OrchestrationRunStatus::Cancelled;
+            for wid in &run.work_item_ids {
+                let Some(mut item) = tx.get_module_record::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, wid)? else { continue };
+                if item.run_id == id && (!item.status.is_terminal_for_run() || item.status == WorkItemStatus::WaitingQuota) {
+                    item.status = WorkItemStatus::Cancelled;
+                    item.updated_at_ms = run.updated_at_ms;
+                    item.finished_at_ms = Some(run.updated_at_ms);
+                    tx.put_module_record(KIND_ORCHESTRATION_WORK_ITEM, wid, &item)?;
+                }
+            }
+            tx.put_module_record(KIND_ORCHESTRATION_RUN, id, &run)?;
+        }
+        if expected.is_some() {
+            tx.delete_kv(&key)?;
+        }
+        Ok(Some(run))
+    })
 }
 
 fn persist_work_item(store: &Store, item: &WorkItem) -> Result<(), String> {
-    store
-        .put_module_record(KIND_ORCHESTRATION_WORK_ITEM, &item.id, item)
-        .map_err(|e| e.to_string())
+    store.with_write_tx(|tx| {
+        if item.status != WorkItemStatus::Cancelled && tx
+            .get_module_record::<WorkItem>(KIND_ORCHESTRATION_WORK_ITEM, &item.id)?
+            .is_some_and(|prev| prev.status == WorkItemStatus::Cancelled) {
+            return Err(nola_store::StoreError::Other("work item cancelled".into()));
+        }
+        tx.put_module_record(KIND_ORCHESTRATION_WORK_ITEM, &item.id, item)
+    }).map_err(|e| e.to_string())
 }
 
 pub struct ExternalAgentOrchestrator {
@@ -670,6 +730,14 @@ impl ExternalAgentOrchestrator {
 
         validate_dag_no_cycles(&items)?;
         validate_owned_paths_disjoint(&items)?;
+        // Caller IDs are local DAG references, never global storage keys or directory names.
+        let ids: HashMap<_, _> = items.iter().map(|i| (i.id.clone(), format!("work_{}", new_id()))).collect();
+        for item in &mut items {
+            item.id = ids[&item.id].clone();
+            for dep in &mut item.depends_on {
+                *dep = ids[dep].clone();
+            }
+        }
 
         let run = OrchestrationRun {
             id: run_id.clone(),
@@ -687,10 +755,7 @@ impl ExternalAgentOrchestrator {
             updated_at_ms: now,
         };
 
-        persist_run(store, &run)?;
-        for item in &items {
-            persist_work_item(store, item)?;
-        }
+        persist_run(store, &run, &items)?;
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.run_cancels.lock() {
@@ -716,27 +781,21 @@ impl ExternalAgentOrchestrator {
             let Some(mut run) = self.get_run(&store, &run_id) else {
                 break;
             };
-            let items = self.list_work_items_for_run(&store, &run_id);
-
+            if run.status == OrchestrationRunStatus::Cancelled {
+                cancel.store(true, Ordering::Relaxed);
+            }
             if cancel.load(Ordering::Relaxed) {
-                for mut item in items {
-                    if matches!(item.status, WorkItemStatus::Queued | WorkItemStatus::WaitingQuota) {
-                        item.status = WorkItemStatus::Cancelled;
-                        item.finished_at_ms = Some(now_ms());
-                        item.updated_at_ms = now_ms();
-                        let _ = persist_work_item(&store, &item);
-                    }
-                }
                 if active_workers.is_empty() {
                     run.status = OrchestrationRunStatus::Cancelled;
                     run.updated_at_ms = now_ms();
-                    let _ = persist_run(&store, &run);
+                    let _ = persist_run(&store, &run, &[]);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
 
+            let items = self.list_work_items_for_run(&store, &run_id);
             let status_by_id: HashMap<String, WorkItemStatus> =
                 items.iter().map(|i| (i.id.clone(), i.status)).collect();
             let output_by_id: HashMap<String, String> = items
@@ -813,14 +872,12 @@ impl ExternalAgentOrchestrator {
                 let merge_policy = run.merge_policy;
                 let item_id = item.id.clone();
                 let handle = std::thread::spawn(move || {
-                    self.execute_work_item(
-                        store_w,
-                        item,
-                        effective_prompt,
-                        repo_root,
-                        merge_policy,
-                        cancel_w,
-                    );
+                    let backend = item.backend.clone();
+                    let result = self.run_attempt(&store_w, item, &effective_prompt, &repo_root, merge_policy, &cancel_w);
+                    self.release_backend_slot(&backend);
+                    if let Err(err) = result {
+                        eprintln!("nola: orchestration persistence failed: {err}");
+                    }
                 });
                 active_workers.insert(item_id, handle);
                 spawned_any = true;
@@ -831,23 +888,8 @@ impl ExternalAgentOrchestrator {
             let all_done = active_workers.is_empty()
                 && latest_items.iter().all(|i| i.status.is_terminal_for_run());
             if all_done {
-                let any_failed = latest_items
-                    .iter()
-                    .any(|i| matches!(i.status, WorkItemStatus::Failed | WorkItemStatus::WaitingQuota));
-                let any_ok = latest_items
-                    .iter()
-                    .any(|i| i.status.is_dependency_satisfied());
-                run.status = if cancel.load(Ordering::Relaxed) {
-                    OrchestrationRunStatus::Cancelled
-                } else if any_failed && any_ok {
-                    OrchestrationRunStatus::PartialFailed
-                } else if any_failed {
-                    OrchestrationRunStatus::Failed
-                } else {
-                    OrchestrationRunStatus::Completed
-                };
-                run.updated_at_ms = now_ms();
-                let _ = persist_run(&store, &run);
+                Self::finish_run(&mut run, &latest_items, &cancel);
+                let _ = persist_run(&store, &run, &[]);
                 break;
             }
 
@@ -861,122 +903,135 @@ impl ExternalAgentOrchestrator {
         }
     }
 
-    fn execute_work_item(
-        &self,
-        store: Store,
-        mut item: WorkItem,
-        effective_prompt: String,
-        repo_root: PathBuf,
-        merge_policy: MergePolicy,
-        cancel: Arc<AtomicBool>,
-    ) {
-        let backend_name = item.backend.clone();
-        let workspace_dir = if item.workspace_mode == WorkspaceMode::Worktree {
-            match provision_worktree(&repo_root, &item.run_id, &item.id) {
-                Ok((branch, wt_dir)) => {
-                    item.branch = Some(branch);
-                    item.worktree_path = Some(wt_dir.display().to_string());
-                    item.updated_at_ms = now_ms();
-                    let _ = persist_work_item(&store, &item);
-                    wt_dir
+    fn finish_run(run: &mut OrchestrationRun, items: &[WorkItem], cancel: &AtomicBool) {
+        run.status = if cancel.load(Ordering::Relaxed) {
+            OrchestrationRunStatus::Cancelled
+        } else if !items.iter().any(|i| matches!(i.status, WorkItemStatus::Failed | WorkItemStatus::WaitingQuota)) {
+            OrchestrationRunStatus::Completed
+        } else if items.iter().any(|i| i.status.is_dependency_satisfied()) {
+            OrchestrationRunStatus::PartialFailed
+        } else {
+            OrchestrationRunStatus::Failed
+        };
+        run.updated_at_ms = now_ms();
+    }
+
+    fn run_attempt(
+        &self, store: &Store, mut item: WorkItem, prompt: &str, root: &Path,
+        merge_policy: MergePolicy, cancel: &Arc<AtomicBool>,
+    ) -> Result<WorkItem, String> {
+        let result = (|| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_owned());
+            }
+            if item.workspace_mode == WorkspaceMode::Worktree && item.worktree_path.is_none() {
+                let (branch, dir) = provision_worktree(root, &item.run_id, &item.id)?;
+                item.branch = Some(branch);
+                item.worktree_path = Some(dir.display().to_string());
+                item.updated_at_ms = now_ms();
+                persist_work_item(store, &item)?;
+            }
+            let workspace_dir = item.worktree_path.as_deref().map(Path::new).unwrap_or(root);
+            let mut captured_sid: Option<String> = None;
+            let run_res: Result<String, String> = if item.backend == "nola" {
+                run_nola_native_work_item(
+                    store,
+                    prompt,
+                    workspace_dir,
+                    item.model.as_deref(),
+                    cancel,
+                )
+            } else {
+                run_external_agent_turn(
+                    &item.backend,
+                    prompt,
+                    workspace_dir,
+                    item.model.as_deref(),
+                    None,
+                    item.external_session_id.as_deref(),
+                    cancel,
+                    |ev| {
+                        if let ExternalAgentStreamEvent::SessionStarted(sid) = ev {
+                            captured_sid = Some(sid);
+                        }
+                    },
+                )
+                .map(|r| r.final_text)
+            };
+            if let Some(sid) = captured_sid {
+                item.external_session_id = Some(sid);
+            }
+            item.output_summary = Some(truncate_utf8(&run_res?, 4_096));
+            if let Some(cmd) = &item.verify_cmd {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".to_owned());
                 }
-                Err(e) => {
-                    item.status = WorkItemStatus::Failed;
-                    item.error = Some(e);
-                    item.finished_at_ms = Some(now_ms());
-                    item.updated_at_ms = now_ms();
-                    let _ = persist_work_item(&store, &item);
-                    self.release_backend_slot(&backend_name);
-                    return;
+                item.status = WorkItemStatus::Verifying;
+                item.updated_at_ms = now_ms();
+                persist_work_item(store, &item)?;
+                match run_verify_command(workspace_dir, cmd, cancel) {
+                    Ok(output) => item.verify_output = Some(output),
+                    Err(error) => {
+                        item.verify_output = Some(error.clone());
+                        return Err(error);
+                    }
                 }
             }
+            Ok(())
+        })();
+        item.error = result.err();
+        item.status = if cancel.load(Ordering::Relaxed) {
+            WorkItemStatus::Cancelled
+        } else if item.error.is_some() {
+            WorkItemStatus::Failed
+        } else if item.workspace_mode == WorkspaceMode::Worktree {
+            WorkItemStatus::ReadyToMerge
         } else {
-            repo_root.clone()
+            WorkItemStatus::Completed
         };
-
-        let mut captured_sid: Option<String> = None;
-        let run_res: Result<String, String> = if item.backend == "nola" {
-            run_nola_native_work_item(
-                &store,
-                &effective_prompt,
-                &workspace_dir,
-                item.model.as_deref(),
-                &cancel,
-            )
-        } else {
-            run_external_agent_turn(
-                &item.backend,
-                &effective_prompt,
-                &workspace_dir,
-                item.model.as_deref(),
-                None,
-                item.external_session_id.as_deref(),
-                &cancel,
-                |ev| {
-                    if let ExternalAgentStreamEvent::SessionStarted(sid) = ev {
-                        captured_sid = Some(sid);
-                    }
-                },
-            )
-            .map(|r| r.final_text)
-        };
-
-        match run_res {
-            Ok(final_text) => {
-                if let Some(sid) = captured_sid {
-                    item.external_session_id = Some(sid);
-                }
-                item.output_summary = Some(truncate_utf8(&final_text, 4_096));
-                if let Some(ref vcmd) = item.verify_cmd {
-                    item.status = WorkItemStatus::Verifying;
-                    item.updated_at_ms = now_ms();
-                    let _ = persist_work_item(&store, &item);
-                    match run_verify_command(&workspace_dir, vcmd) {
-                        Ok(out) => {
-                            item.verify_output = Some(out);
-                            item.status = if item.workspace_mode == WorkspaceMode::Worktree {
-                                WorkItemStatus::ReadyToMerge
-                            } else {
-                                WorkItemStatus::Completed
-                            };
-                        }
-                        Err(verr) => {
-                            item.verify_output = Some(verr.clone());
-                            item.error = Some(verr);
-                            item.status = WorkItemStatus::Failed;
-                        }
-                    }
-                } else {
-                    item.status = if item.workspace_mode == WorkspaceMode::Worktree {
-                        WorkItemStatus::ReadyToMerge
-                    } else {
-                        WorkItemStatus::Completed
-                    };
-                }
-                item.finished_at_ms = Some(now_ms());
-                item.updated_at_ms = now_ms();
-                let _ = persist_work_item(&store, &item);
-
-                if item.status == WorkItemStatus::ReadyToMerge
-                    && merge_policy == MergePolicy::AllowAll
-                {
-                    let _ = self.merge_work_branch(&store, &item.id);
-                }
-            }
-            Err(err) => {
-                item.status = if cancel.load(Ordering::Relaxed) {
-                    WorkItemStatus::Cancelled
-                } else {
-                    WorkItemStatus::Failed
-                };
-                item.error = Some(err);
-                item.finished_at_ms = Some(now_ms());
-                item.updated_at_ms = now_ms();
-                let _ = persist_work_item(&store, &item);
+        item.updated_at_ms = now_ms();
+        item.finished_at_ms = Some(item.updated_at_ms);
+        persist_work_item(store, &item)?;
+        if item.status == WorkItemStatus::ReadyToMerge && merge_policy == MergePolicy::AllowAll {
+            if let Ok(merged) = self.merge_work_branch(store, &item.id) {
+                return Ok(merged);
             }
         }
-
-        self.release_backend_slot(&backend_name);
+        if matches!(item.status, WorkItemStatus::ReadyToMerge | WorkItemStatus::Failed) {
+            let run_meta = self.get_run(store, &item.run_id);
+            let mut params = std::collections::BTreeMap::new();
+            params.insert(
+                "title".to_string(),
+                run_meta
+                    .as_ref()
+                    .map(|r| r.title.clone())
+                    .unwrap_or_else(|| item.title.clone()),
+            );
+            params.insert(
+                "detail".to_string(),
+                item.title.clone(),
+            );
+            let kind = if item.status == WorkItemStatus::ReadyToMerge {
+                nola_modules::NotificationKind::OrchestrationReadyToMerge
+            } else {
+                nola_modules::NotificationKind::OrchestrationFailed
+            };
+            nola_modules::dispatch_notification(
+                store,
+                nola_modules::NotificationCandidate {
+                    kind,
+                    dedupe_key: format!("orch_work:{}:{}:{:?}", item.id, item.started_at_ms.unwrap_or_default(), item.status),
+                    collapse_key: format!("orch:{}", item.run_id),
+                    conversation_id: run_meta.and_then(|r| r.conversation_id),
+                    run_id: Some(item.run_id.clone()),
+                    params,
+                    duration_secs: None,
+                    source_tag: Some("orchestrator".to_string()),
+                },
+                None,
+            ).map_err(|e| e.to_string())?;
+        }
+        Ok(item)
     }
 
     pub fn list_runs(&self, store: &Store) -> Vec<Value> {
@@ -1065,27 +1120,11 @@ impl ExternalAgentOrchestrator {
     }
 
     pub fn cancel_run(&self, store: &Store, run_id: &str) -> Result<Value, String> {
+        let run = cancel_persisted_run(store, run_id, None).map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("orchestration run '{run_id}' not found"))?;
         if let Ok(guard) = self.run_cancels.lock() {
             if let Some(flag) = guard.get(run_id) {
                 flag.store(true, Ordering::Relaxed);
-            }
-        }
-        let Some(mut run) = self.get_run(store, run_id) else {
-            return Err(format!("orchestration run '{run_id}' not found"));
-        };
-        let now = now_ms();
-        run.status = OrchestrationRunStatus::Cancelled;
-        run.updated_at_ms = now;
-        persist_run(store, &run)?;
-        for mut item in self.list_work_items_for_run(store, run_id) {
-            if matches!(
-                item.status,
-                WorkItemStatus::Queued | WorkItemStatus::WaitingQuota | WorkItemStatus::Running
-            ) {
-                item.status = WorkItemStatus::Cancelled;
-                item.finished_at_ms = Some(now);
-                item.updated_at_ms = now;
-                let _ = persist_work_item(store, &item);
             }
         }
         Ok(json!({"ok": true, "run": run}))
@@ -1100,109 +1139,42 @@ impl ExternalAgentOrchestrator {
         let mut item = self
             .get_work_item(store, work_id)
             .ok_or_else(|| format!("work item '{work_id}' not found"))?;
-        let run = self
-            .get_run(store, &item.run_id)
-            .ok_or_else(|| format!("run '{}' not found", item.run_id))?;
-        let workspace_dir = item
-            .worktree_path
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(&run.workspace_root));
-
-        item.status = WorkItemStatus::Running;
-        item.error = None;
-        item.updated_at_ms = now_ms();
-        persist_work_item(store, &item)?;
-
+        if !matches!(item.status, WorkItemStatus::Failed | WorkItemStatus::Completed | WorkItemStatus::ReadyToMerge) {
+            return Err("work item is not available for followup".into());
+        }
+        let mut run = self.get_run(store, &item.run_id).ok_or("run not found")?;
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut captured_sid: Option<String> = None;
-        let res = run_external_agent_turn(
-            &item.backend,
-            followup_prompt,
-            &workspace_dir,
-            item.model.as_deref(),
-            None,
-            item.external_session_id.as_deref(),
-            &cancel,
-            |ev| {
-                if let ExternalAgentStreamEvent::SessionStarted(sid) = ev {
-                    captured_sid = Some(sid);
-                }
-            },
-        );
-        match res {
-            Ok(out) => {
-                if let Some(sid) = captured_sid {
-                    item.external_session_id = Some(sid);
-                }
-                item.output_summary = Some(truncate_utf8(&out.final_text, 4_096));
-                if let Some(ref vcmd) = item.verify_cmd {
-                    match run_verify_command(&workspace_dir, vcmd) {
-                        Ok(vout) => {
-                            item.verify_output = Some(vout);
-                            item.status = if item.workspace_mode == WorkspaceMode::Worktree {
-                                WorkItemStatus::ReadyToMerge
-                            } else {
-                                WorkItemStatus::Completed
-                            };
-                        }
-                        Err(verr) => {
-                            item.verify_output = Some(verr.clone());
-                            item.error = Some(verr);
-                            item.status = WorkItemStatus::Failed;
-                        }
-                    }
-                } else {
-                    item.status = if item.workspace_mode == WorkspaceMode::Worktree {
-                        WorkItemStatus::ReadyToMerge
-                    } else {
-                        WorkItemStatus::Completed
-                    };
-                }
+        {
+            let mut flags = self.run_cancels.lock().map_err(|e| e.to_string())?;
+            if flags.contains_key(&run.id) || run.status == OrchestrationRunStatus::Running {
+                return Err("run is still active".into());
             }
-            Err(e) => {
-                item.status = WorkItemStatus::Failed;
-                item.error = Some(e);
+            if !self.try_acquire_backend_slot(&item.backend) {
+                return Err("backend busy".into());
             }
+            flags.insert(run.id.clone(), cancel.clone());
         }
-        item.finished_at_ms = Some(now_ms());
-        item.updated_at_ms = now_ms();
-        persist_work_item(store, &item)?;
-        if matches!(item.status, WorkItemStatus::ReadyToMerge | WorkItemStatus::Failed) {
-            let run_meta = self.get_run(store, &item.run_id);
-            let mut params = std::collections::BTreeMap::new();
-            params.insert(
-                "title".to_string(),
-                run_meta
-                    .as_ref()
-                    .map(|r| r.title.clone())
-                    .unwrap_or_else(|| item.title.clone()),
-            );
-            params.insert(
-                "detail".to_string(),
-                item.error.clone().unwrap_or_else(|| item.title.clone()),
-            );
-            let kind = if item.status == WorkItemStatus::ReadyToMerge {
-                nola_modules::NotificationKind::OrchestrationReadyToMerge
-            } else {
-                nola_modules::NotificationKind::OrchestrationFailed
-            };
-            let _ = nola_modules::dispatch_notification(
-                store,
-                nola_modules::NotificationCandidate {
-                    kind,
-                    dedupe_key: format!("orch_work:{}:{:?}", item.id, item.status),
-                    collapse_key: format!("orch:{}", item.run_id),
-                    conversation_id: run_meta.and_then(|r| r.conversation_id),
-                    run_id: Some(item.run_id.clone()),
-                    params,
-                    duration_secs: None,
-                    source_tag: Some("orchestrator".to_string()),
-                },
-                None,
-            );
-        }
-        Ok(item)
+        let backend = item.backend.clone();
+        let result = (|| {
+            run.status = OrchestrationRunStatus::Running;
+            run.updated_at_ms = now_ms();
+            item.status = WorkItemStatus::Running;
+            item.started_at_ms = Some(run.updated_at_ms);
+            item.updated_at_ms = run.updated_at_ms;
+            item.finished_at_ms = None;
+            item.verify_output = None;
+            item.error = None;
+            item.output_summary = None;
+            persist_run(store, &run, std::slice::from_ref(&item))?;
+            let attempt = self.run_attempt(store, item, followup_prompt, Path::new(&run.workspace_root), MergePolicy::Cautious, &cancel);
+            let items = self.list_work_items_for_run(store, &run.id);
+            Self::finish_run(&mut run, &items, &cancel);
+            persist_run(store, &run, &[])?;
+            attempt
+        })();
+        self.release_backend_slot(&backend);
+        self.run_cancels.lock().map_err(|e| e.to_string())?.remove(&run.id);
+        result
     }
 
     pub fn inspect_work_diff(&self, store: &Store, work_id: &str) -> Result<WorkDiffReport, String> {

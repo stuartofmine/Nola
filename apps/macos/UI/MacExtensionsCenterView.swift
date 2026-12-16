@@ -2068,7 +2068,7 @@ struct MacExpertsAndSkillsCenterView: View {
                     activeWorkspaceURL: activeWorkspaceURL
                 )
             case .tools:
-                MacCustomToolsAndToolsetsView()
+                AppleCustomToolsAndToolsetsView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

@@ -8,7 +8,7 @@
     <string name="scheduled_pick_zone">Zeitzone: %1$s</string>
     <string name="scheduled_not_selected">Auswählen…</string>
     <string name="scheduled_zone_wall_time">Beim Wechsel der Zeitzone bleiben das angezeigte Datum und die Uhrzeit erhalten. Der tatsächliche Ausführungszeitpunkt ändert sich.</string>
-    <string name="scheduled_recurring_dst">Wird zu dieser Ortszeit wiederholt. Bei Zeitumstellungen wird eine ausfallende Uhrzeit um die Zeitverschiebung nach vorn verlegt; bei einer doppelt auftretenden Uhrzeit gilt das erste Auftreten.</string>
+    <string name="scheduled_recurring_dst">Es gilt die Ortszeit. Bei der Zeitumstellung entfallen übersprungene Zeiten. Doppelte Zeiten werden zweimal eingeplant.</string>
     <string name="scheduled_dst_gap">Diese Ortszeit existiert wegen der Zeitumstellung nicht. Wähle eine andere Uhrzeit.</string>
     <string name="scheduled_dst_overlap">Die Uhr wird zurückgestellt, daher tritt diese Uhrzeit zweimal auf. Wähle das gewünschte Auftreten.</string>
     <string name="scheduled_dst_first">Erstes Auftreten — vor der Zeitumstellung (%1$s)</string>

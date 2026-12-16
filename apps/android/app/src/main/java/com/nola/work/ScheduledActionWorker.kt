@@ -296,7 +296,7 @@ class ScheduledActionWorker @AssistedInject constructor(
                 // no current definition/model can replace the original Run.
                 permissionMode = com.nola.core.AndroidAgentPermissionMode.fromWireValue(spec?.permissionProfile),
             )
-            val admissionSource = if (recovering) null else applicationRuntime.loadConversation(sessionId)
+            val admissionSource = if (recovering) null else applicationRuntime.loadConversation(sessionId, lastOnly = true)
             val descriptor = if (recovering) com.nola.core.loadAndroidRecoveryDescriptor(sessionId, action.name,
                 binding!!.getValue("run_id").jsonPrimitive.content, applicationRuntime::executeQuery)
             else com.nola.core.AndroidCanonicalTurnDescriptor(

@@ -447,7 +447,7 @@ struct MacUnifiedExpertTranscript: View {
                     Text("room.pending_expert_message").font(.caption).foregroundStyle(.secondary)
                     Text(manifest.input.text).lineLimit(3)
                     Button("room.resume_complete_experts") { Task { await workspace.resumeCompleteExpertMessage(messageID) } }
-                        .disabled(workspace.isAdmitting || workspace.resumingExpertMessage != nil)
+                        .disabled(workspace.resumingExpertMessage != nil)
                         .accessibilityIdentifier("mac-experts-resume-" + messageID)
                 }
             }

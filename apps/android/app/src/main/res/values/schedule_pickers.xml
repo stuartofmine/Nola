@@ -7,7 +7,7 @@
     <string name="scheduled_pick_zone">Time zone: %1$s</string>
     <string name="scheduled_not_selected">Choose…</string>
     <string name="scheduled_zone_wall_time">Changing the time zone keeps the displayed date and clock time. The actual execution instant changes.</string>
-    <string name="scheduled_recurring_dst">Repeats at this local time. During daylight saving changes, a missing time moves forward by the clock change; a repeated time runs on its first occurrence.</string>
+    <string name="scheduled_recurring_dst">Schedules follow local time. When clocks change, skipped times are omitted and repeated times are scheduled twice.</string>
     <string name="scheduled_dst_gap">This local time does not exist because the clock moves forward. Choose another time.</string>
     <string name="scheduled_dst_overlap">The clock moves back, so this time occurs twice. Choose which occurrence to use.</string>
     <string name="scheduled_dst_first">First occurrence — before the clock change (%1$s)</string>

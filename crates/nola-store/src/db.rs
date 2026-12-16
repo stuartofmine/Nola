@@ -44,6 +44,8 @@ pub enum StoreError {
     LockBusy(String),
     #[error("incompatible schema: {0}")]
     IncompatibleSchema(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("store error: {0}")]
     Other(String),
 }
@@ -94,6 +96,7 @@ impl From<&StoreError> for nola_types::CanonicalError {
                 ErrorCategory::Validation,
                 "The database schema is incompatible with this version of Nola.",
             ),
+            StoreError::Conflict(_) => ("conflict", ErrorCategory::Conflict, "Record conflict."),
             StoreError::Other(_) => (
                 "storage_error",
                 ErrorCategory::Storage,
@@ -518,6 +521,30 @@ fn query_events(
     Ok(out)
 }
 
+/// Editor and dashboard reads must observe indexed text and lifecycle together.
+pub type MemoryRow = (MemoryItem, Option<nola_types::memory::MemoryMetadata>);
+
+fn read_memory_rows(conn: &Connection, id: Option<&str>, limit: usize) -> Result<Vec<MemoryRow>, StoreError> {
+    let filter = if id.is_some() { "WHERE m.id = ?3" } else { "" };
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms, r.json
+         FROM memory_items m LEFT JOIN module_records r ON r.kind = ?1 AND r.id = m.id
+         {filter} ORDER BY m.updated_at_ms DESC, m.id LIMIT ?2"
+    ))?;
+    let limit = limit.clamp(1, i64::MAX as usize) as i64;
+    let kind = nola_types::memory::KIND_MEMORY_META;
+    let mut rows = match id {
+        Some(id) => stmt.query(params![kind, limit, id])?,
+        None => stmt.query(params![kind, limit])?,
+    };
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let raw: Option<String> = row.get(7)?;
+        result.push((row_to_memory_item(row)?, raw.as_deref().map(serde_json::from_str).transpose()?));
+    }
+    Ok(result)
+}
+
 fn row_to_memory_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
     let tags_raw: String = r.get(4)?;
     Ok(MemoryItem {
@@ -570,6 +597,16 @@ fn row_to_code_edge(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdgeRow> {
     })
 }
 
+fn list_module_records_conn<T: DeserializeOwned>(conn: &rusqlite::Connection, kind: &str) -> Result<Vec<T>, StoreError> {
+    let rows = query_vec(
+        conn,
+        "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY updated_at_ms DESC",
+        params![kind],
+        row_to_string_pair,
+    )?;
+    Ok(decode_module_records(kind, rows))
+}
+
 fn decode_module_records<T: DeserializeOwned>(kind: &str, rows: Vec<(String, String)>) -> Vec<T> {
     let mut out = Vec::with_capacity(rows.len());
     for (id, raw) in rows {
@@ -583,6 +620,11 @@ fn decode_module_records<T: DeserializeOwned>(kind: &str, rows: Vec<(String, Str
         }
     }
     out
+}
+
+fn latest_event_sequence_conn(conn: &rusqlite::Connection, scope: &str) -> Result<i64, StoreError> {
+    Ok(conn.query_row("SELECT max_seq FROM event_watermarks WHERE scope=?1", [scope], |row| row.get(0))
+        .optional()?.unwrap_or(0))
 }
 
 fn insert_event_with_watermark_tx(
@@ -665,14 +707,34 @@ fn delete_code_file_index_rows_tx(
     Ok(())
 }
 
-fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
+/// Connection and editor-only fields share one row and one revision.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct McpRecord {
+    #[serde(flatten)]
+    pub config: McpServerConfig,
+    #[serde(default)]
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub extras: serde_json::Map<String, Value>,
+    #[serde(skip)]
+    pub revision: i64,
+}
+
+impl McpRecord {
+    pub fn new(config: McpServerConfig) -> Self {
+        Self { config, created_at_ms: now_ms(), extras: Default::default(), revision: 0 }
+    }
+}
+
+fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<McpRecord>, StoreError> {
     let mut stmt = conn.prepare("SELECT json, updated_at_ms FROM mcp_servers ORDER BY id")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
     rows.map(|row| {
         let (raw, revision) = row?;
-        Ok((serde_json::from_str(&raw)?, revision))
-    })
-    .collect()
+        let mut record: McpRecord = serde_json::from_str(&raw)?;
+        record.revision = revision;
+        Ok(record)
+    }).collect()
 }
 
 impl StoreTx<'_> {
@@ -740,6 +802,29 @@ impl StoreTx<'_> {
         Ok(())
     }
 
+    pub fn latest_event_sequence(&self, scope: &str) -> Result<i64, StoreError> {
+        latest_event_sequence_conn(self.tx, scope)
+    }
+
+    /// Stop at the first usable user payload. Keep the read in the caller's write
+    /// transaction so a concurrent rewind cannot change the owner of a title.
+    pub fn first_user_value<T>(&self, scope: &str, mut project: impl FnMut(i64, &Value) -> Option<T>)
+        -> Result<Option<T>, StoreError>
+    {
+        let mut stmt = self.tx.prepare_cached(
+            "SELECT seq, payload_json FROM events WHERE scope = ?1
+             AND kind IN ('user_message','chat_user') ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([scope])?;
+        while let Some(row) = rows.next()? {
+            let payload = serde_json::from_str(&row.get::<_, String>(1)?)?;
+            if let Some(value) = project(row.get(0)?, &payload) {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
     /// Only recover into the original, still unanswered transcript tail.
     pub fn is_unanswered_message(&self, scope: &str, seq: i64, id: &str) -> Result<bool, StoreError> {
         let message = query_json_opt(
@@ -789,38 +874,67 @@ impl StoreTx<'_> {
         })
     }
 
-    pub fn list_mcp_servers_with_revisions(
-        &self,
-    ) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
+    pub fn mcp_records(&self) -> Result<Vec<McpRecord>, StoreError> {
         read_mcp_rows(self.tx)
     }
 
-    pub fn upsert_mcp_server(&self, cfg: &McpServerConfig) -> Result<(), StoreError> {
-        self.tx.execute(
+    pub fn mcp_record(&self, id: &str) -> Result<Option<McpRecord>, StoreError> {
+        let row = self.tx.query_row(
+            "SELECT json, updated_at_ms FROM mcp_servers WHERE id=?1", [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        ).optional()?;
+        row.map(|(raw, revision)| {
+            let mut record: McpRecord = serde_json::from_str(&raw)?;
+            record.revision = revision;
+            Ok(record)
+        }).transpose()
+    }
+
+    pub fn mcp_deleted(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self.get_kv(&format!("mcp_deleted:{id}"))?.is_some())
+    }
+
+    pub fn save_mcp(&self, record: &mut McpRecord) -> Result<(), StoreError> {
+        let id = &record.config.id;
+        record.revision = self.tx.query_row(
             "INSERT INTO mcp_servers (id, json, updated_at_ms) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET json=excluded.json,
-             updated_at_ms=MAX(mcp_servers.updated_at_ms+1, excluded.updated_at_ms)",
-            params![cfg.id, serde_json::to_string(cfg)?, now_ms()],
+             updated_at_ms=MAX(mcp_servers.updated_at_ms+1, excluded.updated_at_ms)
+             RETURNING updated_at_ms",
+            params![id, serde_json::to_string(record)?, now_ms()],
+            |row| row.get(0),
         )?;
         Ok(())
     }
 
     pub fn delete_mcp_server(&self, id: &str) -> Result<bool, StoreError> {
-        exec_affected(self.tx, "DELETE FROM mcp_servers WHERE id=?1", [id])
+        let revision: Option<i64> = self.tx.query_row(
+            "DELETE FROM mcp_servers WHERE id=?1 RETURNING updated_at_ms", [id], |r| r.get(0)
+        ).optional()?;
+        if let Some(revision) = revision {
+            self.set_kv(&format!("mcp_deleted:{id}"), &Value::from(revision))?;
+        }
+        Ok(revision.is_some())
+    }
+
+    pub fn memory_rows(&self) -> Result<Vec<MemoryRow>, StoreError> {
+        read_memory_rows(self.tx, None, usize::MAX)
+    }
+
+    pub fn memory_row(&self, id: &str) -> Result<Option<MemoryRow>, StoreError> {
+        Ok(read_memory_rows(self.tx, Some(id), 1)?.pop())
+    }
+
+    pub fn memory_revision(&self, id: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self.tx.query_row("SELECT updated_at_ms FROM memory_items WHERE id = ?1", [id], |r| r.get(0)).optional()?)
     }
 
     pub fn write_memory(&self, item: &MemoryItem, expected_updated_at_ms: Option<i64>) -> Result<bool, StoreError> {
         let tags_json = serde_json::to_string(&item.tags)?;
         let tags_text = item.tags.join(" ");
         let tx = self.tx;
-        if let Some(revision) = expected_updated_at_ms {
-            let matches: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM memory_items WHERE id = ?1 AND updated_at_ms = ?2)",
-                params![item.id, revision], |row| row.get(0),
-            )?;
-            if !matches {
-                return Ok(false);
-            }
+        if expected_updated_at_ms.is_some() && self.memory_revision(&item.id)? != expected_updated_at_ms {
+            return Ok(false);
         }
         tx.execute(
             "INSERT INTO memory_items (id, namespace, title, content, tags_json, created_at_ms, updated_at_ms)
@@ -830,7 +944,7 @@ impl StoreTx<'_> {
                title = excluded.title,
                content = excluded.content,
                tags_json = excluded.tags_json,
-               updated_at_ms = excluded.updated_at_ms",
+               updated_at_ms = MAX(memory_items.updated_at_ms + 1, excluded.updated_at_ms)",
             params![
                 item.id,
                 item.namespace,
@@ -872,8 +986,6 @@ impl StoreTx<'_> {
         let n = tx.execute("DELETE FROM memory_items WHERE id = ?1", params![id])?;
         tx.execute("DELETE FROM memory_fts WHERE id = ?1", params![id])?;
         tx.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", params![id])?;
-        tx.execute("DELETE FROM kv WHERE key = ?1", [format!("memory_meta:{id}")])?;
-        tx.execute("DELETE FROM kv WHERE key = ?1", [format!("mem_meta:{id}")])?;
         tx.execute("DELETE FROM module_records WHERE kind = 'memory_meta' AND id = ?1", [id])?;
         Ok(n > 0)
     }
@@ -910,6 +1022,10 @@ impl StoreTx<'_> {
         )
     }
 
+    pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
+        list_module_records_conn(self.tx, kind)
+    }
+
     pub fn list_module_record_ids(&self, kind: &str) -> Result<Vec<String>, StoreError> {
         let mut stmt = self.tx.prepare_cached("SELECT id FROM module_records WHERE kind = ?1")?;
         let rows = stmt.query_map(params![kind], |row| row.get(0))?;
@@ -941,6 +1057,40 @@ impl StoreTx<'_> {
             }
         }
         upsert_module_record_conn(self.tx, kind, id, record)
+    }
+
+    pub fn replace_source_chunks(
+        &self,
+        source_id: &str,
+        chunks: &[DocChunkRecord],
+    ) -> Result<usize, StoreError> {
+        let tx = self.tx;
+        delete_source_chunks_tx(tx, source_id)?;
+        let mut insert_chunk = tx.prepare_cached(
+            "INSERT INTO doc_chunks (id, source_id, path, chunk_index, content, sha256, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        let mut insert_fts = tx.prepare_cached(
+            "INSERT INTO doc_chunks_fts (id, source_id, path, content)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for chunk in chunks {
+            insert_chunk.execute(params![
+                chunk.id,
+                source_id,
+                chunk.path,
+                chunk.chunk_index,
+                chunk.content,
+                chunk.sha256,
+                chunk.updated_at_ms,
+            ])?;
+            insert_fts.execute(params![chunk.id, source_id, chunk.path, chunk.content])?;
+        }
+        Ok(chunks.len())
+    }
+
+    pub fn delete_source_chunks(&self, id: &str) -> Result<usize, StoreError> {
+        delete_source_chunks_tx(self.tx, id)
     }
 
     pub fn delete_module_record(&self, kind: &str, id: &str) -> Result<bool, StoreError> {
@@ -1598,16 +1748,7 @@ impl Store {
     }
 
     pub fn latest_event_sequence(&self, scope: &str) -> Result<i64, StoreError> {
-        self.with_conn(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT max_seq FROM event_watermarks WHERE scope=?1",
-                    [scope],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .unwrap_or(0))
-        })
+        self.with_conn(|conn| latest_event_sequence_conn(conn, scope))
     }
 
     pub fn events_after(
@@ -1842,6 +1983,18 @@ impl Store {
         query_vec(conn, &sql, params_from_iter(ns_params.iter()), row_to_memory_item)
     }
 
+    pub fn memory_rows(&self) -> Result<Vec<MemoryRow>, StoreError> {
+        self.memory_window(usize::MAX)
+    }
+
+    pub fn memory_window(&self, limit: usize) -> Result<Vec<MemoryRow>, StoreError> {
+        self.with_conn(|conn| read_memory_rows(conn, None, limit))
+    }
+
+    pub fn memory_row(&self, id: &str) -> Result<Option<MemoryRow>, StoreError> {
+        self.with_conn(|conn| Ok(read_memory_rows(conn, Some(id), 1)?.pop()))
+    }
+
     /// A complete management snapshot, separate from bounded model recall.
     pub fn memory_snapshot(&self) -> Result<Vec<MemoryItem>, StoreError> {
         self.with_conn(|conn| Self::list_memory_for_namespaces(conn, None, i64::MAX as usize))
@@ -1919,13 +2072,33 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
         let cap = limit.max(1);
-        let candidate_k = (cap * 4).clamp(16, 120);
-        let lexical_hits: Vec<MemoryItem> = self
-            .search_memory_scored(query, namespaces, candidate_k)?
-            .into_iter()
-            .map(|(item, _)| item)
-            .collect();
+        let lexical = self.search_memory_scored(query, namespaces, cap.saturating_mul(4).clamp(16, 120))?;
+        self.fuse_memory_hits(namespaces, query, query_vec, cap, &lexical)
+    }
 
+    /// Keep lexical scores for context selection without running FTS twice.
+    pub fn memory_recall_candidates(
+        &self, namespaces: &[&str], query: &str, cap: usize,
+    ) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
+        let lexical = self.search_memory_scored(query, Some(namespaces), cap.saturating_mul(4).clamp(16, 120))?;
+        let fused = self.fuse_memory_hits(Some(namespaces), query, None, cap, &lexical).unwrap_or_default();
+        let mut candidates: std::collections::HashMap<_, _> = lexical.into_iter().take(cap)
+            .map(|pair| (pair.0.id.clone(), pair)).collect();
+        for (item, rrf) in fused {
+            let semantic = (rrf * 22.0).clamp(0.22, 0.90);
+            let (_, score) = candidates.entry(item.id.clone()).or_insert((item, semantic));
+            if semantic > *score {
+                *score = (*score + semantic * 0.35).min(1.0);
+            }
+        }
+        Ok(candidates.into_values().collect())
+    }
+
+    fn fuse_memory_hits(
+        &self, namespaces: Option<&[&str]>, query: &str, query_vec: Option<&[f32]>,
+        cap: usize, lexical_hits: &[(MemoryItem, f64)],
+    ) -> Result<Vec<(MemoryItem, f64)>, StoreError> {
+        let candidate_k = cap.saturating_mul(4).clamp(16, 120);
         let owned_qvec;
         let qvec: &[f32] = match query_vec {
             Some(v) if !v.is_empty() => v,
@@ -1971,12 +2144,8 @@ impl Store {
         const RRF_K: f64 = 60.0;
         let mut by_id: std::collections::HashMap<String, (MemoryItem, f64)> =
             std::collections::HashMap::new();
-        for (rank, item) in lexical_hits.into_iter().enumerate() {
-            let contrib = 1.0 / (RRF_K + (rank + 1) as f64);
-            by_id
-                .entry(item.id.clone())
-                .and_modify(|e| e.1 += contrib)
-                .or_insert((item, contrib));
+        for (rank, (item, _)) in lexical_hits.iter().enumerate() {
+            by_id.insert(item.id.clone(), (item.clone(), 1.0 / (RRF_K + (rank + 1) as f64)));
         }
         for (rank, (item, sim)) in vector_hits.into_iter().enumerate() {
             // Weight cosine similarity smoothly into RRF so strong semantic hits surface cleanly
@@ -2126,20 +2295,8 @@ impl Store {
 
     // --- MCP Servers ---
 
-    pub fn upsert_mcp_server(&self, cfg: &McpServerConfig) -> Result<(), StoreError> {
-        self.with_write_tx(|tx| tx.upsert_mcp_server(cfg))
-    }
-
-    pub fn list_mcp_servers(&self) -> Result<Vec<McpServerConfig>, StoreError> {
-        Ok(self.list_mcp_servers_with_revisions()?.into_iter().map(|(cfg, _)| cfg).collect())
-    }
-
-    pub fn list_mcp_servers_with_revisions(&self) -> Result<Vec<(McpServerConfig, i64)>, StoreError> {
+    pub fn mcp_records(&self) -> Result<Vec<McpRecord>, StoreError> {
         self.with_conn(|conn| read_mcp_rows(conn))
-    }
-
-    pub fn delete_mcp_server(&self, id: &str) -> Result<bool, StoreError> {
-        self.with_write_tx(|tx| tx.delete_mcp_server(id))
     }
 
     // --- Unified Generic Business-Module CRUD (Eliminates 15K+ lines of v1 DTO boilerplate!) ---
@@ -2213,7 +2370,48 @@ impl Store {
         })
     }
 
+    /// Read only assessment arrays, never entire model catalogs or credentials.
+    pub fn model_assessments(&self) -> Result<Vec<(String, Value)>, StoreError> {
+        let rows = self.with_conn(|conn| query_vec(conn,
+            "SELECT id, json_extract(json, '$.capability_assessments') FROM module_records
+             WHERE kind='model_connection' AND json_array_length(json, '$.capability_assessments') > 0
+             UNION ALL SELECT id, json FROM module_records a WHERE kind='model_assessments'
+             AND NOT EXISTS (SELECT 1 FROM module_records r WHERE r.kind='model_connection' AND r.id=a.id)",
+            [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))))?;
+        rows.into_iter().map(|(id, raw)| Ok((id, serde_json::from_str(&raw)?))).collect()
+    }
+
     /// Narrow a projection before copying large task outputs across the SQLite boundary.
+    /// Read each occurrence and its authoritative receipt in the same SQLite snapshot.
+    pub fn automation_runs(&self, owner: Option<&str>, limit: u64) -> Result<Vec<Value>, StoreError> {
+        let rows = self.with_conn(|conn| query_vec(
+            conn,
+            "SELECT json_set(r.json, '$.receipt', json_extract(k.value_json, '$.receipt'),
+                    '$.notification_delivered', json(k.value_json -> '$.notification_delivered'))
+             FROM module_records r LEFT JOIN kv k ON k.key = 'automation_exec_state:' || r.id
+             WHERE r.kind = 'automation_run'
+               AND (?1 IS NULL OR json_extract(r.json, '$.automation_id') = ?1)
+             ORDER BY r.updated_at_ms DESC, r.id DESC LIMIT ?2",
+            params![owner, limit.min(i64::MAX as u64)],
+            |row| row.get::<_, String>(0),
+        ))?;
+        rows.into_iter().map(|raw| Ok(serde_json::from_str(&raw)?)).collect()
+    }
+
+    pub fn pending_automation_ids(&self, after: Option<&str>, limit: u64) -> Result<Vec<String>, StoreError> {
+        self.with_conn(|conn| query_vec(
+            conn,
+            "SELECT r.id FROM module_records r LEFT JOIN kv k ON k.key = 'automation_exec_state:' || r.id
+             WHERE r.kind = 'automation_run' AND r.id > ?1
+               AND (coalesce(json_extract(r.json, '$.status'), 'queued') IN ('queued','pending','running')
+                    OR json_type(k.value_json, '$.receipt') = 'object')
+               AND coalesce(json_extract(k.value_json, '$.notification_delivered'), 0) = 0
+             ORDER BY r.id LIMIT ?2",
+            params![after.unwrap_or_default(), limit.min(i64::MAX as u64)],
+            |row| row.get(0),
+        ))
+    }
+
     pub fn list_module_records_matching<T: DeserializeOwned>(
         &self, kind: &str, path: &str, owners: &[&str],
     ) -> Result<Vec<T>, StoreError> {
@@ -2232,15 +2430,7 @@ impl Store {
     }
 
     pub fn list_module_records<T: DeserializeOwned>(&self, kind: &str) -> Result<Vec<T>, StoreError> {
-        self.with_conn(|conn| {
-            let rows = query_vec(
-                conn,
-                "SELECT id, json FROM module_records WHERE kind = ?1 ORDER BY updated_at_ms DESC",
-                params![kind],
-                row_to_string_pair,
-            )?;
-            Ok(decode_module_records(kind, rows))
-        })
+        self.with_conn(|conn| list_module_records_conn(conn, kind))
     }
 
     /// Indexed B-tree range scan on `PRIMARY KEY (kind, id)` for records whose `id` starts with `id_prefix`.
@@ -2367,41 +2557,6 @@ impl Store {
     }
 
     // --- Data Source Document Chunks FTS5 (RAG) ---
-
-    pub fn replace_source_chunks(
-        &self,
-        source_id: &str,
-        chunks: &[DocChunkRecord],
-    ) -> Result<usize, StoreError> {
-        self.run_write_tx(|tx| {
-            delete_source_chunks_tx(tx, source_id)?;
-            let mut insert_chunk = tx.prepare_cached(
-                "INSERT INTO doc_chunks (id, source_id, path, chunk_index, content, sha256, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )?;
-            let mut insert_fts = tx.prepare_cached(
-                "INSERT INTO doc_chunks_fts (id, source_id, path, content)
-                 VALUES (?1, ?2, ?3, ?4)",
-            )?;
-            for chunk in chunks {
-                insert_chunk.execute(params![
-                    chunk.id,
-                    source_id,
-                    chunk.path,
-                    chunk.chunk_index,
-                    chunk.content,
-                    chunk.sha256,
-                    chunk.updated_at_ms,
-                ])?;
-                insert_fts.execute(params![chunk.id, source_id, chunk.path, chunk.content])?;
-            }
-            Ok(chunks.len())
-        })
-    }
-
-    pub fn delete_source_chunks(&self, source_id: &str) -> Result<usize, StoreError> {
-        self.run_write_tx(|tx| delete_source_chunks_tx(tx, source_id))
-    }
 
     pub fn search_doc_chunks(
         &self,

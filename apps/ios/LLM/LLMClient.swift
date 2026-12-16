@@ -23,63 +23,28 @@
 import Foundation
 import CryptoKit
 
-nonisolated public indirect enum AgentCoreJSONValue: Codable, Sendable, Equatable {
-    private static let largestExactlyRepresentableIntegerInDouble: UInt64 = 9_007_199_254_740_991
+public typealias AgentCoreJSONValue = AppleCoreJSONValue
 
-    case string(String)
-    case number(Double)
-    case signedInteger(Int64)
-    case unsignedInteger(UInt64)
-    case bool(Bool)
-    case object([String: AgentCoreJSONValue])
-    case array([AgentCoreJSONValue])
-    case null
+nonisolated extension Dictionary where Key == String, Value == AgentCoreJSONValue {
+    func string(_ key: String) -> String? { self[key]?.stringScalar }
+    func array(_ key: String) -> [AgentCoreJSONValue]? { self[key]?.journalArray }
+    func object(_ key: String) -> [String: AgentCoreJSONValue]? { self[key]?.objectFields }
 
-    public var objectFields: [String: AgentCoreJSONValue]? {
-        guard case .object(let fields) = self else { return nil }
-        return fields
-    }
-
-    public var stringScalar: String? {
-        guard case .string(let value) = self else { return nil }
+    func bool(_ key: String) -> Bool? {
+        guard case .bool(let value)? = self[key] else { return nil }
         return value
     }
 
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let value = try? container.decode(Bool.self) {
-            self = .bool(value)
-        } else if let value = try? container.decode(Int64.self),
-                  value > Int64(Self.largestExactlyRepresentableIntegerInDouble)
-                    || value < -Int64(Self.largestExactlyRepresentableIntegerInDouble) {
-            self = .signedInteger(value)
-        } else if let value = try? container.decode(UInt64.self),
-                  value > Self.largestExactlyRepresentableIntegerInDouble {
-            self = .unsignedInteger(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .number(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([String: AgentCoreJSONValue].self) {
-            self = .object(value)
-        } else {
-            self = .array(try container.decode([AgentCoreJSONValue].self))
-        }
-    }
+    func int(_ key: String) -> Int? { integer(key) }
+    func iosInt64(_ key: String) -> Int64? { integer(key) }
+    func iosUInt64(_ key: String) -> UInt64? { integer(key) }
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .string(let value): try container.encode(value)
-        case .number(let value): try container.encode(value)
-        case .signedInteger(let value): try container.encode(value)
-        case .unsignedInteger(let value): try container.encode(value)
-        case .bool(let value): try container.encode(value)
-        case .object(let value): try container.encode(value)
-        case .array(let value): try container.encode(value)
-        case .null: try container.encodeNil()
+    private func integer<T: FixedWidthInteger>(_ key: String) -> T? {
+        switch self[key] {
+        case .number(let value): return T(exactly: value)
+        case .signedInteger(let value): return T(exactly: value)
+        case .unsignedInteger(let value): return T(exactly: value)
+        default: return nil
         }
     }
 }

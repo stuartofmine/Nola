@@ -273,13 +273,8 @@ private struct ScheduledActionRunRow: View {
                     Text("·")
                         .foregroundStyle(.tertiary)
                 }
-                Text(
-                    String(
-                        format: NSLocalizedString("scheduled.runs.events_count", value: "%d events", comment: "Run events count"),
-                        count
-                    )
-                )
-                .foregroundStyle(DesignTokens.successColor)
+                Text("\(L10n.scheduledActionRunDetailLabelEventsCount) · \(count.formatted())")
+                    .foregroundStyle(DesignTokens.successColor)
             }
         }
         .font(.caption)

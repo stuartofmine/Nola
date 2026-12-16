@@ -139,9 +139,3 @@ typealias MacAssistantJournalPage = AppleAssistantJournalPage<MacCanonicalJSONVa
 typealias MacAssistantJournalReadRequest = AppleAssistantJournalReadRequest<MacCanonicalJSONValue>
 
 // JSON adapters retain each platform transport; protocol validation is shared.
-extension MacCanonicalJSONValue: JournalJSONValue {
-    nonisolated var journalObject: [String: Self]? { if case .object(let value) = self { return value }; return nil }
-    nonisolated var journalArray: [Self]? { if case .array(let value) = self { return value }; return nil }
-    nonisolated var journalString: String? { if case .string(let value) = self { return value }; return nil }
-    nonisolated var journalIsNull: Bool { self == .null }
-}

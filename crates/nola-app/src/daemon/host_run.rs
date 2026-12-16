@@ -46,13 +46,16 @@ pub(crate) fn host_worker_birth(_: u32) -> Option<u64> {
 }
 
 #[cfg(unix)]
-pub(super) fn host_worker_alive(owner: &Value) -> Option<bool> {
+pub(crate) fn host_worker_alive(owner: &Value) -> Option<bool> {
     let pid = i32::try_from(owner["host_worker_pid"].as_u64()?)
         .ok()
         .filter(|pid| *pid > 1)?;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if let Some(expected) = owner.get("host_worker_birth").and_then(|v| v.as_u64()) {
-        return Some(host_worker_birth(pid as u32) == Some(expected));
+        if let Some(actual) = host_worker_birth(pid as u32) {
+            return Some(actual == expected);
+        }
+        // An inaccessible process may still be running. Only ESRCH proves it exited.
     }
     Some(
         unsafe { libc::kill(pid, 0) } == 0
@@ -60,8 +63,14 @@ pub(super) fn host_worker_alive(owner: &Value) -> Option<bool> {
     )
 }
 
-#[cfg(not(unix))]
-pub(super) fn host_worker_alive(_: &Value) -> Option<bool> {
+#[cfg(windows)]
+pub(crate) fn host_worker_alive(owner: &Value) -> Option<bool> {
+    let pid = u32::try_from(owner["host_worker_pid"].as_u64()?).ok().filter(|pid| *pid > 1)?;
+    nola_store::service_lock::windows_pid_alive(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn host_worker_alive(_: &Value) -> Option<bool> {
     None
 }
 

@@ -183,10 +183,10 @@ class AndroidAgentTurnService @Inject constructor(
     }
 
     private fun localMainContext(id: String): Boolean {
-        val record = applicationRuntime.loadConversation(id) ?: return false
+        val record = applicationRuntime.loadConversationHeader(id) ?: return false
         return applicationRuntime.conversationSourceOwner(id) == com.nola.data.local.ConversationSourceOwner.Local &&
             record.settingsJson?.let { Json.parseToJsonElement(it).jsonObject["agentRoomOwner"] } !is JsonObject &&
-            applicationRuntime.loadConversationProjectionV1(id).taskChildOwner == null
+            applicationRuntime.loadConversationProjectionWindowV1(id, limit = 1).projection.taskChildOwner == null
     }
 
     private suspend fun executeExpertExchange(source: AndroidCanonicalAgentRuntime, request: JsonObject): JsonObject {

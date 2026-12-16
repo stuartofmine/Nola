@@ -8,7 +8,6 @@
 //   - RawURLItem
 //   - ProcessingRequest
 //   - ManualParseRequest
-//   - MorningBrief
 //   - ProviderInfo
 // - APIs:
 //   - none
@@ -126,22 +125,6 @@ public struct ManualParseRequest: Codable, Equatable {
         public var start: String?
         public var due: String?
         public var confidence: Double?
-    }
-}
-
-// MARK: - MorningBrief
-public struct MorningBrief: Codable, Equatable {
-    public var id: String
-    public var date: String
-    public var items: [BriefItem]
-    public var explain: String?
-    public var generatedBy: String?
-
-    public struct BriefItem: Codable, Equatable {
-        public var text: String
-        public var priority: Double
-        public var action: [String: JSONValue]?
-        public var dedupeKey: String
     }
 }
 

@@ -28,7 +28,6 @@
         type V2ContextBreakdown,
         type V2ConversationGoal,
         type V2ConversationPlan,
-        type V2ConversationRuntimeSnapshot,
         type V2DataSourceItem,
         type V2Message,
         type V2SubagentTask,
@@ -39,10 +38,7 @@
     import {
         buildDonutModel,
         classifyCacheHitRate,
-        CONTEXT_SEGMENT_COLORS,
         formatCompactTokens,
-        resolveCacheHitRate,
-        resolveContextBreakdown,
         type ContextSegmentKey,
     } from '../lib/contextBreakdown';
     import InspectorArtifactsPanel from './InspectorArtifactsPanel.svelte';
@@ -79,7 +75,6 @@
         initialTab = 'tasks',
         plan: effectivePlan,
         historySequence,
-        runtimeSnapshot = null,
         contextBreakdown = null,
         executionEngineLabel = '',
         previewItem = null,
@@ -99,7 +94,6 @@
         initialTab?: LegacyInspectorTab;
         plan: V2ConversationPlan;
         historySequence: number | null;
-        runtimeSnapshot?: V2ConversationRuntimeSnapshot | null;
         contextBreakdown?: V2ContextBreakdown | null;
         executionEngineLabel?: string;
         previewItem?: InspectorPreviewItem | null;
@@ -107,7 +101,7 @@
         onclose: () => void;
         ontabchange?: (tab: InspectorRegion) => void;
         onopenPage?: (path: string) => void;
-        oncompacted?: (summary: string) => void;
+        oncompacted?: () => void;
         onplanchange: (next: V2ConversationPlan) => void;
     } = $props();
 
@@ -137,98 +131,24 @@
     let previewImageDims = $state<{ width: number; height: number } | null>(null);
     const activePreview = $derived(previewItem ?? localPreview);
 
-    const usingSnapshotUsage = $derived.by(() => {
-        const snapUsage = runtimeSnapshot?.conversation_cache_usage;
-        return Boolean(snapUsage && snapUsage.input_tokens > usage.input_tokens);
-    });
-    const effectiveCacheUsage = $derived(
-        usingSnapshotUsage && runtimeSnapshot?.conversation_cache_usage
-            ? runtimeSnapshot.conversation_cache_usage
-            : usage,
-    );
     const effectiveCacheHitRate = $derived(
-        resolveCacheHitRate(
-            effectiveCacheUsage,
-            usingSnapshotUsage ? runtimeSnapshot?.cache_hit_rate : undefined,
-        ),
+        usage.usage_reported && usage.input_tokens > 0 ? usage.cache_hit_rate : null,
     );
-    const cacheHitTier = $derived(
-        classifyCacheHitRate(effectiveCacheHitRate, effectiveCacheUsage.input_tokens),
-    );
-
-    const EMPTY_BREAKDOWN: V2ContextBreakdown = {
-        system_tokens: 0,
-        tools_tokens: 0,
-        memory_tokens: 0,
-        history_tokens: 0,
-        output_reserved_tokens: 0,
-        remaining_tokens: 128_000,
-        context_window_tokens: 128_000,
-        estimated: true,
-    };
-    let resolvedBreakdown = $state<V2ContextBreakdown>(EMPTY_BREAKDOWN);
-    let lastBreakdownComputedAt = 0;
-    let breakdownThrottleTimer: ReturnType<typeof setTimeout> | undefined;
-
-    $effect(() => {
-        if (activeTab !== 'context') {
-            if (breakdownThrottleTimer !== undefined) {
-                clearTimeout(breakdownThrottleTimer);
-                breakdownThrottleTimer = undefined;
-            }
-            return;
-        }
-        const backendBreakdown =
-            runtimeSnapshot?.context_breakdown ??
-            runtimeSnapshot?.live_turn?.context_breakdown ??
-            contextBreakdown;
-        const currentUsage = effectiveCacheUsage;
-        const currentMessages = messages;
-        const isStreamingNow = streaming;
-
-        const compute = () => {
-            lastBreakdownComputedAt = Date.now();
-            resolvedBreakdown = resolveContextBreakdown(
-                backendBreakdown,
-                currentUsage,
-                currentMessages,
-            );
-        };
-
-        if (!isStreamingNow) {
-            if (breakdownThrottleTimer !== undefined) {
-                clearTimeout(breakdownThrottleTimer);
-                breakdownThrottleTimer = undefined;
-            }
-            compute();
-            return;
-        }
-
-        const elapsed = Date.now() - lastBreakdownComputedAt;
-        if (elapsed >= 500) {
-            if (breakdownThrottleTimer !== undefined) {
-                clearTimeout(breakdownThrottleTimer);
-                breakdownThrottleTimer = undefined;
-            }
-            compute();
-        } else if (breakdownThrottleTimer === undefined) {
-            breakdownThrottleTimer = setTimeout(() => {
-                breakdownThrottleTimer = undefined;
-                if (!disposed && activeTab === 'context') {
-                    compute();
-                }
-            }, 500 - elapsed);
-        }
+    const cacheHitTier = $derived(classifyCacheHitRate(effectiveCacheHitRate, usage.input_tokens));
+    const donutModel = $derived(contextBreakdown && buildDonutModel(contextBreakdown, 40));
+    const displayedPercent = $derived.by(() => {
+        const percent = donutModel?.usedPercent ?? 0;
+        if (percent > 0 && percent < 0.1) return '<0.1';
+        return percent.toLocaleString($locale, { maximumFractionDigits: percent < 10 ? 1 : 0 });
     });
-
-    const donutModel = $derived(buildDonutModel(resolvedBreakdown, 40));
-    const legendItems = $derived<Array<{ key: ContextSegmentKey; labelKey: string; tokens: number; color: string }>>([
-        { key: 'system', labelKey: 'chatInspector.contextSegmentSystem', tokens: donutModel.breakdown.system_tokens, color: CONTEXT_SEGMENT_COLORS.system },
-        { key: 'tools', labelKey: 'chatInspector.contextSegmentTools', tokens: donutModel.breakdown.tools_tokens, color: CONTEXT_SEGMENT_COLORS.tools },
-        { key: 'memory', labelKey: 'chatInspector.contextSegmentMemory', tokens: donutModel.breakdown.memory_tokens, color: CONTEXT_SEGMENT_COLORS.memory },
-        { key: 'history', labelKey: 'chatInspector.contextSegmentHistory', tokens: donutModel.breakdown.history_tokens, color: CONTEXT_SEGMENT_COLORS.history },
-        { key: 'remaining', labelKey: 'chatInspector.contextSegmentRemaining', tokens: donutModel.breakdown.remaining_tokens, color: CONTEXT_SEGMENT_COLORS.remaining },
-    ]);
+    const segmentLabels: Record<ContextSegmentKey, string> = {
+        system: 'chatInspector.contextSegmentSystem',
+        tools: 'chatInspector.contextSegmentTools',
+        memory: 'chatInspector.contextSegmentMemory',
+        history: 'chatInspector.contextSegmentHistory',
+        reserved: 'chatInspector.contextSegmentReserved',
+        remaining: 'chatInspector.contextSegmentRemaining',
+    };
 
     function localizeTaskStatus(status: string, currentLocale: Locale): string {
         switch (status.toLowerCase()) {
@@ -274,8 +194,6 @@
     async function closeInlinePreview() {
         clearTimeout(previewCopyTimer);
         previewCopyTimer = undefined;
-        clearTimeout(breakdownThrottleTimer);
-        breakdownThrottleTimer = undefined;
         localPreview = null;
         previewCopied = false;
         onclearpreview?.();
@@ -510,8 +428,6 @@
         disposed = true;
         clearTimeout(previewCopyTimer);
         previewCopyTimer = undefined;
-        clearTimeout(breakdownThrottleTimer);
-        breakdownThrottleTimer = undefined;
         tabController?.abort();
         tabController = null;
         tasksSseController?.abort();
@@ -846,8 +762,8 @@
         try {
             const res = await compactV2Conversation(convId);
             if (disposed || conversationId !== convId) return;
-            compactNotice = res.summary || t($locale, 'chatPage.compactionRecord');
-            oncompacted?.(compactNotice);
+            compactNotice = t($locale, res.compacted ? 'chatInspector.compacted' : 'chatInspector.noCompactionNeeded');
+            if (res.compacted) oncompacted?.();
         } catch (cause) {
             if (!disposed && conversationId === convId) compactError = errorMessage(cause);
         } finally {
@@ -2032,7 +1948,7 @@
                 <div class="section-row">
                     <h3>
                         {t($locale, 'chatInspector.contextStructure')}
-                        {#if resolvedBreakdown.estimated}
+                        {#if contextBreakdown?.estimated}
                             <span class="context-est-pill">{t($locale, 'chatInspector.contextEstimated')}</span>
                         {/if}
                     </h3>
@@ -2047,12 +1963,13 @@
                 </div>
 
                 <div class="context-visual-card">
+                    {#if donutModel}
                     <div class="context-visual-row">
                         <div
                             class="context-donut-wrap"
                             role="img"
                             aria-label={t($locale, 'chatInspector.contextUsageAria', {
-                                percent: String(Math.round(donutModel.usedPercent)),
+                                percent: displayedPercent,
                                 used: formatCompactTokens(donutModel.usedTokens),
                                 window: formatCompactTokens(donutModel.windowTokens),
                             })}
@@ -2084,7 +2001,7 @@
                                 {/each}
                             </svg>
                             <div class="context-donut-center">
-                                <strong class="context-donut-pct">{Math.round(donutModel.usedPercent)}%</strong>
+                                <strong class="context-donut-pct">{displayedPercent}%</strong>
                                 <span class="context-donut-ratio">
                                     {formatCompactTokens(donutModel.usedTokens)} / {formatCompactTokens(donutModel.windowTokens)}
                                 </span>
@@ -2092,15 +2009,18 @@
                         </div>
 
                         <ul class="context-legend" aria-label={t($locale, 'chatInspector.contextStructure')}>
-                            {#each legendItems as item (item.key)}
+                            {#each donutModel.segments as item (item.key)}
                                 <li class="context-legend-item">
                                     <span class="context-legend-dot" style:background={item.color} aria-hidden="true"></span>
-                                    <span class="context-legend-name">{t($locale, item.labelKey)}</span>
+                                    <span class="context-legend-name">{t($locale, segmentLabels[item.key])}</span>
                                     <span class="context-legend-val">{formatCompactTokens(item.tokens)}</span>
                                 </li>
                             {/each}
                         </ul>
                     </div>
+                    {:else}
+                        <span class="context-donut-ratio">—</span>
+                    {/if}
                     <div class="cache-hit-card" data-tier={cacheHitTier}>
                         <div class="cache-hit-head">
                             <span class="cache-hit-dot" aria-hidden="true"></span>
@@ -2110,8 +2030,8 @@
                             <strong class="cache-hit-value">{effectiveCacheHitRate.toFixed(1)}%</strong>
                             <span class="cache-hit-sub">
                                 {t($locale, 'chatInspector.cacheHitRatio', {
-                                    read: formatCompactTokens(effectiveCacheUsage.cache_read_tokens),
-                                    input: formatCompactTokens(effectiveCacheUsage.input_tokens),
+                                    read: formatCompactTokens(usage.cache_read_tokens),
+                                    input: formatCompactTokens(usage.input_tokens),
                                 })}
                             </span>
                         {:else}
@@ -2122,7 +2042,7 @@
                     <div class="context-engine-row">
                         <span class="inspector-muted">{t($locale, 'chatInspector.executionEngine')}</span>
                         <strong class="context-engine-val">
-                            {executionEngineLabel || 'Nola'} · {formatCompactTokens(donutModel.windowTokens)}
+                            {executionEngineLabel || 'Nola'} · {donutModel ? formatCompactTokens(donutModel.windowTokens) : '—'}
                         </strong>
                     </div>
                 </div>

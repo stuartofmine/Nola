@@ -10,6 +10,7 @@ mod attachment_history;
 pub mod atif;
 pub mod catalog;
 pub mod compaction;
+pub mod conversation_title;
 pub mod expert_executor;
 pub mod hooks;
 pub mod loop_guard;
@@ -33,6 +34,7 @@ pub use loop_guard::{
     LoopGuardVerdict,
 };
 pub use loop_runner::{
+    FallbackResolver,
     compact_session_now, load_session_usage, validate_json_output, workspace_memory_namespace,
     AgentEngine, AgentError, AgentEvent, AgentRunConfig, AgentRunResult, HttpModelCaller,
     LlmClientModelCaller, ModelCaller, ModifiedFileRecord, SourceDeliveryCheck,

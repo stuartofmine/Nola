@@ -3,7 +3,7 @@ package com.nola
 
 import com.nola.core.NolaJson
 import com.nola.data.local.ConversationControlPatch
-import com.nola.data.remote.api.WebHostApiServiceImpl
+import com.nola.data.remote.api.WebHostApiService
 import com.nola.data.remote.api.WebHostHttpClientFactory
 import com.nola.data.remote.api.mobileAuthHeaders
 import com.nola.data.remote.mobile_crypto.EncryptedEnvelope
@@ -83,7 +83,7 @@ class RealHostComplexScenarioE2ETest {
         try {
             val sseClient = SseClient(client)
             val factory = WebHostHttpClientFactory(client)
-            val api = WebHostApiServiceImpl(client, sseClient, factory)
+            val api = WebHostApiService(client, sseClient, factory)
 
             suspend fun parse(file: java.io.File) = api.parseDocumentAttachment(
                 hostUrl, mobileToken, file.name, "application/octet-stream",

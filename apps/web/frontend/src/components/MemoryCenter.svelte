@@ -25,14 +25,17 @@
     let removing = $state(false), deletionFailed = $state(false);
     let promoting = $state(false), promotionFailed = $state(false);
     import type { MemoryRecord } from '../lib/memoryCenter';
-    let records = $state<MemoryRecord[]>([]), query = $state('');
+    let records = $state.raw<MemoryRecord[]>([]), query = $state('');
     let coreProfileItems = $state<Array<{ id: string; title: string; content: string; kind?: string }>>([]);
     let consolidating = $state(false), consolidateNotice = $state('');
     let loading = $state(false), failed = $state(false), loaded = $state(false);
     let disposed = false, controller: AbortController | undefined;
     let selectedKind = $state('');
+    const pageSize = 50;
+    let shown = $state(pageSize);
+    const percent = $derived(new Intl.NumberFormat($locale, {style: 'percent', maximumFractionDigits: 0}));
     const visible = $derived(memoryView(records, query, $locale)
-        .filter(({record}) => !selectedKind || record.kind === selectedKind));
+        .filter(record => !selectedKind || record.kind === selectedKind));
     async function load() {
         if (loading || disposed) return;
         loading = true; controller = new AbortController();
@@ -75,7 +78,7 @@
         if (promoting || removing || loading || editing || record.scope === 'global') return;
         promoting = true; promotionFailed = false;
         try {
-            await api('/api/memory', {method: 'POST', body: JSON.stringify({operation: 'promote', id: record.id})});
+            await api('/api/memory', {method: 'POST', body: JSON.stringify({operation: 'promote', id: record.id, expected_updated_at: record.updated_at})});
             if (!disposed) await load();
         } catch {
             if (!disposed) promotionFailed = true;
@@ -83,14 +86,15 @@
             if (!disposed) promoting = false;
         }
     }
-    async function remove(id: string, opener: HTMLButtonElement) {
+    async function remove(target: MemoryRecord, opener: HTMLButtonElement) {
+        const id = target.id;
         if (removing || promoting || loading || editing || !records.some(record => record.id === id)) return;
         removing = true; deletionFailed = false;
         try {
             const approved = await confirmation.ask({title: t($locale, 'memoryCenter.delete'), description: t($locale, 'memoryCenter.deleteBody'), confirmLabel: t($locale, 'memoryCenter.delete'), destructive: true});
             if (!approved || disposed) return;
             try {
-                const receipt = await api(memoryDeleteUrl(id), {method: 'DELETE'});
+                const receipt = await api(memoryDeleteUrl(target), {method: 'DELETE'});
                 if (disposed) return;
                 if (!memoryDeletionConfirmed(receipt, id)) throw new Error('Unconfirmed deletion');
                 records = records.filter(record => record.id !== id);
@@ -140,9 +144,9 @@
         </section>
     {/if}
     <div class="memory-filters">
-        <label>{t($locale, 'memoryCenter.search')}<input type="search" bind:value={query} /></label>
+        <label>{t($locale, 'memoryCenter.search')}<input type="search" bind:value={query} oninput={() => shown = pageSize} /></label>
         <label>{t($locale, 'memoryCenter.kind')}
-            <select bind:value={selectedKind}>
+            <select bind:value={selectedKind} onchange={() => shown = pageSize}>
                 <option value="">{t($locale, 'memoryCenter.allKinds')}</option>
                 {#each memoryKinds as kind}
                     {#if kind === selectedKind || records.some(r => r.kind === kind)}
@@ -157,20 +161,18 @@
     {#if deletionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.deleteFailed')}</p>{/if}
     {#if promotionFailed}<p role="alert" class="error">{t($locale, 'memoryCenter.promoteFailed')}</p>{/if}
     {#if loaded}
-        <!-- Only show the loading cap when the result may actually be incomplete. -->
-        {#if records.length >= 2000}<p class="muted">{t($locale, 'memoryCenter.limit')}</p>{/if}
-        {#each visible as {record, superseded} (record.id)}
-            <article class:superseded><div class="row between"><strong>{['global', 'workspace', 'conversation', 'turn'].includes(record.scope) ? t($locale, `memoryCenter.scope.${record.scope}`) : record.scope} · {memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong>{#if superseded}<span>{t($locale, 'memoryCenter.superseded')}</span>{/if}</div>
+        {#each visible.slice(0, shown) as record (record.id)}
+            <article><div class="row between"><strong>{['global', 'workspace', 'conversation', 'turn'].includes(record.scope) ? t($locale, `memoryCenter.scope.${record.scope}`) : record.scope} · {memoryKinds.includes(record.kind) ? t($locale, `memoryCenter.kind.${record.kind}`) : record.kind}</strong></div>
                 <p class="memory-content">{record.content}</p>
                 {#if record.summary}<p>{record.summary}</p>{/if}
-                <p class="muted">{t($locale, 'memoryCenter.source')}: {record.source} · {t($locale, 'memoryCenter.confidence')}: {new Intl.NumberFormat($locale, {style: 'percent', maximumFractionDigits: 0}).format(record.confidence)}</p>
+                <p class="muted">{t($locale, 'memoryCenter.source')}: {record.source} · {t($locale, 'memoryCenter.confidence')}: {percent.format(record.confidence)}</p>
                 {#if record.tags.length}<p class="muted">{record.tags.join(' · ')}</p>{/if}
                 <div class="actions">
                     {#if record.scope !== 'global'}
                         <button type="button" disabled={loading || removing || promoting || editing} onclick={() => void promote(record)}>{t($locale, 'memoryCenter.promote')}</button>
                     {/if}
                     <button type="button" disabled={loading || removing || promoting || editing} onclick={event => edit(record, event.currentTarget)}>{t($locale, 'memoryCenter.revise')}</button>
-                    <button type="button" class="danger" disabled={loading || removing || promoting || editing} onclick={event => remove(record.id, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
+                    <button type="button" class="danger" disabled={loading || removing || promoting || editing} onclick={event => remove(record, event.currentTarget)}>{t($locale, 'memoryCenter.delete')}</button>
                 </div>
             </article>
         {:else}
@@ -183,6 +185,9 @@
                 <p role="status" class="muted">{t($locale, 'memoryCenter.noMemories')}</p>
             {/if}
         {/each}
+        {#if visible.length > shown}
+            <button type="button" onclick={() => shown += pageSize}>{t($locale, 'activity.loadMore')} ({shown} / {visible.length})</button>
+        {/if}
     {/if}
 </section>
 <style>
@@ -202,7 +207,6 @@
     section { overflow-wrap: anywhere; }
     article { border-top: 1px solid var(--border); padding-top: 16px; overflow-wrap: anywhere; }
     .memory-content { white-space: pre-wrap; user-select: text; } p { margin: 0; }
-    .superseded .memory-content { color: var(--muted); }
     .empty-search { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .consolidate-notice { padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--hairline); font-size: 13px; }
     .core-profile-card { display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--panel); border: 1px solid var(--hairline); }

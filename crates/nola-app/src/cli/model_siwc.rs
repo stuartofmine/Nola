@@ -322,14 +322,12 @@ fn sync_siwc_into_applied_config(store: &Store, account_id: &str, conn_snap: &Va
                 context_window: m.u64_any(&["context_window"]).map(|v| v as usize),
                 max_output_tokens: m.u64_any(&["output_limit"]).map(|v| v as usize),
                 capabilities: Some(nola_types::ModelCapabilities {
-                    tool_calls: true,
                     image_input,
-                    native_pdf_input: false,
                     reasoning,
-                    sampling_parameters: false,
                     stream_reasoning: reasoning,
                     supported_reasoning_levels: reasoning_levels,
                     supports_reasoning_summary: summary_supported,
+                    ..Default::default()
                 }),
                 ..Default::default()
             })

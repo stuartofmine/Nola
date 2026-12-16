@@ -2,23 +2,25 @@
 //! 5-field Cron Expression Evaluator, Unified Web+Core Automation Parser,
 //! Execution Stats Persistence, and Background Automation Scheduler.
 
+mod zone;
+pub use zone::ScheduleZone;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 use nola_engine::{
     AgentEngine, AgentRunConfig, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
 };
 use nola_llm::{LlmClient, LlmError};
 use nola_store::{Store, Vault};
-use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler, ToolRegistry};
+use nola_tools::{path_within_workspace, SandboxMode, ToolContext, ToolHandler};
 use nola_types::{
     now_ms, AutomationRecord, FrozenSystemBlock, HostCapabilities, MessagingChannel,
-    ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, PermissionAction, PermissionRule,
-    RuleScope, StructuredModelRequest,
+    ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, StructuredModelRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -172,7 +174,7 @@ pub fn derive_cron_from_frequency(
 ) -> String {
     let (hour, minute) = parse_hh_mm(time_str.unwrap_or("09:00"));
     match frequency.trim().to_ascii_lowercase().as_str() {
-        "manual" | "on_demand" | "webhook" => String::new(),
+        "manual" | "on_demand" | "webhook" | "once" | "custom_cron" | "cron" => String::new(),
         "every_1m" | "1m" => "* * * * *".into(),
         "every_5m" | "5m" => "*/5 * * * *".into(),
         "every_15m" | "15m" => "*/15 * * * *".into(),
@@ -241,7 +243,9 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
         }
         if canonical.schedule.split_whitespace().count() != 5 {
             if let Some(freq) = a.str("frequency") {
-                canonical.schedule = derive_cron_from_frequency(freq, a.str("time"), raw.get("weekday"));
+                canonical.schedule = a.str_trimmed("cron").map(str::to_owned).unwrap_or_else(|| {
+                    derive_cron_from_frequency(freq, a.str("time"), raw.get("weekday"))
+                });
             }
         }
         return Some(canonical);
@@ -260,7 +264,8 @@ pub fn parse_automation_value(raw: &Value, default_workspace: &Path) -> Option<A
             })
     };
     let workspace_root = a
-        .str_any_trimmed(&["workspace_root", "workspaceRoot", "scriptCwd"])
+        .str_any_trimmed(&["workspace_root", "workspaceRoot"])
+        .or_else(|| raw.pointer("/executionSpec/spec/execution_scope/root")?.as_str())
         .map(str::to_string)
         .unwrap_or_else(|| default_workspace.display().to_string());
     let i64_any = |keys: &[&str]| keys.iter().find_map(|k| raw.get(*k).and_then(Value::as_i64));
@@ -290,12 +295,10 @@ pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz
         return None;
     }
     let tz = after.timezone();
-    let start = after
-        .clone()
-        .with_second(0)
-        .and_then(|d| d.with_nanosecond(0))
-        .unwrap_or(after)
-        + ChronoDuration::minutes(1);
+    // Round on the absolute timeline. Rebuilding local components inside a
+    // repeated DST hour can lose the fold and retain stray seconds.
+    let minute = after.timestamp().div_euclid(60).checked_add(1)?;
+    let start = tz.timestamp_opt(minute.checked_mul(60)?, 0).single()?;
     let end = start.clone().checked_add_signed(ChronoDuration::days(146_098));
     let mut candidate = start;
     let mut iterations = 0usize;
@@ -326,35 +329,25 @@ pub fn next_scheduled_at_ms_tz<Tz: TimeZone>(cron_expr: &str, after: DateTime<Tz
                         .expect("01:00:00 is always valid");
                     tz.from_local_datetime(&next_hour_local)
                         .earliest()
-                        .unwrap_or_else(|| candidate.clone() + ChronoDuration::hours(1))
+                        .or_else(|| candidate.clone().checked_add_signed(ChronoDuration::hours(1)))?
                 }
             };
             candidate = if next_candidate > candidate {
                 next_candidate
             } else {
-                candidate + ChronoDuration::hours(1)
+                candidate.checked_add_signed(ChronoDuration::hours(1))?
             };
             continue;
         }
         if !field_matches(fields[1], candidate.hour(), 0, 23, false) {
-            let next_hour = candidate.clone() + ChronoDuration::hours(1);
-            let aligned = next_hour
-                .clone()
-                .with_minute(0)
-                .and_then(|d| d.with_second(0))
-                .and_then(|d| d.with_nanosecond(0))
-                .unwrap_or_else(|| next_hour.clone());
-            candidate = if aligned > candidate {
-                aligned
-            } else {
-                next_hour
-            };
+            let delta = 60 - i64::from(candidate.minute());
+            candidate = candidate.checked_add_signed(ChronoDuration::minutes(delta))?;
             continue;
         }
         if field_matches(fields[0], candidate.minute(), 0, 59, false) {
             return Some(candidate.timestamp_millis());
         }
-        candidate = candidate + ChronoDuration::minutes(1);
+        candidate = candidate.checked_add_signed(ChronoDuration::minutes(1))?;
     }
     None
 }
@@ -372,11 +365,9 @@ pub fn next_scheduled_at_ms_for_raw(
     after: DateTime<Utc>,
     raw: Option<&Value>,
 ) -> Option<i64> {
-    if raw.is_some_and(should_use_local_timezone) {
-        next_scheduled_at_ms_tz(cron_expr, after.with_timezone(&Local))
-    } else {
-        next_scheduled_at_ms(cron_expr, after)
-    }
+    raw.map(ScheduleZone::for_record)
+        .unwrap_or(ScheduleZone::Named(chrono_tz::UTC))
+        .next(cron_expr, after.timestamp_millis())
 }
 
 /// Persist run outcome stats into `module_records(kind = "automation_stats")`.
@@ -391,6 +382,28 @@ pub fn record_automation_run_stats(
     store.with_write_tx(|tx| {
         update_automation_run_stats(tx, id, schedule, run_at, success, error)
     }).map_err(|e| e.to_string())
+}
+
+/// A run can finish after another client edited or deleted its definition.
+/// Persist the receipt, but never replace the definition with the run's old snapshot.
+pub fn save_automation_result(
+    tx: &nola_store::StoreTx<'_>,
+    id: &str,
+    result: &Value,
+    schedule: &str,
+    at: DateTime<Utc>,
+    error: Option<&str>,
+) -> Result<(), nola_store::StoreError> {
+    let key = result["resultId"].as_str().ok_or_else(|| nola_store::StoreError::Other("missing result id".into()))?;
+    tx.put_module_record("automation_result", key, result)?;
+    if let Some(mut live) = tx.get_module_record::<Value>(KIND_AUTOMATION, id)? {
+        live["latestResult"] = serde_json::json!({
+            "resultId": key, "status": result["status"], "createdAt": result["createdAt"]
+        });
+        tx.put_module_record(KIND_AUTOMATION, id, &live)?;
+        update_automation_run_stats(tx, id, schedule, at, error.is_none(), error)?;
+    }
+    Ok(())
 }
 
 fn update_automation_run_stats(
@@ -643,19 +656,9 @@ pub fn should_use_local_timezone(raw: &Value) -> bool {
         || raw.get("actionKind").is_some()
 }
 
-fn is_unapproved_script_automation(raw: &Value) -> bool {
-    let is_script = ["format", "actionKind", "action_kind"].iter().any(|key| {
-        raw.get(key).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case("script"))
-    });
-    if !is_script {
-        return false;
-    }
-    let approved = raw
-        .get("scriptApproved")
-        .or_else(|| raw.get("script_approved"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    !approved
+pub fn authorized(raw: &Value) -> bool {
+    raw["authorizationApproved"] == true
+        && (automation_format_from_raw(Some(raw)) != "script" || raw["scriptApproved"] == true)
 }
 
 /// A queued occurrence retains exactly the definition and clock tick selected at admission.
@@ -684,7 +687,7 @@ fn admit_occurrence(
         };
         let tick = at.timestamp_millis();
         if !current.enabled
-            || is_unapproved_script_automation(&raw)
+            || !authorized(&raw)
             || current != *rec
             || current
                 .last_run_ms
@@ -732,11 +735,19 @@ fn start_occurrence(
             return Ok(false);
         }
         let at = occurrence.at.timestamp_millis();
+        let Some(live) = tx.get_module_record::<Value>(KIND_AUTOMATION, &occurrence.definition.id)? else {
+            return Ok(false);
+        };
+        if !authorized(&live) || live["revision"].as_i64() != Some(occurrence.definition_revision)
+            || live["enabled"] == false {
+            return Ok(false);
+        }
         let session_id = format!("auto_{}", occurrence.id);
+        let prompt = if live["format"] == "script" { &occurrence.definition.name } else { &occurrence.definition.prompt };
         tx.append_event(
             &session_id,
             "chat_user",
-            serde_json::json!({"content": occurrence.definition.prompt, "attachments": []}),
+            serde_json::json!({"content": prompt, "attachments": []}),
             nola_store::DEFAULT_MAX_EVENTS_PER_SCOPE,
         )?;
         tx.put_module_record(
@@ -844,43 +855,21 @@ impl AutomationScheduler {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|raw| {
-                if is_unapproved_script_automation(&raw) {
+                if !authorized(&raw) {
                     return None;
                 }
-                let use_local = should_use_local_timezone(&raw);
                 let rec = parse_automation_value(&raw, &suite.workspace_root)?;
-                Some((rec, use_local))
+                (rec.enabled && ScheduleZone::for_record(&raw).matches(&rec.schedule, at)).then_some(rec)
             })
-            .filter(|(rec, use_local)| {
-                if !rec.enabled {
-                    return false;
-                }
-                let matched = if *use_local {
-                    cron_matches_tz(&rec.schedule, at.with_timezone(&Local))
-                } else {
-                    cron_matches(&rec.schedule, at)
-                };
-                if !matched {
-                    return false;
-                }
-                // Check both record.last_run_ms and persisted automation_stats.last_run_ms
-                let stats_last = suite
-                    .store
+            .filter(|rec| {
+                // Both the definition and persisted run stats guard against duplicate dispatch.
+                let stats_last = suite.store
                     .get_module_record::<AutomationRunStats>(KIND_AUTOMATION_STATS, &rec.id)
-                    .ok()
-                    .flatten()
-                    .and_then(|s| s.last_run_ms);
-                let effective_last = match (rec.last_run_ms, stats_last) {
-                    (Some(a), Some(b)) => Some(a.max(b)),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
-                };
-                // Guard against firing twice in the same UTC minute bucket
-                effective_last
+                    .ok().flatten().and_then(|s| s.last_run_ms);
+                rec.last_run_ms.max(stats_last)
                     .map(|last| last.div_euclid(60_000) < now.div_euclid(60_000))
                     .unwrap_or(true)
             })
-            .map(|(rec, _)| rec)
             .collect()
     }
 
@@ -1039,141 +1028,66 @@ fn open_scheduler_vault(store: &Store) -> Option<Arc<Vault>> {
     Vault::open(vault_path).ok().map(Arc::new)
 }
 
-const SCHEDULER_CANONICAL_DOMAINS: &[&str] = &[
-    "files",
-    "shell",
-    "network",
-    "mcp",
-    "browser_desktop",
-];
-
-fn canonical_scheduler_capability_domain(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "files" | "file" => Some("files"),
-        "shell" | "bash" => Some("shell"),
-        "network" | "web" => Some("network"),
-        "mcp" => Some("mcp"),
-        "browser_desktop" | "browser-desktop" | "browser" | "desktop" => Some("browser_desktop"),
-        _ => None,
-    }
+/// Display, approval and both execution paths must resolve the same script and directory.
+pub fn automation_script(record: &Value) -> (String, String) {
+    let args = crate::tool_helpers::Args(record);
+    let embedded = args.str_any(&["userPrompt", "prompt"])
+        .and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_default();
+    let script = args.str("script").or_else(|| embedded["script"].as_str()).unwrap_or_default();
+    let cwd = args.str_any(&["cwd", "scriptCwd", "script_cwd"])
+        .or_else(|| embedded["cwd"].as_str()).unwrap_or_default();
+    (script.to_owned(), cwd.trim().to_owned())
 }
 
-fn scheduler_domain_tool_patterns(domain: &str) -> &'static [&'static str] {
-    match domain {
-        "files" => &[
-            "write_file",
-            "append_file",
-            "edit_file",
-            "multi_edit_file",
-            "apply_patch",
-            "delete_file",
-            "move_file",
-        ],
-        "shell" => &["bash", "bash_control", "pty_*", "code_exec"],
-        "network" => &["web_fetch", "web_search"],
-        "mcp" => &["mcp__*"],
-        "browser_desktop" => &["browser", "computer"],
-        _ => &[],
+pub fn execute_script(
+    record: &Value, root: &Path, workspace: &Path, profile: nola_types::PermissionProfile,
+    network: bool, cancel: Arc<AtomicBool>, timeout_secs: u64,
+) -> Result<String, String> {
+    if !authorized(record) || record["scriptApproved"] != true {
+        return Err("script automation requires approval".into());
     }
+    let (script, cwd) = automation_script(record);
+    if script.trim().is_empty() { return Err("script automation has empty script body".into()); }
+    let dir = workspace.join(cwd);
+    if !path_within_workspace(root, &dir) || !dir.is_dir() {
+        return Err("script automation requires an existing directory inside the workspace".into());
+    }
+    let mut ctx = ToolContext::new(&dir);
+    ctx.permission_profile = profile;
+    ctx.network_allowed = network;
+    ctx.sandbox_mode = SandboxMode::from_env();
+    ctx.cancel = Some(cancel);
+    let res = nola_tools::shell_pipeline::BashTool.execute(&ctx, serde_json::json!({
+        "command": script, "timeout_secs": timeout_secs,
+    }));
+    let value = res.payload.to_model_value();
+    let stdout = value["stdout"].as_str().unwrap_or_default();
+    let stderr = value["stderr"].as_str().unwrap_or_default();
+    let text = match (stdout.is_empty(), stderr.is_empty()) {
+        (true, true) if res.is_error => res.payload.to_model_string(),
+        (_, true) => stdout.to_owned(),
+        (true, false) => stderr.to_owned(),
+        _ => format!("{stdout}\n[stderr]\n{stderr}"),
+    };
+    if res.is_error { Err(text) } else { Ok(text) }
 }
 
-fn active_scheduler_automation_capabilities(
-    store: &Store,
-    automation_id: &str,
-    raw_def: Option<&Value>,
-    format: &str,
-) -> Vec<String> {
-    if let Some(def) = raw_def {
-        let auth = def
-            .get("authorizationApproved")
-            .or_else(|| def.get("authorization_approved"))
-            .and_then(Value::as_bool);
-        let script_ok = def
-            .get("scriptApproved")
-            .or_else(|| def.get("script_approved"))
-            .and_then(Value::as_bool);
-        let authorized = if format == "script" {
-            match (auth, script_ok) {
-                (Some(true), _) | (_, Some(true)) => true,
-                (Some(false), _) | (_, Some(false)) => false,
-                (None, None) => true,
-            }
-        } else {
-            auth.unwrap_or(true)
-        };
-        if !authorized {
-            return Vec::new();
-        }
-    }
-
-    let prefix = format!("automation_grant:{automation_id}:");
-    let mut live: HashSet<&'static str> = HashSet::new();
-    if let Ok(records) = store.list_module_records::<Value>("permission_grant") {
-        for rec in records {
-            if rec.get("active").and_then(Value::as_bool) == Some(false)
-                || rec.get("deleted_at_ms").is_some_and(|v| !v.is_null())
-            {
-                continue;
-            }
-            let Some(rec_id) = rec
-                .get("id")
-                .or_else(|| rec.get("grant_id"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            if !rec_id.starts_with(&prefix) {
-                continue;
-            }
-            let raw_dom = rec
-                .get("domain")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| rec_id.trim_start_matches(&prefix));
-            if let Some(canon) = canonical_scheduler_capability_domain(raw_dom) {
-                live.insert(canon);
-            }
-        }
-    }
-    if !live.is_empty() {
-        return SCHEDULER_CANONICAL_DOMAINS
-            .iter()
-            .filter(|dom| live.contains(**dom))
-            .map(|dom| (*dom).to_string())
-            .collect();
-    }
-    let ever_synced = store
-        .get_kv(&format!("automation_grants_synced:{automation_id}"))
-        .ok()
-        .flatten()
-        .is_some();
-    if ever_synced {
-        return Vec::new();
-    }
-    if let Some(arr) = raw_def.and_then(|v| {
-        v.get("approvedCapabilities")
-            .or_else(|| v.get("approved_capabilities"))
-            .and_then(Value::as_array)
-    }) {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for item in arr {
-            if let Some(raw_dom) = item.as_str() {
-                if let Some(canon) = canonical_scheduler_capability_domain(raw_dom) {
-                    if seen.insert(canon) {
-                        out.push(canon.to_string());
-                    }
-                }
-            }
-        }
-        return out;
-    }
-    match format {
-        "script" => vec!["shell".to_string(), "files".to_string()],
-        "webhook" => vec!["network".to_string()],
-        "data_source" => vec!["files".to_string(), "network".to_string()],
-        _ => vec!["files".to_string()],
-    }
+pub fn deliver_webhook(url: &str, network: bool, payload: Value) -> Result<String, String> {
+    use std::io::Read;
+    if !network { return Err("network access disabled by policy".into()); }
+    let (parsed, host, addrs) = nola_tools::web::resolve_and_validate_public_url(url.trim())?;
+    let response = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve_to_addrs(&host, &addrs)
+        .user_agent("Nola/2.0")
+        .build().and_then(|client| client.post(parsed).json(&payload).send()).map_err(|e| e.to_string())?;
+    let status = response.status();
+    let mut buf = Vec::new();
+    response.take(4096).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let preview: String = String::from_utf8_lossy(&buf).chars().take(1024).collect();
+    let message = format!("HTTP {}: {}", status.as_u16(), preview);
+    if status.is_success() { Ok(message) } else { Err(format!("webhook returned {message}")) }
 }
 
 fn execute_automation_turn(
@@ -1195,29 +1109,12 @@ fn execute_automation_turn(
         .as_ref()
         .and_then(|v| v.get("revision").and_then(Value::as_i64));
     let format = automation_format_from_raw(raw_def.as_ref());
-    let active_caps = active_scheduler_automation_capabilities(
-        &suite.store,
-        &rec.id,
-        raw_def.as_ref(),
-        &format,
-    );
+    let active_caps = raw_def.as_ref().map(|def| {
+        crate::automations_messaging::active_automation_approved_capabilities(&suite.store, &rec.id, def)
+    }).unwrap_or_default();
     let mut effective_policy = policy.clone();
-    let network_allowed = effective_policy.network_allowed
-        && active_caps.iter().any(|c| c == "network");
-    effective_policy.network_allowed = network_allowed;
-    for domain in &active_caps {
-        for &tool_pat in scheduler_domain_tool_patterns(domain) {
-            let rule = PermissionRule {
-                scope: RuleScope::User,
-                action: PermissionAction::Allow,
-                tool_pattern: tool_pat.to_string(),
-                resource_pattern: None,
-            };
-            if !effective_policy.rules.contains(&rule) {
-                effective_policy.rules.push(rule);
-            }
-        }
-    }
+    let shell_allowed = crate::tool_policy::apply_scheduled(&suite.store, &mut effective_policy, &active_caps)?;
+    let network_allowed = effective_policy.network_allowed;
     let occurrence_id = format!("{}:{}", rec.id, at.timestamp_millis().div_euclid(60_000));
     let approval_needed = Arc::new(AtomicBool::new(false));
     let mut terminal_ok_status = "answered";
@@ -1227,151 +1124,25 @@ fn execute_automation_turn(
             "stale occurrence aborted: automation '{}' revision changed after admission (expected {}, live {:?})",
             rec.id, expected_revision, live_revision
         ))
+    } else if !raw_def.as_ref().is_some_and(authorized) {
+        approval_needed.store(true, Ordering::Relaxed);
+        Err("automation requires approval".into())
     } else if format == "script" {
         terminal_ok_status = "action_completed";
-        let script_approved = raw_def.as_ref().and_then(|v| {
-            let auth = v
-                .get("authorizationApproved")
-                .or_else(|| v.get("authorization_approved"))
-                .and_then(Value::as_bool);
-            let script = v
-                .get("scriptApproved")
-                .or_else(|| v.get("script_approved"))
-                .and_then(Value::as_bool);
-            match (auth, script) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (None, None) => None,
-            }
-        });
-        if script_approved == Some(false) {
+        if !shell_allowed {
             approval_needed.store(true, Ordering::Relaxed);
-            Err("script automation requires approval before scheduled execution".to_string())
-        } else if !active_caps.iter().any(|c| c == "shell") {
-            approval_needed.store(true, Ordering::Relaxed);
-            Err("shell capability revoked or not authorized for this automation".to_string())
+            Err("shell capability revoked or not authorized for this automation".into())
         } else {
-            let parsed_script = raw_def
-                .as_ref()
-                .and_then(|v| v.get("userPrompt").and_then(Value::as_str))
-                .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            let script_body = parsed_script
-                .as_ref()
-                .and_then(|v| v.get("script").and_then(Value::as_str))
-                .or_else(|| {
-                    raw_def
-                        .as_ref()
-                        .and_then(|v| v.get("script").and_then(Value::as_str))
-                })
-                .unwrap_or("")
-                .to_string();
-            if script_body.trim().is_empty() {
-                Err("script automation has empty script body".to_string())
-            } else {
-                let requested_cwd = parsed_script
-                    .as_ref()
-                    .and_then(|v| v.get("cwd").and_then(Value::as_str))
-                    .or_else(|| {
-                        raw_def
-                            .as_ref()
-                            .and_then(|v| v.get("scriptCwd").and_then(Value::as_str))
-                    })
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let script_cwd_res: Result<PathBuf, String> = match requested_cwd {
-                    Some(raw_cwd) => {
-                        let candidate = {
-                            let p = Path::new(raw_cwd);
-                            if p.is_absolute() {
-                                p.to_path_buf()
-                            } else {
-                                rec_ws.join(p)
-                            }
-                        };
-                        if !path_within_workspace(&suite.workspace_root, &candidate) {
-                            Err(format!(
-                                "script automation cwd '{}' escapes workspace root",
-                                raw_cwd
-                            ))
-                        } else if !candidate.is_dir() {
-                            Err(format!(
-                                "script automation cwd '{}' does not exist or is not a directory",
-                                raw_cwd
-                            ))
-                        } else {
-                            Ok(candidate)
-                        }
-                    }
-                    None => Ok(rec_ws.to_path_buf()),
-                };
-                match script_cwd_res {
-                    Err(err) => Err(err),
-                    Ok(script_cwd) => {
-                        let mut ctx = ToolContext::new(&script_cwd);
-                        ctx.permission_profile = effective_policy.profile;
-                        ctx.network_allowed = network_allowed;
-                        ctx.sandbox_mode = SandboxMode::from_env();
-                        ctx.cancel = Some(Arc::clone(&cancel));
-                        let res = nola_tools::shell_pipeline::BashTool.execute(
-                            &ctx,
-                            serde_json::json!({
-                                "command": script_body,
-                                "timeout_secs": 120,
-                            }),
-                        );
-                        if res.is_error {
-                            Err(res.payload.to_model_string())
-                        } else {
-                            Ok(res.payload.to_model_string())
-                        }
-                    }
-                }
-            }
+            execute_script(raw_def.as_ref().unwrap(), &suite.workspace_root, rec_ws, effective_policy.profile,
+                network_allowed, Arc::clone(&cancel), 120)
         }
     } else if format == "webhook" {
         terminal_ok_status = "action_completed";
-        let target_url = raw_def
-            .as_ref()
-            .and_then(|v| v.get("url").and_then(Value::as_str))
-            .map(str::trim)
-            .unwrap_or("")
-            .to_string();
-        if !network_allowed {
-            Err("network access disabled by policy".to_string())
-        } else if target_url.is_empty() {
-            Err("webhook automation missing target URL".to_string())
-        } else {
-            nola_tools::web::resolve_and_validate_public_url(&target_url).and_then(
-                |(parsed, host, addrs)| {
-                    let client = reqwest::blocking::Client::builder()
-                        .timeout(Duration::from_secs(15))
-                        .redirect(reqwest::redirect::Policy::none())
-                        .resolve_to_addrs(&host, &addrs)
-                        .user_agent("Nola/2.0")
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    let resp = client
-                        .post(parsed)
-                        .json(&serde_json::json!({
-                            "automationId": rec.id,
-                            "name": rec.name,
-                            "prompt": rec.prompt,
-                            "scheduledAt": at.to_rfc3339(),
-                            "triggeredAt": Utc::now().to_rfc3339(),
-                        }))
-                        .send()
-                        .map_err(|e| e.to_string())?;
-                    let status = resp.status();
-                    let resp_text = resp.text().unwrap_or_default();
-                    let preview: String = resp_text.chars().take(1024).collect();
-                    if status.is_success() {
-                        Ok(format!("HTTP {}: {}", status.as_u16(), preview))
-                    } else {
-                        Err(format!("webhook returned HTTP {}: {}", status.as_u16(), preview))
-                    }
-                },
-            )
-        }
+        let url = raw_def.as_ref().and_then(|v| v["url"].as_str()).unwrap_or("");
+        deliver_webhook(url, network_allowed, serde_json::json!({
+            "automationId": rec.id, "name": rec.name, "prompt": rec.prompt,
+            "scheduledAt": at.to_rfc3339(), "triggeredAt": Utc::now().to_rfc3339(),
+        }))
     } else if let Some((caller, route)) = llm_route {
         let mut effective_prompt = rec.prompt.clone();
         if format == "data_source" {
@@ -1395,8 +1166,7 @@ fn execute_automation_turn(
                 }
             }
         }
-        let mut registry = ToolRegistry::with_builtin_tools();
-        suite.register_tools(&mut registry);
+        let registry = suite.tool_registry();
         let engine = AgentEngine::new(suite.store.clone(), Arc::new(registry), Arc::clone(caller));
         let mut ctx = ToolContext::new(rec_ws);
         ctx.permission_profile = effective_policy.profile;
@@ -1478,9 +1248,10 @@ fn execute_automation_turn(
         run["updated_at_ms"] = run["finished_at_ms"].clone();
         tx.put_module_record("automation_run", &occurrence_id, &run)?;
 
-        let mut definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
+        let definition = tx.get_module_record::<Value>(KIND_AUTOMATION, &rec.id)?;
         let source = definition.as_ref();
         notify_channel_id = source
+            .filter(|v| v["revision"].as_i64() == Some(expected_revision))
             .and_then(|v| {
                 v.get("notifyChannelId")
                     .or_else(|| v.get("notify_channel_id"))
@@ -1502,37 +1273,22 @@ fn execute_automation_turn(
             result["failureCode"] = Value::from("approval_required");
         }
         if outcome.is_err() { result["failureReason"] = Value::from(summary); }
-        tx.put_module_record("automation_result", &occurrence_id, &result)?;
-        if let Some(ref mut definition) = definition {
-            definition["latestResult"] = serde_json::json!({
-                "resultId": occurrence_id, "status": status, "createdAt": finished_iso
-            });
-            tx.put_module_record(KIND_AUTOMATION, &rec.id, definition)?;
-        }
-        update_automation_run_stats(tx, &rec.id, &rec.schedule, at, outcome.is_ok(),
-                                    outcome.as_ref().err().map(String::as_str))?;
-        Ok(())
+        save_automation_result(tx, &rec.id, &result, &rec.schedule, at, outcome.as_ref().err().map(String::as_str))
     }).map_err(|e| e.to_string())?;
 
     if let Some(ch_id) = notify_channel_id {
-        if let Ok(Some(ch)) = suite.get_record::<MessagingChannel>(KIND_MESSAGING, &ch_id) {
-            let vault = open_scheduler_vault(&suite.store);
-            let secret = resolve_channel_secret(&suite.store, vault.as_ref(), &ch_id);
-            let msg = match &outcome {
-                Ok(text) => format!(
-                    "[Nola Automation: {}]\n{}",
-                    rec.name,
-                    text.chars().take(1500).collect::<String>()
-                ),
-                Err(err) => format!(
-                    "[Nola Automation Failed: {}]\n{}",
-                    rec.name,
-                    err.chars().take(1500).collect::<String>()
-                ),
-            };
-            let _ = send_channel_message(&ch, &msg, None, secret.as_deref());
-        }
+        notify_result(suite, &ch_id, &rec.name, outcome.as_deref().unwrap_or_else(|e| e), outcome.is_err());
     }
 
     outcome
+}
+
+pub fn notify_result(suite: &ModulesSuite, channel_id: &str, name: &str, summary: &str, failed: bool) {
+    if let Ok(Some(channel)) = suite.get_record::<MessagingChannel>(KIND_MESSAGING, channel_id) {
+        let vault = open_scheduler_vault(&suite.store);
+        let secret = resolve_channel_secret(&suite.store, vault.as_ref(), channel_id);
+        let heading = if failed { "Nola Automation Failed" } else { "Nola Automation" };
+        let msg = format!("[{heading}: {name}]\n{}", summary.chars().take(1500).collect::<String>());
+        let _ = send_channel_message(&channel, &msg, None, secret.as_deref());
+    }
 }

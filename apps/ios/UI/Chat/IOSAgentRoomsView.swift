@@ -1875,7 +1875,7 @@ struct IOSUnifiedExpertConversation: View {
                         Button("room.resume_complete_experts") {
                             Task { await submission.resumeCompleteExpertMessage(messageID) }
                         }.frame(minHeight: 44)
-                            .disabled(submission.isAdmitting || submission.resumingExpertMessages.contains(messageID))
+                            .disabled(submission.resumingExpertMessages.contains(messageID))
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal)
                 }
             }
@@ -1939,30 +1939,5 @@ enum IOSExpertTimelineOrder {
         }
         result.append(contentsOf: replies.enumerated().filter { !consumed.contains($0.offset) }.map(\.element))
         return result
-    }
-}
-
-private struct IOSExpertTemplatePicker: View {
-    @Environment(\.locale) private var locale
-    @ObservedObject var service: PromptTemplateService
-    let roles: [AppleExpertRoleTemplate]
-    @Binding var selection: String
-    private var readableTemplates: [PromptTemplate] { service.templates.filter { service.canReadTemplate($0) } }
-    var body: some View {
-        Picker("experts.template", selection: $selection) {
-            Text("experts.conversationTemplate").tag("")
-            ForEach(roles) { role in
-                Text(role.localizedName(locale: locale)).tag(role.id)
-                    .accessibilityIdentifier("experts.role.option." + role.id)
-            }
-            ForEach(readableTemplates) { template in
-                Text(template.name).tag(template.id.uuidString)
-                    .accessibilityIdentifier("experts.template.option." + template.id.uuidString)
-            }
-            if !selection.isEmpty, !roles.contains(where: { $0.id.caseInsensitiveCompare(selection) == .orderedSame }),
-               !readableTemplates.contains(where: { $0.id.uuidString == selection }) {
-                Text("experts.savedTemplateUnavailable").tag(selection)
-            }
-        }.accessibilityIdentifier("experts.template")
     }
 }

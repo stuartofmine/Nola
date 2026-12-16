@@ -161,6 +161,7 @@ data class ChatUiState(
     val configurationRevision: Long = 0,
     val executionHostBinding: com.nola.domain.model.ExecutionHostBinding? = null,
     val availableModels: List<ModelInfo> = emptyList(),
+    val modelCatalogLoaded: Boolean = false,
     val executionBackends: List<ExecutionBackendDto> = emptyList(),
     val currentExecutionBackend: String = "nola",
     val responseStyleOverride: String? = null,

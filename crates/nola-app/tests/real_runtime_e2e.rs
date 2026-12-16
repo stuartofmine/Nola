@@ -4404,13 +4404,12 @@ fn real_plugin_workspace_html_and_dsh_cordis_e2e() {
         .expect("daemon plugin_pages_list");
     assert_eq!(daemon_pages["pages"].as_array().unwrap().len(), 2);
 
-    // 8. Verify `POST /api/desktop-plugin-pages` & Daemon `plugin_page_read` return HTML content and DSH launch descriptor.
+    // 8. Verify `GET /api/plugins/pages?id=research-board:board` & Daemon `plugin_page_read` return HTML content and DSH launch descriptor.
     let html_doc: Value = client
-        .post(format!("{base_url}/api/desktop-plugin-pages"))
+        .get(format!("{base_url}/api/plugins/pages?id=research-board%3Aboard"))
         .header("Origin", &base_url)
-        .json(&json!({ "id": "research-board:board" }))
         .send()
-        .expect("POST /api/desktop-plugin-pages html")
+        .expect("GET /api/plugins/pages?id=research-board:board html")
         .json()
         .expect("parse html doc");
     assert!(

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { onMount, tick } from 'svelte';
-    import { api as unscopedApi, errorMessage } from '../lib/api';
+    import { api as unscopedApi, ApiError, errorMessage } from '../lib/api';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     import { locale, localizedToolName, t } from '../lib/i18n';
     import { copyTextToClipboard } from '../lib/clipboard';
@@ -83,6 +83,7 @@
     let tsName = $state('');
     let tsDesc = $state('');
     let editingSet = $state<ToolsetDef>();
+    const missingSet = $derived(editingSet && !toolsets.some(set => set.id === editingSet?.id));
     let builtinCatalog = $state<string[]>([]);
     let servers = $state<string[]>([]);
     let selectedServers = $state<string[]>([]);
@@ -304,6 +305,7 @@
 
     async function createToolset(event: SubmitEvent) {
         event.preventDefault();
+        if (busy || missingSet) return;
         busy = true;
         error = '';
         try {
@@ -330,7 +332,13 @@
             tsSelectedCustomIds = [];
             await loadAll();
         } catch (cause) {
-            error = errorMessage(cause);
+            if (editingSet && cause instanceof ApiError && cause.status === 404) {
+                toolsets = toolsets.filter(set => set.id !== editingSet?.id);
+                await tick();
+                editor?.querySelector('.ct-form-actions')?.scrollIntoView({ block: 'nearest' });
+            } else {
+                error = errorMessage(cause);
+            }
         } finally {
             busy = false;
         }
@@ -499,9 +507,18 @@
                     <input type="checkbox" bind:checked={tsReadOnlyOnly} />
                     <span>{t($locale, 'customTools.readOnlyOnlyLabel')}</span>
                 </label>
+                {#if missingSet}
+                    <div class="ct-alert error" role="alert">{t($locale, 'customTools.missingSet')}</div>
+                {/if}
                 <div class="ct-form-actions">
-                    <button type="button" class="ct-btn" onclick={() => (showToolsetForm = false)}>{t($locale, 'customTools.cancel')}</button>
-                    <button type="submit" class="ct-btn primary" disabled={busy || !tsName.trim()}>{t($locale, 'customTools.save')}</button>
+                    <button type="button" class="ct-btn" disabled={busy} onclick={() => (showToolsetForm = false)}>{t($locale, 'customTools.cancel')}</button>
+                    {#if missingSet}
+                        <button type="button" class="ct-btn primary" onclick={() => (editingSet = undefined)}>
+                            {t($locale, 'customTools.newToolset')}
+                        </button>
+                    {:else}
+                        <button type="submit" class="ct-btn primary" disabled={busy || !tsName.trim()}>{t($locale, 'customTools.save')}</button>
+                    {/if}
                 </div>
             </form>
         {/if}

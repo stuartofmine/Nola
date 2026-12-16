@@ -259,23 +259,6 @@ class AndroidApplicationRuntime(
         },
     )
 
-    fun loadExecutionBackendsUsage(
-        backendId: String? = null,
-        refresh: Boolean = false,
-    ): List<com.nola.data.remote.dto.ExecutionBackendUsageDto> {
-        val response = executeQuery(
-            kotlinx.serialization.json.buildJsonObject {
-                put("type", "execution_backends_usage")
-                backendId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("backend_id", it) }
-                if (refresh) put("refresh", true)
-            },
-        )
-        return com.nola.core.NolaJson.Lenient.decodeFromJsonElement(
-            com.nola.data.remote.dto.ExecutionBackendsUsageResponseDto.serializer(),
-            response,
-        ).backends
-    }
-
     data class ChatGptPlanModel(val id: String, val name: String)
     data class ChatGptPlanStatus(
         val state: String,
@@ -329,33 +312,6 @@ class AndroidApplicationRuntime(
         fun ids(key: String) = reply.getValue(key).jsonArray.mapTo(mutableSetOf()) { it.jsonPrimitive.content }
         return SystemSources(ids("allowed"), ids("selectable"), reply.optLong("configuration_revision"))
     }
-
-    /** Lean v2 Application queries & mutations routed directly to Rust v2 `daemon::dispatch_command`. */
-    fun v2Health(): JsonObject = query("health").jsonObject
-
-    fun v2ListSessions(): JsonObject = query("sessions_list").jsonObject
-
-    fun v2CreateSession(title: String = "New conversation", id: String? = null): JsonObject = mutate("session_create") {
-        put("title", title)
-        if (!id.isNullOrBlank()) put("id", id)
-    }.jsonObject
-
-    fun v2DeleteSession(id: String): JsonObject = mutate("session_delete") { put("id", id) }.jsonObject
-
-    fun v2SearchMemory(query: String = "", limit: Int = 50): JsonObject = query("memory_search") {
-        put("query", query); put("limit", limit)
-    }.jsonObject
-
-    fun v2SaveMemory(title: String, content: String, namespace: String = "default", id: String? = null): JsonObject =
-        mutate("memory_save") {
-            put("title", title); put("content", content); put("namespace", namespace)
-            if (!id.isNullOrBlank()) put("id", id)
-        }.jsonObject
-
-    fun v2ListModuleRecords(kind: String): JsonObject = query("module_list") { put("kind", kind) }.jsonObject
-
-    fun v2UpsertModuleRecord(kind: String, record: JsonObject): JsonObject =
-        mutate("module_upsert") { put("kind", kind); put("record", record) }.jsonObject
 
     /** Only the native fresh Host factory calls this with its actual complete config. */
     internal fun attestEditedResendHostPolicy(target: String, config: JsonObject, submission: JsonObject): JsonObject = rwLock.read {
@@ -734,45 +690,6 @@ class AndroidApplicationRuntime(
     fun deleteModelProfile(id: String, deletedAtMs: Long): Boolean =
         execDomain("model", "delete_profile") { put("id", id); put("deleted_at_ms", deletedAtMs) }.extractOkBoolean()
 
-    fun pendingSyncChanges(limit: Int = 100): List<CanonicalSyncChange> =
-        exec("pending_sync_changes") { put("limit", limit.coerceAtLeast(1)) }
-            .extractJsonArray("changes", "items", "records").map { it.jsonObject.toCanonicalSyncChange() }
-
-    fun resolveSyncChange(operationId: String, status: String, remoteCursor: Long?, resolvedAtMs: Long): Boolean =
-        exec("resolve_sync_change") {
-            put("operation_id", operationId); put("status", status)
-            put("remote_cursor", remoteCursor); put("resolved_at_ms", resolvedAtMs)
-        }.extractOkBoolean()
-
-    fun syncCursor(replicaId: String): CanonicalSyncCursor? =
-        exec("get_sync_cursor") { put("replica_id", replicaId) }
-            .takeUnless { it == JsonNull }?.jsonObject?.toCanonicalSyncCursor()
-
-    fun saveSyncCursor(replicaId: String, cursor: Long, updatedAtMs: Long): CanonicalSyncCursor =
-        exec("save_sync_cursor") {
-            put("replica_id", replicaId); put("cursor", cursor); put("updated_at_ms", updatedAtMs)
-        }.jsonObject.toCanonicalSyncCursor()
-
-    fun applyRemoteSyncPage(
-        replicaId: String,
-        changes: List<CanonicalRemoteSyncChange>,
-        nextCursor: Long,
-        appliedAtMs: Long,
-    ): CanonicalRemoteSyncPageResult = exec("apply_remote_sync_page") {
-        put("input", buildJsonObject {
-            put("replica_id", replicaId)
-            put("changes", JsonArray(changes.map { change ->
-                buildJsonObject {
-                    put("cursor", change.cursor); put("operation_id", change.operationId)
-                    put("entity_type", change.entityType); put("entity_id", change.entityId)
-                    put("revision", change.revision); put("deleted", change.deleted)
-                    put("payload_json", change.payloadJson); put("created_at_ms", change.createdAtMs)
-                }
-            }))
-            put("next_cursor", nextCursor); put("applied_at_ms", appliedAtMs)
-        })
-    }.jsonObject.toCanonicalRemoteSyncPageResult()
-
     private val dataSources by lazy {
         AndroidCanonicalDataSources(CanonicalDataSourceClient(::execute), File(databaseFile.parentFile, "data-source-content"))
     }
@@ -959,10 +876,6 @@ class AndroidApplicationRuntime(
             tags = envelope.arr("tags")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
             supersedes = envelope.arr("supersedes")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
         )
-    }
-
-    fun deleteMemory(id: String, deletedAtMs: Long = System.currentTimeMillis()) {
-        mutateDomain("memory", "delete") { put("id", id); put("deleted_at_ms", deletedAtMs) }
     }
 
     data class SkillEditorSnapshot(val record: JsonObject, val revision: Long)
@@ -1166,17 +1079,6 @@ class AndroidApplicationRuntime(
             put("now_ms", nowMs); put("lease_until_ms", leaseUntilMs)
         }.jsonPrimitive.content.toBoolean()
 
-    fun heartbeatAutomationRun(id: String, leaseToken: String, nowMs: Long, leaseUntilMs: Long): Boolean =
-        execAutomationRun("heartbeat") {
-            put("id", id); put("lease_token", leaseToken); put("now_ms", nowMs); put("lease_until_ms", leaseUntilMs)
-        }.jsonPrimitive.content.toBoolean()
-
-    fun retryAutomationRun(id: String, leaseToken: String, nextRetryAtMs: Long, errorJson: String, updatedAtMs: Long): Boolean =
-        execAutomationRun("retry") {
-            put("id", id); put("lease_token", leaseToken); put("next_retry_at_ms", nextRetryAtMs)
-            put("error_json", errorJson); put("updated_at_ms", updatedAtMs)
-        }.jsonPrimitive.content.toBoolean()
-
     fun loadAutomationDefinition(id: String): AndroidAutomationDefinition? =
         execAutomationDef("get") { put("id", id) }.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeAndroidAutomationDefinition)
 
@@ -1282,9 +1184,14 @@ class AndroidApplicationRuntime(
         exec("adopt_observed_remote_run") { put("receipt", receipt.wire) }
     }
 
-    fun loadConversation(id: String): CanonicalConversation? =
-        exec("load_conversation") { put("conversation_id", id) }
-            .takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
+    fun loadConversation(id: String, lastOnly: Boolean = false): CanonicalConversation? =
+        exec("load_conversation") {
+            put("conversation_id", id)
+            if (lastOnly) {
+                put("window_only", true)
+                put("limit", 1)
+            }
+        }.takeUnless { it == JsonNull }?.jsonObject?.toCanonicalConversation()
 
     fun loadConversationHeader(id: String): CanonicalConversation? =
         exec("load_conversation") {
@@ -1329,27 +1236,24 @@ class AndroidApplicationRuntime(
     }
 
     fun loadConversationProjectionV1(id: String): ConversationProjectionV1 =
-        ConversationProjectionV1Decoder.decode(exec("load_conversation_projection_v1") { put("conversation_id", id) })
+        loadConversationProjectionWindowV1(id).projection
 
     fun loadConversationProjectionWindowV1(
-        id: String, beforeOrdinal: Long?, limit: Int, contentByteLimit: Int,
+        id: String, beforeOrdinal: Long? = null, limit: Int? = null, contentByteLimit: Int? = null,
     ): ConversationProjectionWindowV1 = ConversationProjectionV1Decoder.decodeWindow(
         exec("load_conversation_projection_window_v1") {
             put("window_only", true)
             put("conversation_id", id)
             beforeOrdinal?.let { put("before_ordinal", it) }
-            put("limit", limit); put("content_byte_limit", contentByteLimit)
+            limit?.let { put("limit", it) }
+            contentByteLimit?.let { put("content_byte_limit", it) }
         },
     )
 
-    fun listConversations(): List<CanonicalConversationSummary> = listConversationSummaries("list_conversations")
-
-    fun listRootConversations(): List<CanonicalConversationSummary> = listConversationSummaries("list_root_conversations")
-
-    private fun listConversationSummaries(commandType: String): List<CanonicalConversationSummary> {
+    fun listConversations(): List<CanonicalConversationSummary> {
         val result = mutableListOf<CanonicalConversationSummary>()
         while (true) {
-            val page = exec(commandType) {
+            val page = exec("list_conversations") {
                 put("query", buildJsonObject {
                     put("project_root", JsonNull); put("non_empty", false)
                     put("limit", 1024); put("offset", result.size); put("directory_only", true)
@@ -1367,9 +1271,15 @@ class AndroidApplicationRuntime(
         exec("rename_conversation") { put("conversation_id", id); put("title", title); put("updated_at_ms", updatedAtMs) }
     }
 
+    fun refreshFirstMessageTitle(id: String): Boolean = exec("rename_conversation") {
+        put("conversation_id", id)
+        put("title_source", "first_message")
+        put("updated_at_ms", System.currentTimeMillis())
+    } != JsonNull
+
     /** Only a first-message title can follow an edited first turn. Unknown existing titles belong to the user. */
     internal fun updateFirstMessageTitle(id: String, firstMessageId: String, title: String, verifiedHostHistory: Boolean = false): Boolean {
-        val conversation = loadConversation(id) ?: return false
+        val conversation = (if (verifiedHostHistory) loadConversationHeader(id) else loadConversation(id)) ?: return false
         val source = conversation.settingsJson?.let { json.parseToJsonElement(it).jsonObject.str("titleSource") }
         val followsFirstMessage = when (source) {
             "first_message", "automatic" -> true
@@ -1436,19 +1346,6 @@ class AndroidApplicationRuntime(
     fun deleteConversation(id: String) {
         exec("delete_conversation") { put("conversation_id", id) }
     }
-
-    fun v2RenderUiSurface(
-        conversationId: String, surfaceId: String, summary: String, rootId: String,
-        components: JsonArray, dataModel: JsonObject = JsonObject(emptyMap()),
-    ): JsonObject = mutate("render_ui_surface", "v2-ui-render:$conversationId:$surfaceId:${System.nanoTime()}") {
-        put("conversation_id", conversationId); put("surface_id", surfaceId); put("summary", summary)
-        put("root_id", rootId); put("components", components); put("data_model", dataModel)
-    }.jsonObject
-
-    fun v2DeleteUiSurface(conversationId: String, surfaceId: String): JsonElement =
-        mutate("delete_ui_surface", "v2-ui-delete:$conversationId:$surfaceId:${System.nanoTime()}") {
-            put("conversation_id", conversationId); put("surface_id", surfaceId)
-        }
 
     fun v2TruncateConversation(conversationId: String, fromSeq: Long): JsonObject =
         mutate("truncate_conversation", "v2-truncate:$conversationId:$fromSeq:${System.nanoTime()}") {
@@ -1554,55 +1451,6 @@ data class CanonicalModelProfile(
     @SerialName("updated_at_ms") val updatedAtMs: Long,
     @SerialName("deleted_at_ms") val deletedAtMs: Long? = null,
 )
-
-data class CanonicalSyncChange(
-    val localSequence: Long,
-    val operationId: String,
-    val entityType: String,
-    val entityId: String,
-    val revision: Long,
-    val deleted: Boolean,
-    val payloadJson: String,
-    val status: String,
-    val remoteCursor: Long?,
-    val createdAtMs: Long,
-    val resolvedAtMs: Long?,
-)
-
-data class CanonicalSyncCursor(val replicaId: String, val cursor: Long, val updatedAtMs: Long)
-
-data class CanonicalRemoteSyncChange(
-    val cursor: Long,
-    val operationId: String,
-    val entityType: String,
-    val entityId: String,
-    val revision: Long,
-    val deleted: Boolean,
-    val payloadJson: String,
-    val createdAtMs: Long,
-)
-
-data class CanonicalRemoteSyncPageResult(val applied: Int, val skipped: Int, val cursor: Long)
-
-private fun JsonObject.toCanonicalSyncChange() = CanonicalSyncChange(
-    localSequence = reqLong("local_sequence"),
-    operationId = reqStr("operation_id"),
-    entityType = reqStr("entity_type"),
-    entityId = reqStr("entity_id"),
-    revision = reqLong("revision"),
-    deleted = reqBool("deleted"),
-    payloadJson = reqStr("payload_json"),
-    status = reqStr("status"),
-    remoteCursor = optLong("remote_cursor"),
-    createdAtMs = reqLong("created_at_ms"),
-    resolvedAtMs = optLong("resolved_at_ms"),
-)
-
-private fun JsonObject.toCanonicalSyncCursor() =
-    CanonicalSyncCursor(reqStr("replica_id"), reqLong("cursor"), reqLong("updated_at_ms"))
-
-private fun JsonObject.toCanonicalRemoteSyncPageResult() =
-    CanonicalRemoteSyncPageResult(reqInt("applied"), reqInt("skipped"), reqLong("cursor"))
 
 private fun JsonObject.toCanonicalProductSetting() =
     CanonicalProductSetting(reqStr("key"), reqStr("value_json"), reqLong("revision"), reqLong("updated_at_ms"))

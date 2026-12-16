@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{Local, Timelike};
-use nola_store::{Store, StoreError};
+use nola_store::{Store, StoreError, StoreTx};
 use nola_types::{new_id, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -545,15 +545,15 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
                 "Ветка агента готова к проверке и слиянию",
             ],
             [
-                "「{title}」已完成验证，可在工作区审阅中查看 Diff 并合并。",
-                "「{title}」已完成驗證，可在工作區審閱中檢視 Diff 並合併。",
-                "\"{title}\" passed verification and is ready to inspect and merge.",
-                "「{title}」の検証が完了しました。差分を確認してマージできます。",
-                "\"{title}\" 검증이 완료되었습니다. Diff를 확인하고 병합하세요.",
-                "„{title}“ wurde geprüft und kann jetzt zusammengeführt werden.",
-                "«{title}» superó la verificación y está lista para fusionar.",
-                "« {title} » a passé la vérification et est prête à être fusionnée.",
-                "«{title}» прошла проверку и готова к слиянию.",
+                "请在工作区查看「{title}」的改动，再决定是否合并。",
+                "請在工作區查看「{title}」的變更，再決定是否合併。",
+                "Review the changes for “{title}” in the workspace before merging.",
+                "マージする前に、ワークスペースで「{title}」の変更内容を確認してください。",
+                "병합하기 전에 작업 공간에서 ‘{title}’의 변경 사항을 검토하세요.",
+                "Prüfe vor dem Zusammenführen die Änderungen für „{title}“ im Arbeitsbereich.",
+                "Revisa los cambios de «{title}» en el espacio de trabajo antes de fusionarlos.",
+                "Examinez les modifications de « {title} » dans l’espace de travail avant de les fusionner.",
+                "Перед слиянием проверьте изменения для «{title}» в рабочей области.",
             ],
         ),
         (NotificationKind::OrchestrationReadyToMerge, true) => (
@@ -817,75 +817,42 @@ pub fn render_notification(record: &NotificationRecord, raw_locale: Option<&str>
     }
 }
 
-pub fn load_notification_preferences(store: &Store) -> NotificationPreferences {
-    store
-        .get_kv(KV_NOTIFICATION_PREFS)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+fn decode_setting<T: serde::de::DeserializeOwned + Default>(value: Option<Value>) -> Result<T, StoreError> {
+    Ok(value.map(serde_json::from_value).transpose()?.unwrap_or_default())
 }
 
-pub fn save_notification_preferences(
-    store: &Store,
-    prefs: &NotificationPreferences,
-) -> Result<NotificationPreferences, StoreError> {
-    let mut normalized = prefs.clone();
-    normalized.long_task_threshold_secs = normalized.long_task_threshold_secs.clamp(5, 600);
-    normalized.cooldown_secs = normalized.cooldown_secs.clamp(10, 3600);
-    normalized.max_alerts_per_minute = normalized.max_alerts_per_minute.clamp(1, 20);
-    normalized.quiet_hours.start_hour %= 24;
-    normalized.quiet_hours.end_hour %= 24;
-    store.set_kv(KV_NOTIFICATION_PREFS, &serde_json::to_value(&normalized)?)?;
-    Ok(normalized)
+pub fn load_notification_preferences(store: &Store) -> Result<NotificationPreferences, StoreError> {
+    decode_setting(store.get_kv(KV_NOTIFICATION_PREFS)?)
 }
 
-pub fn patch_notification_preferences(
-    store: &Store,
-    patch: &Value,
-) -> Result<NotificationPreferences, StoreError> {
-    let mut prefs = load_notification_preferences(store);
-    if let Some(v) = patch.get("enabled").and_then(Value::as_bool) {
-        prefs.enabled = v;
-    }
-    if let Some(tiers) = patch.get("tiers").and_then(Value::as_object) {
-        if let Some(v) = tiers.get("critical").and_then(Value::as_bool) {
-            prefs.tiers.critical = v;
-        }
-        if let Some(v) = tiers.get("actionable").and_then(Value::as_bool) {
-            prefs.tiers.actionable = v;
-        }
-        if let Some(v) = tiers.get("digest").and_then(Value::as_bool) {
-            prefs.tiers.digest = v;
-        }
-    }
-    if let Some(v) = patch.get("sound_for_critical").and_then(Value::as_bool) {
-        prefs.sound_for_critical = v;
-    }
-    if let Some(v) = patch.get("long_task_threshold_secs").and_then(Value::as_u64) {
-        prefs.long_task_threshold_secs = v as u32;
-    }
-    if let Some(v) = patch.get("cooldown_secs").and_then(Value::as_u64) {
-        prefs.cooldown_secs = v as u32;
-    }
-    if let Some(v) = patch.get("max_alerts_per_minute").and_then(Value::as_u64) {
-        prefs.max_alerts_per_minute = v as u32;
-    }
-    if let Some(qh) = patch.get("quiet_hours").and_then(Value::as_object) {
-        if let Some(v) = qh.get("enabled").and_then(Value::as_bool) {
-            prefs.quiet_hours.enabled = v;
-        }
-        if let Some(v) = qh.get("start_hour").and_then(Value::as_u64) {
-            prefs.quiet_hours.start_hour = (v % 24) as u8;
-        }
-        if let Some(v) = qh.get("end_hour").and_then(Value::as_u64) {
-            prefs.quiet_hours.end_hour = (v % 24) as u8;
-        }
-        if let Some(v) = qh.get("allow_critical").and_then(Value::as_bool) {
-            prefs.quiet_hours.allow_critical = v;
-        }
-    }
-    save_notification_preferences(store, &prefs)
+pub fn patch_notification_preferences(store: &Store, patch: &Value) -> Result<NotificationPreferences, StoreError> {
+    store.with_write_tx(|tx| {
+        let mut prefs: NotificationPreferences = decode_setting(tx.get_kv(KV_NOTIFICATION_PREFS)?)?;
+        let flag = |v: &Value, dst: &mut bool| {
+            if let Some(b) = v.as_bool() {
+                *dst = b;
+            }
+        };
+        flag(&patch["enabled"], &mut prefs.enabled);
+        flag(&patch["sound_for_critical"], &mut prefs.sound_for_critical);
+        let tiers = &patch["tiers"];
+        flag(&tiers["critical"], &mut prefs.tiers.critical);
+        flag(&tiers["actionable"], &mut prefs.tiers.actionable);
+        flag(&tiers["digest"], &mut prefs.tiers.digest);
+        let hours = &patch["quiet_hours"];
+        let quiet = &mut prefs.quiet_hours;
+        flag(&hours["enabled"], &mut quiet.enabled);
+        flag(&hours["allow_critical"], &mut quiet.allow_critical);
+        let hour = |key: &str, current: u8| (hours[key].as_u64().unwrap_or(current.into()) % 24) as u8;
+        quiet.start_hour = hour("start_hour", quiet.start_hour);
+        quiet.end_hour = hour("end_hour", quiet.end_hour);
+        let limit = |key: &str, current: u32, min, max| patch[key].as_u64().unwrap_or(current.into()).clamp(min, max) as u32;
+        prefs.long_task_threshold_secs = limit("long_task_threshold_secs", prefs.long_task_threshold_secs, 5, 600);
+        prefs.cooldown_secs = limit("cooldown_secs", prefs.cooldown_secs, 10, 3600);
+        prefs.max_alerts_per_minute = limit("max_alerts_per_minute", prefs.max_alerts_per_minute, 1, 20);
+        tx.set_kv(KV_NOTIFICATION_PREFS, &serde_json::to_value(&prefs)?)?;
+        Ok(prefs)
+    })
 }
 
 pub fn report_client_focus(
@@ -904,28 +871,18 @@ pub fn report_client_focus(
     Ok(state)
 }
 
-pub fn load_client_focus(store: &Store) -> ClientFocusState {
-    store
-        .get_kv(KV_NOTIFICATION_FOCUS)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
-}
-
 /// Evaluate and persist a candidate notification through the 5-stage anti-spam pipeline.
 pub fn dispatch_notification(
     store: &Store,
     candidate: NotificationCandidate,
     locale: Option<&str>,
 ) -> Result<NotificationDispatchDecision, StoreError> {
-    let current_hour = Local::now().hour() as u8;
-    dispatch_notification_at(store, candidate, locale, now_ms(), current_hour)
+    let local_hour = Local::now().hour() as u8;
+    store.with_write_tx(|tx| dispatch_in_tx(tx, candidate, locale, now_ms(), local_hour))
 }
 
-/// Deterministic variant with explicit `ts_ms` and `local_hour` for unit testing.
-pub fn dispatch_notification_at(
-    store: &Store,
+fn dispatch_in_tx(
+    store: &StoreTx<'_>,
     candidate: NotificationCandidate,
     locale: Option<&str>,
     ts_ms: i64,
@@ -943,7 +900,7 @@ pub fn dispatch_notification_at(
         }
     }
 
-    let prefs = load_notification_preferences(store);
+    let prefs: NotificationPreferences = decode_setting(store.get_kv(KV_NOTIFICATION_PREFS)?)?;
     let tier = candidate.kind.default_tier();
     if tier == NotificationTier::Silent {
         return Ok(NotificationDispatchDecision {
@@ -997,6 +954,7 @@ pub fn dispatch_notification_at(
         .find(|r| !r.is_read && r.collapse_key == collapse_key && r.kind == candidate.kind)
     {
         let mut merged = prev.clone();
+        merged.dedupe_key = candidate.dedupe_key;
         merged.count = merged.count.saturating_add(1);
         merged.updated_at_ms = ts_ms;
         for (k, v) in candidate.params {
@@ -1042,7 +1000,7 @@ pub fn dispatch_notification_at(
 
     // Stage 2: Foreground focus suppression.
     if should_alert_os {
-        let focus = load_client_focus(store);
+        let focus: ClientFocusState = decode_setting(store.get_kv(KV_NOTIFICATION_FOCUS)?)?;
         let focus_fresh = focus.updated_at_ms > 0 && ts_ms.saturating_sub(focus.updated_at_ms) <= FOCUS_TTL_MS;
         if focus_fresh
             && focus.app_focused
@@ -1078,12 +1036,7 @@ pub fn dispatch_notification_at(
 
     // Stage 4b: Global per-minute alert budget (non-critical).
     if should_alert_os && tier != NotificationTier::Critical {
-        let mut recent_ts: Vec<i64> = store
-            .get_kv(KV_NOTIFICATION_RATE_LOG)
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut recent_ts: Vec<i64> = decode_setting(store.get_kv(KV_NOTIFICATION_RATE_LOG)?)?;
         recent_ts.retain(|&t| ts_ms.saturating_sub(t) < 60_000);
         if recent_ts.len() >= prefs.max_alerts_per_minute as usize {
             should_alert_os = false;
@@ -1091,7 +1044,7 @@ pub fn dispatch_notification_at(
             suppressed_reason = Some("global_rate_limit".to_string());
         } else {
             recent_ts.push(ts_ms);
-            let _ = store.set_kv(KV_NOTIFICATION_RATE_LOG, &json!(recent_ts));
+            store.set_kv(KV_NOTIFICATION_RATE_LOG, &json!(recent_ts))?;
         }
     }
 
@@ -1101,7 +1054,14 @@ pub fn dispatch_notification_at(
     }
 
     store.put_module_record(KIND_NOTIFICATION_ITEM, &record.id, &record)?;
-    prune_old_notifications(store)?;
+    if existing.len() >= MAX_INBOX_ITEMS && !existing.iter().any(|r| r.id == record.id) {
+        let mut items = existing;
+        items.push(record.clone());
+        items.sort_by_key(|r| (r.is_read, std::cmp::Reverse(r.updated_at_ms)));
+        for excess in items.into_iter().skip(MAX_INBOX_ITEMS) {
+            store.delete_module_record(KIND_NOTIFICATION_ITEM, &excess.id)?;
+        }
+    }
 
     Ok(NotificationDispatchDecision {
         stored: true,
@@ -1110,23 +1070,6 @@ pub fn dispatch_notification_at(
         suppressed_reason,
         item: Some(render_notification(&record, locale)),
     })
-}
-
-fn prune_old_notifications(store: &Store) -> Result<(), StoreError> {
-    let mut items = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
-    if items.len() <= MAX_INBOX_ITEMS {
-        return Ok(());
-    }
-    // Keep newest unread first, then newest read; delete overflow.
-    items.sort_by(|a, b| {
-        a.is_read
-            .cmp(&b.is_read)
-            .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
-    });
-    for excess in items.into_iter().skip(MAX_INBOX_ITEMS) {
-        let _ = store.delete_module_record(KIND_NOTIFICATION_ITEM, &excess.id);
-    }
-    Ok(())
 }
 
 pub fn list_notifications(
@@ -1156,22 +1099,24 @@ pub fn mark_notifications_read(
     conversation_id: Option<&str>,
     all: bool,
 ) -> Result<usize, StoreError> {
-    let records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
-    let mut updated = 0usize;
-    for mut rec in records {
-        if rec.is_read {
-            continue;
+    store.with_write_tx(|store| {
+        let records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
+        let mut updated = 0usize;
+        for mut rec in records {
+            if rec.is_read {
+                continue;
+            }
+            let matches = all
+                || id.is_some_and(|target| rec.id == target)
+                || conversation_id.is_some_and(|cid| rec.conversation_id.as_deref() == Some(cid));
+            if matches {
+                rec.is_read = true;
+                store.put_module_record(KIND_NOTIFICATION_ITEM, &rec.id, &rec)?;
+                updated += 1;
+            }
         }
-        let matches = all
-            || id.is_some_and(|target| rec.id == target)
-            || conversation_id.is_some_and(|cid| rec.conversation_id.as_deref() == Some(cid));
-        if matches {
-            rec.is_read = true;
-            store.put_module_record(KIND_NOTIFICATION_ITEM, &rec.id, &rec)?;
-            updated += 1;
-        }
-    }
-    Ok(updated)
+        Ok(updated)
+    })
 }
 
 pub fn delete_notification(store: &Store, id: &str) -> Result<bool, StoreError> {
@@ -1179,12 +1124,14 @@ pub fn delete_notification(store: &Store, id: &str) -> Result<bool, StoreError> 
 }
 
 pub fn clear_notifications(store: &Store) -> Result<usize, StoreError> {
-    let records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
-    let mut deleted = 0usize;
-    for rec in records {
-        if store.delete_module_record(KIND_NOTIFICATION_ITEM, &rec.id)? {
-            deleted += 1;
+    store.with_write_tx(|store| {
+        let records = store.list_module_records::<NotificationRecord>(KIND_NOTIFICATION_ITEM)?;
+        let mut deleted = 0usize;
+        for rec in records {
+            if store.delete_module_record(KIND_NOTIFICATION_ITEM, &rec.id)? {
+                deleted += 1;
+            }
         }
-    }
-    Ok(deleted)
+        Ok(deleted)
+    })
 }

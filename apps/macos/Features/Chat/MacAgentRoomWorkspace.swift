@@ -72,14 +72,14 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     @Published var rooms: [MacAgentRoomSnapshot] = []
     @Published var directory: [MacPersistentAgent] = []
     private var mentionedExpertRevisions: [String: [String: Int64]] = [:]
-    @Published private(set) var selectedRoom: MacAgentRoomSnapshot?
-    @Published private(set) var drafts: [String: MacRoomDraft] = [:]
-    @Published private(set) var submissions: [String: [MacRoomSubmission]] = [:]
-    @Published private(set) var pending: [String: [Pending]] = [:]
-    @Published private(set) var errors: [String: String] = [:]
+    @Published var selectedRoom: MacAgentRoomSnapshot?
+    @Published var drafts: [String: MacRoomDraft] = [:]
+    @Published var submissions: [String: [MacRoomSubmission]] = [:]
+    @Published var pending: [String: [Pending]] = [:]
+    @Published var errors: [String: String] = [:]
     @Published var directoryError: String?
     @Published private(set) var conversationAssociation: MacConversationRoomAssociation?
-    @Published private(set) var peerExchanges: [AppleExpertPeerView] = []
+    @Published var peerExchanges: [AppleExpertPeerView] = []
     @Published private var remotePeerContexts: Set<String> = []
 
     var transcriptOwners: [String: MacWorkspaceModel] {
@@ -87,17 +87,10 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         return mainIsRemote?() == true ? owners.filter { remotePeerContexts.contains($0.key) } : owners
     }
     @Published private(set) var admissionError: String?
-    @Published private(set) var isAdmitting = false
-    private var pendingAdmission: MacAgentRoomService.UserMessageAdmission?
     @Published private(set) var resumableExpertMessages: [String: AppleExpertMessageManifest<MacCanonicalJSONValue>] = [:]
     @Published private(set) var resumingExpertMessage: String?
     @Published private(set) var expertResumeError: String?
-    private var pendingCompleteExpertInput: AppleAdmitExpertConversationMessage?
-    private var pendingExpertRevisions: [String: Int64] = [:]
-    @Published private(set) var pendingExpertIDs: [String] = []
-    private var restoreEpoch: UInt64 = 0
-    var pendingAdmissionText: String? { pendingAdmission?.text }
-    private var admissionStorageRevision: Int64?
+    var restoreEpoch: UInt64 = 0
     private var admissionOwner: String?
 
     /// The admission error only applies to the conversation it was raised for.
@@ -114,7 +107,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     /// One complete native Host capture/admission; retries retain the original business intent.
     private func admitCompleteExpertIntent(_ input: AppleAdmitExpertConversationMessage) async throws -> AppleExpertMessageManifest<MacCanonicalJSONValue> {
         let service = service
-        if let existing = try await Task.detached(operation: { try service.expertMessageSource(conversationID: input.conversation_id, messageID: input.user_message_id) }).value {
+        if let existing = try await Task.detached(operation: { try service.expertManifest(conversationID: input.conversation_id, messageID: input.user_message_id) }).value {
             guard existing.input == input else { throw MacApplicationPortError.rejected(String(localized: "The complete expert intent changed", table: "Chat")) }
             if let reconciled: AppleExpertMessageManifest<MacCanonicalJSONValue> = try await Task.detached(operation: { try service.resumePendingExpertAdmission(input) }).value { return reconciled }
             return existing
@@ -166,7 +159,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     }
 
     func refreshPeerExchanges(for conversationID: String) async {
-        guard mainConversationID == conversationID, !isAdmitting, let association = conversationAssociation,
+        guard mainConversationID == conversationID, let association = conversationAssociation,
               association.conversationID == conversationID else { return }
         let epoch = restoreEpoch
         let remote = mainIsRemote?() == true
@@ -183,8 +176,6 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         for contextID in observable { executionService?.observe(contextID: contextID) }
     }
 
-    private var pendingRestoreConversationID: String?
-
     func restoreConversation(_ conversationID: String) async {
         mainConversationID = conversationID
         restoreEpoch &+= 1
@@ -199,11 +190,6 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
             admissionError = nil
             admissionOwner = nil
         }
-        if isAdmitting {
-            pendingRestoreConversationID = conversationID
-            return
-        }
-        pendingRestoreConversationID = nil
         if mainIsRemote?() == true {
             do {
                 let association = try await mainAssociation(for: conversationID)
@@ -219,31 +205,21 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         let service = service
         do {
             let restored = try await Task.detached {
-                let association = try service.forConversation(conversationID)
-                let draft = try service.loadExpertAdmission(conversationID: conversationID)
-                return (association, draft)
+                try service.forConversation(conversationID)
             }.value
-            guard epoch == restoreEpoch, !Task.isCancelled, !isAdmitting else { return }
-            if let association = restored.0 {
+            guard epoch == restoreEpoch, !Task.isCancelled else { return }
+            if let association = restored {
                 await select(association.room, resumeExecutions: false)
-                guard epoch == restoreEpoch, !Task.isCancelled, !isAdmitting else { return }
+                guard epoch == restoreEpoch, !Task.isCancelled else { return }
                 conversationAssociation = association
             }
             admissionOwner = conversationID
-            admissionStorageRevision = restored.1?.1
-            pendingAdmission = restored.1?.0.input
-            pendingCompleteExpertInput = restored.1?.0.completeInput
-            pendingExpertIDs = restored.1?.0.expertIDs ?? []
-            pendingExpertRevisions = restored.1?.0.expertRevisions ?? [:]
-            admissionError = pendingAdmission == nil ? nil : String(localized: "An expert message is pending. Retry sends the original message.", table: "Chat")
             await refreshPeerExchanges(for: conversationID)
         } catch {
-            if epoch == restoreEpoch, !Task.isCancelled { admissionError = error.localizedDescription }
+            if epoch == restoreEpoch, !Task.isCancelled { admissionOwner = conversationID; admissionError = error.localizedDescription }
         }
     }
 
-
-    /// Freeze the entire user message before any suspension; retry never substitutes edited text.
     func recordMainExpertSelection(_ agent: MacPersistentAgent, conversationID: String, observedRevision: Int64? = nil) {
         mentionedExpertRevisions[conversationID, default: [:]][agent.id] = observedRevision ?? agent.revision
         if let epoch = mainSourceEpoch?(conversationID), let identity = mainSourceIdentity?(conversationID) {
@@ -275,123 +251,6 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         }
         return try AppleMainExpertSelectionContext.capture(agentIDs: agentIDs,
             observedRevisions: mentionedExpertRevisions[conversationID] ?? [:], joined: joined).selectedExperts
-    }
-
-    func sendExperts(conversationID: String, text: String, agentIDs: Set<String>, messageID: String? = nil, createdAtMs: Int64? = nil) async -> String? {
-        guard !isAdmitting, !agentIDs.isEmpty else { return nil }
-        if admissionOwner != conversationID {
-            await restoreConversation(conversationID)
-            guard admissionOwner == conversationID, !isAdmitting else { return nil }
-        }
-        if let pendingAdmission {
-            guard pendingAdmission.conversationID == conversationID,
-                  messageID == nil || (pendingAdmission.messageID == messageID && pendingAdmission.text == text
-                    && pendingAdmission.createdAtMs == createdAtMs) else {
-                admissionError = String(localized: "Retry the pending expert message in its original conversation.", table: "Chat")
-                return nil
-            }
-        } else {
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            pendingAdmission = .init(conversationID: conversationID,
-                messageID: messageID ?? UUID().uuidString.lowercased(), text: text,
-                createdAtMs: createdAtMs ?? Int64(Date().timeIntervalSince1970 * 1000))
-            pendingExpertIDs = agentIDs.sorted()
-            pendingExpertRevisions = (mentionedExpertRevisions[conversationID] ?? [:]).filter { agentIDs.contains($0.key) }
-        }
-        guard let input = pendingAdmission else { return nil }
-        // A new explicit @ selection may repair an unadmitted stale selection.
-        // Never change an already captured complete Core admission.
-        if pendingCompleteExpertInput == nil {
-            for (id, revision) in mentionedExpertRevisions[conversationID] ?? [:] where pendingExpertIDs.contains(id) {
-                pendingExpertRevisions[id] = revision
-            }
-        }
-        isAdmitting = true
-        defer {
-            isAdmitting = false
-            if let pending = pendingRestoreConversationID {
-                pendingRestoreConversationID = nil
-                if mainConversationID == pending {
-                    Task { @MainActor [weak self] in
-                        await self?.restoreConversation(pending)
-                    }
-                }
-            }
-        }
-        do {
-            let service = service
-            let frozen = MacAgentRoomService.ExpertAdmissionDraft(conversationID: conversationID,
-                input: input, expertIDs: pendingExpertIDs, expertRevisions: pendingExpertRevisions, completeInput: pendingCompleteExpertInput)
-            let previousRevision = admissionStorageRevision
-            admissionStorageRevision = try await Task.detached {
-                try service.saveExpertAdmission(frozen, expectedRevision: previousRevision)
-            }.value
-            var association = try await Task.detached { try service.ensureForConversation(input.conversationID) }.value
-            let available = try await Task.detached { try service.directory().agents }.value
-            for id in pendingExpertIDs {
-                let member = association.room.room.participants.first { $0.agentID == id && $0.active }
-                if pendingCompleteExpertInput == nil, let observed = pendingExpertRevisions[id] {
-                    // Joined contexts own an immutable expert snapshot. Only an
-                    // unjoined selection must still match the fresh directory.
-                    let revision = member?.agentRevision
-                        ?? available.first(where: { $0.id == id && $0.availability == "active" })?.revision
-                    guard revision == observed else {
-                        throw MacApplicationPortError.rejected(String(localized: "The selected expert changed. Select it again before sending."))
-                    }
-                }
-                if member != nil { continue }
-                guard let agent = available.first(where: { $0.id == id && $0.availability == "active" }) else {
-                    throw MacApplicationPortError.rejected(String(localized: "Selected expert is unavailable", table: "Chat"))
-                }
-                let room = association.room
-                _ = try await Task.detached { try service.join(agent: agent, room: room) }.value
-                association = try await Task.detached { try service.ensureForConversation(input.conversationID) }.value
-            }
-            await select(association.room, resumeExecutions: false)
-            guard selectedRoom?.room.id == association.roomID,
-                  selectedRoom?.revision == association.room.revision else {
-                throw MacApplicationPortError.rejected(String(localized: "Expert conversation could not be loaded", table: "Chat"))
-            }
-            let selectedIDs = pendingExpertIDs
-            let frozenAssociation = association
-            let complete: AppleAdmitExpertConversationMessage
-            if let pendingCompleteExpertInput { complete = pendingCompleteExpertInput }
-            else { complete = try await Task.detached { try service.expertAdmissionInput(input, agentIDs: selectedIDs, association: frozenAssociation) }.value }
-            pendingCompleteExpertInput = complete
-            let saved = MacAgentRoomService.ExpertAdmissionDraft(conversationID: conversationID, input: input,
-                expertIDs: selectedIDs, expertRevisions: pendingExpertRevisions, completeInput: complete)
-            let completeRevision = admissionStorageRevision
-            admissionStorageRevision = try await Task.detached { try service.saveExpertAdmission(saved, expectedRevision: completeRevision) }.value
-            let manifest = try await admitCompleteExpertIntent(complete)
-            if mainConversationID == conversationID {
-                conversationAssociation = association
-            }
-            for entry in manifest.entries {
-                let exact = try await Task.detached { try service.submission(roomID: frozenAssociation.roomID, submissionID: entry.child_submission_id) }.value
-                guard let receipt = exact,
-                      receipt.contextConversationID == entry.participant.context_conversation_id,
-                      receipt.input.parentMessageID == manifest.input.user_message_id,
-                      receipt.selectedParticipantID == entry.participant.participant_id else {
-                    throw MacApplicationPortError.rejected(String(localized: "Complete expert child receipt is unavailable", table: "Chat"))
-                }
-                applyReceipt(receipt)
-                if ["selected", "executing"].contains(receipt.state) { Task { await self.startSelected(receipt) } }
-            }
-            let cleared = MacAgentRoomService.ExpertAdmissionDraft(conversationID: conversationID, input: nil, expertIDs: [])
-            let clearRevision = admissionStorageRevision
-            admissionStorageRevision = try await Task.detached {
-                try service.saveExpertAdmission(cleared, expectedRevision: clearRevision)
-            }.value
-            pendingAdmission = nil
-            pendingCompleteExpertInput = nil
-            pendingExpertIDs = []
-            pendingExpertRevisions = [:]
-            admissionError = nil
-            return input.text
-        } catch {
-            if mainConversationID == conversationID { admissionError = error.localizedDescription }
-            return nil
-        }
     }
 
     func deliverPreparedExpertResend(_ plan: ApplePreparedExpertResend<MacCanonicalJSONValue>) async throws {
@@ -438,7 +297,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
             for parent in Set(messageIDs).sorted() {
                 guard current() else { return }
                 guard let manifest = try await Task.detached(operation: {
-                    try service.expertMessageSource(conversationID: conversationID, messageID: parent)
+                    try service.expertManifest(conversationID: conversationID, messageID: parent)
                 }).value else { continue }
                 guard manifest.input.conversation_id == conversationID, manifest.input.user_message_id == parent,
                       manifest.input.room_id == association.roomID, manifest.entries.map(\.participant) == manifest.input.selected_participants else {
@@ -469,7 +328,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
     }
 
     func resumeCompleteExpertMessage(_ messageID: String) async {
-        guard !isAdmitting, resumingExpertMessage == nil, let original = resumableExpertMessages[messageID],
+        guard resumingExpertMessage == nil, let original = resumableExpertMessages[messageID],
               conversationAssociation?.conversationID == original.input.conversation_id else { return }
         let epoch = restoreEpoch, service = service
         func current() -> Bool { !Task.isCancelled && epoch == restoreEpoch && conversationAssociation?.conversationID == original.input.conversation_id }
@@ -513,29 +372,29 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         } catch { if current() { expertResumeError = error.localizedDescription } }
     }
 
-    private var selectionEpoch: UInt64 = 0
-    private var draftStorageRevisions: [String: Int64] = [:]
-    private var loadedDrafts = Set<String>()
-    private var savingDrafts: [String: Task<Void, Never>] = [:]
-    private var durablePendingIDs: [String: Set<String>] = [:]
+    var selectionEpoch: UInt64 = 0
+    var draftStorageRevisions: [String: Int64] = [:]
+    var loadedDrafts = Set<String>()
+    var savingDrafts: [String: Task<Void, Never>] = [:]
+    var durablePendingIDs: [String: Set<String>] = [:]
 
-    private let executeOwner: (@MainActor (MacRoomSubmission, MacAgentRoomService.ExecutionIntent) async throws -> Void)?
+    let executeOwner: (@MainActor (MacRoomSubmission, MacAgentRoomService.ExecutionIntent) async throws -> Void)?
     var prepareOwner: (@MainActor (MacRoomSubmission) async throws -> MacAgentRoomService.ExecutionIntent)?
     var recoverOwner: (@MainActor (MacRoomSubmission, MacAgentRoomService.ExecutionIntent) async throws -> Void)?
     var cancelPreparedOwner: (@MainActor (MacRoomSubmission) async throws -> Void)?
-    @Published private var startingExecutions = Set<String>()
-    private var deliveryTasks: [String: Task<Void, Never>] = [:]
+    @Published var startingExecutions = Set<String>()
+    var deliveryTasks: [String: Task<Void, Never>] = [:]
     var routeSubmission: (@MainActor (MacRoomSubmission, MacAgentRoomSnapshot) async throws -> MacRoomSubmission)?
     private var executionObservers: [String: Task<Void, Never>] = [:]
     func hasUnsettledExpertWork(conversationID: String?) -> Bool {
         guard let association = conversationAssociation, association.conversationID == conversationID else { return false }
-        return isAdmitting || (submissions[association.roomID] ?? []).contains {
+        return (submissions[association.roomID] ?? []).contains {
             $0.input.conversationID == conversationID && ["accepted", "selected", "executing"].contains($0.state)
         }
     }
 
     func isDeliveringExpertMessage(_ manifest: AppleExpertMessageManifest<MacCanonicalJSONValue>) -> Bool {
-        isAdmitting || manifest.entries.contains {
+        manifest.entries.contains {
             startingExecutions.contains($0.child_submission_id)
                 || executionService?.owners[$0.participant.context_conversation_id]?.isRunning == true
         }
@@ -545,71 +404,6 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
          executeOwner: (@MainActor (MacRoomSubmission, MacAgentRoomService.ExecutionIntent) async throws -> Void)? = nil) {
         self.service = service
         self.executeOwner = executeOwner
-    }
-
-    func startSelected(_ receipt: MacRoomSubmission) async {
-        guard ["selected", "executing"].contains(receipt.state), let executeOwner,
-              let prepareOwner, startingExecutions.insert(receipt.id).inserted else { return }
-        defer { startingExecutions.remove(receipt.id) }
-        let service = service
-        do {
-            let persisted = try await Task.detached { try service.executionIntent(receipt) }.value
-            let intent: MacAgentRoomService.ExecutionIntent
-            if let persisted { intent = persisted } else { intent = try await prepareOwner(receipt) }
-            var prepared = receipt
-            if persisted == nil {
-                prepared = try await Task.detached { try service.prepareExecution(receipt, intent: intent) }.value
-            }
-            let toClaim = prepared
-            let claim = try await Task.detached { try service.claimExecution(toClaim) }.value
-            guard claim.submission.input == receipt.input else {
-                throw MacApplicationPortError.rejected("Room claim ownership mismatch")
-            }
-            applyReceipt(claim.submission)
-            guard claim.submission.state == "executing" else {
-                if claim.submission.state == "cancelled" { try await cancelPreparedOwner?(claim.submission) }
-                return
-            }
-            guard let context = claim.submission.contextConversationID,
-                  claim.submission.executionID == intent.execution_id else {
-                throw MacApplicationPortError.rejected("Room execution intent identity mismatch")
-            }
-            observeExecution(claim.submission)
-            // Query before replaying the original admission. Existing Runs are
-            // observed, never submitted again; absent Runs retain the exact
-            // durable intent/ID and must pass revision checks in their owner.
-            let exists: Bool
-            if case .remoteHost = intent.envelope {
-                // Remote admission is proven by the paired source receipt,
-                // not by a device-local invocation row.
-                exists = false
-            } else {
-                exists = try await Task.detached {
-                    try service.executionExists(contextID: context, executionID: intent.execution_id)
-                }.value
-            }
-            if exists {
-                try await recoverOwner?(claim.submission, intent)
-                return
-            }
-            try await executeOwner(claim.submission, intent)
-            if case .remoteHost = intent.envelope {
-                errors[receipt.input.roomID] = nil
-            } else if try await Task.detached(operation: { try service.executionExists(contextID: context, executionID: intent.execution_id) }).value {
-                errors[receipt.input.roomID] = nil
-            }
-            if let owner = receipt.input.conversationID, let parent = receipt.input.parentMessageID {
-                await refreshResumableExpertMessages(conversationID: owner, messageIDs: [parent])
-            }
-        } catch {
-            errors[receipt.input.roomID] = error.localizedDescription
-            if let latest = try? service.submissions(roomID: receipt.input.roomID).first(where: { $0.id == receipt.id }),
-               latest.input == receipt.input, latest.state == "cancelled" {
-                applyReceipt(latest)
-                do { try await cancelPreparedOwner?(latest) }
-                catch { errors[receipt.input.roomID] = error.localizedDescription }
-            }
-        }
     }
 
     /// A late observation may update only its original owner and may never
@@ -630,7 +424,7 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         }
     }
 
-    private func observeExecution(_ receipt: MacRoomSubmission) {
+    func observeExecution(_ receipt: MacRoomSubmission) {
         guard receipt.state == "executing", executionObservers[receipt.id] == nil else { return }
         executionObservers[receipt.id] = Task { [weak self, service] in
             defer { self?.executionObservers[receipt.id] = nil }
@@ -650,37 +444,6 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
                 guard self != nil else { return }
             }
         }
-    }
-    var draft: MacRoomDraft { selectedRoom.flatMap { drafts[$0.room.id] } ?? MacRoomDraft() }
-    var canSend: Bool {
-        guard let room = selectedRoom,
-              loadedDrafts.contains(room.room.id),
-              room.room.participants.contains(where: \.active),
-              !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return !(pending[room.room.id] ?? []).contains { $0.draftRevision == draft.revision }
-    }
-    var candidates: [MacRoomParticipant] {
-        guard let query = draft.mentionQuery else { return [] }
-        return (selectedRoom?.room.participants ?? []).filter {
-            $0.active && (query.isEmpty || $0.displayName.localizedCaseInsensitiveContains(query))
-        }
-    }
-    func edit(_ text: String) {
-        guard let id = selectedRoom?.room.id else { return }
-        var value = drafts[id] ?? MacRoomDraft()
-        value.text = text; value.revision &+= 1
-        drafts[id] = value
-        persistDraft(id)
-    }
-    func mention(_ participant: MacRoomParticipant) {
-        guard let room = selectedRoom, room.room.participants.contains(participant), participant.active else { return }
-        var value = draft; value.mention(participant.id); drafts[room.room.id] = value
-        persistDraft(room.room.id)
-    }
-    func removeMention() {
-        guard let id = selectedRoom?.room.id else { return }
-        var value = draft; value.participantID = nil; value.revision &+= 1; drafts[id] = value
-        persistDraft(id)
     }
     /// Explicit ID selection can include experts not yet joined. Blank unsaved
     /// composers validate directory identity only; send admission creates their room.
@@ -746,82 +509,14 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
         } catch { if owner == mainConversationID { directoryError = error.localizedDescription } }
     }
 
-    func refreshDirectory() async {
-        let service = service
-        do {
-            let result = try await Task.detached { (try service.list(), try service.directory()) }.value
-            rooms = result.0; directory = result.1.agents; directoryError = nil
-        } catch { directoryError = error.localizedDescription }
-    }
-    func select(_ room: MacAgentRoomSnapshot, resumeExecutions: Bool = true) async {
-        selectionEpoch &+= 1
-        let epoch = selectionEpoch
-        selectedRoom = room
-        let service = service
-        let ownerEpoch = restoreEpoch
-        do {
-            let loadDraft = !loadedDrafts.contains(room.room.id)
-            let beforeDraft = drafts[room.room.id]?.revision
-            let result = try await Task.detached {
-                (try service.load(id: room.room.id), try service.submissions(roomID: room.room.id),
-                 loadDraft ? try service.loadDraft(roomID: room.room.id) : nil)
-            }.value
-            guard epoch == selectionEpoch, ownerEpoch == restoreEpoch else { return }
-            guard let snapshot = result.0, snapshot.room.id == room.room.id,
-                  result.1.allSatisfy({ $0.input.roomID == room.room.id }) else {
-                throw MacApplicationPortError.rejected("Room response ownership mismatch")
-            }
-            selectedRoom = snapshot
-            for participant in snapshot.room.participants {
-                executionService?.observe(contextID: participant.contextConversationID)
-            }
-            if loadDraft {
-                loadedDrafts.insert(room.room.id)
-                draftStorageRevisions[room.room.id] = result.2?.revision
-                let accepted = Set(result.1.map(\.id))
-                pending[room.room.id] = (result.2?.pending ?? []).filter { !accepted.contains($0.id) }.map {
-                    var item = $0
-                    item.sending = false
-                    item.failure = String(localized: "Submission status not confirmed. Retry checks the same request.", table: "Chat")
-                    return item
-                }
-                durablePendingIDs[room.room.id] = Set(result.2?.pending.map(\.id) ?? [])
-                if drafts[room.room.id]?.revision == beforeDraft {
-                    drafts[room.room.id] = result.2?.draft ?? MacRoomDraft()
-                } else { persistDraft(room.room.id) }
-            }
-            for receipt in result.1 { applyReceipt(receipt) }
-            for receipt in result.1 {
-                observeExecution(receipt)
-                if resumeExecutions { Task {
-                    if receipt.state == "cancelled" {
-                        do { try await cancelPreparedOwner?(receipt) }
-                        catch { errors[receipt.input.roomID] = error.localizedDescription }
-                    } else { await startSelected(receipt) }
-                } }
-            }
-            errors[room.room.id] = nil
-        } catch {
-            guard epoch == selectionEpoch, ownerEpoch == restoreEpoch else { return }
-            errors[room.room.id] = error.localizedDescription
-        }
-    }
-    func create(_ title: String) async {
-        let service = service
-        do {
-            let room = try await Task.detached { try service.create(title: title) }.value
-            rooms.insert(room, at: 0)
-            await select(room)
-        } catch { directoryError = error.localizedDescription }
-    }
     @discardableResult
     func createAgent(name: String, description: String, defaults: MacCanonicalJSONValue) async -> String? {
         let service = service
         let id = UUID().uuidString.lowercased()
         do {
             let updated = try await Task.detached {
-                try service.createAgent(name: name, description: description, defaults: defaults,
-                    directory: service.directory(), id: id)
+                try service.createAgent(id: id, name: name, description: description, defaults: defaults,
+                    directory: service.directory())
             }.value
             directory = updated.agents; directoryError = nil
             return id
@@ -837,132 +532,5 @@ nonisolated enum MacExpertMentionPreparationError: Error { case reintroductionRe
             }.value
             directory = updated.agents; directoryError = nil
         } catch { directoryError = error.localizedDescription }
-    }
-    func join(_ agent: MacPersistentAgent) async {
-        guard let room = selectedRoom else { return }
-        let service = service
-        do {
-            let result = try await Task.detached { try service.join(agent: agent, room: room) }.value
-            if let index = rooms.firstIndex(where: { $0.room.id == result.room.id }) { rooms[index] = result }
-            if selectedRoom?.room.id == room.room.id { await select(result) }
-        } catch { errors[room.room.id] = error.localizedDescription }
-    }
-    func send() {
-        guard canSend, let room = selectedRoom else { return }
-        let captured = draft
-        guard !captured.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if let id = captured.participantID,
-           !room.room.participants.contains(where: { $0.id == id && $0.active }) {
-            errors[room.room.id] = String(localized: "The mentioned assistant is unavailable. Remove or replace the mention.", table: "Chat")
-            return
-        }
-        // Freeze identity before suspension; retries reuse the same receipt key.
-        let item = Pending(input: MacRoomSubmissionInput(roomID: room.room.id,
-            submissionID: UUID().uuidString.lowercased(), expectedRoomRevision: room.revision,
-            text: captured.text, participantID: captured.participantID,
-            atMs: Int64(Date().timeIntervalSince1970 * 1000)), draftRevision: captured.revision)
-        pending[room.room.id, default: []].append(item)
-        deliveryTasks[item.id] = Task {
-            defer { deliveryTasks[item.id] = nil }
-            await deliver(item)
-        }
-    }
-    func retry(_ item: Pending) {
-        guard let index = pending[item.input.roomID]?.firstIndex(where: { $0.id == item.id }),
-              pending[item.input.roomID]?[index].sending == false else { return }
-        pending[item.input.roomID]?[index].sending = true
-        deliveryTasks[item.id] = Task {
-            defer { deliveryTasks[item.id] = nil }
-            await deliver(item)
-        }
-    }
-    func cancelPending(_ id: String) {
-        guard let roomID = selectedRoom?.room.id,
-              let receipt = submissions[roomID]?.first(where: { $0.id == id }),
-              ["accepted", "selected"].contains(receipt.state) else { return }
-        let service = service
-        Task {
-            do {
-                let update = try await Task.detached { try service.cancelPending(receipt) }.value
-                guard update.input == receipt.input else { return }
-                applyReceipt(update)
-                deliveryTasks[id]?.cancel()
-                if update.state == "cancelled" { try await cancelPreparedOwner?(update) }
-            } catch { errors[roomID] = error.localizedDescription }
-        }
-    }
-    private func deliver(_ item: Pending) async {
-        let owner = item.input.roomID
-        guard let index = pending[owner]?.firstIndex(where: { $0.id == item.id }) else { return }
-        pending[owner]?[index].sending = true
-        pending[owner]?[index].failure = nil
-        await persistDraft(owner)?.value
-        guard durablePendingIDs[owner]?.contains(item.id) == true else {
-            if let current = pending[owner]?.firstIndex(where: { $0.id == item.id }) {
-                pending[owner]?[current].sending = false
-                pending[owner]?[current].failure = errors[owner] ?? String(localized: "Save the draft before sending.", table: "Chat")
-            }
-            return
-        }
-        let service = service
-        do {
-            var receipt = try await Task.detached { try service.submit(item.input) }.value
-            guard receipt.input == item.input else { throw MacApplicationPortError.rejected("Room receipt ownership mismatch") }
-            if !(submissions[owner] ?? []).contains(where: { $0.id == receipt.id }) {
-                submissions[owner, default: []].append(receipt)
-            }
-            pending[owner]?.removeAll { $0.id == item.id }
-            drafts[owner]?.acknowledge(revision: item.draftRevision)
-            persistDraft(owner)
-            if receipt.state == "accepted", let routeSubmission,
-               let room = try await Task.detached(operation: { try service.load(id: owner) }).value {
-                do {
-                    let routed = try await routeSubmission(receipt, room)
-                    guard routed.input == item.input else { throw CocoaError(.coderInvalidValue) }
-                    receipt = routed
-                    applyReceipt(receipt)
-                } catch {
-                    errors[owner] = error.localizedDescription
-                    let failedReceipt = receipt
-                    if let failed = try? await Task.detached(operation: { try service.failRouting(failedReceipt) }).value,
-                       failed.input == item.input { applyReceipt(failed) }
-                    return
-                }
-            }
-            await startSelected(receipt)
-        } catch {
-            guard let current = pending[owner]?.firstIndex(where: { $0.id == item.id }) else { return }
-            pending[owner]?[current].sending = false
-            pending[owner]?[current].failure = error.localizedDescription
-        }
-    }
-
-    @discardableResult
-    private func persistDraft(_ owner: String) -> Task<Void, Never>? {
-        guard loadedDrafts.contains(owner) else { return nil }
-        if let existing = savingDrafts[owner] { return existing }
-        let task = Task {
-            defer { savingDrafts[owner] = nil }
-            // Coalesce ordinary typing, then serialize writes per owner.
-            try? await Task.sleep(for: .milliseconds(200))
-            while let captured = drafts[owner] {
-                let capturedPending = pending[owner] ?? []
-                let revision = draftStorageRevisions[owner]
-                let service = service
-                do {
-                    let stored = try await Task.detached {
-                        try service.saveDraft(captured, pending: capturedPending, roomID: owner, expectedRevision: revision)
-                    }.value
-                    draftStorageRevisions[owner] = stored
-                    durablePendingIDs[owner] = Set(capturedPending.map(\.id))
-                    if drafts[owner] == captured && (pending[owner] ?? []) == capturedPending { return }
-                } catch {
-                    errors[owner] = error.localizedDescription
-                    return
-                }
-            }
-        }
-        savingDrafts[owner] = task
-        return task
     }
 }

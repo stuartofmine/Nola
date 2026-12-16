@@ -835,8 +835,11 @@ struct ChatBubble: View {
             IOSSkillSummary(skillID: skillID, name: name, state: state, live: isStreaming || isRetrieving,
                 turns: turns, tools: tools, millis: millis, failure: failure)
         case .error(_, _, let code, let displayKey, let recoverable):
-            Label(ChatExecutionProcessPolicy.errorTitle(displayKey: displayKey), systemImage: "exclamationmark.circle")
-                .foregroundStyle(DesignTokens.dangerColor)
+            // The terminal row owns the run-level failure and its provider detail.
+            if code != "run_failed" || ChatResponseStatusPolicy.terminalState(message.metadata) != .failed {
+                Label(ChatExecutionProcessPolicy.errorTitle(displayKey: displayKey), systemImage: "exclamationmark.circle")
+                    .foregroundStyle(DesignTokens.dangerColor)
+            }
             DisclosureGroup("chat.request.diagnostic_details") {
                 LabeledContent("chat.part.diagnostic.code", value: code)
                 LabeledContent("chat.part.diagnostic.display_key", value: displayKey)

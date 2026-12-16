@@ -669,7 +669,8 @@ internal fun ChatScreen(
     var actionMessageId by rememberSaveable(state.conversationId) { mutableStateOf<String?>(null) }
     val actionMessage = actionMessageId?.let { id -> state.messages.firstOrNull { it.id == id } }
     val transcriptStates = rememberSaveableStateHolder()
-    val isWebHostModel = state.currentModel?.source == ModelInfo.ModelSource.WebHost
+    val currentModel = state.currentModel
+    val isWebHostModel = currentModel?.source == ModelInfo.ModelSource.WebHost
     fun importAttachmentUris(uris: List<Uri>, target: ConversationComposerDraft = composerDraft) {
         if (uris.isEmpty()) return
         var attachments by target.attachments
@@ -1258,9 +1259,8 @@ internal fun ChatScreen(
             state.conversationId,
             stringResource(R.string.chat_new_chat)
         )
-        val activeHostModelLabel = state.activeHostModelOverride?.takeIf { it.isNotBlank() }
+        val activeHostModelLabel = state.activeHostModelOverride?.takeIf { it.isNotBlank() && it != "web-host" }
             ?: state.hostDefaultModelName?.takeIf { it.isNotBlank() }
-            ?: state.currentModel?.name
             ?: stringResource(R.string.models_web_host)
         val efforts = state.availableReasoningEfforts
         val savingReasoning by viewModel.savingReasoningPreference.collectAsStateWithLifecycle()
@@ -1269,6 +1269,7 @@ internal fun ChatScreen(
             state.processingState == ProcessingState.AwaitingRecovery -> NolaColors.danger
             isWebHostModel && !state.hostOnline -> NolaColors.danger
             state.permissionRequest != null -> NolaColors.warning
+            currentModel == null -> null
             else -> NolaColors.success
         }
         Row(
@@ -1329,15 +1330,16 @@ internal fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(statusDotColor),
-                    )
+                    if (statusDotColor != null) {
+                        Box(Modifier.size(7.dp).background(statusDotColor, CircleShape))
+                    }
                     Text(
-                        text = if (isWebHostModel) activeHostModelLabel
-                            else state.currentModel?.name ?: stringResource(R.string.chat_no_model_configured),
+                        text = when {
+                            isWebHostModel -> activeHostModelLabel
+                            currentModel != null -> currentModel.name
+                            state.modelCatalogLoaded && state.availableModels.isEmpty() -> stringResource(R.string.chat_no_model_configured)
+                            else -> stringResource(R.string.onboarding_choose_model)
+                        },
                         modifier = Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                         fontWeight = FontWeight.SemiBold,
@@ -2658,7 +2660,6 @@ internal fun ChatTranscript(
     onUiPreview: (suspend (com.nola.data.local.UiPreviewInput) -> com.nola.data.local.UiPreview)? = null,
     onUiReadHistory: suspend (com.nola.data.local.UiSurfaceRevisionRef) -> com.nola.data.local.UiSnapshot? = { null },
     modifier: Modifier = Modifier,
-    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     onSuggestion: (String) -> Unit = {},
     onOpenModels: () -> Unit = {},
     onMessageActions: ((ConversationMessage) -> Unit)? = null,
@@ -2712,14 +2713,18 @@ internal fun ChatTranscript(
     val taskHandlesById = remember(state.coreTaskProjection) {
         state.coreTaskProjection.orderedTasks.associateBy { it.id }
     }
+    val showEarlierHistory = onEarlierHistory != null && state.hasMoreHistory && state.historyBeforeOrdinal != null
+    var loadingEarlier by remember(state.conversationId) { mutableStateOf(false) }
+    val rows = TranscriptLayout(state, timelineMessages.size, showEarlierHistory, uiSurfaceFailure != null)
+    // Start the first populated layout at the tail, even if history arrives asynchronously.
+    // Appends and pagination keep the existing viewport and drag state.
+    val listState = key(state.conversationId, timelineMessages.isNotEmpty()) {
+        rememberLazyListState(initialFirstVisibleItemIndex = rows.tailIndex)
+    }
     var followsLatest by rememberSaveable(state.conversationId) { mutableStateOf(true) }
     var reviewingPermission by remember(listState) { mutableStateOf(false) }
     var userScrollSession by remember(listState) { mutableStateOf(false) }
-    val permissionNavigation = state.pendingPermissionNavigation(
-        messageCount = timelineMessages.size,
-        hasUiSurfaceFailure = uiSurfaceFailure != null,
-        dockedV2SurfaceCount = 0,
-    )
+    val permissionNavigation = rows.permission
     val currentPermissionNavigation by rememberUpdatedState(permissionNavigation)
     val permissionScope = rememberCoroutineScope()
 
@@ -2732,14 +2737,6 @@ internal fun ChatTranscript(
             listState.scrollToItem(lastIndex)
         }
     }
-
-    val showEarlierHistory = onEarlierHistory != null && state.hasMoreHistory && state.historyBeforeOrdinal != null
-    var loadingEarlier by remember(state.conversationId) { mutableStateOf(false) }
-    val transcriptHeaderCount =
-        (if (showEarlierHistory) 1 else 0) +
-        (if (state.compactionSourceStatus != CompactionSourceStatus.Idle) 1 else 0) +
-        (if (state.rejectedQueuedUiAction?.takeIf { it.identity.conversationId == state.conversationId } != null) 1 else 0) +
-        (if (uiSurfaceFailure != null) 1 else 0)
 
     LaunchedEffect(scrollToBottomNonce) {
         if (scrollToBottomNonce > 0) {
@@ -2759,7 +2756,7 @@ internal fun ChatTranscript(
         val msgIndex = resolvedId?.let { id -> timelineMessages.indexOfFirst { it.id == id } } ?: -1
         if (msgIndex >= 0) {
             followsLatest = false
-            val targetIndex = transcriptHeaderCount + msgIndex
+            val targetIndex = rows.headerCount + msgIndex
             listState.animateScrollToItem(targetIndex)
         }
         onScrollToMessageConsumed()
@@ -2816,7 +2813,7 @@ internal fun ChatTranscript(
         val index = timelineMessages.indexOfFirst { it.id == target }
         if (index < 0) return@LaunchedEffect
         followsLatest = false
-        val targetIndex = transcriptHeaderCount + index
+        val targetIndex = rows.headerCount + index
         listState.animateScrollToItem(targetIndex)
         onCompactionSourceConsumed(state.compactionSourceRequest)
     }
@@ -2858,11 +2855,11 @@ internal fun ChatTranscript(
             contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(
                 8.dp,
-                if (timelineMessages.isEmpty() && !state.processingState.isGenerating) Alignment.CenterVertically
+                if (rows.empty) Alignment.CenterVertically
                 else Alignment.Top,
             )
         ) {
-            if (timelineMessages.isEmpty() && !state.processingState.isGenerating) {
+            if (rows.empty) {
                 item {
                     ChatEmptyState(
                         hasModels = state.availableModels.isNotEmpty(),
@@ -2898,7 +2895,7 @@ internal fun ChatTranscript(
                 }
             }
 
-            state.rejectedQueuedUiAction?.takeIf { it.identity.conversationId == state.conversationId }?.let { receipt ->
+            rows.rejected?.let { receipt ->
                 item(key = "rejected-ui-action-${receipt.identity.submissionId}") {
                     Column(Modifier.padding(16.dp).testTag("chat.uiAction.rejected")) {
                         Text(stringResource(R.string.chat_ui_action_not_executed))
@@ -2912,7 +2909,7 @@ internal fun ChatTranscript(
             uiSurfaceFailure?.let { message -> item(key = "ui-surface-error") {
                 Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
             } }
-            if (showEarlierHistory && onEarlierHistory != null) {
+            if (showEarlierHistory) {
                 item(key = "chat.history.loadEarlier") {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         TextButton(
@@ -2924,10 +2921,10 @@ internal fun ChatTranscript(
                                 loadingEarlier = true
                                 permissionScope.launch {
                                     try {
-                                        // Anchor the first message by its stable key. The button stays
-                                        // at index zero and would otherwise jump to the oldest new row.
-                                        if (listState.firstVisibleItemIndex == 0 && timelineMessages.isNotEmpty()) {
-                                            listState.scrollToItem(transcriptHeaderCount)
+                                        // Anchor the first message by its stable key even when
+                                        // status or error rows precede the history button.
+                                        if (listState.firstVisibleItemIndex < rows.headerCount && timelineMessages.isNotEmpty()) {
+                                            listState.scrollToItem(rows.headerCount)
                                         }
                                         onEarlierHistory()
                                     } finally {
@@ -3045,7 +3042,7 @@ internal fun ChatTranscript(
                 }
             }
 
-            state.v2CompactionSummary?.takeIf { it.isNotBlank() }?.let { summary ->
+            rows.summary?.let { summary ->
                 item(key = "v2_compaction_summary") {
                     V2CompactionSummaryBanner(
                         summary = summary,
@@ -3055,10 +3052,12 @@ internal fun ChatTranscript(
             }
 
             val questionQueue = state.userQuestionQueue
-            questionQueue.firstOrNull()?.let { prompt ->
+            rows.question?.let { prompt ->
                 item(key = "v2_user_question_${prompt.requestId}") {
-                    V2UserQuestionCard(
-                        prompt = prompt,
+                    UserQuestionCard(
+                        requestId = prompt.requestId,
+                        question = prompt.question,
+                        options = prompt.options,
                         isSubmitting = state.submittingUserQuestionId == prompt.requestId,
                         pendingCount = questionQueue.size,
                         onRespond = onRespondV2UserQuestion,
@@ -3066,7 +3065,7 @@ internal fun ChatTranscript(
                 }
             }
 
-            state.hostPermissionQueue.firstOrNull()?.let { request ->
+            rows.host?.let { request ->
                 val taskAttribution = request.taskId?.let { taskId ->
                     state.coreTaskProjection.tasks[taskId]?.lineage?.title?.takeIf { it.isNotBlank() } ?: taskId
                 }
@@ -3081,13 +3080,13 @@ internal fun ChatTranscript(
                     )
                 }
             }
-            state.agentPermissionRequest?.takeIf { state.agentPermissionAction == null }?.let { request ->
+            rows.local?.let { request ->
                 item(key = "local_agent_permission_${request.requestId}") {
                     LocalPermissionCard(request, onResolveLocalPermission, onLocalPermissionInstruction)
                 }
             }
 
-            state.unknownEffectRecovery?.takeIf { it.conversationId == state.conversationId }?.let { snapshot ->
+            rows.recovery?.let { snapshot ->
                 item(key = "unknown-effects-${snapshot.snapshotId}") {
                     UnknownEffectRecoveryCard(snapshot, state.resolvingUnknownEffects, onUnknownEffectDecision)
                 }
@@ -4077,14 +4076,16 @@ private fun V2CompactionSummaryBanner(
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun V2UserQuestionCard(
-    prompt: V2UserQuestionPrompt,
+private fun UserQuestionCard(
+    requestId: String,
+    question: String,
+    options: List<String>,
     isSubmitting: Boolean = false,
     pendingCount: Int = 1,
     onRespond: (String, String?) -> Unit,
 ) {
-    var answerText by rememberSaveable(prompt.requestId) { mutableStateOf("") }
-    var selectedOption by rememberSaveable(prompt.requestId) { mutableStateOf<String?>(null) }
+    var answerText by rememberSaveable(requestId) { mutableStateOf("") }
+    var selectedOption by rememberSaveable(requestId) { mutableStateOf<String?>(null) }
     LaunchedEffect(isSubmitting) {
         if (!isSubmitting) selectedOption = null
     }
@@ -4115,7 +4116,7 @@ private fun V2UserQuestionCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = prompt.question,
+                    text = question,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
@@ -4135,13 +4136,13 @@ private fun V2UserQuestionCard(
                     }
                 }
             }
-            if (prompt.options.isNotEmpty()) {
+            if (options.isNotEmpty()) {
                 val optionRowShape = NolaDialogTokens.optionShape
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    prompt.options.forEach { option ->
+                    options.forEach { option ->
                         val isSelected = selectedOption == option || answerText == option
                         val optionInteraction = remember { MutableInteractionSource() }
                         Row(
@@ -4170,7 +4171,7 @@ private fun V2UserQuestionCard(
                                 ) {
                                     if (!isSubmitting) {
                                         selectedOption = option
-                                        onRespond(prompt.requestId, option)
+                                        onRespond(requestId, option)
                                     }
                                 }
                                 .heightIn(min = 48.dp)
@@ -4217,7 +4218,7 @@ private fun V2UserQuestionCard(
                     modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         if (!isSubmitting) {
-                            onRespond(prompt.requestId, null)
+                            onRespond(requestId, null)
                         }
                     },
                 ) {
@@ -4238,7 +4239,7 @@ private fun V2UserQuestionCard(
                         .heightIn(min = 46.dp),
                     onClick = {
                         if (!isSubmitting) {
-                            onRespond(prompt.requestId, answerText.trim())
+                            onRespond(requestId, answerText.trim())
                         }
                     },
                 ) {
@@ -4260,6 +4261,12 @@ private fun V2UserQuestionCard(
 @Composable
 private fun LocalPermissionCard(request: com.nola.core.AndroidAgentPermissionRequest,
     onDecision: (String, Boolean, Boolean) -> Unit, onInstruction: (String, String) -> Unit) {
+    if (request.questionOptions != null) {
+        UserQuestionCard(request.requestId, request.rationale, request.questionOptions) { id, answer ->
+            if (answer == null) onDecision(id, false, false) else onInstruction(id, answer)
+        }
+        return
+    }
     val packageUrl = remember(request.toolName, request.scope) {
         if (request.toolName == "device_github_skill_install") {
             request.scope?.let { scope -> runCatching { JSONObject(scope).optString("url") }.getOrNull() }
@@ -4619,7 +4626,7 @@ fun MessageBubble(
                                         if (uiPartContent != null) uiPartContent(reference) else CanonicalUiReferenceUnavailable(reference)
                                     }
                                 }
-                                is ConversationProjectionV1.Part.Error -> CanonicalErrorPart(part, onReadText)
+                                is ConversationProjectionV1.Part.Error -> CanonicalErrorPart(part, onReadText, failedMessageHasVisibleText(message))
                                 is ConversationProjectionV1.Part.UiAction -> if (part.summary.isNotBlank()) Text(part.summary)
                                 is ConversationProjectionV1.Part.Compaction -> if (!readOnlyHistory) CompactionSourceActions(conversationId, listOf(part), onCompactionSourceRequested)
                                 is ConversationProjectionV1.Part.ModelAttempt -> ModelAttemptDisclosures(listOf(part))
@@ -4646,7 +4653,9 @@ fun MessageBubble(
                     if (message.text.isNotEmpty()) StreamingText(message.text, isStreaming = isStreaming,
                         revealOnFirstComposition = revealOnFirstComposition, modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp))
                 }
-                if (message.meta?.get(com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY) == "failed") {
+                if (message.meta?.get(com.nola.domain.projection.CONVERSATION_SURFACE_MESSAGE_STATE_META_KEY) == "failed" &&
+                    message.canonicalParts.none { it is ConversationProjectionV1.Part.Error && it.code == "run_failed" }
+                ) {
                     Text(
                         text = stringResource(
                             if (failedMessageHasVisibleText(message)) R.string.chat_response_failed

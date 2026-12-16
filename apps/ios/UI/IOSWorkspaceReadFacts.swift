@@ -16,11 +16,6 @@ nonisolated struct IOSConversationDirectoryEntry: Identifiable, Sendable {
     var canonicalID: String { sourceID ?? id.uuidString }
 }
 
-nonisolated struct IOSWorkspaceQueuedPlan: Identifiable, Sendable {
-    let id: String
-    let title: String
-    let date: Date
-}
 nonisolated enum IOSWorkspaceReadFacts {
     /// Directory surfaces never need message bodies, model credentials or
     /// per-source permission reads from the full ConversationStore projection.

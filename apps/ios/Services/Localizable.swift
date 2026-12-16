@@ -38,7 +38,6 @@ public final class L10n {
 
 extension L10n {
     // MARK: - App Name & Common
-    public static let appName = string("app.name", comment: "Application name")
     public static let ok = string("common.ok")
     public static let create = string("common.create")
     public static let cancel = string("common.cancel")
@@ -53,27 +52,10 @@ extension L10n {
     public static let close = string("common.close")
     public static let settings = string("common.settings")
     
-    // MARK: - Onboarding
-    
-    
-    
     // MARK: - Permissions
-    
-    
-    
-    
+
     public static let permissionDenied = string("permission.denied")
     public static let permissionGoToSettings = string("permission.go_to_settings")
-
-    // Additional permission-related strings
-
-    // Health specific
-    
-    // MARK: - Data Source Placeholders
-
-    // MARK: - URL Fetcher Descriptions
-
-    // Insufficient permission messages
 
     // Permissions setup view
     public static let permissionsGoToSettings = permissionGoToSettings
@@ -84,26 +66,13 @@ extension L10n {
     public static let chatConversationRecoveredTitle = string("chat.conversation.recovered_title")
     public static let chatErrorNoModelSelected = string("chat.error.no_model_selected")
     public static let chatErrorUnknown = string("chat.error.unknown")
-    // Greeting strings
-
     // Home additional (MainTabView)
 
     public static let homeDataSourceLocalStorageLabel = string("home.data_source.local_storage")
     public static let homeDataSourcePrivacyDescription = string("home.data_source.privacy_description")
 
-
-
-
-    public static let homePriorityHigh = string("home.priority.high")
-    public static let homePriorityMedium = string("home.priority.medium")
-    public static let homePriorityLow = string("home.priority.low")
-
-    
-    
     // MARK: - Settings
-    
-    
-    
+
     public static let settingsDataSourceContacts = string("settings.data_source.contacts")
     public static let settingsDataSourceCalendars = string("settings.data_source.calendars")
     public static let settingsDataSourceReminders = string("settings.data_source.reminders")
@@ -120,20 +89,8 @@ extension L10n {
     public static let dataSourceDetailSectionError = string("data_source_detail.section.error")
     public static let dataSourceDetailPermissionAlertTitle = string("data_source_detail.permission_alert.title")
     public static let dataSourceDetailErrorAlertTitle = string("data_source_detail.error_alert.title")
-    public static let dataSourceDetailStatusDisabled = string("data_source_detail.status.disabled")
-    public static let dataSourceDetailStatusOK = string("data_source_detail.status.ok")
-    public static let dataSourceDetailStatusInsufficient = string("data_source_detail.status.insufficient")
-    public static let dataSourceDetailStatusDenied = string("data_source_detail.status.denied")
-    public static let dataSourceDetailStatusNeedsAuth = string("data_source_detail.status.needs_auth")
     public static let dataSourceDetailStatPermissionStatus = string("data_source_detail.stat.permission_status")
-    public static let dataSourceDetailStatSource = string("data_source_detail.stat.source")
-    public static let dataSourceDetailStatEnabledValue = string("data_source_detail.stat.enabled")
-    public static let dataSourceDetailStatDisabledValue = string("data_source_detail.stat.disabled")
-    public static let dataSourceDetailStatEventCount = string("data_source_detail.stat.event_count")
-    public static let dataSourceDetailPermissionAccessTitle = string("data_source_detail.permission.access_title")
-    public static let dataSourceDetailPermissionRequestButton = string("data_source_detail.permission.request_button")
-    
-    
+
     public static let settingsSectionDataManagement = string("settings.section.data_management")
     public static let settingsExportData = string("settings.export_data")
     public static let settingsClearAllData = string("settings.clear_all_data")
@@ -143,27 +100,13 @@ extension L10n {
     public static let settingsLogsEmptyTitle = string("settings.logs.empty.title")
     public static let settingsLogsEmptyDescription = string("settings.logs.empty.description")
 
-    
-
-    // Connection test status
-
     // MARK: - Model Management
     public static let modelManagementTitle = string("model.management.title")
-
 
     // Local section
     public static let modelManagementLocalTitle = string("model.management.local.title")
     public static let modelManagementLocalOfflineNote = string("model.management.local.offline_note")
 
-    // Cloud section
-
-    // Card / actions
-
-
-
-
-
-    
     // Model Parameters (for ModelParametersView)
     public static let modelParametersSampling = string("model.parameters.sampling")
     public static let modelParametersMaxLength = string("model.parameters.max_length")
@@ -175,15 +118,8 @@ extension L10n {
     public static let modelParametersStreamOutput = string("model.parameters.stream_output")
     public static let modelParametersResetDefaults = string("model.parameters.reset_defaults")
 
-    // Form / placeholders
-
-    // Cloud model setup
-
-    // Cloud model setup hints
-
     // MARK: - Settings extra keys
     public static let settingsClearAllDataWarning = string("settings.clear_all_data.warning")
-    
 
     public static let settingsLocalDataSize = string("settings.local_data_size")
     public static let settingsNotificationDaily = string("settings.notification.daily")
@@ -195,24 +131,8 @@ extension L10n {
     public static let settingsCalendarAggregateNotificationsTitle = string("settings.calendar_notifications.aggregate.title")
     
     // MARK: - Errors
-    public static let errorNetworkUnauthorized = string("error.network.unauthorized")
-    
-    
+
     public static let errorNoData = string("error.no_data")
-
-    // Local storage / conversations
-
-    // Model download
-
-
-    // Unified storage
-
-    // Health
-
-    // Notifications
-    
-    // MARK: - Alerts
-    public static let alertTitle = string("alert.title")
 
     // MARK: - Notifications
     public static let notificationsTitle = string("notifications.title")
@@ -225,20 +145,11 @@ extension L10n {
     public static let notificationsMarkRead = string("notifications.mark_read")
     public static let notificationsRead = string("notifications.read")
 
-    // MARK: - Medication
-
-    // MARK: - Tasks / Parsing
-    
-    // Task placeholders / labels
-
-    // Task inline confirmation
-
     // MARK: - Model Test / Inference
     // Model test / UI
     public static let modelTestTitle = string("model.test.title")
     public static let modelTestMaxTokens = string("model.test.max_tokens")
     public static let modelTestResultTitle = string("model.test.result_title")
-
 
     // Model test detail view
     // MLX / Local inference specific strings
@@ -275,13 +186,8 @@ extension L10n {
     // Added: human-friendly statuses
     public static let modelDownloadedCount = string("model.downloaded.count")
 
-    // Model source origin format
-
     // MARK: - Small helpers and new keys
     public static let commonBack = string("common.back")
-
-    // URL sources usage format
-    public static let urlSourcesUsageFormat = string("urlsources.usage_format")
 
     // Model delete confirmations
     public static let modelDeleteConfirmSingle = string("model.delete.confirm_single")
@@ -308,7 +214,6 @@ extension L10n {
     public static let homeDashboardPartialSourcesFailedTitle = string("home.dashboard.partial_sources_failed.title")
     public static let homeFeatureHealthTitle = string("home.feature.health.title")
     public static let homeFeatureHealthSubtitle = string("home.feature.health.subtitle")
-    public static let scheduledActionsTitle = string("scheduled_actions.title")
     public static let scheduledActionsLatestRunSuccess = string("scheduled_actions.latest_run.success")
     public static let scheduledActionsLatestRunPartial = string("scheduled_actions.latest_run.partial")
     public static let scheduledActionsLatestRunSkipped = string("scheduled_actions.latest_run.skipped")
@@ -320,11 +225,6 @@ extension L10n {
     public static let scheduledActionsOverviewStatusFailed = string("scheduled_actions.overview.status.failed")
     public static let scheduledActionsRunNow = string("scheduled_actions.run_now")
     public static let scheduledActionsRunning = string("scheduled_actions.running")
-    public static let scheduledActionsRunNowNoActions = string("scheduled_actions.run_now.no_actions")
-    public static let scheduledActionsRunNowCompletedMessage = string("scheduled_actions.run_now.completed.message")
-    public static let scheduledActionsRunNowResultFailedMessage = string("scheduled_actions.run_now.result.failed.message")
-    public static let scheduledActionsRunNowResultPartialMessage = string("scheduled_actions.run_now.result.partial.message")
-    public static let scheduledActionsRunNowResultSkippedMessage = string("scheduled_actions.run_now.result.skipped.message")
     public static let scheduledActionRunsTitle = string("scheduled_actions.runs.title")
     public static let scheduledActionRunsEmpty = string("scheduled_actions.runs.empty")
 
@@ -374,7 +274,6 @@ extension L10n {
     public static let chatEmptySubtitle = string("chat.empty.subtitle")
     public static let chatInputPlaceholder = string("chat.input.placeholder")
     public static let chatSend = string("chat.send")
-    public static let chatClearAction = string("chat.clear.action")
     // Chat state descriptions
     public static let chatStateIdle = string("chat.state.idle")
     public static let chatStateLoadingLocal = string("chat.state.loading_local")
@@ -401,52 +300,22 @@ extension L10n {
     public static let notificationMarkedHandled = string("notification.marked.handled")
     public static let notificationCancelled = string("notification.cancelled")
     public static let notificationUndo = string("notification.undo")
-    public static let notificationPriority = string("notification.priority")
-    public static let notificationAISummaryTitle = string("notification.ai_summary.title")
-    public static let notificationAISummaryDesc = string("notification.ai_summary.desc")
-    public static let notificationSuggestedActions = string("notification.suggested_actions")
-    public static let notificationTapSummaryAction = string("notification.tap_summary_action")
-    public static let notificationAboutSummaryTitle = string("notification.about_summary.title")
-    public static let notificationAboutSummaryDesc = string("notification.about_summary.desc")
     public static let notificationAIExplainTitle = string("notification.ai_explain.title")
-    public static let notificationRelatedEvent = string("notification.related_event")
-    public static let notificationViewDetail = string("notification.view_detail")
-    public static let notificationSummaryDetailTitle = string("notification.summary_detail.title")
     // Timeline / misc
     public static let timelineAddedTime = string("timeline.added_time")
     public static let timelineScheduledNotification = string("timeline.scheduled_notification")
     public static let notificationNotesTitle = string("notification.notes.title")
-    // Prompt templates
-    public static let promptTemplatesCurrent = string("prompt.current")
-    public static let promptTemplatesBuiltIn = string("prompt.builtin")
-    public static let promptTemplatesVariables = string("prompt.variables")
-    public static let promptTemplatesView = string("prompt.view")
-    public static let promptTemplatesSaveAs = string("prompt.save_as_template")
-    public static let promptTemplatesEstimateTokens = string("prompt.estimate.tokens")
-    public static let promptTemplatesContentTitle = string("prompt.content.title")
-    public static let promptTemplatesNewTitle = string("prompt.template.new_title")
-    public static let promptTemplatesEditTitle = string("prompt.template.edit_title")
-    public static let promptTemplatesWarning = string("prompt.warning")
-
     // Common copy/delete/save
-    public static let commonCopy = string("common.copy")
     public static let commonDelete = string("common.delete")
     public static let commonSave = string("common.save")
     public static let commonName = string("common.name")
-    public static let commonDescription = string("common.description")
-    public static let promptTemplatesBasicInfo = string("prompt.basic.info")
-    public static let promptTemplatesTitle = string("prompt.title")
     public static let preview = string("common.preview")
     public static let edit = string("common.edit")
-    
-
-
 
     // MARK: - URL Data Sources
     public static let urlSourcesDeleteTitle = string("urlsources.delete.title")
     public static let urlSourcesDeleteCancel = string("urlsources.delete.cancel")
     public static let urlSourcesDeleteConfirm = string("urlsources.delete.confirm")
-    public static let urlSourcesDeleteMessage = string("urlsources.delete.message")
 
     public static let urlSourcesDetectedFormat = string("urlsources.detected_format")
     public static let urlSourcesFormatAutoDetect = string("urlsources.format.auto_detect")
@@ -467,20 +336,8 @@ extension L10n {
     public static let urlSourcesSaveLabel = string("urlsources.action.save")
     public static let urlSourcesAddLabel = string("urlsources.action.add")
 
-    // URL source history (MainTabView)
-
-    // MARK: - Background Refresh
-    public static let backgroundRefreshSectionTitle = string("background_refresh.section.title")
-    public static let backgroundRefreshDisabledMessage = string("background_refresh.disabled.message")
-    public static let backgroundRefreshOpenSystemSettings = string("background_refresh.open_settings")
-    public static let backgroundRefreshHint = string("background_refresh.hint")
-    public static let backgroundRefreshLowPowerModeNote = string("background_refresh.low_power_mode_note")
-
-
-
     // Models view
     public static let modelsTitle = string("models.title")
-
 
     // Relative times
     public static let relativeJustNow = string("relative.just_now")

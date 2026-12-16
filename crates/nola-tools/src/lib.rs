@@ -190,6 +190,8 @@ impl ToolHandler for AmbiguousMcpTool {
     }
 }
 
+pub const MAX_TOOL_ACTIVATIONS: usize = 8;
+
 /// Authoritative tool registry maintaining deterministic registration order
 /// (foundation for KV-cache prefix stability).
 #[derive(Default)]
@@ -202,7 +204,7 @@ pub struct ToolRegistry {
 impl ToolRegistry {
     pub fn with_builtin_tools() -> Self {
         let mut reg = Self::default();
-        // --- Turn-0 Core orthogonal primitives (13 tools) ---
+        // --- Turn-0 Core orthogonal primitives ---
         reg.register(Arc::new(file_pipeline::ReadFileTool));
         reg.register(Arc::new(file_pipeline::WriteFileTool));
         reg.register(Arc::new(file_pipeline::EditFileTool));
@@ -215,9 +217,10 @@ impl ToolRegistry {
         reg.register(Arc::new(shell_pipeline::BashControlTool));
         reg.register(Arc::new(git::GitTool));
         reg.register(Arc::new(ToolSearchTool));
+        reg.register(Arc::new(CurrentTimeTool));
         reg.register(Arc::new(SetWorkspaceTool));
 
-        // --- Deferred full-capability tools (tail-activated on demand via `tool_search`) ---
+        // --- Additional built-ins (tier is defined by each ToolSpec) ---
         reg.register(Arc::new(pty::PtyExecTool));
         reg.register(Arc::new(output_store::ToolOutputTool));
         reg.register(Arc::new(code_tools::MultiEditFileTool));
@@ -279,95 +282,48 @@ impl ToolRegistry {
     /// matches first while filtering weak single-substring description noise on
     /// multi-term queries so `tool_search` never activates unrelated schemas.
     pub fn search_specs(&self, query: &str) -> Vec<ToolSpec> {
-        let q_raw = query.trim().to_ascii_lowercase();
-        if q_raw.is_empty() {
+        let query = query.trim();
+        if query.is_empty() {
             return self.all_specs();
         }
-        const GENERIC_META_TERMS: &[&str] = &[
-            "file", "files", "tool", "tools", "inspect", "view", "show", "check", "get", "run",
-            "make", "use", "data", "text", "info", "content", "item", "help", "find",
-        ];
-        let q_norm = q_raw.replace(['_', '-'], " ");
-        let mut all_terms: Vec<&str> = Vec::new();
-        for tok in q_norm.split_whitespace() {
-            if tok.len() >= 2 && !all_terms.contains(&tok) {
-                all_terms.push(tok);
-            }
+        // Exact names are unambiguous, including names with generic words like
+        // "file" or "tool". Never activate neighboring schemas for these calls.
+        if let Some(handler) = self.handlers.get(query) {
+            return vec![handler.spec()];
         }
-        if all_terms.is_empty() {
-            all_terms = q_norm.split_whitespace().collect();
-        }
-        if all_terms.is_empty() {
+        let normalized = query.to_ascii_lowercase().replace(['_', '-'], " ");
+        let mut terms: Vec<_> = normalized.split_whitespace().collect();
+        if terms.is_empty() {
             return self.all_specs();
         }
-        // Prefer substantive domain terms over generic meta words ("file", "tool", "inspect")
-        // so queries like "inspect image visual file" never activate unrelated file tools.
-        let substantive: Vec<&str> = all_terms
-            .iter()
-            .copied()
-            .filter(|t| !GENERIC_META_TERMS.contains(t))
-            .collect();
-        let terms = if !substantive.is_empty() {
-            substantive
-        } else {
-            all_terms
-        };
-        let q_underscored = terms.join("_");
-        let mut scored: Vec<(i32, usize, ToolSpec)> = Vec::new();
-        for (idx, spec) in self.all_specs().into_iter().enumerate() {
-            let name_lower = spec.schema.name.to_ascii_lowercase();
-            let name_spaced = name_lower.replace(['_', '-'], " ");
-            let desc_lower = spec.schema.description.to_ascii_lowercase();
-            let desc_words: Vec<&str> = desc_lower
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .collect();
-
-            let mut name_hits = 0i32;
-            let mut desc_hits = 0i32;
-            let mut matched_terms = 0usize;
-            for t in &terms {
-                let in_name = name_lower.contains(t) || name_spaced.contains(t);
-                // Match whole-word prefixes in descriptions so unrelated substrings
-                // never trigger spurious tool activations and KV-cache invalidation.
-                let in_desc = desc_words
-                    .iter()
-                    .any(|w| *w == *t || (t.len() >= 4 && w.starts_with(t)));
-                if in_name {
-                    name_hits += 1;
-                } else if in_desc {
-                    desc_hits += 1;
-                }
-                if in_name || in_desc {
-                    matched_terms += 1;
-                }
-            }
-            if matched_terms == 0 {
-                continue;
-            }
-            // For multi-term queries (3+ unique terms), require either a name hit or
-            // at least 2 matched description terms so one incidental word never floods
-            // `prefix_stable_tools` with unrelated schemas.
-            if terms.len() >= 3 && name_hits == 0 && matched_terms < 2 {
-                continue;
-            }
-            let mut score = 0i32;
-            if name_lower == q_raw || name_lower == q_underscored || name_spaced == q_norm {
-                score += 1000;
-            }
-            if matched_terms == terms.len() {
-                score += 400;
-            }
-            if name_lower.contains(&q_underscored) || name_spaced.contains(&q_norm) {
-                score += 200;
-            }
-            score += name_hits * 50;
-            score += desc_hits * 15;
-            score += (matched_terms as i32) * 10;
-            scored.push((score, idx, spec));
+        let mut seen = BTreeSet::new();
+        terms.retain(|t| seen.insert(*t));
+        if terms.iter().any(|t| t.len() >= 2) {
+            terms.retain(|t| t.len() >= 2);
         }
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.into_iter().map(|(_, _, spec)| spec).collect()
+        let phrase = terms.join("_");
+        let mut scored = Vec::new();
+        for spec in self.all_specs() {
+            let name = spec.schema.name.to_ascii_lowercase().replace('-', "_");
+            let description = spec.schema.description.to_ascii_lowercase();
+            let words: Vec<_> = description.split(|c: char| !c.is_alphanumeric()).collect();
+            let (mut direct, mut indirect) = (0, 0);
+            for term in &terms {
+                if name.contains(term) {
+                    direct += 1;
+                } else if words.iter().any(|w| w == term || (term.len() >= 4 && w.starts_with(term))) {
+                    indirect += 1;
+                }
+            }
+            if direct == 0 && indirect < if terms.len() >= 3 { 2 } else { 1 } {
+                continue;
+            }
+            let score = (name == phrase, direct + indirect == terms.len(),
+                         name.contains(&phrase), direct * 4 + indirect);
+            scored.push((std::cmp::Reverse(score), spec));
+        }
+        scored.sort_by_key(|(rank, _)| *rank);
+        scored.into_iter().map(|(_, spec)| spec).collect()
     }
 
     pub fn execute(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolExecutionResult {
@@ -400,41 +356,24 @@ impl ToolRegistry {
                 .unwrap_or(if query.is_empty() { 40 } else { 10 })
                 .clamp(1, 50) as usize;
             // Empty browse query lists available tools WITHOUT blindly activating 40 schemas!
-            let activate = args
-                .get("activate")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(!query.is_empty());
-            let specs: Vec<ToolSpec> = self
-                .search_specs(query)
-                .into_iter()
-                .filter(|s| !nola_types::conversation_access::spec_blocked(groups,s))
-                .filter(|s| {
-                    s.tier != ToolTier::InteractiveOnly || ctx.interactive_user_input
-                })
+            let activate = !query.is_empty() && args.get("activate").and_then(Value::as_bool).unwrap_or(true);
+            let mut activate_names = Vec::new();
+            let matches: Vec<Value> = self.search_specs(query).into_iter()
+                .filter(|spec| !nola_types::conversation_access::spec_blocked(groups, spec))
+                .filter(|spec| spec.tier != ToolTier::InteractiveOnly || ctx.interactive_user_input)
                 .take(limit)
-                .collect();
-            let activate_names: Vec<String> = if activate {
-                specs
-                    .iter()
-                    .filter(|s| s.tier == ToolTier::Deferred)
-                    .take(8)
-                    .map(|s| s.schema.name.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            // Return compact tool summaries (avoid duplicating full JSON parameter schemas
-            // in BOTH tool output history AND prefix_stable_tools!).
-            let matches: Vec<Value> = specs
-                .iter()
-                .map(|s| {
-                    let is_activated = activate_names.contains(&s.schema.name);
+                .map(|spec| {
+                    let activated = activate && spec.tier == ToolTier::Deferred
+                        && activate_names.len() < MAX_TOOL_ACTIVATIONS;
+                    if activated {
+                        activate_names.push(spec.schema.name.clone());
+                    }
                     json!({
-                        "name": s.schema.name,
-                        "tier": s.tier,
-                        "read_only": s.read_only,
-                        "activated": is_activated,
-                        "description": s.schema.description,
+                        "name": spec.schema.name,
+                        "tier": spec.tier,
+                        "read_only": spec.read_only,
+                        "activated": activated,
+                        "description": spec.schema.description,
                     })
                 })
                 .collect();
@@ -474,6 +413,32 @@ impl ToolRegistry {
     }
 }
 
+struct CurrentTimeTool;
+
+impl ToolHandler for CurrentTimeTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            schema: ToolSchema {
+                name: "current_time".into(),
+                description: "Read the execution device's current local date and time with UTC offset, without network access.".into(),
+                parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            },
+            tier: ToolTier::Core,
+            domain: CapabilityDomain::System,
+            read_only: true,
+        }
+    }
+
+    fn execute(&self, _ctx: &ToolContext, _args: Value) -> ToolExecutionResult {
+        let now = chrono::Local::now();
+        let local = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+        ToolExecutionResult::ok_structured(
+            json!({"local_time": local, "unix_time_ms": now.timestamp_millis()}),
+            local,
+        )
+    }
+}
+
 /// Core tool allowing models to discover deferred / MCP / module tools on demand.
 struct ToolSearchTool;
 
@@ -482,7 +447,7 @@ impl ToolHandler for ToolSearchTool {
         ToolSpec {
             schema: ToolSchema {
                 name: "tool_search".into(),
-                description: "Search deferred, module, and MCP tools by keyword and activate matching tools into your active schema list (empty query lists all without activating).".into(),
+                description: "Discover missing tools. An exact tool name selects only that tool. Wait for the next turn before calling activated tools. Empty query lists without activating. Use the skill loader for named skills.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {

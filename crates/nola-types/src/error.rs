@@ -164,6 +164,10 @@ impl CanonicalError {
                 409,
             ),
             "revision_conflict"
+            | "memory_snapshot_conflict"
+            | "mcp_revision_conflict"
+            | "mcp_identity_conflict"
+            | "mcp_settings_conflict"
             | "submission_conflict"
             | "task_owner_mismatch"
             | "conflict" => (

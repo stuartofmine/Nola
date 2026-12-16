@@ -8,7 +8,7 @@
     <string name="scheduled_pick_zone">時區：%1$s</string>
     <string name="scheduled_not_selected">請選擇…</string>
     <string name="scheduled_zone_wall_time">變更時區會保留顯示的日期與時鐘時間，實際執行時間點則會隨之改變。</string>
-    <string name="scheduled_recurring_dst">依此時區的當地時間重複執行。日光節約時間調整期間，不存在的時間會依時鐘調整幅度向後順延；重複的時間則於第一次出現時執行。</string>
+    <string name="scheduled_recurring_dst">依當地時間排程。時鐘調快時會略過不存在的時刻，調慢時重複的時刻會排程兩次。</string>
     <string name="scheduled_dst_gap">因時鐘向前調整，此當地時間不存在。請選擇其他時間。</string>
     <string name="scheduled_dst_overlap">因時鐘向後調整，此時間會出現兩次。請選擇於哪一次執行。</string>
     <string name="scheduled_dst_first">第一次出現 · 時鐘調整前（%1$s）</string>

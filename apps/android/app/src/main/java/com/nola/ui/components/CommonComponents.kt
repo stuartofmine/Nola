@@ -168,75 +168,27 @@ internal fun hostToolStatusStringRes(status: String, error: Boolean): Int? {
 
 internal fun hostToolDisplayNameStringRes(toolName: String): Int? {
     val normalized = toolName.trim().lowercase().replace(Regex("[\\s-]+"), "_")
-    return when (normalized) {
-        "bash", "shell", "run_command", "execute_command", "bash_command_review",
-        "bash_background_status", "bash_background_wait", "bash_background_stop", "terminal_input" -> R.string.chat_host_tool_name_command
-        "pty_exec" -> R.string.chat_host_tool_name_pty_exec
-        "pty_write" -> R.string.chat_host_tool_name_pty_write
-        "pty_screenshot" -> R.string.chat_host_tool_name_pty_screenshot
-        "pty_close" -> R.string.chat_host_tool_name_pty_close
-        "read_file", "read_text_file", "read_many_files", "notebook_read", "file_outline",
-        "read_symbol", "device_read_file" -> R.string.chat_host_tool_name_read_file
-        "write_file", "create_file", "device_write_file" -> R.string.chat_host_tool_name_write_file
-        "edit_file", "edit_file_lines", "multi_edit_file", "notebook_edit", "apply_patch",
-        "replace_text", "replace_symbol_body", "replace_in_files", "rename_symbol", "format_files",
-        "move_file" -> R.string.chat_host_tool_name_edit_file
-        "delete_file", "remove_file" -> R.string.chat_host_tool_name_delete_file
-        "list_dir", "list_directory", "file_tree", "find_files", "find_up" -> R.string.chat_host_tool_name_list_folder
-        "project_overview", "repo_map" -> R.string.chat_host_tool_name_project_overview
-        "grep", "glob", "search_files", "ripgrep", "code_search", "workspace_symbols",
-        "symbol_search", "implementation_search", "code_navigation", "language_service_query", "language_service_list", "call_graph", "failure_context",
-        "failure_triage", "file_dependencies", "related_files", "document_search" -> R.string.chat_host_tool_name_search_files
-        "workspace_status", "code_diagnostics", "coding_conventions", "instruction_context",
-        "agent_context", "command_context", "agent_config_context", "ci_context",
-        "context_pack", "focused_context", "impact_analysis", "validation_plan",
-        "test_context", "format_plan", "verification_review", "handoff_context", "workspace_checkpoint" -> R.string.chat_host_tool_name_workspace
-        "git_diff", "change_review", "diff_review", "changed_symbols", "git_history", "git_blame",
-        "git_show" -> R.string.chat_host_tool_name_changes
-        "web_search" -> R.string.chat_host_tool_name_web_search
-        "web_fetch", "fetch_url" -> R.string.chat_host_tool_name_web_read
-        "github_skill_find", "device_github_skill_find" -> R.string.chat_tool_find_github_skill
-        "device_github_skill_install" -> R.string.chat_tool_install_skill_device
-        "github_skill_install" -> R.string.chat_tool_install_skill_host
-        "device_skill_read_resource" -> R.string.chat_tool_read_skill_file
-        "tool_search" -> R.string.chat_host_tool_name_search_tools
-        "tool_output", "tool_output_list", "tool_output_read", "tool_output_search", "tool_output_find" -> R.string.chat_host_tool_name_read_output
-        "memory_save", "memory_search" -> R.string.chat_host_tool_name_memory
-        "delegate_expert" -> R.string.chat_host_tool_name_expert
-        "spawn_agent", "nola_orchestrate" -> R.string.chat_host_tool_name_subtask
-        "list_tasks", "read_task", "wait_task", "stop_task" -> R.string.chat_host_tool_name_background
-        "propose_agent_plan", "update_agent_todos", "agent_plan_file" -> R.string.chat_host_tool_name_plan
-        "system_time" -> R.string.chat_host_tool_name_time
-        "device_clipboard_read", "device_clipboard_write" -> R.string.chat_host_tool_name_clipboard
-        "device_search_calendar_events", "search_calendar_events" -> R.string.chat_host_tool_name_search_calendar
-        "device_create_calendar_event", "create_calendar_event" -> R.string.chat_host_tool_name_create_calendar_event
-        "search_reminders" -> R.string.chat_host_tool_name_search_reminders
-        "create_reminder" -> R.string.chat_host_tool_name_create_reminder
-        "update_reminder" -> R.string.chat_host_tool_name_update_reminder
-        "device_get_location" -> R.string.chat_host_tool_name_location
-        "skill", "skill_context" -> R.string.chat_host_tool_name_skill
-        else -> when {
-            normalized.startsWith("chrome_") || normalized.startsWith("browser_") -> R.string.chat_host_tool_name_browser
-            normalized.startsWith("computer_") -> R.string.chat_host_tool_name_computer
-            normalized.startsWith("skill_") -> R.string.chat_host_tool_name_skill
-            normalized.startsWith("mcp_") -> R.string.chat_host_tool_name_mcp
-            normalized.startsWith("background_") -> R.string.chat_host_tool_name_background
-            else -> {
-                val coreCategory = runCatching {
-                    com.nola.core.AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))
-                        ?.toString(Charsets.UTF_8)
-                        ?.let { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }
-                        ?.get("display_category")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-                }.getOrNull()
-                when (coreCategory) {
-                    "read_output" -> R.string.chat_host_tool_name_read_output
-                    "search_tools" -> R.string.chat_host_tool_name_search_tools
-                    "web_search" -> R.string.chat_host_tool_name_web_search
-                    "web_read" -> R.string.chat_host_tool_name_web_read
-                    "memory" -> R.string.chat_host_tool_name_memory
-                    "subtask" -> R.string.chat_host_tool_name_subtask
-                    else -> null
-                }
+    return when {
+        normalized.startsWith("chrome_") || normalized.startsWith("browser_") -> R.string.chat_host_tool_name_browser
+        normalized.startsWith("computer_") -> R.string.chat_host_tool_name_computer
+        normalized.startsWith("skill_") -> R.string.chat_host_tool_name_skill
+        normalized.startsWith("mcp_") -> R.string.chat_host_tool_name_mcp
+        normalized.startsWith("background_") -> R.string.chat_host_tool_name_background
+        else -> {
+            val coreCategory = runCatching {
+                com.nola.core.AgentCoreNative.nativeToolMetadata(normalized.toByteArray(Charsets.UTF_8))
+                    ?.toString(Charsets.UTF_8)
+                    ?.let { kotlinx.serialization.json.Json.parseToJsonElement(it) as? kotlinx.serialization.json.JsonObject }
+                    ?.get("display_category")?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+            }.getOrNull()
+            when (coreCategory) {
+                "read_output" -> R.string.chat_host_tool_name_read_output
+                "search_tools" -> R.string.chat_host_tool_name_search_tools
+                "web_search" -> R.string.chat_host_tool_name_web_search
+                "web_read" -> R.string.chat_host_tool_name_web_read
+                "memory" -> R.string.chat_host_tool_name_memory
+                "subtask" -> R.string.chat_host_tool_name_subtask
+                else -> null
             }
         }
     }

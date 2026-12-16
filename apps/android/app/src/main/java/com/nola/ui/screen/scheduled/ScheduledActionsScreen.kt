@@ -738,11 +738,7 @@ fun ScheduledActionCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 when {
-                    isRunning && latestResult != null -> NolaBadge(
-                        resultStatusLabel(latestResult.status),
-                        tint = resultStatusColor(latestResult.status)
-                    )
-                    needsAttention && latestResult != null -> NolaBadge(
+                    isRunning || needsAttention -> NolaBadge(
                         resultStatusLabel(latestResult.status),
                         tint = resultStatusColor(latestResult.status)
                     )
@@ -1248,14 +1244,8 @@ internal fun nextScheduledAt(
     now: Long = System.currentTimeMillis()
 ): Long? {
     if (!action.enabled) return null
-    val zone = runCatching {
-        java.time.ZoneId.of(action.timezone.ifBlank { java.time.ZoneId.systemDefault().id })
-    }.getOrElse { java.time.ZoneId.systemDefault() }
-    return com.nola.work.computeNextOccurrenceLocally(
-        action = action,
-        zone = zone,
-        nowInstant = java.time.Instant.ofEpochMilli(now)
-    )?.toInstant()?.toEpochMilli()
+    return com.nola.work.nextScheduledOccurrence(action, java.time.Instant.ofEpochMilli(now))
+        ?.toInstant()?.toEpochMilli()
 }
 
 @Composable
@@ -1319,7 +1309,9 @@ fun ScheduledActionEditorSheet(
         "data_source" -> url.isNotBlank()
         else -> isValidOptionalAutomationUrl(url)
     }
-    val isCronValid = scheduleFrequency != "custom_cron" || com.nola.work.isValidCronExpression(cron)
+    val isCronValid = remember(scheduleFrequency, cron) {
+        scheduleFrequency != "custom_cron" || com.nola.work.isValidCronExpression(cron)
+    }
     val isTimeValid = timeValidation is ScheduleTimeValidation.Valid
     val isTimezoneValid = runCatching { java.time.ZoneId.of(timezone) }.isSuccess
     val weekdayLabels = remember {

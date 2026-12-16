@@ -235,6 +235,10 @@ impl Vault {
     }
 
     pub fn delete_secret(&self, name: &str) -> Result<bool, StoreError> {
+        self.delete_secrets([name])
+    }
+
+    pub fn delete_secrets<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<bool, StoreError> {
         let mut cache = self.lock_cache()?;
         let _flock = acquire_blocking_flock(&self.lock_path)?;
 
@@ -242,7 +246,9 @@ impl Vault {
             Some(existing) => existing.clone(),
             None => return Ok(false),
         };
-        let removed = file.entries.remove(name).is_some();
+        let before = file.entries.len();
+        for name in names { file.entries.remove(name); }
+        let removed = file.entries.len() != before;
         if removed {
             self.persist_and_cache(&mut cache, file)?;
         }

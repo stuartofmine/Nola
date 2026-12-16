@@ -274,7 +274,7 @@ enum NolaMacEntryPoint {
                 guard let source = store.sources.first(where: { $0.id == sourceID }) else {
                     exit(2)
                 }
-                await store.refresh(source, synchronizeSchedule: false)
+                await store.refresh(source)
                 let failed = store.sources.first(where: { $0.id == sourceID })?.lastError != nil
                 exit(failed ? 1 : 0)
             }

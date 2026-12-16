@@ -10,6 +10,7 @@ use nola_engine::{
     is_plan_mode, BackgroundTaskSummary, ConversationControlState, ConversationRuntime,
     ConversationSnapshot,
 };
+use nola_engine::conversation_title::{first_title, read_settings};
 use nola_store::Store;
 use nola_types::{now_ms, PermissionProfile};
 use serde_json::{json, Value};
@@ -580,7 +581,8 @@ pub(crate) fn configure_with_settings(
             })?);
             tx.set_kv(&key, &json!(settings.to_string()))?;
         }
-        if let Some(title) = body.str_any(&["title"]) {
+        if body.get("title").is_some_and(Value::is_string) || rename.is_some() {
+            let mut title = body.str_any(&["title"]).map(str::to_owned);
             let revision = meta["revision"].as_u64().unwrap_or(1).max(1);
             if let Some(expected) = rename.as_ref().and_then(|edit| edit.expected) {
                 if expected != revision {
@@ -604,16 +606,25 @@ pub(crate) fn configure_with_settings(
                     nola_store::StoreError::Other("invalid conversation settings".into())
                 })?;
                 let source = rename.as_ref().map_or("manual", |edit| edit.source);
-                if source == "first_message"
-                    && matches!(fields.str_or(&["titleSource"], ""), "user" | "manual")
-                {
-                    return Err(abort(
-                        "conflict",
-                        "cannot overwrite manual conversation title with first_message".into(),
-                    ));
+                let mut owner = rename.as_ref().and_then(|edit| edit.owner).map(str::to_owned);
+                if source == "first_message" {
+                    let origin = fields.str_any(&["titleSource"]);
+                    if title.is_none() {
+                        let eligible = origin == Some("automatic")
+                            || (matches!(origin, None | Some("first_message")) && session.title.trim().is_empty());
+                        let first = if eligible { tx.first_user_value(id, first_title)? } else { None };
+                        let Some((text, message_id)) = first else {
+                            result = Some((session, current));
+                            return Ok(());
+                        };
+                        title = Some(text);
+                        owner = Some(message_id);
+                    } else if matches!(origin, Some("user" | "manual")) {
+                        return Err(abort("conflict", "cannot overwrite manual conversation title with first_message".into()));
+                    }
                 }
                 fields.insert("titleSource".into(), json!(source));
-                if let Some(owner) = rename.as_ref().and_then(|edit| edit.owner) {
+                if let Some(owner) = owner {
                     fields.insert("titleOwnerMessageId".into(), json!(owner));
                 } else if matches!(source, "user" | "manual") {
                     fields.remove("titleOwnerMessageId");
@@ -624,7 +635,7 @@ pub(crate) fn configure_with_settings(
                     edit.receipt = Some((raw, next));
                 }
             }
-            session.title = title.to_owned();
+            session.title = title.ok_or_else(|| abort("invalid_argument", "missing title".into()))?;
             meta["revision"] = json!(next);
         }
         let pinned = body.bool_any(&["isPinned"]);
@@ -702,17 +713,6 @@ pub(crate) fn configure_with_settings(
     }
     outcome?;
     result.ok_or(("storage_error", "missing session".into()))
-}
-
-fn read_settings(tx: &nola_store::StoreTx<'_>, key: &str) -> Result<Value, nola_store::StoreError> {
-    match tx.get_kv(key)? {
-        Some(Value::String(raw)) if !raw.trim().is_empty() => Ok(serde_json::from_str(&raw)?),
-        Some(Value::Object(fields)) => Ok(Value::Object(fields)),
-        None | Some(Value::Null | Value::String(_)) => Ok(json!({})),
-        _ => Err(nola_store::StoreError::Other(
-            "invalid conversation settings".into(),
-        )),
-    }
 }
 
 fn mirror_permission(

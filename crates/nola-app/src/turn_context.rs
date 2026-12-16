@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use nola_engine::EffectivePolicy;
 use nola_store::Store;
-use nola_types::{PermissionAction, PermissionProfile, PermissionRule, RuleScope};
+use nola_types::PermissionProfile;
 
 use crate::config::AppliedConfig;
 use crate::security_policy::{
@@ -112,123 +112,85 @@ pub fn ensure_external_agent_allowed(policy: &ResolvedTurnPolicy) -> Result<(), 
     }
 }
 
-/// Tool patterns denied when `enable_local_dev_tools` is disabled in security policy.
-pub const LOCAL_DEV_TOOL_PATTERNS: &[&str] = &[
-    "bash",
-    "bash_control",
-    "pty_exec",
-    "code_exec",
-    "write_file",
-    "append_file",
-    "edit_file",
-    "apply_patch",
-    "delete_file",
-    "multi_edit_file",
-    "move_file",
-    "set_workspace",
-    "git",
-    "notebook",
-    "workspace_checkpoint",
-    "lsp",
-];
+pub use nola_modules::tool_policy::apply_local_dev_tools_policy;
 
-/// Apply the `enable_local_dev_tools` deny rules onto an `EffectivePolicy`.
-pub fn apply_local_dev_tools_policy(policy: &mut EffectivePolicy, enable_local_dev_tools: bool) {
-    if !enable_local_dev_tools {
-        for &tool_pat in LOCAL_DEV_TOOL_PATTERNS {
-            policy.rules.push(PermissionRule {
-                scope: RuleScope::CliOverride,
-                action: PermissionAction::Deny,
-                tool_pattern: tool_pat.into(),
-                resource_pattern: None,
-            });
-        }
-    }
+pub fn apply_security_domain_policies(policy: &mut EffectivePolicy, turn: &ResolvedTurnPolicy) {
+    turn.security_policy.tool_policy.domain_policies.apply(policy, &turn.explicit_domains);
 }
 
-/// Tool patterns governed by `SecurityPolicy.tool_policy.domain_policies.files`.
-pub const FILES_DOMAIN_TOOL_PATTERNS: &[&str] = &[
-    "write_file",
-    "append_file",
-    "edit_file",
-    "multi_edit_file",
-    "apply_patch",
-    "delete_file",
-    "move_file",
-];
+/// Resolve explicit expert references against the local directory. A selected ID
+/// takes precedence over a display name, which need not be unique.
+pub(crate) fn expert_blocks<'a>(
+    store: &Store,
+    selections: impl Iterator<Item = &'a serde_json::Value>,
+    prompt: &str,
+    include_directory: bool,
+) -> Result<Vec<nola_types::FrozenSystemBlock>, String> {
+    use crate::json_args::JsonValueExt;
+    use nola_engine::subagents::is_callable_expert_record;
+    use nola_types::FrozenSystemBlock;
+    use serde_json::Value;
 
-/// Tool patterns governed by `SecurityPolicy.tool_policy.domain_policies.shell`.
-pub const SHELL_DOMAIN_TOOL_PATTERNS: &[&str] = &["bash", "bash_control", "pty_*", "code_exec"];
-
-/// Tool patterns governed by `SecurityPolicy.tool_policy.domain_policies.network`.
-pub const NETWORK_DOMAIN_TOOL_PATTERNS: &[&str] = &["web_fetch", "web_search"];
-
-/// Tool patterns governed by `SecurityPolicy.tool_policy.domain_policies.mcp`.
-pub const MCP_DOMAIN_TOOL_PATTERNS: &[&str] = &["mcp__*", "mcp_*"];
-
-/// Tool patterns governed by `SecurityPolicy.tool_policy.domain_policies.browser_desktop`.
-pub const BROWSER_DESKTOP_DOMAIN_TOOL_PATTERNS: &[&str] = &["browser", "computer"];
-
-/// Enforce all `SecurityPolicy.tool_policy.domain_policies` (`files`, `shell`, `network`,
-/// `mcp`, `browser_desktop`; `external_agents` is enforced by `ensure_external_agent_allowed`)
-/// by injecting `RuleScope::CliOverride` `Deny` (for `"deny"`) or `Ask` (for explicit `"ask"`)
-/// rules while respecting `"allow"` and unmodified default profile behavior.
-pub fn apply_security_domain_policies(
-    policy: &mut EffectivePolicy,
-    turn_policy: &ResolvedTurnPolicy,
-) {
-    let domains = &turn_policy.security_policy.tool_policy.domain_policies;
-    let explicit = &turn_policy.explicit_domains;
-
-    let mut push_domain = |domain_key: &str,
-                           decision: ToolDomainDecision,
-                           patterns: &[&str],
-                           default_is_allow: bool| {
-        match decision {
-            ToolDomainDecision::Deny => {
-                for &tool_pat in patterns {
-                    policy.rules.push(PermissionRule {
-                        scope: RuleScope::CliOverride,
-                        action: PermissionAction::Deny,
-                        tool_pattern: tool_pat.into(),
-                        resource_pattern: None,
-                    });
-                }
-            }
-            ToolDomainDecision::Ask if default_is_allow => {
-                // Domains whose default is Allow (e.g. `network`: `web_fetch`/`web_search`)
-                // explicitly switched to Ask should prompt before outbound access.
-                for &tool_pat in patterns {
-                    policy.rules.push(PermissionRule {
-                        scope: RuleScope::CliOverride,
-                        action: PermissionAction::Ask,
-                        tool_pattern: tool_pat.into(),
-                        resource_pattern: None,
-                    });
-                }
-            }
-            ToolDomainDecision::Ask if explicit.contains(domain_key) => {
-                // Non-network domains set to Ask gate mutating calls AFTER read-only /
-                // reversible-internal exemptions so read-only tools never spam approvals.
-                for &tool_pat in patterns {
-                    let pat = tool_pat.to_string();
-                    if !policy.domain_ask_patterns.contains(&pat) {
-                        policy.domain_ask_patterns.push(pat);
-                    }
-                }
-            }
-            ToolDomainDecision::Ask | ToolDomainDecision::Allow => {}
+    let mut ids = BTreeSet::new();
+    let mut names: BTreeSet<_> = nola_modules::parse_expert_mentions(prompt)
+        .into_iter().map(|name| name.to_lowercase()).collect();
+    for sel in selections {
+        if let Some(id) = sel.as_str().or_else(|| sel.str_non_empty(&["agent_id", "agentId", "expert_id", "id"])) {
+            ids.insert(id.trim());
+        } else if let Some(name) = sel.str_non_empty(&["name", "display_name", "label"]) {
+            names.insert(name.trim_start_matches('@').to_lowercase());
         }
+    }
+    let records = if include_directory || !names.is_empty() {
+        store.list_module_records::<Value>("expert_peer").map_err(|e| e.to_string())?
+    } else {
+        let mut records = Vec::new();
+        for id in &ids {
+            if let Some(v) = store.get_module_record::<Value>("expert_peer", id).map_err(|e| e.to_string())? {
+                records.push(v);
+            }
+        }
+        records
     };
+    let mut directory = Vec::new();
+    let mut active = Vec::new();
+    for rec in records.iter().filter(|v| is_callable_expert_record(v)) {
+        let Some(name) = rec.str_non_empty(&["name"]) else { continue };
+        let Some(id) = rec.str_non_empty(&["id"]) else { continue };
+        let role = rec.str_or(&["role"], "specialist");
+        let desc = rec.str_or(&["description"], "").trim();
+        let entry = format!("@{name} (id={id}, role={role}) {desc}");
+        if include_directory && directory.len() < 32 {
+            let tools = rec.arr_any(&["allowed_tools"]).map(Vec::as_slice).unwrap_or_default();
+            let line = format!("- {entry} tools={}", serde_json::json!(tools));
+            directory.push(line.chars().take(512).collect::<String>());
+        }
+        if ids.contains(id) || names.contains(&name.to_lowercase()) {
+            let persona = rec.str_non_empty(&["system_prompt"])
+                .or_else(|| rec.pointer("/defaults/systemPrompt").and_then(Value::as_str))
+                .unwrap_or("").trim();
+            active.push(format!("### {entry}\n{persona}"));
+        }
+    }
+    let mut blocks = Vec::new();
+    if !directory.is_empty() {
+        blocks.push(FrozenSystemBlock {
+            id: "saved_experts_directory".into(),
+            text: format!("Saved Nola experts (delegate_expert when available):\n{}", directory.join("\n")),
+        });
+    }
+    if !active.is_empty() {
+        blocks.push(FrozenSystemBlock {
+            id: "active_expert_mentions".into(),
+            text: format!("Use these selected expert personas. Delegate only when helpful and permitted:\n{}", active.join("\n")),
+        });
+    }
+    Ok(blocks)
+}
 
-    push_domain("files", domains.files, FILES_DOMAIN_TOOL_PATTERNS, false);
-    push_domain("shell", domains.shell, SHELL_DOMAIN_TOOL_PATTERNS, false);
-    push_domain("network", domains.network, NETWORK_DOMAIN_TOOL_PATTERNS, true);
-    push_domain("mcp", domains.mcp, MCP_DOMAIN_TOOL_PATTERNS, false);
-    push_domain(
-        "browser_desktop",
-        domains.browser_desktop,
-        BROWSER_DESKTOP_DOMAIN_TOOL_PATTERNS,
-        false,
-    );
+pub(crate) fn delegation_block(selection: serde_json::Value) -> nola_types::FrozenSystemBlock {
+    nola_types::FrozenSystemBlock {
+        id: "active_expert_mentions".into(),
+        text: format!("Selected experts: {selection}. Delegate the requested work to each via delegate_expert using the ID as expert_name. Answer using their results. Report any unavailable expert or failed delegation."),
+    }
 }

@@ -210,7 +210,7 @@ pub(crate) fn build_responses_body(
             );
         }
     }
-    if route.capabilities.sampling_parameters {
+    if crate::adapter::allows_sampling(route) {
         if let Some(t) = route.temperature {
             body.insert("temperature".into(), json!(t));
         }
@@ -259,6 +259,7 @@ pub(crate) fn build_responses_body(
             })
             .collect();
         body.insert("tools".into(), Value::Array(tools));
+        crate::adapter::apply_tool_choice(&mut body, params, route.protocol);
     }
     if let Some(schema) = &req.json_schema {
         body.insert(

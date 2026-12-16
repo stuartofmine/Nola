@@ -72,10 +72,11 @@ nonisolated struct ScheduledURLActionAgentRequest {
     let prompt: String
     let referenceComponent: AgentCoreContextComponent
 
-    static func configuredPrompt(userPrompt: String?, sourceDescription: String?) -> String {
-        let prompt = userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let description = sourceDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return prompt?.isEmpty == false ? prompt! : (description?.isEmpty == false ? description! : "Summarize the configured source data and report the most actionable changes.")
+    static func configuredPrompt(userPrompt: String?) -> String {
+        if let prompt = userPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            return prompt
+        }
+        return "Briefly summarize the supplied data in \(Locale.preferredLanguages.first ?? "en"). Report only facts supported by the source."
     }
 
     static func make(
@@ -83,22 +84,16 @@ nonisolated struct ScheduledURLActionAgentRequest {
         sourceName: String,
         sourceURL: String,
         userPrompt: String?,
-        sourceDescription: String?,
-        dedupeKey: String,
         observedAt: Date,
-        dateRange: ModelInput.DateRange,
         candidates: [ModelInput.Candidate]
     ) throws -> Self {
-        let prompt = configuredPrompt(userPrompt: userPrompt, sourceDescription: sourceDescription)
-        let reference = ModelInput(
-            dateRange: dateRange,
-            candidates: candidates,
-            userPrefs: [
-                "purpose": "scheduled_action_reference",
-                "sourceName": sourceName,
-                "sourceUrl": sourceURL,
-            ]
-        )
+        struct Reference: Encodable {
+            let sourceName: String
+            let sourceURL: String
+            let candidates: [ModelInput.Candidate]
+        }
+        let prompt = configuredPrompt(userPrompt: userPrompt)
+        let reference = Reference(sourceName: sourceName, sourceURL: sourceURL, candidates: candidates)
         let data = try JSONEncoder().encode(reference)
         guard let content = String(data: data, encoding: .utf8) else {
             throw AgentCoreRuntimeError.invalidUTF8
@@ -538,7 +533,7 @@ public final class Scheduler {
                     futureWindow: futureWindow,
                     sourcesOverride: nil,
                     respectQuietHours: true,
-                    dedupeKeyMode: .daily
+                    dedupeKeyMode: .scheduled
                 )
                 self.scheduleNextRefresh()
             }
@@ -601,46 +596,7 @@ public final class Scheduler {
                 continue
             }
 
-            if ScheduledTimeParser.frequencyRequiresTime(freq) {
-                guard let timeISO = source.scheduledTimeISO,
-                      ScheduledTimeParser.parseHourMinute(timeISO) != nil else {
-                    container.logger.log(.warn, "Scheduler", "Scheduled source missing/invalid time", metadata: [
-                        "sourceName": source.name,
-                        "sourceId": source.id.uuidString,
-                        "freq": freq,
-                        "timeISO": source.scheduledTimeISO ?? "nil"
-                    ])
-                    continue
-                }
-            } else if freq == "custom_cron" {
-                guard let cron = source.scheduleCron, ScheduledTimeParser.isValidCronExpression(cron) else {
-                    container.logger.log(.warn, "Scheduler", "Scheduled source missing/invalid cron", metadata: [
-                        "sourceName": source.name,
-                        "sourceId": source.id.uuidString,
-                        "freq": freq,
-                        "cron": source.scheduleCron ?? "nil"
-                    ])
-                    continue
-                }
-            }
-
-            guard let candidate = try? canonicalOccurrenceDates(source, after: now,
-                through: now.addingTimeInterval(35*86400), limit: 1).first else { continue }
-            let candidateToday = candidate
-            let rolled = freq
-
-            container.logger.log(.debug, "Scheduler", "Scheduled URL candidate", metadata: [
-                "sourceName": source.name,
-                "sourceId": source.id.uuidString,
-                "freq": freq,
-                "timeISO": source.scheduledTimeISO ?? "none",
-                "cron": source.scheduleCron ?? "none",
-                "candidateToday": iso.string(from: candidateToday),
-                "candidateFinal": iso.string(from: candidate),
-                "rolled": rolled,
-                "bestBefore": best.map { iso.string(from: $0) } ?? "none"
-            ])
-
+            guard let candidate = source.recurringPlan?.next(after: now) else { continue }
             if best == nil || candidate < best! {
                 best = candidate
                 container.logger.log(.debug, "Scheduler", "Scheduled URL best updated", metadata: [
@@ -704,7 +660,7 @@ public final class Scheduler {
 
     /// Manual trigger: run a single scheduled URL action immediately.
     ///
-    /// - Returns: `true` if the action exists and is configured as a scheduled action.
+    /// Returns the ID of this manual occurrence when the source is eligible.
     public func runScheduledURLActionNow(sourceId: UUID) async -> String? {
         guard let fetcher = container.urlFetcher else { return nil }
 
@@ -1260,54 +1216,6 @@ public final class Scheduler {
     /// Behavior:
     /// - Always fetch scheduled URL sources when due (so summary can include the events).
     /// - Generate report + notify + history best-effort (skips on quiet hours / failures).
-    private func canonicalOccurrenceDates(_ source:URLDataSource,after:Date,through:Date,limit:Int) throws -> [Date] {
-        let freq = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency) ?? "daily"
-        if freq == "manual" { return [] }
-        let weekday=source.scheduledWeekday ?? Calendar.current.component(.weekday,from:Date())
-        let time=source.scheduledTimeISO.flatMap(ScheduledTimeParser.parseHourMinute).map {String(format:"%02d:%02d",$0.hour,$0.minute)}
-        let trimmedCron = source.scheduleCron?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validCron = trimmedCron.flatMap { ScheduledTimeParser.isValidCronExpression($0) ? $0 : nil }
-        var queryInput: [String: AgentCoreJSONValue] = [
-            "automation_id":.string(source.id.uuidString),"timezone":.string(TimeZone.current.identifier),
-            "frequency":.string(freq),"time":time.map(AgentCoreJSONValue.string) ?? .null,
-            "weekday":.signedInteger(Int64((weekday+5)%7+1)),"once_at_ms":source.scheduledDate.map { .signedInteger(epochMilliseconds($0)) } ?? .null,
-            "after_ms":.signedInteger(epochMilliseconds(after)),"through_ms":.signedInteger(epochMilliseconds(through)),"limit":.signedInteger(Int64(limit))
-        ]
-        if let validCron { queryInput["cron"] = .string(validCron) }
-        if let runtime=IOSApplicationRuntime.shared,
-           let result=try? runtime.executeAgentCommand(.object(["type":.string("query_automation_occurrences"),"input":.object(queryInput)])) {
-            struct Page:Decodable {struct Item:Decodable {let scheduled_for_ms:Int64};let occurrences:[Item]}
-            if let page = try? JSONDecoder().decode(Page.self,from:JSONEncoder().encode(result)) {
-                return page.occurrences.map {Date(timeIntervalSince1970:Double($0.scheduled_for_ms)/1000)}
-            }
-        }
-        // Fallback directly to Rust Core's 5-field cron/recurrence planner (`nola_core_automation_plan_json`).
-        var coreReq: [String: Any] = [
-            "frequency": freq,
-            "weekday": (weekday + 5) % 7 + 1,
-            "now_ms": epochMilliseconds(after),
-            "timezone_offset_secs": TimeZone.current.secondsFromGMT(for: after),
-            "count": max(1, min(limit, 20))
-        ]
-        if let time { coreReq["time"] = time }
-        if let validCron { coreReq["cron"] = validCron }
-        if let plan = appleCorePlanAutomation(coreReq),
-           let runs = plan["upcoming_runs_ms"] as? [NSNumber] {
-            let throughMs = epochMilliseconds(through)
-            return runs.compactMap { num -> Date? in
-                let ms = num.int64Value
-                guard ms <= throughMs else { return nil }
-                return Date(timeIntervalSince1970: Double(ms) / 1000.0)
-            }
-        }
-        if freq == "custom_cron", let validCron,
-           let next = ScheduledTimeParser.nextCronDate(expression: validCron, after: after),
-           next <= through {
-            return [next]
-        }
-        throw IOSApplicationRuntimeError.invalidResponse
-    }
-
     private func executeScheduledURLActions(
         isBackground: Bool,
         pastWindow: TimeInterval,
@@ -1315,13 +1223,13 @@ public final class Scheduler {
         ,
         sourcesOverride: [URLDataSource]? = nil,
         respectQuietHours: Bool = true,
-        dedupeKeyMode: ScheduledActionDedupeKeyMode = .daily,
+        dedupeKeyMode: ScheduledActionDedupeKeyMode = .scheduled,
         manualRunID: String? = nil
     ) async -> [RawEvent] {
         await recoverBoundAutomationExecutions()
         guard let fetcher = container.urlFetcher else { return [] }
 
-        let scheduledSources = sourcesOverride ?? fetcher.getScheduledSources()
+        let scheduledSources = sourcesOverride ?? fetcher.getConfiguredScheduledSources()
         guard !scheduledSources.isEmpty else { return [] }
 
         // Even if quiet hours, we still fetch so later summary (if run) has data.
@@ -1334,23 +1242,19 @@ public final class Scheduler {
         var allEvents: [RawEvent] = []
         let now = Date()
 
-        func scheduledAnchor(for source: URLDataSource, now: Date) throws -> Date {
-            if source.scheduleFrequency == "once", let target=source.scheduledDate {return target}
-            guard let anchor=try canonicalOccurrenceDates(source,after:now.addingTimeInterval(-8*86400),
-                through:now.addingTimeInterval(5*60),limit:16).last else {throw IOSApplicationRuntimeError.invalidResponse}
-            return anchor
-        }
-
         for source in scheduledSources {
             let runStartedAt = Date()
             let actionId = source.id.uuidString
-            guard let anchor = try? ((dedupeKeyMode == .daily) ? scheduledAnchor(for: source, now: now) : runStartedAt) else {continue}
+            guard let anchor = dedupeKeyMode == .scheduled ? source.dueOccurrence(at: now) : runStartedAt else { continue }
             let anchorDay = DateFormatter.dayFormatter.string(from: anchor)
             let urlRange = DateInterval(start: anchor.addingTimeInterval(-pastWindow), end: anchor.addingTimeInterval(futureWindow))
             let dedupeKey: String = {
                 switch dedupeKeyMode {
-                case .daily:
-                    return "scheduled_action:url:\(actionId):\(anchorDay)"
+                case .scheduled:
+                    let frequency = ScheduledTimeParser.normalizeFrequency(source.scheduleFrequency)
+                    let multiple = frequency == "hourly" || frequency == "custom_cron" || frequency?.hasPrefix("every_") == true
+                    let slot = multiple ? String(epochMilliseconds(anchor)) : anchorDay
+                    return "scheduled_action:url:\(actionId):\(slot)"
                 case .manualPerRun:
                     return "scheduled_action:url:\(actionId):manual:\(manualRunID ?? UUID().uuidString)"
                 }
@@ -1366,9 +1270,9 @@ public final class Scheduler {
             let runStartedAtMs = epochMilliseconds(runStartedAt)
             let enqueuedRun: IOSCanonicalAutomationRun
             let executionSpec = IOSAutomationExecutionSpec(
-                prompt: ScheduledURLActionAgentRequest.configuredPrompt(userPrompt: source.userPrompt, sourceDescription: source.sourceDescription),
-                executionScope: .deviceLocal(hostID: "ios-device"), permissionProfile: "cautious",
-                modelSelection: "use_current_default_at_admission", contextRefs: [.init(kind: "web_source", id: actionId)], skillRefs: [],
+                prompt: ScheduledURLActionAgentRequest.configuredPrompt(userPrompt: source.userPrompt),
+                executionScope: .deviceLocal(hostID: AgentCoreRuntimeConfig.localHostID), permissionProfile: "cautious",
+                modelSelection: source.preferredModel ?? "use_current_default_at_admission", contextRefs: [.init(kind: "web_source", id: actionId)], skillRefs: [],
                 format: source.format.rawValue, cron: source.scheduleCron, notifyChannelId: source.notifyChannelId)
             let definition: IOSCanonicalAutomationDefinition
             let executionIdentity: IOSAutomationExecutionIdentity
@@ -1549,7 +1453,7 @@ public final class Scheduler {
 
                 // Best-effort report generation (skip when quiet hours)
                 if isQuiet {
-                    persistRun(status: .skipped, reason: "quiet_hours", details: "events=\(filtered.count)", eventsCount: filtered.count, retryCount: computedRetryCount)
+                    persistRun(status: .skipped, reason: "quiet_hours", details: nil, eventsCount: filtered.count, retryCount: computedRetryCount)
                     continue
                 }
 
@@ -1557,14 +1461,11 @@ public final class Scheduler {
                 let preprocessed = preprocessor.process(filtered)
                 guard !preprocessed.isEmpty else {
                     container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.1118cd82", comment: "AUTOGEN"), metadata: ["source": source.name])
-                    persistRun(status: .skipped, reason: "no_events", details: "events=0", eventsCount: 0, retryCount: computedRetryCount)
+                    persistRun(status: .skipped, reason: "no_events", details: nil, eventsCount: 0, retryCount: computedRetryCount)
                     continue
                 }
 
                 let iso = ISO8601DateFormatter()
-                let startStr = iso.string(from: anchor.addingTimeInterval(-pastWindow))
-                let endStr = iso.string(from: anchor.addingTimeInterval(futureWindow))
-                let dateRange = ModelInput.DateRange(start: startStr, end: endStr)
                 let candidates: [ModelInput.Candidate] = preprocessed.prefix(20).map { ev in
                     let contentSnippet: String? = {
                         guard ev.source == .url else { return nil }
@@ -1597,17 +1498,14 @@ public final class Scheduler {
                         sourceName: source.name,
                         sourceURL: source.url,
                         userPrompt: source.userPrompt,
-                        sourceDescription: source.sourceDescription,
-                        dedupeKey: dedupeKey,
                         observedAt: Date(),
-                        dateRange: dateRange,
                         candidates: candidates
                     )
                 } catch {
                     persistRun(
                         status: .failed,
                         reason: "reference_encoding_failed",
-                        details: "events=\(filtered.count)",
+                        details: nil,
                         errorMessage: error.localizedDescription,
                         eventsCount: filtered.count,
                         shouldRetry: false,
@@ -1616,14 +1514,7 @@ public final class Scheduler {
                     continue
                 }
 
-                let didOverrideLocalModel = applyPreferredLocalModelIfNeeded(for: source)
-                let effectiveModelId = effectiveModelIdentifier(for: source)
-                defer {
-                    if didOverrideLocalModel {
-                        container.reconfigureIfPossible()
-                    }
-                }
-
+                let effectiveModelId = source.preferredModel ?? ModelSelectionManager.getLastSelectedModel()?.id
                 let llmStart = Date()
                 do {
                     guard let chatManager = container.chatManager else {
@@ -1674,7 +1565,7 @@ public final class Scheduler {
                     // Avoid duplicate sends within throttle window
                     if rules.wasRecentlySent(dedupeKey) {
                         container.logger.log(.debug, "Scheduler", NSLocalizedString("autogen.Scheduler.f7c89d47", comment: "AUTOGEN"), metadata: ["dedupeKey": dedupeKey, "source": source.name])
-                        persistRun(status: .skipped, reason: "deduped", details: "events=\(filtered.count)", retryCount: computedRetryCount)
+                        persistRun(status: .skipped, reason: "deduped", details: nil, eventsCount: filtered.count, retryCount: computedRetryCount)
                         continue
                     }
 
@@ -1716,7 +1607,7 @@ public final class Scheduler {
                     let entry = URLDataSource.HistoryEntry(
                         dedupeKey: dedupeKey,
                         title: String(reportText.prefix(240)),
-                        details: "events=\(filtered.count)",
+                        details: nil,
                         eventId: reportEvent.id,
                         priority: priority,
                         tokensUsed: tokensUsed,
@@ -1748,7 +1639,7 @@ public final class Scheduler {
                             modelUsed: effectiveModelId,
                             tokensUsed: tokensUsed,
                             processingDurationSec: duration,
-                            details: "events=\(filtered.count)",
+                            details: nil,
                             eventsCount: filtered.count,
                             resultJournalId: journalId,
                             retryCount: computedRetryCount
@@ -1766,7 +1657,7 @@ public final class Scheduler {
                     persistRun(
                         status: .failed,
                         reason: "llm_failed",
-                        details: "events=\(filtered.count)",
+                        details: nil,
                         errorMessage: error.localizedDescription,
                         eventsCount: filtered.count,
                         nextEligibleAt: nextEligible,
@@ -1781,7 +1672,7 @@ public final class Scheduler {
     }
 
     private enum ScheduledActionDedupeKeyMode {
-        case daily
+        case scheduled
         case manualPerRun
     }
 
@@ -1847,39 +1738,6 @@ public final class Scheduler {
         case .bool(let value): return value ? "true" : "false"
         case .null, .array, .object: return event.title
         }
-    }
-
-    private func effectiveModelIdentifier(for source: URLDataSource) -> String? {
-        let preferred = source.preferredModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let preferred, !preferred.isEmpty {
-            return preferred
-        }
-        return container.chatManager?.getCurrentModel()?.id
-    }
-
-    private func applyPreferredLocalModelIfNeeded(for source: URLDataSource) -> Bool {
-        guard let preferredRaw = source.preferredModel?.trimmingCharacters(in: .whitespacesAndNewlines), !preferredRaw.isEmpty else { return false }
-        guard let modelService = container.llmClient as? ModelService else { return false }
-
-        let desiredModel: LMModel? = {
-            if let mType = ModelDownloader.ModelType(rawValue: preferredRaw),
-               let mlxName = mType.mlxModelName,
-               let lm = MLXService.availableModels.first(where: { $0.name == mlxName }) {
-                return lm
-            }
-
-            if let mTypeByMLX = ModelDownloader.ModelType.allCases.first(where: { $0.mlxModelName == preferredRaw }),
-               let mlxName = mTypeByMLX.mlxModelName,
-               let lm = MLXService.availableModels.first(where: { $0.name == mlxName }) {
-                return lm
-            }
-
-            return MLXService.availableModels.first(where: { $0.id == preferredRaw || $0.name == preferredRaw })
-        }()
-
-        guard let desiredModel else { return false }
-        modelService.useLocalProvider(model: desiredModel)
-        return true
     }
 
     /// Determine if an error is retryable (network/timeout) vs permanent (auth/parse)

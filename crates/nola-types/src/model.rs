@@ -69,6 +69,11 @@ impl ModelProtocol {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCapabilities {
+    /// Runtime-only policy from the selected connection. Never persist it in provider defaults.
+    #[serde(skip)]
+    pub chat_output_token_field: Option<ChatTokenLimit>,
+    #[serde(skip)]
+    pub sampling_requires_no_reasoning: bool,
     #[serde(default = "default_true", alias = "tool_calls")]
     pub tool_calls: bool,
     #[serde(default = "default_true", alias = "image_input")]
@@ -94,6 +99,8 @@ fn default_true() -> bool {
 impl Default for ModelCapabilities {
     fn default() -> Self {
         Self {
+            chat_output_token_field: None,
+            sampling_requires_no_reasoning: false,
             tool_calls: true,
             image_input: true,
             native_pdf_input: false,
@@ -133,10 +140,38 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatTokenLimit {
+    MaxTokens,
+    MaxCompletionTokens,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolChoice {
+    Auto,
+    Disabled,
+    Required,
+    Named(String),
+}
+
 /// Optional generation parameters forwarded to compatible LLM wire adapters.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerationParams {
+    // These controls are bound to the current tool catalog, never persisted in model defaults.
+    #[serde(skip)]
+    pub tool_choice: Option<ToolChoice>,
+    #[serde(skip)]
+    pub parallel_tool_calls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_output_token_field: Option<ChatTokenLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_thinking: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -327,33 +362,29 @@ pub struct TokenUsage {
 }
 
 impl TokenUsage {
-    pub fn cache_hit_rate_bps(&self) -> u32 {
-        if self.input_tokens == 0 {
-            return 0;
-        }
-        ((self.cache_read_tokens.saturating_mul(10_000)) / self.input_tokens).min(10_000) as u32
+    pub fn accumulate(&mut self, step: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(step.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(step.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(step.cache_read_tokens);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(step.cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(step.reasoning_tokens);
+        self.usage_reported |= step.usage_reported;
     }
 
-    /// Normalized prompt-cache hit rate in basis points (`0..=10_000`).
-    /// Returns `None` when usage is unreported or the input-token denominator is zero.
-    /// When `input_excludes_cache` is true (e.g. Anthropic Messages API, where
-    /// `input_tokens` only counts uncached tokens), divides `cache_read_tokens` by
-    /// `input_tokens + cache_read_tokens + cache_write_tokens`.
-    pub fn cache_hit_rate_bps_normalized(&self, input_excludes_cache: bool) -> Option<u32> {
-        if !self.usage_reported {
-            return None;
-        }
-        let denom = if input_excludes_cache {
-            self.input_tokens
-                .saturating_add(self.cache_read_tokens)
-                .saturating_add(self.cache_write_tokens)
+    pub fn prompt_tokens(&self, input_excludes_cache: bool) -> u64 {
+        if input_excludes_cache || self.cache_read_tokens > self.input_tokens || self.cache_write_tokens > 0 {
+            self.input_tokens.saturating_add(self.cache_read_tokens).saturating_add(self.cache_write_tokens)
         } else {
             self.input_tokens
-        };
-        if denom == 0 {
+        }
+    }
+
+    pub fn cache_hit_rate_bps_normalized(&self, input_excludes_cache: bool) -> Option<u32> {
+        let input = self.prompt_tokens(input_excludes_cache);
+        if input == 0 || (!self.usage_reported && self.cache_read_tokens == 0) {
             return None;
         }
-        Some(((self.cache_read_tokens.saturating_mul(10_000)) / denom).min(10_000) as u32)
+        Some(((self.cache_read_tokens as u128 * 10_000) / input as u128).min(10_000) as u32)
     }
 }
 

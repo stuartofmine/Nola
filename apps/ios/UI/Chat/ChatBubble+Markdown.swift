@@ -4,7 +4,6 @@
 //
 import SwiftUI
 import UIKit
-import BeautifulMermaid
 import SwiftMath
 
 enum ChatMarkdownDisplayNormalizer {
@@ -328,7 +327,7 @@ struct ChatMarkdownView: View {
             if isMutableTail {
                 ChatMarkdownCodeBlock(language: "mermaid", text: text)
             } else {
-                ChatMarkdownMermaidBlock(source: text)
+                AppleMermaidV11DiagramView(source: text)
             }
         case .table(let table):
             ChatMarkdownTableBlock(table: table)
@@ -690,135 +689,6 @@ private struct ChatMarkdownTableBlock: View {
         }
     }
 }
-
-
-private struct ChatMarkdownMermaidBlock: View {
-    let source: String
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var parseError: Error?
-    @State private var diagramBounds: CGRect = .zero
-    @State private var copied = false
-
-    private func copySource() {
-        UIPasteboard.general.string = source
-        copied = true
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.5))
-            copied = false
-        }
-    }
-
-    var body: some View {
-        Group {
-            if AppleMermaidV11Support.isAvailable {
-                AppleMermaidV11DiagramView(source: source)
-            } else if parseError == nil {
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        Label {
-                            Text(verbatim: "Mermaid")
-                        } icon: {
-                            Image(systemName: "point.3.connected.trianglepath.dotted")
-                        }
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        Button {
-                            copySource()
-                        } label: {
-                            Label(
-                                copied ? String(localized: "Copied") : String(localized: "Copy"),
-                                systemImage: copied ? "checkmark" : "doc.on.doc"
-                            )
-                            .font(.system(size: 11, weight: .medium))
-                            .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(copied ? Color.green : Color.secondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.038))
-                    Divider().opacity(0.5)
-                    ScrollView(.horizontal, showsIndicators: true) {
-                        MermaidDiagramView(
-                            source: source,
-                            theme: mermaidTheme,
-                            parseError: $parseError,
-                            diagramBounds: $diagramBounds
-                        )
-                        .frame(width: renderedDiagramSize.width, height: renderedDiagramSize.height)
-                        .padding(12)
-                    }
-                    .frame(height: containerHeight)
-                }
-            } else {
-                ChatMarkdownCodeBlock(language: "mermaid", text: source)
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .fill(DesignTokens.primaryColor.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .stroke(DesignTokens.borderColor, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        .onChange(of: source) { _, _ in
-            parseError = nil
-            diagramBounds = .zero
-        }
-        .onChange(of: colorScheme) { _, _ in
-            diagramBounds = .zero
-        }
-    }
-
-    private var mermaidTheme: DiagramTheme {
-        let theme = colorScheme == .dark
-            ? DiagramTheme(
-                background: BMColor(hex: "#0b0f17"),
-                foreground: BMColor(hex: "#f1f5f9"),
-                line: BMColor(hex: "#38bdf8"),
-                accent: BMColor(hex: "#38bdf8"),
-                muted: BMColor(hex: "#64748b")
-            )
-            : DiagramTheme(
-                background: BMColor(hex: "#fafcff"),
-                foreground: BMColor(hex: "#0f172a"),
-                line: BMColor(hex: "#0284c7"),
-                accent: BMColor(hex: "#0284c7"),
-                muted: BMColor(hex: "#64748b")
-            )
-        return theme.withTransparent(true)
-    }
-
-    private var diagramSize: CGSize {
-        guard diagramBounds.width > 0, diagramBounds.height > 0 else {
-            return CGSize(width: 300, height: 180)
-        }
-        return CGSize(
-            width: max(300, ceil(diagramBounds.width)),
-            height: max(180, ceil(diagramBounds.height))
-        )
-    }
-
-    private var renderedDiagramSize: CGSize {
-        let maxContentHeight: CGFloat = 336
-        let base = diagramSize
-        guard base.height > maxContentHeight else { return base }
-        let scale = maxContentHeight / base.height
-        return CGSize(
-            width: max(300, ceil(base.width * scale)),
-            height: maxContentHeight
-        )
-    }
-
-    private var containerHeight: CGFloat {
-        min(360, max(180, diagramSize.height + 24))
-    }
-}
-
 
 enum ChatMarkdownBlock {
     case heading(level: Int, text: String)

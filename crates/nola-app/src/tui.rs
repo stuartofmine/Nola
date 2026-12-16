@@ -40,7 +40,7 @@ use nola_engine::{
 };
 use nola_llm::{CallParams, LlmClient, LlmError, PrivacyRedactor};
 use nola_mcp::{
-    run_interactive_oauth_flow_with_options, McpManager, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
+    run_interactive_oauth_flow_with_options, DEFAULT_OAUTH_CALLBACK_TIMEOUT,
 };
 use nola_modules::local_models_plugins::find_binary_on_path;
 use nola_modules::{
@@ -51,10 +51,10 @@ use nola_modules::{
 };
 use nola_store::{Store, Vault};
 use nola_tools::{
-    extract_document_text_from_bytes, SandboxMode, ToolContext, ToolHandler, ToolRegistry,
+    extract_document_text_from_bytes, SandboxMode, ToolContext, ToolRegistry,
 };
 use nola_types::{
-    new_id, now_ms, sha256_hex, AgentRoom, ExpertPeer, FrozenSystemBlock, GoalStatus,
+    new_id, now_ms, sha256_hex, AgentRoom, ExpertPeer, GoalStatus,
     HistoryMessage, HostCapabilities, MediaAttachment, MemoryItem, ModelCapabilities,
     ModelProtocol, ModelRouteConfig, ModelStreamDelta, NormalizedModelResponse, PermissionProfile,
     Session, StructuredModelRequest, TokenUsage, ToolModelPayload,
@@ -63,7 +63,7 @@ use serde_json::{json, Value};
 
 use crate::config::{
     connection_has_api_key, default_vault_path, load_active_config,
-    resolve_fallback_routes, resolve_model_route, AppliedConfig, DefaultModelSelection,
+    fallback_resolver, AppliedConfig, DefaultModelSelection,
 };
 
 pub(crate) mod i18n;
@@ -157,6 +157,10 @@ impl TuiModelCaller {
 }
 
 impl ModelCaller for TuiModelCaller {
+    fn expert_route(&self, store: &Store, parent: &ModelRouteConfig, selection: &str) -> Result<ModelRouteConfig, String> {
+        self.inner.expert_route(store, parent, selection)
+    }
+
     fn discloses_externally(&self, route: &ModelRouteConfig) -> bool {
         self.inner.discloses_externally(route)
     }
@@ -2960,7 +2964,11 @@ impl TuiApp {
                     None => mid.to_string(),
                 };
                 let mut route = self.route_snapshot();
-                apply_tui_model_override(&self.cfg, &mut route, &target);
+                if let Some((conn, model)) = self.cfg.model_selection(&target) {
+                    route = self.cfg.configured_route(conn, model);
+                } else {
+                    route.model = target.to_owned();
+                }
                 self.update_route(route);
             }
         }
@@ -3147,6 +3155,10 @@ impl TuiApp {
             Ok(selected) => selected,
             Err(error) => { self.push_error(error); return; }
         };
+        let directory = match crate::turn_context::expert_blocks(&self.store, std::iter::empty(), "", true) {
+            Ok(blocks) => blocks,
+            Err(error) => { self.push_error(error); return; }
+        };
         if let Some((from, latest)) = edit {
             match self.store.replace_user_turn(&self.session_id, from, latest, json!({"content": raw_prompt})) {
                 Ok(true) => {
@@ -3242,33 +3254,9 @@ impl TuiApp {
 
         let mut frozen_blocks =
             crate::config::frozen_system_blocks_with_options(&self.workspace, &self.cfg, true, false);
-        if let Ok(peers) = self.callable_experts() {
-            if !peers.is_empty() {
-                let mut dir_lines = vec![
-                    "Saved Experts Directory (invoke via `delegate_expert` or `spawn_agent(expert=...)` when specialized work helps):".to_string(),
-                ];
-                for p in &peers {
-                    let tools = if p.allowed_tools.is_empty() {
-                        "all tools".to_string()
-                    } else {
-                        p.allowed_tools.join(", ")
-                    };
-                    dir_lines.push(format!(
-                        "- @{} (id={}, role={}): tools=[{}]",
-                        p.name, p.id, p.role, tools
-                    ));
-                }
-                frozen_blocks.push(FrozenSystemBlock {
-                    id: "saved_experts_directory".into(),
-                    text: dir_lines.join("\n"),
-                });
-            }
-        }
+        frozen_blocks.extend(directory);
         if !selected.is_empty() {
-            frozen_blocks.push(FrozenSystemBlock {
-                id: "active_expert_mentions".into(),
-                text: format!("The user selected these expert IDs: {}. Delegate the requested work to each via delegate_expert and use their results to answer the user.", json!(selected)),
-            });
+            frozen_blocks.push(crate::turn_context::delegation_block(json!(selected)));
         }
 
         let route = self.route_snapshot();
@@ -3502,7 +3490,7 @@ impl TuiApp {
                 self.last_usage = Some(step_usage.clone());
                 if turn_usage.input_tokens > 0 || turn_usage.cache_read_tokens > 0 {
                     self.last_reply_usage = Some(turn_usage.clone());
-                    accumulate_token_usage(&mut self.session_usage, &turn_usage);
+                    self.session_usage.accumulate(&turn_usage);
                 }
                 if res.cancelled {
                     self.push_system(self.locale.t("Turn cancelled.", "当前轮次已中断。"));
@@ -4045,7 +4033,7 @@ impl TuiApp {
             "/paste" => self.cmd_paste(),
             "/skills" => {
                 let skills = nola_modules::skills::discover_skills_detailed(
-                    Some(&self.store),
+                    &self.store,
                     &self.workspace,
                     self.suite.user_home.as_deref(),
                 );
@@ -4243,73 +4231,14 @@ impl TuiApp {
 
         let prev_effort = route.reasoning_effort.clone();
         let mut matched = false;
-        for conn in &self.cfg.llm.connections {
-            for m in &conn.models {
-                let full_id = format!("{}:{}", conn.id, m.id);
-                if m.id == arg || full_id == arg {
-                    let mut next_cfg = self.cfg.clone();
-                    next_cfg.llm.default_model = Some(DefaultModelSelection {
-                        connection: conn.id.clone(),
-                        model: m.id.clone(),
-                    });
-                    if let Ok(mut resolved) = resolve_model_route(&next_cfg) {
-                        if resolved.reasoning_effort.is_none() {
-                            resolved.reasoning_effort = prev_effort.clone();
-                        }
-                        route = resolved;
-                        matched = true;
-                        break;
-                    }
-                }
+        if let Some((conn, name)) = self.cfg.model_selection(arg) {
+            route = self.cfg.configured_route(conn, name);
+            if route.reasoning_effort.is_none() {
+                route.reasoning_effort = prev_effort.clone();
             }
-            if matched {
-                break;
-            }
-        }
-        if !matched {
-            if let Some((conn_id, model_id)) = arg.split_once(':') {
-                let conn_id = conn_id.trim();
-                let model_id = model_id.trim();
-                if !conn_id.is_empty()
-                    && !model_id.is_empty()
-                    && self.cfg.llm.connections.iter().any(|c| c.id == conn_id)
-                {
-                    let mut next_cfg = self.cfg.clone();
-                    if let Some(conn) = next_cfg
-                        .llm
-                        .connections
-                        .iter_mut()
-                        .find(|c| c.id == conn_id)
-                    {
-                        if !conn.models.iter().any(|m| m.id == model_id) {
-                            conn.models.push(crate::config::ModelEntry {
-                                id: model_id.to_string(),
-                                context_window: None,
-                                compact_threshold_tokens: None,
-                                max_output_tokens: None,
-                                temperature: None,
-                                top_p: None,
-                                top_k: None,
-                                reasoning_effort: None,
-                                capabilities: None,
-                            });
-                        }
-                    }
-                    next_cfg.llm.default_model = Some(DefaultModelSelection {
-                        connection: conn_id.to_string(),
-                        model: model_id.to_string(),
-                    });
-                    if let Ok(mut resolved) = resolve_model_route(&next_cfg) {
-                        if resolved.reasoning_effort.is_none() {
-                            resolved.reasoning_effort = prev_effort.clone();
-                        }
-                        resolved.model = model_id.to_string();
-                        route = resolved;
-                        matched = true;
-                    }
-                }
-            }
-            if !matched {
+            matched = true;
+        } else {
+            {
                 if let Some((conn_id, model_id)) = arg.split_once(':') {
                     let conn_id = conn_id.trim();
                     let model_id = model_id.trim();
@@ -8954,26 +8883,13 @@ fn workspace_registry(
     subagents: &Arc<SubagentManager>,
     planning: &Arc<PlanningState>,
 ) -> Arc<ToolRegistry> {
-    let mut registry = ToolRegistry::with_builtin_tools();
-    suite.register_tools(&mut registry);
+    let mut registry = suite.tool_registry();
     // Terminal TUI cannot render graphical A2UI cards; use `request_user_input` instead.
     registry.unregister("render_ui_surface");
     registry.unregister("delete_ui_surface");
 
     // Wire enabled MCP servers into TUI tool registry using the active db's isolated vault.
-    let mut discovered_mcp_tools: Vec<Arc<dyn ToolHandler>> = Vec::new();
-    if let Ok(servers) = effective_mcp_servers(&suite.store, &suite.workspace_root) {
-        let vault = Vault::open(default_vault_path(db_path)).ok().map(Arc::new);
-        let mcp = Arc::new(McpManager::new(vault));
-        for srv in servers.into_iter().filter(|s| s.enabled) {
-            if let Ok(tools) = mcp.discover_tools(&srv) {
-                for t in tools {
-                    discovered_mcp_tools.push(Arc::clone(&t));
-                    registry.register(t);
-                }
-            }
-        }
-    }
+    let discovered_mcp_tools = crate::tool_catalog::local_mcp(suite, &mut registry, db_path);
 
     subagents.set_tool_factory(Some(crate::build_subagent_tool_factory(
         suite,
@@ -9024,18 +8940,15 @@ pub fn run_tui(
     let git_root = detect_git_root(workspace);
     let git_branch = detect_git_branch(workspace);
     let cfg = load_active_config(&store);
-    let mut route = resolve_model_route(&cfg)?;
-    if let Some(ref model_override) = launch.model {
-        apply_tui_model_override(&cfg, &mut route, model_override);
-    }
-    if let Some(ref ep_override) = launch.endpoint {
-        route.endpoint = ep_override.clone();
+    let mut route = cfg.selected_route(None, launch.model.as_deref())?;
+    if let Some(endpoint) = launch.endpoint.as_deref() {
+        route = cfg.endpoint_route(endpoint, &route.model, None);
     }
 
     let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     let (worker_tx, worker_rx) = mpsc::channel::<WorkerMsg>();
 
-    let fallbacks = resolve_fallback_routes(&cfg);
+    let fallbacks = fallback_resolver(&cfg);
     let live_route = Arc::new(Mutex::new(route.clone()));
     let last_step_usage = Arc::new(Mutex::new(None::<TokenUsage>));
     let retry_tx = Mutex::new(worker_tx.clone());
@@ -9045,7 +8958,7 @@ pub fn run_tui(
             .with_local_runtime_verifier(nola_modules::LocalModelProcessManager::verifies_local_route)
             .with_fallbacks(fallbacks.clone())
             .with_retry_notice(move |notice| {
-                let msg = notice.display_message();
+                let msg = notice.display_message(locale.code());
                 if interactive {
                     if let Ok(guard) = retry_tx.lock() {
                         let _ = guard.send(WorkerMsg::Notice {
@@ -9292,8 +9205,7 @@ pub fn run_tui(
                 let _ = persist_session_profile(&app.store, &sess.id, app.permission_profile);
             }
             if let Some(endpoint) = launch.endpoint {
-                let mut resumed = app.route_snapshot();
-                resumed.endpoint = endpoint;
+                let resumed = app.cfg.endpoint_route(&endpoint, &app.route_snapshot().model, None);
                 app.update_route(resumed);
             }
         } else {
@@ -9530,26 +9442,6 @@ fn extract_git_stdout(res: &nola_types::ToolExecutionResult) -> String {
         return s.to_string();
     }
     res.payload.to_model_string()
-}
-
-fn apply_tui_model_override(cfg: &AppliedConfig, route: &mut ModelRouteConfig, arg: &str) {
-    for conn in &cfg.llm.connections {
-        for m in &conn.models {
-            let full_id = format!("{}:{}", conn.id, m.id);
-            if m.id == arg || full_id == arg {
-                let mut next_cfg = cfg.clone();
-                next_cfg.llm.default_model = Some(DefaultModelSelection {
-                    connection: conn.id.clone(),
-                    model: m.id.clone(),
-                });
-                if let Ok(resolved) = resolve_model_route(&next_cfg) {
-                    *route = resolved;
-                    return;
-                }
-            }
-        }
-    }
-    route.model = arg.to_string();
 }
 
 struct TempFileCleanupGuard(PathBuf);
@@ -9914,38 +9806,9 @@ fn approval_choice_at(index: usize) -> ApprovalChoice {
     }
 }
 
-fn accumulate_token_usage(dst: &mut TokenUsage, src: &TokenUsage) {
-    dst.input_tokens = dst.input_tokens.saturating_add(src.input_tokens);
-    dst.output_tokens = dst.output_tokens.saturating_add(src.output_tokens);
-    dst.cache_read_tokens = dst.cache_read_tokens.saturating_add(src.cache_read_tokens);
-    dst.cache_write_tokens = dst
-        .cache_write_tokens
-        .saturating_add(src.cache_write_tokens);
-    dst.reasoning_tokens = dst.reasoning_tokens.saturating_add(src.reasoning_tokens);
-    dst.usage_reported |= src.usage_reported
-        || src.input_tokens > 0
-        || src.output_tokens > 0
-        || src.cache_read_tokens > 0;
-}
-
 fn compute_cache_hit_pct(usage: &TokenUsage, protocol: ModelProtocol) -> Option<f64> {
-    if usage.input_tokens == 0 && usage.cache_read_tokens == 0 {
-        return None;
-    }
-    let excludes_cache = matches!(protocol, ModelProtocol::AnthropicMessages)
-        || usage.cache_read_tokens > usage.input_tokens;
-    let denom = if excludes_cache {
-        usage
-            .input_tokens
-            .saturating_add(usage.cache_read_tokens)
-            .saturating_add(usage.cache_write_tokens)
-    } else {
-        usage.input_tokens
-    };
-    if denom == 0 {
-        return None;
-    }
-    Some(((usage.cache_read_tokens as f64 / denom as f64) * 100.0).clamp(0.0, 100.0))
+    usage.cache_hit_rate_bps_normalized(protocol == ModelProtocol::AnthropicMessages)
+        .map(|bps| bps as f64 / 100.0)
 }
 
 fn to_superscript_digits(raw: &str) -> String {
@@ -11082,6 +10945,13 @@ fn format_redacted_tui_config(
 /// Convert a `compact_session_now` result into a `(is_error, text)` transcript notice.
 fn compact_outcome_notice(res: Result<Value, String>, locale: TuiLocale) -> (bool, String) {
     match res {
+        Ok(val) if val["compacted"] == false => (false, locale.pick([
+            "No space saved. Conversation unchanged.", "未节省上下文空间，已保留原对话。",
+            "未節省上下文空間，已保留原對話。", "容量を削減できなかったため、会話をそのまま保持しました。",
+            "공간을 절약할 수 없어 대화를 그대로 유지했습니다.", "Kein Platz gespart. Gespräch unverändert.",
+            "No se ahorró espacio. Conversación sin cambios.", "Aucun espace gagné. Conversation inchangée.",
+            "Место не сэкономлено. Диалог не изменён.",
+        ]).to_owned()),
         Ok(val) => {
             let before = val["before_messages"].as_u64().unwrap_or(0);
             let after = val["after_messages"].as_u64().unwrap_or(0);

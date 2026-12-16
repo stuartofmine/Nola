@@ -10,7 +10,7 @@ final class MacRemoteTaskObservationCoordinator {
         case projection(
             conversationID: String,
             taskID: String,
-            projection: MacCoreTaskProjection
+            projection: AgentCoreTaskProjection
         )
         case summary(conversationID: String, item: AppleHostTaskListItem)
         case failure(conversationID: String, taskID: String, detail: String)

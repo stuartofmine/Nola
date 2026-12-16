@@ -3,7 +3,7 @@ package com.nola.ui.screen.chat
 import com.nola.R
 import com.nola.core.AgentCoreTaskHandle
 import com.nola.domain.projection.ConversationProjectionV1
-import java.util.Locale
+import com.nola.data.local.CorePresentationPolicy
 
 /** Task placement comes from the canonical publication, including after cold replay.
  * The task handle supplies current state; it cannot attach itself to another message. */
@@ -26,6 +26,8 @@ internal enum class AndroidExecutionStage {
     GIT,
     COMMAND,
     WEB,
+    SKILL,
+    DESKTOP,
     MEMORY,
     SAVING_MEMORY,
     DELEGATING,
@@ -40,6 +42,8 @@ internal enum class AndroidExecutionStage {
         GIT -> R.string.execution_stage_git_live
         COMMAND -> R.string.execution_stage_command_live
         WEB -> R.string.execution_stage_web_live
+        SKILL -> R.string.execution_stage_skill_live
+        DESKTOP -> R.string.execution_stage_desktop_live
         MEMORY -> R.string.execution_stage_memory_live
         SAVING_MEMORY -> R.string.execution_stage_saving_memory_live
         DELEGATING -> R.string.execution_stage_delegating_live
@@ -55,6 +59,8 @@ internal enum class AndroidExecutionStage {
         GIT -> R.string.execution_stage_git_done
         COMMAND -> R.string.execution_stage_command_done
         WEB -> R.string.execution_stage_web_done
+        SKILL -> R.string.execution_stage_skill_done
+        DESKTOP -> R.string.execution_stage_desktop_done
         MEMORY -> R.string.execution_stage_memory_done
         SAVING_MEMORY -> R.string.execution_stage_saving_memory_done
         DELEGATING -> R.string.execution_stage_delegating_done
@@ -70,6 +76,8 @@ internal enum class AndroidExecutionStage {
         GIT -> R.string.execution_stage_git_header
         COMMAND -> R.string.execution_stage_command_header
         WEB -> R.string.execution_stage_web_header
+        SKILL -> R.string.execution_stage_skill_header
+        DESKTOP -> R.string.execution_stage_desktop_header
         MEMORY -> R.string.execution_stage_memory_header
         SAVING_MEMORY -> R.string.execution_stage_saving_memory_header
         DELEGATING -> R.string.execution_stage_delegating_header
@@ -79,141 +87,34 @@ internal enum class AndroidExecutionStage {
     }
 
     companion object {
-        private val READING_EXACT = setOf(
-            "read_file", "view_file", "view_file_outline", "view_code_item",
-            "list_dir", "list_directory", "workspace_list", "directory_list",
-            "read_document", "inspect", "stat", "tree", "get_symbols",
-            "read_skill_file", "files_read",
-        )
-        private val SEARCHING_EXACT = setOf(
-            "find_by_name", "find_files", "glob", "grep", "grep_search",
-            "ripgrep", "search_files", "search_code", "code_search",
-        )
-        private val EDITING_EXACT = setOf(
-            "write_file", "write_to_file", "edit_file", "replace_file_content",
-            "multi_replace_file_content", "apply_patch", "patch_file", "create_file",
-            "delete_file", "move_file", "rename_file", "mkdir", "format_file",
-            "insert_text", "modify_file", "files_write",
-        )
-        private val GIT_EXACT = setOf(
-            "git", "git_status", "git_diff", "git_log", "git_commit",
-            "git_branch", "git_checkout", "git_push", "git_pull",
-            "git_merge", "git_rebase", "git_stash", "git_blame", "git_show",
-        )
-        private val COMMAND_EXACT = setOf(
-            "bash", "shell", "run_command", "exec", "terminal", "pty",
-            "pty_exec", "pty_write", "pty_screenshot", "pty_close",
-            "command_status", "send_command_input", "run_script",
-            "execute_code", "code_mode", "quickjs",
-        )
-        private val WEB_EXACT = setOf(
-            "web_search", "search_web", "web_fetch", "fetch_url", "read_url",
-            "open_url", "native_browser", "find_github_skill",
-        )
-        private val MEMORY_EXACT = setOf(
-            "recall_memory", "save_memory", "search_memory", "update_memory",
-            "delete_memory", "memory_search", "memory_write", "memory_read",
-            "calendar", "contacts", "health", "clipboard", "location",
-        )
-        private val DELEGATING_EXACT = setOf(
-            "subagent", "invoke_subagent", "delegate", "spawn_agent",
-            "agent_room", "swarm", "workflow", "expert",
-        )
-        private val ANALYZING_EXACT = setOf(
-            "plan", "think", "analyze", "reason", "evaluate", "summarize", "verify",
-        )
-
-        /**
-         * Classifies a concrete tool capability ID (and optional fallback tool name/title)
-         * into a calm semantic execution stage.
-         */
-        fun classifyTool(capabilityId: String?, title: String? = null): AndroidExecutionStage {
-            val raw = capabilityId?.trim().takeUnless { it.isNullOrEmpty() }
-                ?: title?.trim().orEmpty()
-            if (raw.isEmpty()) return WORKING
-            val lowerRaw = raw.lowercase(Locale.ROOT)
-            if (lowerRaw == "context.compacted" || lowerRaw.contains("compact")) {
-                return COMPACTING
+        private val stages = CorePresentationPolicy.toolStages.map { row ->
+            when (val name = row.substringBefore(' ')) {
+                "savingMemory" -> SAVING_MEMORY
+                "building", "testing", "inspectingDevice" -> COMMAND
+                "toolLookup" -> SEARCHING
+                else -> valueOf(name.uppercase())
             }
-            val normalized = lowerRaw
-                .replace('-', '_')
-                .substringAfterLast('.')
-                .substringAfterLast(':')
-                .substringAfterLast('/')
-                .trim()
-            if (normalized.isEmpty()) return WORKING
-
-            return when {
-                normalized.contains("compact") -> COMPACTING
-
-                normalized in WEB_EXACT ||
-                    normalized.startsWith("web_") ||
-                    normalized.startsWith("http_") ||
-                    normalized.startsWith("browser_") ||
-                    normalized.startsWith("cdp_") ||
-                    normalized.startsWith("playwright_") -> WEB
-
-                normalized == "memory_save" || normalized == "save_memory" -> SAVING_MEMORY
-                normalized in MEMORY_EXACT ||
-                    normalized.startsWith("memory_") ||
-                    normalized.startsWith("knowledge_") ||
-                    normalized.startsWith("wiki_") ||
-                    normalized.startsWith("data_source") ||
-                    normalized.startsWith("rag_") ||
-                    normalized.startsWith("retrieve_") -> MEMORY
-
-                normalized in GIT_EXACT ||
-                    normalized.startsWith("git_") -> GIT
-
-                normalized in SEARCHING_EXACT ||
-                    normalized.startsWith("find_") ||
-                    normalized.startsWith("grep_") ||
-                    normalized.startsWith("glob_") ||
-                    normalized.startsWith("search_") -> SEARCHING
-
-                normalized in READING_EXACT ||
-                    normalized.startsWith("read_") ||
-                    normalized.startsWith("view_") ||
-                    normalized.startsWith("list_") ||
-                    normalized.startsWith("lsp_") -> READING
-
-                normalized in EDITING_EXACT ||
-                    normalized.startsWith("write_") ||
-                    normalized.startsWith("edit_") ||
-                    normalized.startsWith("patch_") ||
-                    normalized.startsWith("delete_") ||
-                    normalized.startsWith("create_") ||
-                    normalized.startsWith("replace_") ||
-                    normalized.startsWith("multi_replace") -> EDITING
-
-                normalized in COMMAND_EXACT ||
-                    normalized.startsWith("pty_") ||
-                    normalized.startsWith("shell_") ||
-                    normalized.startsWith("bash_") ||
-                    normalized.startsWith("terminal_") ||
-                    normalized.startsWith("exec_") -> COMMAND
-
-                normalized in DELEGATING_EXACT ||
-                    normalized.startsWith("subagent_") ||
-                    normalized.startsWith("delegate_") ||
-                    normalized.startsWith("expert_") ||
-                    normalized.startsWith("task_") ||
-                    normalized.startsWith("goal_") ||
-                    normalized.startsWith("skill_") ||
-                    normalized.startsWith("install_skill") -> DELEGATING
-
-                normalized in ANALYZING_EXACT ||
-                    normalized.startsWith("plan_") ||
-                    normalized.startsWith("analyz") -> ANALYZING
-
-                else -> WORKING
+        }
+        private val stageIndex = buildMap {
+            CorePresentationPolicy.toolStages.forEachIndexed { rank, row ->
+                row.lowercase().split(' ').forEach { put(it, rank) }
             }
+        }
+        private val separator = Regex("""[_.:/\s-]+""")
+
+        fun classifyTool(capabilityId: String?): AndroidExecutionStage {
+            if (capabilityId.isNullOrBlank()) return WORKING
+            val parts = capabilityId.trim().lowercase().split(separator)
+            val rank = stageIndex[parts.joinToString("_")]
+                ?: (if (parts.size > 2) stageIndex[parts.takeLast(2).joinToString("_")] else null)
+                ?: parts.mapNotNull(stageIndex::get).minOrNull()
+            return rank?.let(stages::get) ?: WORKING
         }
 
         fun classifyPart(part: ConversationProjectionV1.Part): AndroidExecutionStage = when (part) {
             is ConversationProjectionV1.Part.Reasoning -> ANALYZING
             is ConversationProjectionV1.Part.Compaction -> COMPACTING
-            is ConversationProjectionV1.Part.Tool -> classifyTool(part.capabilityId, part.title)
+            is ConversationProjectionV1.Part.Tool -> classifyTool(part.capabilityId)
             else -> WORKING
         }
     }
@@ -278,7 +179,7 @@ internal fun activeExecutionStage(
         it is ConversationProjectionV1.Part.Tool && it.state in ACTIVE_TOOL_STATES
     } as? ConversationProjectionV1.Part.Tool
     if (activeTool != null) {
-        return AndroidExecutionStage.classifyTool(activeTool.capabilityId, activeTool.title)
+        return AndroidExecutionStage.classifyTool(activeTool.capabilityId)
     }
     val lastConcreteTool = parts.lastOrNull {
         it is ConversationProjectionV1.Part.Tool || it is ConversationProjectionV1.Part.Compaction
@@ -322,7 +223,7 @@ internal fun summarizeCompletedStageCounts(
     for (part in parts) {
         when (part) {
             is ConversationProjectionV1.Part.Tool -> {
-                val stage = AndroidExecutionStage.classifyTool(part.capabilityId, part.title)
+                val stage = AndroidExecutionStage.classifyTool(part.capabilityId)
                 counts[stage] = (counts[stage] ?: 0) + 1
             }
             is ConversationProjectionV1.Part.Compaction -> {

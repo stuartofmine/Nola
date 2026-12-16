@@ -326,8 +326,9 @@ extension ChatManager {
     func resumeScheduledAction(execution: IOSAutomationExecutionIdentity,
                                binding: IOSAutomationExecutionBinding) async throws -> String {
         if !isConversationExecution {
-            return try await automationExecution(for: execution.conversationID)
-                .resumeScheduledAction(execution: execution, binding: binding)
+            let worker = automationExecution(for: execution.conversationID)
+            defer { if worker.deviceAgentCoordinator == nil { automationExecutions[execution.conversationID] = nil } }
+            return try await worker.resumeScheduledAction(execution: execution, binding: binding)
         }
         guard deviceAgentCoordinator == nil,
               binding.conversationID == execution.conversationID,
@@ -360,6 +361,7 @@ extension ChatManager {
     ) async throws -> String {
         if !isConversationExecution {
             let worker = automationExecution(for: execution.conversationID)
+            defer { if worker.deviceAgentCoordinator == nil { automationExecutions[execution.conversationID] = nil } }
             return try await worker.processScheduledAction(prompt, execution: execution,
                 lease: lease, spec: spec, referenceComponents: referenceComponents)
         }
@@ -369,17 +371,22 @@ extension ChatManager {
         guard deviceAgentCoordinator == nil else {
             throw DeviceAgentCoordinatorError.alreadyRunning
         }
-        guard spec.prompt == prompt, spec.executionScope == .deviceLocal(hostID: "ios-device"),
-              spec.permissionProfile == "cautious", spec.modelSelection == "use_current_default_at_admission",
+        guard spec.prompt == prompt, spec.executionScope == .deviceLocal(hostID: AgentCoreRuntimeConfig.localHostID),
+              spec.permissionProfile == "cautious",
               spec.skillRefs.isEmpty,
               Set(spec.contextRefs.map(\.id)) == Set(referenceComponents.map(\.id)),
               spec.contextRefs.allSatisfy({ $0.kind == "web_source" }),
               referenceComponents.allSatisfy({ $0.kind == .document && $0.source?.authorization == "available" }) else {
             throw AgentCoreRuntimeError.core("Scheduled action input does not match its authorized execution definition")
         }
-        guard let model = selectedModelInfo ?? ModelSelectionManager.getLastSelectedModel() else {
-            throw ChatManagerError.noModelSelected
+        let store = container.applicationRuntime
+        let selected: ModelInfo?
+        if spec.modelSelection == "use_current_default_at_admission" {
+            selected = try ModelSelectionManager.lastSelectedModel(using: store)
+        } else {
+            selected = try ModelSelectionManager.availableModels(using: store).first { $0.id == spec.modelSelection }
         }
+        guard let model = selected else { throw ChatManagerError.noModelSelected }
         guard !model.isWebBackend else {
             throw NolaError.llm(.notConfigured)
         }

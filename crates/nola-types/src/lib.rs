@@ -14,6 +14,7 @@ pub mod budget;
 pub mod conversation_access;
 pub mod error;
 pub mod external_agents;
+pub mod memory;
 pub mod model;
 pub mod modules;
 pub mod policy;

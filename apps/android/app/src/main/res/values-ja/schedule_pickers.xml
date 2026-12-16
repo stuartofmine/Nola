@@ -8,7 +8,7 @@
     <string name="scheduled_pick_zone">タイムゾーン：%1$s</string>
     <string name="scheduled_not_selected">選択…</string>
     <string name="scheduled_zone_wall_time">タイムゾーンを変更しても、表示されている日付と時刻は維持されます。実際の実行時点は変わります。</string>
-    <string name="scheduled_recurring_dst">この現地時刻に繰り返します。夏時間への切り替えで存在しない時刻は変更幅だけ先にずらし、重複する時刻は最初の時刻に実行します。</string>
+    <string name="scheduled_recurring_dst">現地時刻に従います。時計の変更で存在しない時刻はスキップし、重複する時刻は2回分の予定を作成します。</string>
     <string name="scheduled_dst_gap">時計が進められるため、この現地時刻は存在しません。別の時刻を選択してください。</string>
     <string name="scheduled_dst_overlap">時計が戻されるため、この時刻は2回発生します。どちらを使用するか選択してください。</string>
     <string name="scheduled_dst_first">1回目 — 時計の変更前（%1$s）</string>

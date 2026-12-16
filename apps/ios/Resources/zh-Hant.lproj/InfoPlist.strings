@@ -1,9 +1,9 @@
 /* Localized Info.plist strings */
 "CFBundleDisplayName" = "Nola";
 "CFBundleName" = "Nola";
-"NSContactsUsageDescription" = "Nola 需要訪問您的通訊錄以讀取聯繫人的生日信息，提前提醒您重要的日子（如家人生日）。所有數據僅在設備本地處理，不會上傳到任何服務器。";
-"NSCalendarsUsageDescription" = "Nola 使用您的日曆生成概覽並完成您批准的操作。日曆數據默認留在此設備，只有您明確批准後，特定結果才會共享給已配對的宿主機。";
-"NSRemindersUsageDescription" = "Nola 需要訪問您的提醒事項以檢測即將到期的待辦任務（如賬單繳費），確保不遺漏重要事項。所有數據僅在設備本地處理，不會上傳到任何服務器。";
+"NSContactsUsageDescription" = "Nola 可查詢聯絡人資訊和生日。在對話中啟用此資料來源後，查詢結果可能會傳送給所選模型，包括雲端模型。";
+"NSCalendarsFullAccessUsageDescription" = "Nola 可查看行程，並依你的要求新增行事曆事件。在對話中啟用此資料來源後，查詢結果可能會傳送給所選模型，包括雲端模型。";
+"NSRemindersFullAccessUsageDescription" = "Nola 可查看待辦事項和到期日。在對話中啟用此資料來源後，查詢結果可能會傳送給所選模型，包括雲端模型。";
 "NSHealthShareUsageDescription" = "Nola 讀取你選擇的健康類別，用來顯示活動與健康摘要。在對話中啟用健康資料來源後，摘要會傳送給所選模型，包括雲端模型。";
 "NSHealthUpdateUsageDescription" = "Nola 需要 HealthKit 寫入權限，以記錄匯總指標，方便您追蹤趨勢並與兼容的健康服務共享洞察。";
 "NSLocalNetworkUsageDescription" = "當您選擇 Nola Web host 模型時，Nola 會連接到本地網絡中的自托管 Web 服務。";

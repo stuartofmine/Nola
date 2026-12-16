@@ -21,6 +21,20 @@ private extension View {
     }
 }
 
+// A short transcript needs no height estimates during keyboard and alert transitions.
+private struct ChatTranscriptStack<Content: View>: View {
+    let compact: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if compact {
+            VStack(alignment: .leading, spacing: 20, content: content)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 20, content: content)
+        }
+    }
+}
+
 private struct ChatUserScrollObserver: ViewModifier {
     let began: () -> Void
     let ended: () -> Void
@@ -174,6 +188,9 @@ enum ChatCompactionSourceLookupResult: Equatable {
 /// same layout frame. A main-queue hop alone can still run within that frame.
 @MainActor
 final class ChatTimelineGeometryUpdates: ObservableObject {
+    // This bookmark is consumed on navigation only. Publishing it during layout
+    // can invalidate the same lazy stack that is reporting the visible row.
+    var visibleMessageID: UUID?
     private(set) var distance: CGFloat = 0
     private var pending: (() -> Void)?
     private var scheduled = false
@@ -222,7 +239,6 @@ struct ChatMessageTimeline: View {
     private let bottomAnchorID = "chat.timeline.end"
     @StateObject private var geometryUpdates = ChatTimelineGeometryUpdates()
     @State private var followsLatest = true
-    @State private var visibleMessageID: UUID?
     @State private var restoredReadingPosition = false
     @State private var learningMessage: ChatMessage?
     @State private var followGeneration: UInt64 = 0
@@ -282,9 +298,8 @@ struct ChatMessageTimeline: View {
             .scrollPosition(id: Binding<ChatTimelineMessageIdentity?>(
                 get: { nil },
                 set: { row in
-                    guard let row, row.conversationID == conversationID,
-                          visibleMessageID != row.messageID else { return }
-                    visibleMessageID = row.messageID
+                    guard let row, row.conversationID == conversationID else { return }
+                    geometryUpdates.visibleMessageID = row.messageID
                 }
             ), anchor: .top)
             .onChange(of: prependAnchor) { _, anchor in
@@ -429,7 +444,7 @@ struct ChatMessageTimeline: View {
             .onChange(of: conversationID) { oldID, _ in
                 if let oldID, restoredReadingPosition {
                     readingPositions?.conversations[oldID] = .init(
-                        visibleID: visibleMessageID, followsLatest: followsLatest)
+                        visibleID: geometryUpdates.visibleMessageID, followsLatest: followsLatest)
                 }
                 // Do not treat the first hydrated history for a newly selected
                 // conversation as a live append from the previous transcript.
@@ -446,7 +461,7 @@ struct ChatMessageTimeline: View {
                 cancelFollow()
                 userScrolling = false
                 reengageFollowAtLatestOnDeceleration = false
-                visibleMessageID = nil
+                geometryUpdates.visibleMessageID = nil
                 restoredReadingPosition = false
                 followsLatest = conversationID.flatMap { readingPositions?.conversations[$0]?.followsLatest } ?? true
                 if followsLatest {
@@ -460,7 +475,7 @@ struct ChatMessageTimeline: View {
             .onDisappear {
                 if let conversationID, restoredReadingPosition {
                     readingPositions?.conversations[conversationID] = .init(
-                        visibleID: visibleMessageID, followsLatest: followsLatest)
+                        visibleID: geometryUpdates.visibleMessageID, followsLatest: followsLatest)
                 }
                 geometryUpdates.cancel()
                 earlierTask?.cancel()
@@ -539,7 +554,7 @@ struct ChatMessageTimeline: View {
         } else {
             let resolvedHostPinnedSHA256 = ChatManager.hostPinnedSHA256(for: selectedModel)
                 ?? container.chatManager.cachedHostPinnedSHA256(for: conversationID)
-            LazyVStack(alignment: .leading, spacing: 20) {
+            ChatTranscriptStack(compact: messages.count <= 12 && !hasEarlierHistory) {
                 if hasEarlierHistory {
                     Button("chat.history.loadEarlier") {
                         guard earlierTask == nil, let anchor = messages.first?.id else { return }

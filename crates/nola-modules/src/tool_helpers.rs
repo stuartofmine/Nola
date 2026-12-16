@@ -2,7 +2,6 @@
 //! Crate-internal argument parsing, `ToolSpec`, and `ToolExecutionResult` helpers
 //! shared across all `nola-modules` business tools.
 
-use std::collections::BTreeMap;
 
 use nola_types::{CapabilityDomain, ToolExecutionResult, ToolSchema, ToolSpec, ToolTier};
 use serde::de::DeserializeOwned;
@@ -176,18 +175,6 @@ impl<'a> Args<'a> {
             .map(|a| {
                 a.iter()
                     .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn str_map(&self, key: &str) -> BTreeMap<String, String> {
-        self.0
-            .get(key)
-            .and_then(Value::as_object)
-            .map(|obj| {
-                obj.iter()
-                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
                     .collect()
             })
             .unwrap_or_default()

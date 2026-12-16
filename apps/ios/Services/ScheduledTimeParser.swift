@@ -8,7 +8,7 @@
 //
 import Foundation
 
-enum ScheduledTimeParser {
+nonisolated enum ScheduledTimeParser {
     /// Parses a scheduled time representation into (hour, minute).
     ///
     /// Supported inputs:
@@ -30,9 +30,10 @@ enum ScheduledTimeParser {
         }
 
         // Try ISO-8601 first if it looks like a date-time.
-        if normalized.contains("T") {
+        if normalized.contains("T") || normalized.contains("t") {
             let iso = ISO8601DateFormatter()
-            if let date = iso.date(from: normalized) {
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = iso.date(from: normalized) ?? ISO8601DateFormatter().date(from: normalized) {
                 let cal = Calendar.current
                 let h = cal.component(.hour, from: date)
                 let m = cal.component(.minute, from: date)
@@ -51,7 +52,9 @@ enum ScheduledTimeParser {
         }
 
         // Try HH:mm or HH:mm:ss
-        let parts = normalized.split(separator: ":", omittingEmptySubsequences: true)
+        let clock = normalized.split(whereSeparator: { $0 == "T" || $0 == "t" || $0 == " " }).last
+        guard let clock else { return nil }
+        let parts = clock.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count >= 2 else { return nil }
 
         let hStr = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -130,113 +133,8 @@ enum ScheduledTimeParser {
         }
     }
 
-    /// Validates a standard 5-field cron expression (minute hour dom month dow).
     static func isValidCronExpression(_ raw: String) -> Bool {
-        let fields = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-        guard fields.count == 5 else { return false }
-        let bounds: [(Int, Int)] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
-        for (field, (minVal, maxVal)) in zip(fields, bounds) {
-            let parts = field.split(separator: ",", omittingEmptySubsequences: false)
-            guard !parts.isEmpty else { return false }
-            for part in parts {
-                guard !part.isEmpty else { return false }
-                let stepSplit = part.split(separator: "/", omittingEmptySubsequences: false)
-                guard stepSplit.count == 1 || stepSplit.count == 2 else { return false }
-                if stepSplit.count == 2 {
-                    guard let step = Int(stepSplit[1]), step > 0 else { return false }
-                }
-                let rangePart = stepSplit[0]
-                if rangePart == "*" { continue }
-                let dashSplit = rangePart.split(separator: "-", omittingEmptySubsequences: false)
-                if dashSplit.count == 1 {
-                    guard let value = Int(dashSplit[0]), (minVal...maxVal).contains(value) else { return false }
-                } else if dashSplit.count == 2 {
-                    guard let start = Int(dashSplit[0]), let end = Int(dashSplit[1]),
-                          (minVal...maxVal).contains(start), (minVal...maxVal).contains(end),
-                          start <= end else { return false }
-                } else {
-                    return false
-                }
-            }
-        }
-        return true
-    }
-
-    /// Evaluates whether a single 5-field cron field matches an integer value.
-    private static func cronFieldMatches(_ field: Substring, value: Int, isWeekday: Bool = false) -> Bool {
-        let normalizedValue = isWeekday && value == 7 ? 0 : value
-        for part in field.split(separator: ",") {
-            let stepSplit = part.split(separator: "/", maxSplits: 1)
-            let step = stepSplit.count == 2 ? (Int(stepSplit[1]) ?? 1) : 1
-            guard step > 0 else { continue }
-            let rangePart = stepSplit[0]
-            if rangePart == "*" {
-                if normalizedValue % step == 0 { return true }
-                continue
-            }
-            let dashSplit = rangePart.split(separator: "-", maxSplits: 1)
-            if dashSplit.count == 1, let target = Int(dashSplit[0]) {
-                let normTarget = isWeekday && target == 7 ? 0 : target
-                if normalizedValue == normTarget { return true }
-            } else if dashSplit.count == 2, let start = Int(dashSplit[0]), let end = Int(dashSplit[1]) {
-                if isWeekday {
-                    for day in start...end where (day - start) % step == 0 {
-                        if (day == 7 ? 0 : day) == normalizedValue { return true }
-                    }
-                } else if (start...end).contains(normalizedValue), (normalizedValue - start) % step == 0 {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    /// Checks whether a 5-field cron expression matches the given Date in the provided Calendar.
-    static func cronMatches(_ expression: String, date: Date, calendar: Calendar = .current) -> Bool {
-        let fields = expression.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-        guard fields.count == 5, isValidCronExpression(expression) else { return false }
-        let comps = calendar.dateComponents([.minute, .hour, .day, .month, .weekday], from: date)
-        guard let minute = comps.minute, let hour = comps.hour, let day = comps.day,
-              let month = comps.month, let calWeekday = comps.weekday else { return false }
-        // Calendar weekday: 1 = Sunday ... 7 = Saturday -> Cron weekday: 0 = Sunday ... 6 = Saturday
-        let cronWeekday = calWeekday - 1
-        return cronFieldMatches(fields[0], value: minute)
-            && cronFieldMatches(fields[1], value: hour)
-            && cronFieldMatches(fields[2], value: day)
-            && cronFieldMatches(fields[3], value: month)
-            && cronFieldMatches(fields[4], value: cronWeekday, isWeekday: true)
-    }
-
-    /// Computes the next Date strictly after `after` matching a 5-field cron expression (bounded search up to 35 days).
-    static func nextCronDate(expression: String, after: Date, calendar: Calendar = .current) -> Date? {
-        guard isValidCronExpression(expression) else { return nil }
-        let floorSec = floor(after.timeIntervalSince1970 / 60.0) * 60.0
-        var candidate = Date(timeIntervalSince1970: floorSec + 60.0)
-        let maxMinutes = 35 * 24 * 60
-        for _ in 0..<maxMinutes {
-            if cronMatches(expression, date: candidate, calendar: calendar) {
-                return candidate
-            }
-            candidate = candidate.addingTimeInterval(60)
-        }
-        return nil
-    }
-
-    /// Computes the most recent Date at or before `before` matching a 5-field cron expression (bounded search up to 8 days).
-    static func mostRecentCronDate(expression: String, atOrBefore reference: Date, calendar: Calendar = .current) -> Date? {
-        guard isValidCronExpression(expression) else { return nil }
-        let floorSec = floor(reference.timeIntervalSince1970 / 60.0) * 60.0
-        var candidate = Date(timeIntervalSince1970: floorSec)
-        let maxMinutes = 8 * 24 * 60
-        for _ in 0..<maxMinutes {
-            if cronMatches(expression, date: candidate, calendar: calendar) {
-                return candidate
-            }
-            candidate = candidate.addingTimeInterval(-60)
-        }
-        return nil
+        AppleAutomationSchedule.validCron(raw)
     }
 
     /// Localized display label for an automation frequency.

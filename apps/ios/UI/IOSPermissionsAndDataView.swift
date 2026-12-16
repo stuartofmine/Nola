@@ -11,380 +11,6 @@ nonisolated private func iosPermText(_ key: String, _ fallback: String) -> Strin
     return localized == key ? fallback : localized
 }
 
-// MARK: - Canonical Wire Models
-
-nonisolated enum IOSDataTrustTier: String, CaseIterable, Identifiable, Codable, Sendable {
-    case localTrusted = "local_trusted"
-    case controlledCloud = "controlled_cloud"
-    case strictIsolated = "strict_isolated"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .localTrusted:
-            return iosPermText("settings.permissions.tier.local_trusted", "Local Trusted")
-        case .controlledCloud:
-            return iosPermText("settings.permissions.tier.controlled_cloud", "Controlled Cloud")
-        case .strictIsolated:
-            return iosPermText("settings.permissions.tier.strict_isolated", "Strict Isolated")
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .localTrusted:
-            return iosPermText(
-                "settings.permissions.tier.local_trusted.detail",
-                "Workspace files, all memories, and local data sources. Credentials redacted."
-            )
-        case .controlledCloud:
-            return iosPermText(
-                "settings.permissions.tier.controlled_cloud.detail",
-                "Workspace files, non-sensitive memories, and cloud-approved sources with PII redaction."
-            )
-        case .strictIsolated:
-            return iosPermText(
-                "settings.permissions.tier.strict_isolated.detail",
-                "Current conversation text only. Blocks memory, data sources, and file uploads."
-            )
-        }
-    }
-}
-
-nonisolated enum IOSPiiRedactionMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case auto
-    case always
-    case never
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .auto:
-            return iosPermText("settings.permissions.pii.auto", "Automatic (Cloud Only)")
-        case .always:
-            return iosPermText("settings.permissions.pii.always", "Always Redact")
-        case .never:
-            return iosPermText("settings.permissions.pii.never", "Never")
-        }
-    }
-}
-
-nonisolated enum IOSUnifiedPermissionProfile: String, CaseIterable, Identifiable, Codable, Sendable {
-    case cautious = "cautious"
-    case workspaceAuto = "workspace_auto"
-    case allowAll = "allow_all"
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .cautious:
-            return iosPermText("settings.permissions.profile.cautious", "Cautious")
-        case .workspaceAuto:
-            return iosPermText("settings.permissions.profile.workspace_auto", "Workspace Auto")
-        case .allowAll:
-            return iosPermText("settings.permissions.profile.allow_all", "Allow All")
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .cautious:
-            return iosPermText(
-                "settings.permissions.profile.cautious.detail",
-                "Ask before file edits, shell commands, or network actions."
-            )
-        case .workspaceAuto:
-            return iosPermText(
-                "settings.permissions.profile.workspace_auto.detail",
-                "Allow in-workspace edits and sandboxed commands; ask on sensitive paths or external actions."
-            )
-        case .allowAll:
-            return iosPermText(
-                "settings.permissions.profile.allow_all.detail",
-                "Allow tool operations without prompting unless explicitly denied by a domain policy."
-            )
-        }
-    }
-}
-
-nonisolated enum IOSToolDomainDecision: String, CaseIterable, Identifiable, Codable, Sendable {
-    case allow
-    case ask
-    case deny
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .allow:
-            return iosPermText("settings.permissions.decision.allow", "Allow")
-        case .ask:
-            return iosPermText("settings.permissions.decision.ask", "Ask")
-        case .deny:
-            return iosPermText("settings.permissions.decision.deny", "Deny")
-        }
-    }
-}
-
-nonisolated enum IOSToolCapabilityDomain: String, CaseIterable, Identifiable, Sendable {
-    case files = "files"
-    case shell = "shell"
-    case network = "network"
-    case mcp = "mcp"
-    case browserDesktop = "browser_desktop"
-    case externalAgents = "external_agents"
-
-    var id: String { rawValue }
-
-    var symbol: String {
-        switch self {
-        case .files: return "doc.text"
-        case .shell: return "terminal"
-        case .network: return "globe"
-        case .mcp: return "puzzlepiece.extension"
-        case .browserDesktop: return "macwindow"
-        case .externalAgents: return "cpu"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .files:
-            return iosPermText("settings.permissions.domain.files", "Files")
-        case .shell:
-            return iosPermText("settings.permissions.domain.shell", "Shell & Terminal")
-        case .network:
-            return iosPermText("settings.permissions.domain.network", "Network & Web")
-        case .mcp:
-            return iosPermText("settings.permissions.domain.mcp", "MCP & External Services")
-        case .browserDesktop:
-            return iosPermText("settings.permissions.domain.browser_desktop", "Browser & Desktop")
-        case .externalAgents:
-            return iosPermText("settings.permissions.domain.external_agents", "External Agents")
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .files:
-            return iosPermText("settings.permissions.domain.files.detail", "Read, create, and modify workspace files.")
-        case .shell:
-            return iosPermText("settings.permissions.domain.shell.detail", "Execute terminal commands and local developer scripts.")
-        case .network:
-            return iosPermText("settings.permissions.domain.network.detail", "Web search, page fetches, and remote HTTP requests.")
-        case .mcp:
-            return iosPermText("settings.permissions.domain.mcp.detail", "Invoke tools exposed by connected MCP servers.")
-        case .browserDesktop:
-            return iosPermText("settings.permissions.domain.browser_desktop.detail", "Automate browser tabs and desktop controls.")
-        case .externalAgents:
-            return iosPermText("settings.permissions.domain.external_agents.detail", "Delegate turns to Codex, Claude Code, Antigravity, or OpenCode.")
-        }
-    }
-}
-
-nonisolated struct IOSSecurityConnectionTrustEntry: Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    let kind: String
-    var trustTier: IOSDataTrustTier
-}
-
-nonisolated struct IOSSecurityDataSourceDisclosure: Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    var allowCloudContext: Bool
-}
-
-nonisolated struct IOSSavedPermissionRule: Identifiable, Equatable, Sendable {
-    let id: String
-    let scope: String
-    let action: String
-    let toolPattern: String
-    let resourcePattern: String?
-}
-
-nonisolated struct IOSSecurityPolicyState: Equatable, Sendable {
-    var defaultPermissionProfile: IOSUnifiedPermissionProfile = .workspaceAuto
-    var piiRedactionMode: IOSPiiRedactionMode = .auto
-    var memoryAutoRecall: Bool = true
-    var retrievalEnabled: Bool = true
-    var localDevToolsEnabled: Bool = true
-    var domainDecisions: [IOSToolCapabilityDomain: IOSToolDomainDecision] = [
-        .files: .ask,
-        .shell: .ask,
-        .network: .allow,
-        .mcp: .ask,
-        .browserDesktop: .ask,
-        .externalAgents: .allow,
-    ]
-    var connectionTrustTiers: [IOSSecurityConnectionTrustEntry] = [
-        .init(id: "external:codex", name: "Codex", kind: "external_agent", trustTier: .controlledCloud),
-        .init(id: "external:claude_code", name: "Claude Code", kind: "external_agent", trustTier: .controlledCloud),
-        .init(id: "external:antigravity", name: "Antigravity", kind: "external_agent", trustTier: .controlledCloud),
-        .init(id: "external:opencode", name: "OpenCode", kind: "external_agent", trustTier: .controlledCloud),
-    ]
-    var dataSourceDisclosures: [IOSSecurityDataSourceDisclosure] = []
-    var savedRules: [IOSSavedPermissionRule] = []
-    var bashPrefixes: [String] = []
-    var usingLocalFallback: Bool = false
-
-    static func localFallback() -> IOSSecurityPolicyState {
-        var state = IOSSecurityPolicyState()
-        state.usingLocalFallback = true
-        return state
-    }
-
-    static func decode(from data: Data) -> IOSSecurityPolicyState? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
-        var state = IOSSecurityPolicyState()
-
-        let dataBoundary = root["data_boundary"] as? [String: Any]
-        let toolPolicy = root["tool_policy"] as? [String: Any]
-        let savedRulesObj = root["saved_rules"] as? [String: Any]
-
-        // Tool policy
-        if let rawProfile = toolPolicy?["default_permission_profile"] as? String
-            ?? root["default_permission_profile"] as? String
-            ?? root["permission_profile"] as? String,
-           let parsed = IOSUnifiedPermissionProfile(rawValue: rawProfile) {
-            state.defaultPermissionProfile = parsed
-        }
-        if let localDev = toolPolicy?["enable_local_dev_tools"] as? Bool
-            ?? root["enable_local_dev_tools"] as? Bool
-            ?? root["local_dev_tools_enabled"] as? Bool {
-            state.localDevToolsEnabled = localDev
-        }
-        if let matrix = toolPolicy?["domain_policies"] as? [String: String]
-            ?? root["domain_policies"] as? [String: String]
-            ?? root["tool_domains"] as? [String: String] {
-            for domain in IOSToolCapabilityDomain.allCases {
-                if let raw = matrix[domain.rawValue], let decision = IOSToolDomainDecision(rawValue: raw) {
-                    state.domainDecisions[domain] = decision
-                }
-            }
-        }
-
-        // Data boundary
-        if let rawPii = dataBoundary?["pii_redaction_mode"] as? String
-            ?? root["pii_redaction_mode"] as? String,
-           let parsed = IOSPiiRedactionMode(rawValue: rawPii) {
-            state.piiRedactionMode = parsed
-        }
-        if let recall = dataBoundary?["auto_recall_memory_default"] as? Bool
-            ?? root["auto_recall_memory_default"] as? Bool
-            ?? root["memory_auto_recall"] as? Bool
-            ?? root["auto_recall_memory"] as? Bool {
-            state.memoryAutoRecall = recall
-        }
-        if let retrievalObj = dataBoundary?["retrieval_default"] as? [String: Any]
-            ?? root["retrieval_default"] as? [String: Any] {
-            if let mode = retrievalObj["mode"] as? String {
-                let lowered = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                state.retrievalEnabled = lowered != "off" && lowered != "disabled" && lowered != "never"
-            } else if let enabled = retrievalObj["enabled"] as? Bool {
-                state.retrievalEnabled = enabled
-            }
-        } else if let retrieval = dataBoundary?["retrieval_default"] as? Bool
-            ?? root["retrieval_default"] as? Bool
-            ?? root["retrieval_enabled"] as? Bool {
-            state.retrievalEnabled = retrieval
-        }
-
-        if let trustList = dataBoundary?["connections"] as? [[String: Any]]
-            ?? root["connections"] as? [[String: Any]], !trustList.isEmpty {
-            let entries: [IOSSecurityConnectionTrustEntry] = trustList.compactMap { item in
-                guard let id = item["id"] as? String else { return nil }
-                let name = (item["display_name"] as? String)
-                    ?? (item["name"] as? String)
-                    ?? Self.displayNameForTrustKey(id)
-                let kind = (item["kind"] as? String)
-                    ?? (id.hasPrefix("external:") ? "external_agent" : "connection")
-                let tier = (item["trust_tier"] as? String)
-                    .flatMap(IOSDataTrustTier.init(rawValue:)) ?? .controlledCloud
-                return .init(id: id, name: name, kind: kind, trustTier: tier)
-            }
-            if !entries.isEmpty {
-                state.connectionTrustTiers = entries
-            }
-        } else if let trustMap = dataBoundary?["connection_trust_tiers"] as? [String: String]
-            ?? root["connection_trust_tiers"] as? [String: String], !trustMap.isEmpty {
-            state.connectionTrustTiers = trustMap.sorted(by: { $0.key < $1.key }).map { key, rawTier in
-                let tier = IOSDataTrustTier(rawValue: rawTier) ?? .controlledCloud
-                let displayName = Self.displayNameForTrustKey(key)
-                let kind = key.hasPrefix("external:") ? "external_agent" : "connection"
-                return .init(id: key, name: displayName, kind: kind, trustTier: tier)
-            }
-        }
-
-        if let sources = dataBoundary?["data_sources"] as? [[String: Any]]
-            ?? root["data_sources"] as? [[String: Any]] {
-            state.dataSourceDisclosures = sources.compactMap { item in
-                guard let id = item["id"] as? String else { return nil }
-                let name = (item["name"] as? String) ?? id
-                let policy = (item["privacy"] as? String)
-                    ?? (item["cloud_disclosure"] as? String)
-                    ?? (item["disclosure"] as? String)
-                let allowCloud = (item["allow_cloud_context"] as? Bool)
-                    ?? (policy == "allow-cloud-context" || policy == "allow_cloud_context")
-                return .init(id: id, name: name, allowCloudContext: allowCloud)
-            }
-        } else if let sourceMap = dataBoundary?["data_source_privacy"] as? [String: String]
-            ?? root["data_source_privacy"] as? [String: String]
-            ?? root["data_source_disclosures"] as? [String: String] {
-            state.dataSourceDisclosures = sourceMap.sorted(by: { $0.key < $1.key }).map { key, value in
-                .init(
-                    id: key,
-                    name: key,
-                    allowCloudContext: value == "allow-cloud-context" || value == "allow_cloud_context"
-                )
-            }
-        }
-
-        // Saved rules
-        if let rules = savedRulesObj?["permission_rules"] as? [[String: Any]]
-            ?? root["permission_rules"] as? [[String: Any]]
-            ?? root["saved_rules"] as? [[String: Any]] {
-            state.savedRules = rules.enumerated().map { index, item in
-                let id = (item["id"] as? String) ?? "rule-\(index)"
-                let scope = (item["scope"] as? String) ?? (item["source"] as? String) ?? "user"
-                let action = (item["action"] as? String) ?? "allow"
-                let tool = (item["tool_pattern"] as? String) ?? (item["tool"] as? String) ?? "*"
-                let resource = item["resource_pattern"] as? String ?? item["resource"] as? String
-                return IOSSavedPermissionRule(
-                    id: id,
-                    scope: scope,
-                    action: action,
-                    toolPattern: tool,
-                    resourcePattern: resource
-                )
-            }
-        }
-        guard let prefixes = savedRulesObj?["bash_prefixes"] as? [String]
-            ?? root["bash_prefixes"] as? [String] else { return nil }
-        state.bashPrefixes = prefixes
-
-        state.usingLocalFallback = false
-        return state
-    }
-
-    private static func displayNameForTrustKey(_ key: String) -> String {
-        switch key {
-        case "external:codex": return "Codex"
-        case "external:claude_code": return "Claude Code"
-        case "external:antigravity": return "Antigravity"
-        case "external:opencode": return "OpenCode"
-        default: return key
-        }
-    }
-}
-
-// MARK: - View
-
 private enum IOSPermissionsTab: String, CaseIterable, Identifiable {
     case dataBoundary
     case toolPermissions
@@ -407,7 +33,7 @@ private enum IOSPermissionsTab: String, CaseIterable, Identifiable {
 struct IOSPermissionsAndDataView: View {
     @EnvironmentObject var container: ServiceContainer
     @State private var selectedTab: IOSPermissionsTab = .dataBoundary
-    @State private var policy = IOSSecurityPolicyState.localFallback()
+    @State private var policy = AppleSecurityPolicyState()
     @State private var isLoading = false
     private var isUpdatingPolicy: Bool { pendingMutationTask != nil }
     private var policyLocked: Bool { policy.usingLocalFallback || isLoading || isUpdatingPolicy }
@@ -562,32 +188,7 @@ struct IOSPermissionsAndDataView: View {
 
     @ViewBuilder
     private var dataBoundarySections: some View {
-        Section {
-            ForEach(policy.connectionTrustTiers) { entry in
-                Picker(
-                    entry.name,
-                    selection: Binding(
-                        get: { entry.trustTier },
-                        set: { newTier in
-                            updateConnectionTrustTier(id: entry.id, tier: newTier)
-                        }
-                    )
-                ) {
-                    ForEach(IOSDataTrustTier.allCases) { tier in
-                        Text(tier.title).tag(tier)
-                    }
-                }
-            }
-        } header: {
-            Text(iosPermText("settings.permissions.section.trust_tiers", "Model & External Agent Data Trust"))
-        } footer: {
-            Text(
-                iosPermText(
-                    "settings.permissions.trust_tiers.detail",
-                    "Control what local context each model connection or external agent is allowed to receive."
-                )
-            )
-        }
+        AppleConnectionTrustSection(entries: policy.connectionTrustTiers, update: updateConnectionTrustTier)
 
         Section(iosPermText("settings.permissions.section.privacy_memory", "Privacy & Memory Defaults")) {
             Picker(
@@ -600,7 +201,7 @@ struct IOSPermissionsAndDataView: View {
                     }
                 )
             ) {
-                ForEach(IOSPiiRedactionMode.allCases) { mode in
+                ForEach(ApplePiiRedactionMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
@@ -753,7 +354,7 @@ struct IOSPermissionsAndDataView: View {
                     }
                 )
             ) {
-                ForEach(IOSUnifiedPermissionProfile.allCases) { profile in
+                ForEach(AppleUnifiedPermissionProfile.allCases) { profile in
                     Text(profile.title).tag(profile)
                 }
             }
@@ -776,7 +377,7 @@ struct IOSPermissionsAndDataView: View {
         }
 
         Section(iosPermText("settings.permissions.section.domain_matrix", "Capability Domain Matrix")) {
-            ForEach(IOSToolCapabilityDomain.allCases) { domain in
+            ForEach(AppleToolCapabilityDomain.allCases) { domain in
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: domain.symbol)
                         .foregroundStyle(.secondary)
@@ -795,14 +396,11 @@ struct IOSPermissionsAndDataView: View {
                             get: { policy.domainDecisions[domain] ?? .ask },
                             set: { decision in
                                 policy.domainDecisions[domain] = decision
-                                let matrix = Dictionary(
-                                    uniqueKeysWithValues: policy.domainDecisions.map { ($0.key.rawValue, $0.value.rawValue) }
-                                )
-                                patchPolicy(["domain_policies": matrix])
+                                patchPolicy(["domain_policies": [domain.rawValue: decision.rawValue]])
                             }
                         )
                     ) {
-                        ForEach(IOSToolDomainDecision.allCases) { decision in
+                        ForEach(AppleToolDomainDecision.allCases) { decision in
                             Text(decision.title).tag(decision)
                         }
                     }
@@ -930,17 +528,17 @@ struct IOSPermissionsAndDataView: View {
         }.value
         switch result {
         case .success(let data):
-            if let decoded = IOSSecurityPolicyState.decode(from: data) {
+            if let decoded = AppleSecurityPolicyState.decode(from: data) {
                 policy = decoded
                 if !preservingError {
                     errorMessage = nil
                 }
             } else {
-                policy = IOSSecurityPolicyState.localFallback()
+                policy = AppleSecurityPolicyState()
                 errorMessage = IOSApplicationRuntimeError.invalidResponse.localizedDescription
             }
         case .failure(let error):
-            policy = IOSSecurityPolicyState.localFallback()
+            policy = AppleSecurityPolicyState()
             errorMessage = error.localizedDescription
         }
     }
@@ -955,8 +553,8 @@ struct IOSPermissionsAndDataView: View {
             }.value
             switch result {
             case .success(let data):
-                guard let decoded = IOSSecurityPolicyState.decode(from: data) else {
-                    policy = IOSSecurityPolicyState.localFallback()
+                guard let decoded = AppleSecurityPolicyState.decode(from: data) else {
+                    policy = AppleSecurityPolicyState()
                     errorMessage = IOSApplicationRuntimeError.invalidResponse.localizedDescription
                     return
                 }
@@ -978,28 +576,18 @@ struct IOSPermissionsAndDataView: View {
         enqueueSerializedMutation(commandData)
     }
 
-    private func updateConnectionTrustTier(id: String, tier: IOSDataTrustTier) {
+    private func updateConnectionTrustTier(id: String, tier: AppleDataTrustTier) {
         if let idx = policy.connectionTrustTiers.firstIndex(where: { $0.id == id }) {
             policy.connectionTrustTiers[idx].trustTier = tier
         }
-        let tiers = Dictionary(
-            policy.connectionTrustTiers.map { ($0.id, $0.trustTier.rawValue) },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        patchPolicy(["connection_trust_tiers": tiers])
+        patchPolicy(["connection_trust_tiers": [id: tier.rawValue]])
     }
 
     private func updateDataSourceDisclosure(id: String, allowCloud: Bool) {
         if let idx = policy.dataSourceDisclosures.firstIndex(where: { $0.id == id }) {
             policy.dataSourceDisclosures[idx].allowCloudContext = allowCloud
         }
-        let disclosures = Dictionary(
-            policy.dataSourceDisclosures.map {
-                ($0.id, $0.allowCloudContext ? "allow-cloud-context" : "local-only")
-            },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        patchPolicy(["data_source_privacy": disclosures])
+        patchPolicy(["data_source_privacy": [id: allowCloud ? "allow-cloud-context" : "local-only"]])
     }
 
     private func revokeRule(id: String) {

@@ -43,7 +43,7 @@ target_include_directories(
     "${CMAKE_CURRENT_SOURCE_DIR}/llama_binding"
 )
 
-if(EXISTS "${LLAMA_LIB_DIR}/libllama.so" AND EXISTS "${LLAMA_INC_DIR}/llama.h")
+if(ANDROID_ABI STREQUAL "arm64-v8a")
     add_library(llama_prebuilt SHARED IMPORTED)
     set_target_properties(llama_prebuilt PROPERTIES IMPORTED_LOCATION "${LLAMA_LIB_DIR}/libllama.so")
 
