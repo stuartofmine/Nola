@@ -102,15 +102,21 @@ Side effects: <IO and transaction owner>
 
 ```bash
 cargo fmt --all -- --check
-cargo test --workspace --quiet
-cargo clippy --workspace --all-targets -- -D warnings
+cargo check --locked --workspace --all-targets
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
-开发中可先缩小到实际 crate，例如：
+开发中可先缩小到当前 workspace 中实际存在的 crate，例如：
 
 ```bash
-cargo test -p nola_application --quiet
-cargo clippy -p nola_application --all-targets -- -D warnings
+cargo check --locked -p nola-app --all-targets
+cargo check --locked -p nola-engine --all-targets
+```
+
+需要验证真实运行链路时，使用当前集成入口，而不是将编译结果当作 E2E 通过：
+
+```bash
+cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 ```
 
 已有 Clippy 债务若阻塞全 workspace 检查，应在变更说明中记录具体 lint、crate 和输出。不得为通过检查新增 crate/module 级全局 `allow`；局部 `allow` 必须紧贴无法避免的位置并解释原因。

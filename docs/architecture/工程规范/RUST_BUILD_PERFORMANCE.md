@@ -1,7 +1,7 @@
 # Rust 构建性能
 
-更新：2026-11-14。目标是缩短稳定工具链下的开发反馈时间，并限制磁盘和内存占用。
-不改变 Nola 1.0.0 的协议、ABI、数据库格式、panic 策略或 Release 优化级别。
+更新：2026-12-17。目标是缩短稳定工具链下的开发反馈时间，并限制磁盘和内存占用。
+构建参数调整不改变 Nola 2.0.0 兼容基线、已发布协议/ABI、SQLite `user_version = 2`、panic 策略或 Release 优化级别。
 
 ## 当前策略
 
@@ -30,9 +30,7 @@
 
 ## 隔离实测
 
-机器：Apple Silicon，10 核、16 GiB；Rust/Cargo 1.99.0，`nola_application --lib`，
-opt-level=0、debug=0、incremental=false、无 compiler wrapper。先下载依赖，再离线计时。
-每种配置使用全新临时 target；两轮反向顺序复测，另补 16 units / 4 jobs 对照。
+以下是 2026-11-14 的历史基准：Apple Silicon，10 核、16 GiB；Rust/Cargo 1.99.0；当时的旧 workspace package `nola_application --lib`；opt-level=0、debug=0、incremental=false、无 compiler wrapper。先下载依赖，再离线计时。每种配置使用全新临时 target；两轮反向顺序复测，另补 16 units / 4 jobs 对照。该表没有在当前 8-crate workspace 的 `nola-app` 上重跑，不代表当前 crate 的构建耗时。
 
 | Workspace units / jobs | 冷构建（秒） | 保留依赖、重编本 crate（秒） | target 占用（MiB） |
 | --- | --- | --- | --- |
@@ -48,7 +46,7 @@ opt-level=0、debug=0、incremental=false、无 compiler wrapper。先下载依�
 ```sh
 # 下载不计入下面的计时。可换成本机实际 target。
 cargo fetch --locked --target aarch64-apple-darwin
-python3 scripts/benchmark_rust_build.py --package nola_application \
+python3 scripts/benchmark_rust_build.py --package nola-app \
   --output .artifacts/rust-build-comparison
 ```
 
@@ -61,10 +59,7 @@ python3 scripts/benchmark_rust_build.py --package nola_application \
 本机单独安装官方 sccache v0.19.0，并在安装前核对 GitHub release asset 的 SHA-256。
 该安装步骤不在构建脚本内。缓存默认限制为 4 GiB，可显式覆盖。
 
-对真实 `nola_mobile_bindings` 的 Mac ARM64 dev 静态库，保留依赖，只清理本 crate：
-强制重新编译整脚本 5.15 秒，缓存恢复 1.51–1.87 秒；Cargo 阶段分别 4.38 / 0.63–0.73 秒。
-sccache 统计新增一次 Rust cache hit；恢复后的 `.a` 与先前产物逐字节相同，复制目标的
-修改时间保持不变。此结果仅证明该静态库重建的缓存命中，不代表 iOS/Android Release 已测得同等加速。
+以下静态库数据同样是旧 workspace 中 `nola_mobile_bindings` 的历史测量，不是当前 `nola-app` 的实测。旧测试对 Mac ARM64 dev 静态库保留依赖、只清理本 crate：强制重新编译整脚本 5.15 秒，缓存恢复 1.51–1.87 秒；Cargo 阶段分别 4.38 / 0.63–0.73 秒。sccache 统计新增一次 Rust cache hit；恢复后的 `.a` 与先前产物逐字节相同，复制目标的修改时间保持不变。当前 native FFI crate 为 `nola-app`；这些数字不能用来宣称当前 iOS/Android Release 已测得同等加速。
 
 `NOLA_RUST_BUILD_CACHE=sccache` 可显式选择；`mbx` / `off` 可覆盖静态库的 auto 选择。
 显式 `RUSTC_WRAPPER` / `RUSTC_WORKSPACE_WRAPPER` 包括空值，仍由调用者控制。

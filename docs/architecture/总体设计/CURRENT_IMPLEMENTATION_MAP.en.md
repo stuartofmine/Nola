@@ -1,42 +1,51 @@
-# Deployment and implementation map
+# Current implementation and deployment map
 
 [简体中文](CURRENT_IMPLEMENTATION_MAP.md) · English
 
-Choose the execution authority before tracing a feature. The machine hosting the model endpoint can differ from the machine running the agent and tools. Store identity is explicit. An embedded database and a desktop Service can share a schema while owning different data.
+Checked: 2026-12-17. This page maps the current eight-crate Rust workspace, deployment forms, and source entry points. Business modules are responsibility boundaries; they share the unified `nola` executable and `nola-app` FFI library.
 
-## Platform deployment
+## Eight-crate workspace
 
-| Client | Deployment | Implementation |
+| Crate | Responsibility | Source entry points |
 | --- | --- | --- |
-| macOS | SwiftUI/AppKit client, local Application Service and a separate nola-agent-host for platform work. | [apps/macos](../../../apps/macos) · [apps/cli/src/native_host_entry.rs](../../../crates/nola-app/src/main.rs) |
-| iOS / iPadOS | SwiftUI uses the embedded Application over the C ABI. Paired mode observes and controls work admitted on the source Host. | [apps/ios](../../../apps/ios) · [core/nola-mobile-bindings/src/lib.rs](../../../crates/nola-app/src/ffi.rs) |
-| Android | Compose reaches the embedded Application through JNI. Local models, files and OS permissions belong to the device. Paired execution belongs to the source Host. | [apps/android](../../../apps/android) · [core/nola-mobile-bindings](../../../crates/nola-app) |
-| CLI | The Rust terminal uses the local Application. Interactive startup and native agent-host stdin requests have separate entry paths. | [apps/cli/src/main_parts/bootstrap.rs](../../../crates/nola-app/src/cli.rs) · [apps/cli/src/application_port.rs](../../../crates/nola-app/src/daemon.rs) |
-| Web | The Svelte client connects to a Rust HTTP Host and updates pages from receipts and journal increments. | [apps/web/frontend](../../../apps/web/frontend) · [apps/cli/src/web_parts/routes.rs](../../../crates/nola-app/src/web_server.rs) |
-| Windows | Tauri 2 hosts the shared Web UI in WebView2. The desktop shell owns the local Rust Host process and its lifetime. | [apps/windows/src-tauri](../../../apps/windows/src-tauri) · [apps/windows/src](../../../apps/windows/src) |
+| `nola-types` | Shared domain models, messages, `ReplyAttribution`, tool specifications, budgets, the strict permission profiles `workspace_auto` / `cautious` / `allow_all`, and model protocol/capability types | [lib.rs](../../../crates/nola-types/src/lib.rs) · [model.rs](../../../crates/nola-types/src/model.rs) · [policy.rs](../../../crates/nola-types/src/policy.rs) |
+| `nola-store` | Unified SQLite WAL + FTS5 store (`user_version = 2`), encrypted Vault, service lock, and transaction boundary | [db.rs](../../../crates/nola-store/src/db.rs) · [vault.rs](../../../crates/nola-store/src/vault.rs) |
+| `nola-llm` | Multi-provider LLM clients (OpenAI Chat/Responses, Anthropic, Gemini, Sign in with ChatGPT, SSE, privacy redaction) and native TLS on macOS/Windows | [lib.rs](../../../crates/nola-llm/src/lib.rs) · [siwc.rs](../../../crates/nola-llm/src/siwc.rs) |
+| `nola-tools` | Unified tool runtime: file mutation, OS-sandboxed Shell/PTY, ripgrep/glob, LSP, document readers, SSRF-safe web fetch/search, CDP browser, desktop automation, and QuickJS Code Mode | [lib.rs](../../../crates/nola-tools/src/lib.rs) |
+| `nola-mcp` | MCP client manager (stdio/HTTP/SSE transports and OAuth 2.1/PKCE) | [lib.rs](../../../crates/nola-mcp/src/lib.rs) |
+| `nola-engine` | Agent loop, authoritative `ConversationRuntime` and FIFO `InteractionHub`, context compaction, hooks, loop guard, planning, policy, and subagents | [loop_runner.rs](../../../crates/nola-engine/src/loop_runner.rs) · [runtime.rs](../../../crates/nola-engine/src/runtime.rs) · [policy.rs](../../../crates/nola-engine/src/policy.rs) |
+| `nola-modules` | Persistent memory/code memory, skills, goals/SOPs, data sources, rooms/peers, automation/messaging, scheduler, A2UI, local models/plugins, and signed updater | [lib.rs](../../../crates/nola-modules/src/lib.rs) · [local_models_plugins.rs](../../../crates/nola-modules/src/local_models_plugins.rs) |
+| `nola-app` | Unified `nola` binary (CLI/TUI, local Web Host, daemon, update verification), external-agent execution and usage queries, `runtime_state` bridge, and C ABI/JNI library (`rlib`/`staticlib`/`cdylib`) | [main.rs](../../../crates/nola-app/src/main.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) · [runtime_state.rs](../../../crates/nola-app/src/runtime_state.rs) · [ffi.rs](../../../crates/nola-app/src/ffi.rs) |
 
-## Module entry points
+## Business-module source map
 
-| Module contract | Sources |
-| --- | --- |
-| [01 · Domain and protocols](../模块/01-领域与协议/README.en.md) | [nola-domain/src/lib.rs](../../../crates/nola-types/src/lib.rs) · [nola-protocol/src/lib.rs](../../../crates/nola-types/src/lib.rs) · [nola-host-protocol/src/lib.rs](../../../crates/nola-types/src/lib.rs) |
-| [02 · Core and the agent state machine](../模块/02-Core与状态机/README.en.md) | [nola-agent-engine/src/reducer_port.rs](../../../crates/nola-engine/src/lib.rs) · [agent/runtime/submission.rs](../../../crates/nola-engine/src/loop_runner.rs) · [core/src/lib.rs](../../../crates/nola-app/src/lib.rs) |
-| [03 · Application commands and transactions](../模块/03-Application与事务/README.en.md) | [nola-application/src/application_command.rs](../../../crates/nola-app/src/daemon.rs) · [nola-application/src/lib.rs](../../../crates/nola-modules/src/lib.rs) · [nola-application-bootstrap/src/runtime_owner.rs](../../../crates/nola-app/src/daemon.rs) |
-| [04 · Storage, journals and indexes](../模块/04-存储与索引/README.en.md) | [nola-store/src/schema_store.rs](../../../crates/nola-store/src/db.rs) · [nola-store/src/canonical_text_store.rs](../../../crates/nola-store/src/db.rs) · [nola-store-port/src/assistant_journal.rs](../../../crates/nola-store/src/db.rs) |
-| [05 · Execution, cancellation and recovery](../模块/05-执行与恢复/README.en.md) | [nola-runtime-driver/src/lib.rs](../../../crates/nola-engine/src/loop_runner.rs) · [nola-runtime-driver/src/task_execution_authority.rs](../../../crates/nola-engine/src/subagents.rs) · [cli/src/native_host_entry.rs](../../../crates/nola-app/src/main.rs) |
-| [06 · Tools and execution evidence](../模块/06-工具与证据/README.en.md) | [nola-application/src/tool_source.rs](../../../crates/nola-tools/src/lib.rs) · [nola-store/src/tool_source.rs](../../../crates/nola-store/src/db.rs) · [nola-domain/src/execution_evidence.rs](../../../crates/nola-types/src/tool.rs) |
-| [07 · Permissions and platform capabilities](../模块/07-权限与平台/README.en.md) | [agent/runtime/permission_policy.rs](../../../crates/nola-engine/src/policy.rs) · [nola-store/src/permission_source.rs](../../../crates/nola-engine/src/policy.rs) · [real_runtime_e2e.rs](../../../crates/nola-app/tests/real_runtime_e2e.rs) |
-| [08 · Model configuration and inference](../模块/08-模型配置与调用/README.en.md) | [nola-application/src/model.rs](../../../crates/nola-llm/src/lib.rs) · [nola-application/src/model_profile_resolution.rs](../../../crates/nola-app/src/config.rs) · [nola-credential-host/src/lib.rs](../../../crates/nola-store/src/vault.rs) |
-| [09 · Context, compaction and recall](../模块/09-上下文与压缩/README.en.md) | [nola-application/src/context.rs](../../../crates/nola-engine/src/compaction.rs) · [agent/runtime/compaction_driver.rs](../../../crates/nola-engine/src/compaction.rs) · [src/llm_parts/request_snapshot.rs](../../../crates/nola-llm/src/client.rs) |
-| [10 · Goals, tasks and experts](../模块/10-Goal任务与子代理/README.en.md) | [nola-application/src/goal_execution.rs](../../../crates/nola-modules/src/goals_sops.rs) · [src/agent_room/submission.rs](../../../crates/nola-modules/src/rooms_peers.rs) · [nola-mobile-bindings/src/child_pump.rs](../../../crates/nola-engine/src/subagents.rs) |
-| [11 · Skills, plugins and MCP](../模块/11-Skill插件与MCP/README.en.md) | [nola-application/src/skill.rs](../../../crates/nola-modules/src/skills.rs) · [nola-application/src/mcp.rs](../../../crates/nola-mcp/src/lib.rs) · [nola-mcp-host/src/lib.rs](../../../crates/nola-mcp/src/lib.rs) |
-| [12 · Memory, data sources and automation](../模块/12-记忆数据源与自动化/README.en.md) | [nola-application/src/memory.rs](../../../crates/nola-modules/src/memory.rs) · [nola-application/src/data_source.rs](../../../crates/nola-modules/src/data_sources.rs) · [nola-application/src/automation_execution.rs](../../../crates/nola-modules/src/automations_messaging.rs) |
-| [13 · Clients, conversation projections and A2UI](../模块/13-客户端投影/README.en.md) | [nola-mobile-bindings/src/lib.rs](../../../crates/nola-app/src/ffi.rs) · [nola-mobile-bindings/src/projection.rs](../../../crates/nola-app/src/ffi.rs) · [apple/Protocol/RemoteSubmissionIdentity.swift](../../../shared/apple/Protocol/RemoteSubmissionIdentity.swift) |
-| [14 · Remote Hosts and synchronization](../模块/14-远程Host与同步/README.en.md) | [src/web_parts/routes.rs](../../../crates/nola-app/src/web_server.rs) · [transport/tailcat/README.md](../../../transport/tailcat/README.md) |
-| [15 · Measurement, tests and release acceptance](../模块/15-观测与验收/README.en.md) | [nola-measurement/src/lib.rs](../../../crates/nola-types/src/budget.rs) · [run_real_e2e_suite.sh](../../../scripts/run_real_e2e_suite.sh) · [../scripts/test_mac_layers.sh](../../../scripts/test_mac_layers.sh) |
+| Module | Current source entry points | Current boundary |
+| --- | --- | --- |
+| 01 · Domain and protocols | [nola-types/lib.rs](../../../crates/nola-types/src/lib.rs) · [model.rs](../../../crates/nola-types/src/model.rs) | Includes `ReplyAttribution`, strict `PermissionProfile::parse_strict`, errors, and snapshots; Service, C ABI, Store schema, and pairing protocols have separate version boundaries. |
+| 02 · Core and state machine | [loop_runner.rs](../../../crates/nola-engine/src/loop_runner.rs) · [runtime.rs](../../../crates/nola-engine/src/runtime.rs) | Rust owns the authoritative conversation phase, `StreamReset`, FIFO `InteractionHub`, and cancellation semantics; clients must not create parallel state machines. |
+| 03 · Application and transactions | [daemon.rs](../../../crates/nola-app/src/daemon.rs) · [runtime_state.rs](../../../crates/nola-app/src/runtime_state.rs) | Desktop Service and embedded mobile FFI share the Application command boundary. Read-only commands must stay aligned with client allowlists. |
+| 04 · Storage and indexes | [db.rs](../../../crates/nola-store/src/db.rs) · [vault.rs](../../../crates/nola-store/src/vault.rs) | SQLite `user_version = 2`; unknown and legacy v1 databases are rejected without silent rewrite or deletion. |
+| 05 · Execution and recovery | [run_turn.rs](../../../crates/nola-app/src/cli/run_turn.rs) · [chat_sse.rs](../../../crates/nola-app/src/web_server/chat_sse.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) | Nola model turns use the agent engine. Codex, Claude Code, Antigravity, and OpenCode use separate streaming CLI executors and do not fall back to Nola's chat model. |
+| 06 · Tools and evidence | [nola-tools/lib.rs](../../../crates/nola-tools/src/lib.rs) · [nola-types/tool.rs](../../../crates/nola-types/src/tool.rs) | Rejects non-regular file targets and symlink escapes; Shell cancellation terminates the process group. |
+| 07 · Permissions and platform | [policy.rs](../../../crates/nola-engine/src/policy.rs) · [real_runtime_e2e.rs](../../../crates/nola-app/tests/real_runtime_e2e.rs) | Supports `workspace_auto`, `cautious`, and `allow_all`; session grants are scoped to `(conversation_id, tool_name, target_key)`. Authorization is based on concrete tool calls, not natural-language keyword matching. |
+| 08 · Model configuration and calls | [config.rs](../../../crates/nola-app/src/config.rs) · [model_siwc.rs](../../../crates/nola-app/src/cli/model_siwc.rs) · [execution_backends.rs](../../../crates/nola-app/src/execution_backends.rs) | Provider capability discovery, SIWC OAuth PKCE exchange/refresh, and read-only external-agent quota probes with caching. |
+| 09 · Context and compaction | [compaction.rs](../../../crates/nola-engine/src/compaction.rs) · [client.rs](../../../crates/nola-llm/src/client.rs) | Hook output and compaction retries are bounded; output-limit retries preserve tool-call pairing. |
+| 10 · Goals, tasks, and subagents | [goals_sops.rs](../../../crates/nola-modules/src/goals_sops.rs) · [rooms_peers.rs](../../../crates/nola-modules/src/rooms_peers.rs) · [subagents.rs](../../../crates/nola-engine/src/subagents.rs) | Persisted `ReplyAttribution` distinguishes Nola, expert, external-agent, and expert-via-external replies. |
+| 11 · Skills, plugins, and MCP | [skills.rs](../../../crates/nola-modules/src/skills.rs) · [nola-mcp/lib.rs](../../../crates/nola-mcp/src/lib.rs) | OAuth callbacks and external links validate HTTP(S) schemes and apply SSRF protections. |
+| 12 · Memory, data sources, and automation | [memory.rs](../../../crates/nola-modules/src/memory.rs) · [data_sources.rs](../../../crates/nola-modules/src/data_sources.rs) · [automations_messaging.rs](../../../crates/nola-modules/src/automations_messaging.rs) | External binary discovery, including Git, uses GUI-compatible minimal-PATH resolution. |
+| 13 · Client projections | [ffi.rs](../../../crates/nola-app/src/ffi.rs) · [daemon/context.rs](../../../crates/nola-app/src/daemon/context.rs) · [AppleConversationRuntimeSnapshot.swift](../../../shared/apple/Chat/AppleConversationRuntimeSnapshot.swift) | Clients consume versioned `ConversationSnapshot` projections, including `reply_attribution`. |
+| 14 · Remote Hosts and synchronization | [web_server.rs](../../../crates/nola-app/src/web_server.rs) · [web_api.rs](../../../crates/nola-app/src/web_api.rs) · [Tailcat](../../../transport/tailcat/README.md) | Provides conversation runtime snapshots/state and execution-backend usage endpoints. |
+| 15 · Observability and acceptance | [budget.rs](../../../crates/nola-types/src/budget.rs) · [test_mac_layers.sh](../../../scripts/test_mac_layers.sh) · [finalize_release.sh](../../../scripts/releases/finalize_release.sh) | macOS XCTest uses the Test configuration; release staging uses `build/releases/<version>/`. |
 
-## Artifacts and evidence
+## Client deployment and native artifacts
 
-The agent engine implements the state machine. The Core facade produces an rlib. Mobile Bindings packages the final native libraries and retains the helper symbols used across the native boundary. Application Bootstrap assembles the concrete database implementation. The source Host owns remote results and the receiving client resumes a projection.
+The unified library artifacts are produced by `crates/nola-app`; the former `nola_core` / `nola_mobile_bindings` split is not part of the current workspace.
 
-Check the actual manifest edges separately from a call path. A component test verifies only the behavior it exercised. Native installation, UI input, live inference and reconnecting an interrupted long task each require their own evidence. [Cargo dependencies](DEPENDENCIES.en.md) · [Version policy](VERSION_COMPATIBILITY.en.md) · [Measurement and acceptance](../模块/15-观测与验收/README.en.md)
+| Client | Deployment | Main source entry points |
+| --- | --- | --- |
+| macOS | Native SwiftUI/AppKit application with the bundled Rust runtime and shared FFI library. | [apps/macos](../../../apps/macos) · [shared/apple](../../../shared/apple) |
+| iOS / iPadOS | SwiftUI application embedding the `nola-app` static library through C ABI. | [apps/ios](../../../apps/ios) · [ffi.rs](../../../crates/nola-app/src/ffi.rs) |
+| Android | Kotlin/Compose application embedding the `nola-app` dynamic library through JNI. | [apps/android](../../../apps/android) · [ffi.rs](../../../crates/nola-app/src/ffi.rs) |
+| Web | Svelte/TypeScript frontend connecting to the Rust HTTP Host via SSE and conversation snapshots. | [apps/web/frontend](../../../apps/web/frontend) · [web_server.rs](../../../crates/nola-app/src/web_server.rs) |
+| Windows | Tauri 2 desktop shell hosting the shared Web UI and local `nola` Host. | [apps/windows](../../../apps/windows) |
+| CLI / TUI | The single `nola` executable provides interactive TUI, headless CLI, Web Host, daemon, and external-agent usage queries. | [main.rs](../../../crates/nola-app/src/main.rs) · [cli.rs](../../../crates/nola-app/src/cli.rs) |

@@ -2,17 +2,14 @@
 
 # Rust 共享编译缓存
 
-更新：2026-11-14。普通 Host/CLI 使用 mr-boxington（`mbx`）；最终静态库优先使用可用的 sccache。
-两者分别选择，不叠加，不改变 Cargo 的依赖图与目标平台。
-本轮同时调整开发 profile 和共享产物目录，具体见下方存储策略。
+更新：2026-12-17。当前构建入口位于根目录 `scripts/`；统一 Host/CLI 使用 `nola-app` crate，Apple/Android 原生构建也从该 workspace 选择对应目标。普通 Host/CLI 使用 mr-boxington（`mbx`）；原生静态库优先使用可用的 sccache。两者分别选择，不叠加，不改变 Cargo 的依赖图与目标平台。
 构建仍由 Cargo 决定，mbx 在编译边界缓存
 符合条件的 action；跨 checkout 的路径归一化允许共享结果。
 依据：[官方工作原理](https://mr-boxington.jdx.dev/how-it-works)。
 
 ## 接入合同
 
-主要产品构建脚本共用 `scripts/lib/rust_build_cache.sh`，统一选择执行器。
-CLI、Mac 内嵌 runtime、Core Apple/Android 构建接入同一辅助模块。
+主要产品构建脚本共用 `scripts/lib/rust_build_cache.sh`，统一选择执行器。CLI runtime、Mac 内嵌 runtime、Apple Core 和 Android Core 构建入口分别位于 `scripts/build_cli_runtime.sh`、`scripts/build_mac_runtime.sh`、`scripts/build_apple_core.sh` 与 `scripts/build_android_core.sh`，并接入同一辅助模块。
 
 | 配置 | 行为 |
 | --- | --- |
@@ -77,11 +74,7 @@ APFS 实测可用空间增加约 39.4 GiB，不能把逻辑清理量与物理释
 包括默认预览、checkout 范围固定、显式应用、超量仅提醒及签名产物的精确 staging 权限。
 完整规则见[Rust 构建性能与存储策略](RUST_BUILD_PERFORMANCE.md)。
 
-Core 只生成 Rust `rlib`，原生静态/动态库由 `nola_mobile_bindings` 单独输出。
-此前 Core 同时声明三种 crate-type，产生没有指纹后缀的 `deps/libnola_core.rlib`；
-Mac 与完整测试的不同特性构建会共用这个文件。r14d 文档测试发生依赖不匹配后，
-本批移除这组重复原生产物，保留共享 target，不以新增独立缓存目录规避问题。
-修正后的并发构建与文档测试尚待整批验证。
+当前统一 FFI crate 是 `nola-app`：其 library target 声明 `rlib`、`staticlib` 与 `cdylib`，统一二进制 target 为 `nola`。原生构建脚本从该 workspace 按平台选择库类型和 target triple；当前不再有 `nola_mobile_bindings` crate。下方较早的构建缓存实测记录属于旧工作区，只能说明当时的缓存行为，不能当作当前 `nola-app` 产物的实测结果。
 
 Mac 构建取消必须包含 wrapper 的编译子孙：为本次构建建立独立进程组，
 在启动 Cargo 前确认组长身份，退出时只向仍可核验的本组发信号。
@@ -96,18 +89,20 @@ BSD `install`；Xcode脚本沙盒保持开启。
 ## 使用
 
 ```sh
-# 本机安装后，既有构建入口自动选择 mbx
-sh apps/cli/scripts/build.sh --debug
+# 当前统一 CLI/Web Host 的开发构建（直接 Cargo）
+cargo build --locked -p nola-app --bin nola
 
-# 明确要求缓存，否则失败
-NOLA_RUST_BUILD_CACHE=required sh apps/cli/scripts/build.sh --debug
+# 经仓库缓存入口构建当前 nola runtime（默认 release profile）
+bash scripts/build_cli_runtime.sh
 
-# 临时关闭仓库包装
-NOLA_RUST_BUILD_CACHE=off sh apps/cli/scripts/build.sh --debug
+# 明确要求缓存，否则缺少 mbx 时失败；开发 profile
+NOLA_RUST_BUILD_CACHE=required NOLA_BUILD_PROFILE=dev bash scripts/build_cli_runtime.sh
 
-# 本机 workspace target 已显式纳管；新 checkout 先决定是否 adopt
-mbx test -p nola_cli --bin nola
-mbx stats --json
+# 临时关闭仓库缓存包装
+NOLA_RUST_BUILD_CACHE=off NOLA_BUILD_PROFILE=dev bash scripts/build_cli_runtime.sh
+
+# 运行当前 runtime 的真实环境集成验收（会构建并启动本地 Host）
+cargo test --locked -p nola-app --test real_runtime_e2e < /dev/null
 ```
 
 安装是单独步骤，不放进构建脚本。Xcode 没有继承交互式 PATH 时，辅助模块
