@@ -173,52 +173,6 @@ nonisolated public struct FetchPolicy: Codable {
     }
 }
 
-nonisolated public struct URLSourceConfig: Codable {
-    public let id: String
-    public let url: String
-    public let fetchPolicy: FetchPolicy
-    public let maxBytes: Int?
-    public let useETag: Bool
-    public let modelOverride: String?
-    public let lastFetchAt: Date?
-
-    public init(id: String,
-                url: String,
-                fetchPolicy: FetchPolicy,
-                maxBytes: Int? = nil,
-                useETag: Bool = true,
-                modelOverride: String? = nil,
-                lastFetchAt: Date? = nil) {
-        self.id = id
-        self.url = url
-        self.fetchPolicy = fetchPolicy
-        self.maxBytes = maxBytes
-        self.useETag = useETag
-        self.modelOverride = modelOverride
-        self.lastFetchAt = lastFetchAt
-    }
-}
-
-nonisolated public struct LLMCallContext: Codable {
-    public let modelId: String
-    public let inputText: String
-    public let inputSummary: String?
-    public let metadata: [String: String]?
-    public let requireExplicitConsent: Bool?
-
-    public init(modelId: String,
-                inputText: String,
-                inputSummary: String? = nil,
-                metadata: [String: String]? = nil,
-                requireExplicitConsent: Bool? = nil) {
-        self.modelId = modelId
-        self.inputText = inputText
-        self.inputSummary = inputSummary
-        self.metadata = metadata
-        self.requireExplicitConsent = requireExplicitConsent
-    }
-}
-
 // Helpers: JSON encoder/decoder with ISO8601 date strategy
 public extension JSONDecoder {
     nonisolated static func nolaDecoder() -> JSONDecoder {

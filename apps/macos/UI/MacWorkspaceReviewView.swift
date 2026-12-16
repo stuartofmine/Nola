@@ -434,130 +434,70 @@ struct MacWorkspaceReviewView: View {
     private func topHeaderBar(_ snapshot: MacGitWorkspaceSnapshot) -> some View {
         let token = snapshotToken
         HStack(spacing: 10) {
-            // Repository name
             HStack(spacing: 6) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Text(snapshot.repositoryURL.lastPathComponent)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Image(systemName: "folder.fill").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(snapshot.repositoryURL.lastPathComponent).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
             }
-
-            // Branch / Worktree pill
             worktreeMenu(snapshot)
-
-            // Ahead / Behind status badge
             divergenceBadge(snapshot)
-
-            // Total changed files & insertions / deletions pill
-            if !snapshot.changes.isEmpty {
-                diffSummaryPill(snapshot)
-            }
-
+            if !snapshot.changes.isEmpty { diffSummaryPill(snapshot) }
             Spacer(minLength: 8)
-
-            // Multi-agent orchestration toggle pill (only when runs exist)
             if !orchestrationRuns.isEmpty {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        showsOrchestrationBanner.toggle()
-                    }
+                    withAnimation(.easeInOut(duration: 0.16)) { showsOrchestrationBanner.toggle() }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "person.2.wave.2")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs"))
-                            .font(.system(size: 11, weight: .medium))
+                        Image(systemName: "person.2.wave.2").font(.system(size: 10.5, weight: .semibold))
+                        Text(macWorkspaceReviewText("mac.workspace.orchestration", "Multi-Agent Runs")).font(.system(size: 11, weight: .medium))
                         Text(verbatim: "\(orchestrationRuns.count)")
                             .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(MacDesignColor.brand.opacity(0.16), in: Capsule())
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(
-                        showsOrchestrationBanner
-                            ? MacDesignColor.brand.opacity(0.12)
-                            : Color.primary.opacity(0.05),
-                        in: Capsule(style: .continuous)
-                    )
+                    .padding(.horizontal, 8).frame(height: 24)
+                    .background(showsOrchestrationBanner ? MacDesignColor.brand.opacity(0.12) : Color.primary.opacity(0.05), in: Capsule(style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
-
-            // Turn checkpoints
             checkpointControls
-
-            Divider()
-                .frame(height: 16)
-
-            // Push button
+            Divider().frame(height: 16)
             Button {
                 guard !mutationBlocked, token == snapshotToken else { return }
                 showsPushConfirmation = true
             } label: {
                 HStack(spacing: 5) {
-                    if operation == .push {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.up.circle")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    Text(macWorkspaceReviewText("mac.workspace.push", "Push"))
-                        .font(.system(size: 11.5, weight: .medium))
+                    if operation == .push { ProgressView().controlSize(.mini) }
+                    else { Image(systemName: "arrow.up.circle").font(.system(size: 11.5, weight: .semibold)) }
+                    Text(macWorkspaceReviewText("mac.workspace.push", "Push")).font(.system(size: 11.5, weight: .medium))
                     if snapshot.aheadCount > 0 {
                         Text(verbatim: "\(snapshot.aheadCount)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit()
+                            .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(MacDesignColor.brand.opacity(0.16), in: Capsule())
                     }
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 24)
-                .background(
-                    snapshot.canPush ? MacDesignColor.brand.opacity(0.12) : Color.primary.opacity(0.04),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
+                .padding(.horizontal, 9).frame(height: 24)
+                .background(snapshot.canPush ? MacDesignColor.brand.opacity(0.12) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .foregroundStyle(snapshot.canPush ? MacDesignColor.brand : .secondary)
             }
-            .buttonStyle(.plain)
-            .disabled(mutationBlocked || !snapshot.canPush)
+            .buttonStyle(.plain).disabled(mutationBlocked || !snapshot.canPush)
             .help(publishHelpText(snapshot))
             .accessibilityLabel(macWorkspaceReviewText("mac.workspace.push", "Push"))
 
-            // Open repository in Finder
-            Button {
-                NSWorkspace.shared.open(snapshot.repositoryURL)
-            } label: {
-                Image(systemName: "folder")
-                    .font(.system(size: 12))
-            }
-            .macToolbarIcon()
-            .help(macWorkspaceReviewText("mac.workspace.open_repository", "Open Repository in Finder"))
-            .accessibilityLabel(macWorkspaceReviewText("mac.workspace.open_repository", "Open Repository in Finder"))
+            Button { NSWorkspace.shared.open(snapshot.repositoryURL) } label: { Image(systemName: "folder").font(.system(size: 12)) }
+                .macToolbarIcon()
+                .help(macWorkspaceReviewText("mac.workspace.open_repository", "Open Repository in Finder"))
+                .accessibilityLabel(macWorkspaceReviewText("mac.workspace.open_repository", "Open Repository in Finder"))
 
-            // Refresh
             Button(action: refresh) {
-                if isLoading {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12))
-                }
+                if isLoading { ProgressView().controlSize(.mini) }
+                else { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }
             }
-            .macToolbarIcon()
-            .disabled(mutationBlocked)
+            .macToolbarIcon().disabled(mutationBlocked)
             .help(macWorkspaceReviewText("mac.workspace.refresh", "Refresh Changes"))
             .accessibilityLabel(macWorkspaceReviewText("mac.workspace.refresh", "Refresh Changes"))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(MacDesignColor.panel)
+        .padding(.horizontal, 14).padding(.vertical, 9).background(MacDesignColor.panel)
     }
 
     @ViewBuilder
@@ -566,61 +506,39 @@ struct MacWorkspaceReviewView: View {
             HStack(spacing: 6) {
                 if snapshot.aheadCount > 0 {
                     HStack(spacing: 2) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 9, weight: .bold))
-                        Text(verbatim: "\(snapshot.aheadCount)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
+                        Image(systemName: "arrow.up").font(.system(size: 9, weight: .bold))
+                        Text(verbatim: "\(snapshot.aheadCount)").font(.system(size: 10.5, weight: .semibold, design: .monospaced)).monospacedDigit()
                     }
                     .foregroundStyle(MacDesignColor.info)
                 }
                 if snapshot.behindCount > 0 {
                     HStack(spacing: 2) {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 9, weight: .bold))
-                        Text(verbatim: "\(snapshot.behindCount)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
+                        Image(systemName: "arrow.down").font(.system(size: 9, weight: .bold))
+                        Text(verbatim: "\(snapshot.behindCount)").font(.system(size: 10.5, weight: .semibold, design: .monospaced)).monospacedDigit()
                     }
                     .foregroundStyle(MacDesignColor.warning)
                 }
             }
-            .padding(.horizontal, 7)
-            .frame(height: 22)
+            .padding(.horizontal, 7).frame(height: 22)
             .background(Color.primary.opacity(0.05), in: Capsule(style: .continuous))
         } else if snapshot.upstreamName != nil {
-            Image(systemName: "checkmark.icloud")
-                .font(.system(size: 11))
-                .foregroundStyle(MacDesignColor.success)
+            Image(systemName: "checkmark.icloud").font(.system(size: 11)).foregroundStyle(MacDesignColor.success)
                 .help(macWorkspaceReviewText("mac.workspace.remote.current", "The remote is up to date."))
         }
     }
 
     private func diffSummaryPill(_ snapshot: MacGitWorkspaceSnapshot) -> some View {
         HStack(spacing: 6) {
-            Text(
-                String(
-                    format: macWorkspaceReviewText("mac.workspace.summary.files_count", "%lld files"),
-                    Int64(snapshot.uniqueChangedFileCount)
-                )
-            )
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(.secondary)
+            Text(String(format: macWorkspaceReviewText("mac.workspace.summary.files_count", "%lld files"), Int64(snapshot.uniqueChangedFileCount)))
+                .font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary)
             if snapshot.totalAdditions > 0 {
-                Text(verbatim: "+\(snapshot.totalAdditions)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(MacDesignColor.success)
+                Text(verbatim: "+\(snapshot.totalAdditions)").font(.system(size: 10.5, weight: .semibold, design: .monospaced)).monospacedDigit().foregroundStyle(MacDesignColor.success)
             }
             if snapshot.totalDeletions > 0 {
-                Text(verbatim: "-\(snapshot.totalDeletions)")
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(MacDesignColor.danger)
+                Text(verbatim: "-\(snapshot.totalDeletions)").font(.system(size: 10.5, weight: .semibold, design: .monospaced)).monospacedDigit().foregroundStyle(MacDesignColor.danger)
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 22)
+        .padding(.horizontal, 8).frame(height: 22)
         .background(Color.primary.opacity(0.045), in: Capsule(style: .continuous))
     }
 
@@ -1110,75 +1028,49 @@ struct MacWorkspaceReviewView: View {
 
     // MARK: - Checkpoint & Worktree Controls
 
+    private func checkpointButton(
+        op: GitOperation, count: Int, symbol: String,
+        availableKey: String, availableFallback: String,
+        emptyKey: String, emptyFallback: String,
+        labelKey: String, labelFallback: String,
+        id: String, action: @escaping @MainActor () async -> Void
+    ) -> some View {
+        let token = snapshotToken
+        return Button { runMutation(token, action: action) } label: {
+            HStack(spacing: 3) {
+                if operation == op { ProgressView().controlSize(.mini) }
+                else { Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold)) }
+                if count > 0 {
+                    Text(verbatim: "\(count)").font(.system(size: 10, weight: .semibold, design: .monospaced)).monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 6).frame(height: 22)
+            .background(Color.primary.opacity(count > 0 ? 0.08 : 0.03), in: Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(mutationBlocked || count == 0)
+        .help(count > 0 ? String(format: macWorkspaceReviewText(availableKey, availableFallback), Int64(count)) : macWorkspaceReviewText(emptyKey, emptyFallback))
+        .accessibilityLabel(macWorkspaceReviewText(labelKey, labelFallback))
+        .accessibilityIdentifier(id)
+    }
+
     @ViewBuilder
     private var checkpointControls: some View {
-        let token = snapshotToken
         HStack(spacing: 4) {
-            Button {
-                runMutation(token) { await undoCheckpoint() }
-            } label: {
-                HStack(spacing: 3) {
-                    if operation == .undo {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    if undoCount > 0 {
-                        Text(verbatim: "\(undoCount)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                    }
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 22)
-                .background(
-                    Color.primary.opacity(undoCount > 0 ? 0.08 : 0.03),
-                    in: Capsule(style: .continuous)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(mutationBlocked || undoCount == 0)
-            .help(
-                undoCount > 0
-                    ? String(format: macWorkspaceReviewText("mac.workspace.checkpoint.undo_available", "Undo last turn checkpoint (%lld available)"), Int64(undoCount))
-                    : macWorkspaceReviewText("mac.workspace.checkpoint.undo_empty", "No turn checkpoints to undo")
+            checkpointButton(
+                op: .undo, count: undoCount, symbol: "arrow.uturn.backward",
+                availableKey: "mac.workspace.checkpoint.undo_available", availableFallback: "Undo last turn checkpoint (%lld available)",
+                emptyKey: "mac.workspace.checkpoint.undo_empty", emptyFallback: "No turn checkpoints to undo",
+                labelKey: "mac.workspace.checkpoint.undo_label", labelFallback: "Undo Turn Checkpoint",
+                id: "mac-git-checkpoint-undo", action: undoCheckpoint
             )
-            .accessibilityLabel(macWorkspaceReviewText("mac.workspace.checkpoint.undo_label", "Undo Turn Checkpoint"))
-            .accessibilityIdentifier("mac-git-checkpoint-undo")
-
-            Button {
-                runMutation(token) { await redoCheckpoint() }
-            } label: {
-                HStack(spacing: 3) {
-                    if operation == .redo {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.uturn.forward")
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    if redoCount > 0 {
-                        Text(verbatim: "\(redoCount)")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .monospacedDigit()
-                    }
-                }
-                .padding(.horizontal, 6)
-                .frame(height: 22)
-                .background(
-                    Color.primary.opacity(redoCount > 0 ? 0.08 : 0.03),
-                    in: Capsule(style: .continuous)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(mutationBlocked || redoCount == 0)
-            .help(
-                redoCount > 0
-                    ? String(format: macWorkspaceReviewText("mac.workspace.checkpoint.redo_available", "Redo turn checkpoint (%lld available)"), Int64(redoCount))
-                    : macWorkspaceReviewText("mac.workspace.checkpoint.redo_empty", "No turn checkpoints to redo")
+            checkpointButton(
+                op: .redo, count: redoCount, symbol: "arrow.uturn.forward",
+                availableKey: "mac.workspace.checkpoint.redo_available", availableFallback: "Redo turn checkpoint (%lld available)",
+                emptyKey: "mac.workspace.checkpoint.redo_empty", emptyFallback: "No turn checkpoints to redo",
+                labelKey: "mac.workspace.checkpoint.redo_label", labelFallback: "Redo Turn Checkpoint",
+                id: "mac-git-checkpoint-redo", action: redoCheckpoint
             )
-            .accessibilityLabel(macWorkspaceReviewText("mac.workspace.checkpoint.redo_label", "Redo Turn Checkpoint"))
-            .accessibilityIdentifier("mac-git-checkpoint-redo")
         }
     }
 
@@ -1445,123 +1337,78 @@ struct MacWorkspaceReviewView: View {
         redoCount = counts.redo
     }
 
-    private func stageFile(_ change: MacGitChange) async {
+    private func performGitOperation(
+        _ kind: GitOperation,
+        failureKey: String,
+        failureFallback: String,
+        preferredPath: String? = nil,
+        work: (MacGitWorkspaceSnapshot) async throws -> MacGitOperationReceipt?
+    ) async {
         guard let snapshot else { return }
-        operation = .stage
+        operation = kind
         defer { operation = nil }
         do {
-            try await MacWorkspaceGitService.shared.stageFile(path: change.path, in: snapshot.repositoryURL)
-            await loadSnapshot(preferredPath: change.path)
+            if let receipt = try await work(snapshot) { feedback = receipt }
+            await loadSnapshot(preferredPath: preferredPath)
         } catch {
             feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.stage.failed", "Stage failed"),
+                title: macWorkspaceReviewText(failureKey, failureFallback),
                 detail: error.localizedDescription,
                 isError: true
             )
+        }
+    }
+
+    private func stageFile(_ change: MacGitChange) async {
+        await performGitOperation(.stage, failureKey: "mac.workspace.stage.failed", failureFallback: "Stage failed", preferredPath: change.path) {
+            try await MacWorkspaceGitService.shared.stageFile(path: change.path, in: $0.repositoryURL)
+            return nil
         }
     }
 
     private func stagePaths(_ paths: [String]) async {
-        guard let snapshot, !paths.isEmpty else { return }
-        operation = .stage
-        defer { operation = nil }
-        do {
-            try await MacWorkspaceGitService.shared.stageFiles(paths: paths, in: snapshot.repositoryURL)
-            await loadSnapshot()
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.stage.failed", "Stage failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+        guard !paths.isEmpty else { return }
+        await performGitOperation(.stage, failureKey: "mac.workspace.stage.failed", failureFallback: "Stage failed") {
+            try await MacWorkspaceGitService.shared.stageFiles(paths: paths, in: $0.repositoryURL)
+            return nil
         }
     }
 
     private func unstagePaths(_ changes: [MacGitChange]) async {
-        guard let snapshot, !changes.isEmpty else { return }
-        let paths = changes.flatMap { change -> [String] in
-            if change.indexStatus == "R", let original = change.originalPath {
-                return [original, change.path]
-            }
-            return [change.path]
-        }
-        operation = .unstage
-        defer { operation = nil }
-        do {
-            try await MacWorkspaceGitService.shared.unstageFiles(paths: paths, in: snapshot.repositoryURL)
-            await loadSnapshot(preferredPath: changes.count == 1 ? changes.first?.path : nil)
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.unstage.failed", "Unstage failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+        guard !changes.isEmpty else { return }
+        let paths = changes.flatMap { $0.indexStatus == "R" && $0.originalPath != nil ? [$0.originalPath!, $0.path] : [$0.path] }
+        await performGitOperation(.unstage, failureKey: "mac.workspace.unstage.failed", failureFallback: "Unstage failed",
+                                  preferredPath: changes.count == 1 ? changes.first?.path : nil) {
+            try await MacWorkspaceGitService.shared.unstageFiles(paths: paths, in: $0.repositoryURL)
+            return nil
         }
     }
 
     private func discardFile(_ change: MacGitChange) async {
-        guard let snapshot else { return }
-        operation = .discard
-        defer { operation = nil }
-        do {
-            try await MacWorkspaceGitService.shared.discardFile(change: change, in: snapshot.repositoryURL)
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.discard.succeeded", "Changes discarded"),
-                detail: change.path
-            )
-            await loadSnapshot()
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.discard.failed", "Discard failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+        await performGitOperation(.discard, failureKey: "mac.workspace.discard.failed", failureFallback: "Discard failed") {
+            try await MacWorkspaceGitService.shared.discardFile(change: change, in: $0.repositoryURL)
+            return MacGitOperationReceipt(title: macWorkspaceReviewText("mac.workspace.discard.succeeded", "Changes discarded"), detail: change.path)
         }
     }
 
     private func canCommit(_ snapshot: MacGitWorkspaceSnapshot) -> Bool {
-        !mutationBlocked
-            && !snapshot.changes.isEmpty
-            && !commitSubject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !mutationBlocked && !snapshot.changes.isEmpty && !commitSubject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func performCommit(stagedOnly: Bool) async {
         guard let snapshot, canCommit(snapshot) else { return }
-        operation = .commit
-        defer { operation = nil }
-        do {
-            feedback = try await MacWorkspaceGitService.shared.commit(
-                message: commitSubject,
-                body: commitDescription,
-                stagedOnly: stagedOnly,
-                in: snapshot.repositoryURL
+        await performGitOperation(.commit, failureKey: "mac.workspace.commit.failed", failureFallback: "Commit failed") { snap in
+            let receipt = try await MacWorkspaceGitService.shared.commit(
+                message: commitSubject, body: commitDescription, stagedOnly: stagedOnly, in: snap.repositoryURL
             )
-            commitSubject = ""
-            commitDescription = ""
-            lastSuggestedCommitMessage = ""
-            await loadSnapshot()
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.commit.failed", "Commit failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+            commitSubject = ""; commitDescription = ""; lastSuggestedCommitMessage = ""
+            return receipt
         }
     }
 
     private func push() async {
-        guard let snapshot else { return }
-        operation = .push
-        defer { operation = nil }
-        do {
-            feedback = try await MacWorkspaceGitService.shared.push(snapshot)
-            await loadSnapshot()
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.push.failed", "Push failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+        await performGitOperation(.push, failureKey: "mac.workspace.push.failed", failureFallback: "Push failed") {
+            try await MacWorkspaceGitService.shared.push($0)
         }
     }
 
@@ -1569,37 +1416,17 @@ struct MacWorkspaceReviewView: View {
         let targetPath = worktree.path.standardizedFileURL.path
         guard let snapshot, targetPath != activePath else { return }
         let currentRoot = snapshot.repositoryURL.standardizedFileURL.resolvingSymlinksInPath().path
-        commitDrafts[currentRoot] = CommitDraft(
-            subject: commitSubject, description: commitDescription, suggestion: lastSuggestedCommitMessage
-        )
+        commitDrafts[currentRoot] = CommitDraft(subject: commitSubject, description: commitDescription, suggestion: lastSuggestedCommitMessage)
         let draft = commitDrafts[worktree.id]
-        commitSubject = draft?.subject ?? ""
-        commitDescription = draft?.description ?? ""
-        lastSuggestedCommitMessage = draft?.suggestion ?? ""
+        commitSubject = draft?.subject ?? ""; commitDescription = draft?.description ?? ""; lastSuggestedCommitMessage = draft?.suggestion ?? ""
 
         snapshotGeneration &+= 1
-        snapshotToken = nil
-        self.snapshot = nil
-        isLoading = true
-        worktrees = []
-        orchestrationRuns = []
-        undoCount = 0
-        redoCount = 0
-        selectedChangeID = nil
-        diffRequestID = nil
-        isLoadingDiff = false
-        loadedDiffKey = nil
-        diff = ""
-        parsedHunks = []
-        discardTarget = nil
-        showsPushConfirmation = false
-        showsNewWorktreeSheet = false
+        snapshotToken = nil; self.snapshot = nil; isLoading = true
+        worktrees = []; orchestrationRuns = []; undoCount = 0; redoCount = 0
+        selectedChangeID = nil; diffRequestID = nil; isLoadingDiff = false; loadedDiffKey = nil
+        diff = ""; parsedHunks = []; discardTarget = nil; showsPushConfirmation = false; showsNewWorktreeSheet = false
         activePath = targetPath
-        NotificationCenter.default.post(
-            name: .nolaMacWorkspaceDirectoryDidSwitch,
-            object: nil,
-            userInfo: ["url": worktree.path]
-        )
+        NotificationCenter.default.post(name: .nolaMacWorkspaceDirectoryDidSwitch, object: nil, userInfo: ["url": worktree.path])
         feedback = MacGitOperationReceipt(
             title: macWorkspaceReviewText("mac.workspace.worktrees.switched", "Switched worktree"),
             detail: "\(worktree.displayBranch) · \(worktree.path.lastPathComponent)"
@@ -1608,59 +1435,26 @@ struct MacWorkspaceReviewView: View {
 
     private func createWorktree() async {
         guard canCreateWorktree, let baseURL = snapshot?.repositoryURL else { return }
-        operation = .createWorktree
-        worktreeCreationError = nil
+        operation = .createWorktree; worktreeCreationError = nil
         defer { operation = nil }
         do {
-            let created = try await MacWorkspaceGitService.shared.createWorktree(
-                at: baseURL,
-                branchName: newWorktreeBranch
-            )
-            showsNewWorktreeSheet = false
-            newWorktreeBranch = ""
+            let created = try await MacWorkspaceGitService.shared.createWorktree(at: baseURL, branchName: newWorktreeBranch)
+            showsNewWorktreeSheet = false; newWorktreeBranch = ""
             switchToWorktree(created)
-        } catch {
-            worktreeCreationError = error.localizedDescription
-        }
+        } catch { worktreeCreationError = error.localizedDescription }
     }
 
     private func undoCheckpoint() async {
-        guard let targetURL = snapshot?.repositoryURL else { return }
-        operation = .undo
-        defer { operation = nil }
-        do {
-            let summary = try await MacWorkspaceGitService.shared.undoTurnCheckpoint(at: targetURL)
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.checkpoint.restored", "Checkpoint restored"),
-                detail: checkpointSummaryDetail(summary)
-            )
-            await loadSnapshot()
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.checkpoint.undo_failed", "Undo failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+        await performGitOperation(.undo, failureKey: "mac.workspace.checkpoint.undo_failed", failureFallback: "Undo failed") {
+            let summary = try await MacWorkspaceGitService.shared.undoTurnCheckpoint(at: $0.repositoryURL)
+            return MacGitOperationReceipt(title: macWorkspaceReviewText("mac.workspace.checkpoint.restored", "Checkpoint restored"), detail: checkpointSummaryDetail(summary))
         }
     }
 
     private func redoCheckpoint() async {
-        guard let targetURL = snapshot?.repositoryURL else { return }
-        operation = .redo
-        defer { operation = nil }
-        do {
-            let summary = try await MacWorkspaceGitService.shared.redoTurnCheckpoint(at: targetURL)
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.checkpoint.reapplied", "Checkpoint reapplied"),
-                detail: checkpointSummaryDetail(summary)
-            )
-            await loadSnapshot()
-        } catch {
-            feedback = MacGitOperationReceipt(
-                title: macWorkspaceReviewText("mac.workspace.checkpoint.redo_failed", "Redo failed"),
-                detail: error.localizedDescription,
-                isError: true
-            )
+        await performGitOperation(.redo, failureKey: "mac.workspace.checkpoint.redo_failed", failureFallback: "Redo failed") {
+            let summary = try await MacWorkspaceGitService.shared.redoTurnCheckpoint(at: $0.repositoryURL)
+            return MacGitOperationReceipt(title: macWorkspaceReviewText("mac.workspace.checkpoint.reapplied", "Checkpoint reapplied"), detail: checkpointSummaryDetail(summary))
         }
     }
 
@@ -1991,154 +1785,85 @@ private struct MacGitDiffDetail: View {
     private var stickyHeader: some View {
         HStack(spacing: 10) {
             MacGitStatusBadge(change: change)
-
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(change.path)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
+                    Text(change.path).font(.system(size: 12.5, weight: .semibold)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                     if change.isStaged {
                         Text(macWorkspaceReviewText("mac.workspace.status.staged", "Staged"))
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(MacDesignColor.success)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
+                            .font(.system(size: 9.5, weight: .semibold)).foregroundStyle(MacDesignColor.success)
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
                             .background(MacDesignColor.success.opacity(0.12), in: Capsule())
                     }
                 }
-
                 HStack(spacing: 6) {
-                    Text(macGitStatusText(change.displayStatus))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    Text(macGitStatusText(change.displayStatus)).font(.system(size: 10.5)).foregroundStyle(.secondary)
                     if change.isBinary {
-                        Text(macWorkspaceReviewText("mac.workspace.diff.binary_file", "Binary file"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                        Text(macWorkspaceReviewText("mac.workspace.diff.binary_file", "Binary file")).font(.system(size: 10.5)).foregroundStyle(.secondary)
                     } else if change.additions > 0 || change.deletions > 0 {
                         HStack(spacing: 4) {
-                            if change.additions > 0 {
-                                Text(verbatim: "+\(change.additions)")
-                                    .foregroundStyle(MacDesignColor.success)
-                            }
-                            if change.deletions > 0 {
-                                Text(verbatim: "-\(change.deletions)")
-                                    .foregroundStyle(MacDesignColor.danger)
-                            }
+                            if change.additions > 0 { Text(verbatim: "+\(change.additions)").foregroundStyle(MacDesignColor.success) }
+                            if change.deletions > 0 { Text(verbatim: "-\(change.deletions)").foregroundStyle(MacDesignColor.danger) }
                         }
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced)).monospacedDigit()
                     }
                 }
             }
-
             Spacer(minLength: 8)
-
             HStack(spacing: 5) {
-                // Wrap toggle
-                Button {
-                    wrapLines.toggle()
-                } label: {
+                Button { wrapLines.toggle() } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "text.word.spacing")
-                            .font(.system(size: 11))
-                        Text(macWorkspaceReviewText("mac.workspace.diff.wrap", "Wrap"))
-                            .font(.system(size: 11, weight: .medium))
+                        Image(systemName: "text.word.spacing").font(.system(size: 11))
+                        Text(macWorkspaceReviewText("mac.workspace.diff.wrap", "Wrap")).font(.system(size: 11, weight: .medium))
                     }
-                    .padding(.horizontal, 7)
-                    .frame(height: 24)
-                    .background(
-                        wrapLines ? MacDesignColor.brand.opacity(0.14) : Color.primary.opacity(0.05),
-                        in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                    )
+                    .padding(.horizontal, 7).frame(height: 24)
+                    .background(wrapLines ? MacDesignColor.brand.opacity(0.14) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                     .foregroundStyle(wrapLines ? MacDesignColor.brand : .secondary)
                 }
-                .buttonStyle(.plain)
-                .help(macWorkspaceReviewText("mac.workspace.diff.wrap_help", "Toggle soft line wrapping"))
+                .buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.diff.wrap_help", "Toggle soft line wrapping"))
 
-                // Copy full diff
                 if !rawDiff.isEmpty {
                     Button {
-                        copyText(rawDiff)
-                        copiedFullDiff = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            copiedFullDiff = false
-                        }
+                        copyText(rawDiff); copiedFullDiff = true
+                        Task { try? await Task.sleep(for: .seconds(1.5)); copiedFullDiff = false }
                     } label: {
                         Image(systemName: copiedFullDiff ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11))
-                            .frame(width: 24, height: 24)
+                            .font(.system(size: 11)).frame(width: 24, height: 24)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                             .foregroundStyle(copiedFullDiff ? MacDesignColor.success : .secondary)
                     }
-                    .buttonStyle(.plain)
-                    .help(macWorkspaceReviewText("mac.workspace.diff.copy", "Copy Diff"))
+                    .buttonStyle(.plain).help(macWorkspaceReviewText("mac.workspace.diff.copy", "Copy Diff"))
                 }
 
-                Divider()
-                    .frame(height: 15)
+                Divider().frame(height: 15)
 
-                // Stage / Unstage
                 Button(action: onStageToggle) {
                     HStack(spacing: 4) {
-                        Image(systemName: change.isStaged ? "minus.circle" : "plus.circle")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(
-                            change.isStaged
-                                ? macWorkspaceReviewText("mac.workspace.action.unstage", "Unstage")
-                                : macWorkspaceReviewText("mac.workspace.action.stage", "Stage")
-                        )
-                        .font(.system(size: 11, weight: .medium))
+                        Image(systemName: change.isStaged ? "minus.circle" : "plus.circle").font(.system(size: 11, weight: .semibold))
+                        Text(change.isStaged ? macWorkspaceReviewText("mac.workspace.action.unstage", "Unstage") : macWorkspaceReviewText("mac.workspace.action.stage", "Stage"))
+                            .font(.system(size: 11, weight: .medium))
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
+                    .padding(.horizontal, 8).frame(height: 24)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .disabled(isBusy)
+                .buttonStyle(.plain).disabled(isBusy)
 
-                // Discard
                 Button(action: onDiscard) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "arrow.uturn.backward").font(.system(size: 11, weight: .semibold))
                         .frame(width: 24, height: 24)
                         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
                         .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
-                .disabled(isBusy)
-                .help(macWorkspaceReviewText("mac.workspace.discard", "Discard"))
+                .buttonStyle(.plain).disabled(isBusy).help(macWorkspaceReviewText("mac.workspace.discard", "Discard"))
 
-                Divider()
-                    .frame(height: 15)
+                Divider().frame(height: 15)
 
-                // Quiet secondary file actions
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([fileURL])
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11.5))
-                }
-                .macToolbarIcon()
-                .help(macWorkspaceReviewText("mac.workspace.reveal", "Reveal in Finder"))
-
-                Button {
-                    NSWorkspace.shared.open(fileURL)
-                } label: {
-                    Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 11.5))
-                }
-                .macToolbarIcon()
-                .help(macWorkspaceReviewText("mac.workspace.open", "Open"))
+                Button { NSWorkspace.shared.activateFileViewerSelecting([fileURL]) } label: { Image(systemName: "folder").font(.system(size: 11.5)) }
+                    .macToolbarIcon().help(macWorkspaceReviewText("mac.workspace.reveal", "Reveal in Finder"))
+                Button { NSWorkspace.shared.open(fileURL) } label: { Image(systemName: "arrow.up.forward.square").font(.system(size: 11.5)) }
+                    .macToolbarIcon().help(macWorkspaceReviewText("mac.workspace.open", "Open"))
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(MacDesignColor.panel)
+        .padding(.horizontal, 14).padding(.vertical, 10).background(MacDesignColor.panel)
     }
 
     @ViewBuilder
@@ -2276,87 +2001,38 @@ private struct MacDiffLineRow: View {
     let wrapLines: Bool
 
     var body: some View {
+        let style = lineStyle
         HStack(alignment: .top, spacing: 0) {
-            // Dual line-number gutters (old | new)
             HStack(spacing: 0) {
-                Text(line.oldLineNumber.map(String.init) ?? "")
-                    .frame(width: 42, alignment: .trailing)
-                    .padding(.trailing, 6)
-                Text(line.newLineNumber.map(String.init) ?? "")
-                    .frame(width: 42, alignment: .trailing)
-                    .padding(.trailing, 8)
+                Text(line.oldLineNumber.map(String.init) ?? "").frame(width: 42, alignment: .trailing).padding(.trailing, 6)
+                Text(line.newLineNumber.map(String.init) ?? "").frame(width: 42, alignment: .trailing).padding(.trailing, 8)
             }
-            .font(.system(size: 10.5, design: .monospaced))
-            .monospacedDigit()
-            .foregroundStyle(gutterTextColor)
-            .padding(.vertical, 2)
-            .background(gutterBackground)
+            .font(.system(size: 10.5, design: .monospaced)).monospacedDigit()
+            .foregroundStyle(style.gutterText).padding(.vertical, 2).background(style.gutterBg)
 
-            // Subtle vertical divider between gutter and code
-            Rectangle()
-                .fill(MacDesignColor.hairline)
-                .frame(width: 1)
+            Rectangle().fill(MacDesignColor.hairline).frame(width: 1)
 
-            // Sign column (+ / - / blank)
-            Text(signSymbol)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(signColor)
-                .frame(width: 18, alignment: .center)
-                .padding(.vertical, 2)
+            Text(style.sign)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundStyle(style.signColor)
+                .frame(width: 18, alignment: .center).padding(.vertical, 2)
 
-            // Crisp code text
             Text(verbatim: line.text.isEmpty ? " " : line.text)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(line.kind == .meta ? .secondary : .primary)
                 .fixedSize(horizontal: !wrapLines, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 14)
-                .padding(.vertical, 2)
-                .textSelection(.enabled)
+                .padding(.trailing, 14).padding(.vertical, 2).textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-        .background(rowBackground)
+        .background(style.rowBg)
     }
 
-    private var signSymbol: String {
+    private var lineStyle: (sign: String, signColor: Color, rowBg: Color, gutterBg: Color, gutterText: Color) {
         switch line.kind {
-        case .addition: return "+"
-        case .deletion: return "-"
-        case .context, .meta: return " "
-        }
-    }
-
-    private var signColor: Color {
-        switch line.kind {
-        case .addition: return MacDesignColor.success
-        case .deletion: return MacDesignColor.danger
-        case .context, .meta: return .clear
-        }
-    }
-
-    private var rowBackground: Color {
-        switch line.kind {
-        case .addition: return MacDesignColor.success.opacity(0.11)
-        case .deletion: return MacDesignColor.danger.opacity(0.11)
-        case .meta: return Color.primary.opacity(0.03)
-        case .context: return .clear
-        }
-    }
-
-    private var gutterBackground: Color {
-        switch line.kind {
-        case .addition: return MacDesignColor.success.opacity(0.16)
-        case .deletion: return MacDesignColor.danger.opacity(0.16)
-        case .meta: return Color.primary.opacity(0.04)
-        case .context: return Color.primary.opacity(0.02)
-        }
-    }
-
-    private var gutterTextColor: Color {
-        switch line.kind {
-        case .addition: return MacDesignColor.success.opacity(0.85)
-        case .deletion: return MacDesignColor.danger.opacity(0.85)
-        case .context, .meta: return .secondary.opacity(0.75)
+        case .addition: ("+", MacDesignColor.success, MacDesignColor.success.opacity(0.11), MacDesignColor.success.opacity(0.16), MacDesignColor.success.opacity(0.85))
+        case .deletion: ("-", MacDesignColor.danger, MacDesignColor.danger.opacity(0.11), MacDesignColor.danger.opacity(0.16), MacDesignColor.danger.opacity(0.85))
+        case .meta: (" ", .clear, Color.primary.opacity(0.03), Color.primary.opacity(0.04), .secondary.opacity(0.75))
+        case .context: (" ", .clear, .clear, Color.primary.opacity(0.02), .secondary.opacity(0.75))
         }
     }
 }

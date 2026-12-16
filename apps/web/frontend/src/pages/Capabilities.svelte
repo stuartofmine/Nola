@@ -160,8 +160,7 @@
     onMount(() => { if (isCapabilityListTab) void load(); return () => { disposed = true; read?.abort(); reviewRead?.abort(); githubSearchRead?.abort(); }; });
     function openGithubInstall() {
         if (busy || !settings || mode !== 'skills') return;
-        githubError = '';
-        notice = '';
+        githubError = notice = '';
         noticeParams = {};
         githubDialog.showModal();
     }
@@ -169,23 +168,16 @@
         event?.preventDefault();
         if (githubInstallingSource !== null) return;
         githubSearchRead?.abort();
-        githubSearching = false;
-        githubQuery = '';
+        githubSearching = githubSearched = false;
+        githubQuery = githubError = githubSource = githubSkillPath = '';
         githubResults = [];
-        githubSearched = false;
-        githubError = '';
-        githubSource = '';
-        githubSkillPath = '';
         githubDialog.close();
     }
     async function searchGithubSkills(event: SubmitEvent) {
         event.preventDefault();
         if (disposed || githubSearching || githubInstallingSource !== null) return;
         const trimmed = githubQuery.trim();
-        if (!trimmed) {
-            githubError = t($locale, 'capability.githubQueryRequired');
-            return;
-        }
+        if (!trimmed) { githubError = t($locale, 'capability.githubQueryRequired'); return; }
         githubSearchRead?.abort();
         const controller = new AbortController();
         githubSearchRead = controller;
@@ -197,49 +189,33 @@
             githubResults = parseGithubSkillSearchResponse(payload);
             githubSearched = true;
         } catch (cause) {
-            if (!disposed && !controller.signal.aborted) {
-                githubError = errorMessage(cause);
-            }
+            if (!disposed && !controller.signal.aborted) githubError = errorMessage(cause);
         } finally {
-            if (!disposed && githubSearchRead === controller) {
-                githubSearching = false;
-            }
+            if (!disposed && githubSearchRead === controller) githubSearching = false;
         }
     }
     async function installGithubSkill(sourceValue: string, skillPath?: string, ref?: string) {
         if (disposed || githubInstallingSource !== null) return;
         const trimmed = sourceValue.trim();
-        if (!trimmed) {
-            githubError = t($locale, 'capability.githubSourceRequired');
-            return;
-        }
+        if (!trimmed) { githubError = t($locale, 'capability.githubSourceRequired'); return; }
         githubInstallingSource = trimmed;
         githubError = '';
         try {
-            const payload = buildGithubSkillInstallPayload({ source: trimmed, skillPath, ref });
             const response = await api<unknown>('/api/skills/github/install', {
                 method: 'POST',
-                body: JSON.stringify(payload),
+                body: JSON.stringify(buildGithubSkillInstallPayload({ source: trimmed, skillPath, ref })),
             });
             if (disposed) return;
             const installed = parseGithubSkillInstallResponse(response, trimmed);
             githubDialog.close();
-            githubSource = '';
-            githubSkillPath = '';
+            githubSource = githubSkillPath = '';
             githubInstallingSource = null;
             await load();
-            if (!disposed) {
-                notice = 'capability.githubInstalled';
-                noticeParams = { name: installed.name };
-            }
+            if (!disposed) { notice = 'capability.githubInstalled'; noticeParams = { name: installed.name }; }
         } catch (cause) {
-            if (!disposed) {
-                githubError = errorMessage(cause);
-            }
+            if (!disposed) githubError = errorMessage(cause);
         } finally {
-            if (!disposed) {
-                githubInstallingSource = null;
-            }
+            if (!disposed) githubInstallingSource = null;
         }
     }
     async function submitDirectGithubInstall(event: SubmitEvent) {
@@ -348,16 +324,17 @@
 <svelte:window onbeforeunload={beforeUnload} />
 <svelte:head>{#if pageLocation.active()}<title>{t($locale, plugins ? 'plugin.title' : experts ? 'rooms.experts' : 'shell.quickNav.expertsSkills')} — Nola</title>{/if}</svelte:head>
 <ConfirmationDialog bind:this={confirmation} />
+{#snippet listActions()}
+    <div class="actions">
+        {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
+        {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
+        <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
+    </div>
+{/snippet}
 {#if !hostedInWorkspace}
 <header class="page-header">
     <div><h1>{t($locale, 'shell.quickNav.expertsSkills')}</h1><p class="muted">{t($locale, 'capability.subtitle')}</p></div>
-    <div class="actions">
-        {#if isCapabilityListTab}
-            {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
-            {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
-            <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
-        {/if}
-    </div>
+    {#if isCapabilityListTab}{@render listActions()}{:else}<div class="actions"></div>{/if}
 </header>
 {/if}
 <div class="content management-content" class:hosted-in-workspace={hostedInWorkspace}>
@@ -365,13 +342,7 @@
         <div class="tabs" role="tablist" aria-label={t($locale, 'capability.type')}>
             {#each allTabs as value}<button type="button" id="capability-{value}" role="tab" aria-selected={activeTab === value} aria-controls="capability-panel" tabindex={activeTab === value ? 0 : -1} onkeydown={tabKey} disabled={busy} onclick={() => switchTab(value)}>{t($locale, value === 'skills' ? 'capability.skills' : value === 'mcp' ? 'capability.mcp' : value === 'toolsets' ? 'customTools.tabTitle' : value === 'experts' ? 'rooms.experts' : 'plugin.title')}</button>{/each}
         </div>
-        {#if hostedInWorkspace && isCapabilityListTab}
-            <div class="actions">
-                {#if mode === 'skills'}<button type="button" disabled={busy || !settings} onclick={openGithubInstall}>{t($locale, 'capability.githubInstallButton')}</button>{/if}
-                {#if mode === 'mcp'}<button type="button" disabled={busy || !settings} onclick={addLocalMcp}>{t($locale, 'capability.addLocalMcp')}</button>{/if}
-                <button type="button" class="primary" disabled={busy || !settings} onclick={() => edit()}>{t($locale, mode === 'skills' ? 'capability.addSkill' : 'capability.addMcp')}</button>
-            </div>
-        {/if}
+        {#if hostedInWorkspace && isCapabilityListTab}{@render listActions()}{/if}
     </div>
     {#if plugins}
     <div id="capability-panel" role="tabpanel" aria-labelledby="capability-plugins"><HarnessPlugins /></div>
@@ -605,59 +576,15 @@
     .github-result-head a:hover { text-decoration: underline; }
     .github-stars { display: inline-flex; align-items: center; gap: 4px; font-size: .8125rem; white-space: nowrap; }
     .github-result-desc { margin: 0; font-size: .875rem; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .scope-disclosure {
-        border-bottom: 1px solid var(--hairline);
-        padding-bottom: 4px;
-        font-size: 13px;
-    }
-    .scope-disclosure-summary {
-        cursor: pointer;
-        color: var(--muted);
-        user-select: none;
-    }
-    .scope-disclosure-body {
-        margin-top: 8px;
-        padding-top: 8px;
-        border-top: 1px solid var(--hairline);
-        display: grid;
-        gap: 4px;
-    }
+    .scope-disclosure { border-bottom: 1px solid var(--hairline); padding-bottom: 4px; font-size: 13px; }
+    .scope-disclosure-summary { cursor: pointer; color: var(--muted); user-select: none; }
+    .scope-disclosure-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); display: grid; gap: 4px; }
     .scope-disclosure-body p { margin: 0; font-size: 12.5px; }
-
-    .capability-icon {
-        display: grid;
-        place-items: center;
-        flex: none;
-        width: 29px;
-        height: 29px;
-        color: var(--info);
-        background: color-mix(in srgb, currentColor 9%, transparent);
-        border-radius: 9px;
-    }
+    .capability-icon { display: grid; place-items: center; flex: none; width: 29px; height: 29px; color: var(--info); background: color-mix(in srgb, currentColor 9%, transparent); border-radius: 9px; }
     .capability-icon.connection { color: var(--success); }
-    .capability-title-row strong {
-        flex: 1;
-        min-width: 0;
-        font-size: 14px;
-        overflow-wrap: anywhere;
-    }
-    .capability-footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .capability-footer .capability-badge {
-        background: transparent;
-        border: none;
-        color: var(--muted);
-        padding: 0;
-        font-size: 12px;
-    }
-
+    .capability-title-row strong { flex: 1; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+    .capability-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .capability-footer .capability-badge { background: transparent; border: none; color: var(--muted); padding: 0; font-size: 12px; }
     .capability-row { display: grid; grid-template-rows: 1fr auto; gap: 6px; min-width: 0; }
-
-    @media (pointer: fine) {
-        .gallery .capability:has(.capability-open:hover) { border-color: color-mix(in srgb, var(--content) 22%, transparent); }
-    }
+    @media (pointer: fine) { .gallery .capability:has(.capability-open:hover) { border-color: color-mix(in srgb, var(--content) 22%, transparent); } }
 </style>

@@ -119,14 +119,7 @@ internal fun HostWorkspaceAndModelsSheet(
     val blueTint = HostAccentBlue.copy(alpha = if (isDark) 0.16f else 0.10f)
     val blueBorder = HostAccentBlue.copy(alpha = if (isDark) 0.65f else 0.50f)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = NolaDialogTokens.sheetShape,
-        contentWindowInsets = { WindowInsets(0) },
-    ) {
+    NolaModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().testTag("chat.host.workspace.sheet")) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -244,11 +237,10 @@ private fun HostDirectoryTab(
                             modifier = Modifier.fillMaxWidth().testTag("host.sheet.custom_path_input"),
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            val enabled = !switching && customPathDraft.trim().isNotEmpty()
-                            Button(
+                            NolaActionButton(
                                 onClick = { customPathDraft.trim().takeIf { it.isNotEmpty() }?.let(onSelectWorkspace) },
-                                enabled = enabled, colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(enabled = enabled),
-                                elevation = nolaFlatButtonElevation(), modifier = Modifier.testTag("host.sheet.custom_path_apply"),
+                                enabled = !switching && customPathDraft.trim().isNotEmpty(),
+                                modifier = Modifier.testTag("host.sheet.custom_path_apply"),
                             ) {
                                 if (switching) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
@@ -280,11 +272,10 @@ private fun HostDirectoryTab(
             SheetSectionLabel(R.string.host_workspace_shared_roots)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 dir.sharedRootDirs.forEach { rootDir ->
-                    val rootSelected = dir.path == rootDir
-                    val chipEnabled = !loading && !switching
-                    FilterChip(
-                        selected = rootSelected, onClick = { onBrowse(rootDir) }, enabled = chipEnabled, shape = CircleShape,
-                        colors = nolaChoiceChipColors(), border = nolaChoiceChipBorder(enabled = chipEnabled, selected = rootSelected),
+                    NolaChoiceFilterChip(
+                        selected = dir.path == rootDir,
+                        onClick = { onBrowse(rootDir) },
+                        enabled = !loading && !switching,
                         leadingIcon = { Icon(painterResource(R.drawable.nola_folder), contentDescription = null, modifier = Modifier.size(15.dp)) },
                         label = { Text(hostWorkspaceFolderLabel(rootDir, rootDir), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
@@ -324,11 +315,9 @@ private fun HostDirectoryTab(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(dir.path, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (onSelectWorkspace != null) {
-                    Button(
-                        onClick = { onSelectWorkspace(dir.path) }, enabled = !switching,
-                        colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(enabled = !switching),
-                        elevation = nolaFlatButtonElevation(), modifier = Modifier.heightIn(min = 36.dp),
-                    ) { Text(stringResource(R.string.host_workspace_use_current)) }
+                    NolaActionButton(onClick = { onSelectWorkspace(dir.path) }, enabled = !switching, modifier = Modifier.heightIn(min = 36.dp)) {
+                        Text(stringResource(R.string.host_workspace_use_current))
+                    }
                 }
             }
         }

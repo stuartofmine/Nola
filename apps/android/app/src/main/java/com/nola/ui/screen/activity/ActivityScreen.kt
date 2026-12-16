@@ -221,13 +221,7 @@ internal fun ActivityScreen(
     detail?.let { selected ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         var showTechnicalDetails by remember(selected.entry.run_id) { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = viewModel::closeDetail,
-            containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-            tonalElevation = 0.dp,
-            shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
-            sheetState = sheetState,
-        ) {
+        com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = viewModel::closeDetail, sheetState = sheetState) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

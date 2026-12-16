@@ -277,13 +277,8 @@ pub fn extract_surface_id_from_args(args: &Value) -> Option<String> {
 
 fn absolute_pointer(scope: &str, path: &str) -> String {
     if path.is_empty() || path == "/" {
-        return if scope.is_empty() {
-            "/".to_string()
-        } else {
-            scope.to_string()
-        };
-    }
-    if path.starts_with('/') {
+        if scope.is_empty() { "/".to_string() } else { scope.to_string() }
+    } else if path.starts_with('/') {
         path.to_string()
     } else if scope.is_empty() || scope == "/" {
         format!("/{path}")
@@ -294,104 +289,63 @@ fn absolute_pointer(scope: &str, path: &str) -> String {
 
 fn pointer_segments(pointer: &str) -> Vec<String> {
     let trimmed = pointer.trim_start_matches('/');
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    trimmed
-        .split('/')
-        .map(|seg| seg.replace("~1", "/").replace("~0", "~"))
-        .collect()
+    if trimmed.is_empty() { return Vec::new(); }
+    trimmed.split('/').map(|seg| seg.replace("~1", "/").replace("~0", "~")).collect()
 }
 
 fn overlapping_paths(a: &str, b: &str) -> bool {
-    let sa = pointer_segments(a);
-    let sb = pointer_segments(b);
-    let min_len = sa.len().min(sb.len());
-    sa[..min_len] == sb[..min_len]
+    let (sa, sb) = (pointer_segments(a), pointer_segments(b));
+    let n = sa.len().min(sb.len());
+    sa[..n] == sb[..n]
 }
 
 fn json_pointer_get<'a>(root: &'a Value, pointer: &str) -> Option<&'a Value> {
-    if pointer.is_empty() || pointer == "/" {
-        return Some(root);
-    }
-    let normalized = if pointer.starts_with('/') {
-        pointer.to_string()
-    } else {
-        format!("/{pointer}")
-    };
-    root.pointer(&normalized)
+    if pointer.is_empty() || pointer == "/" { return Some(root); }
+    if pointer.starts_with('/') { root.pointer(pointer) } else { root.pointer(&format!("/{pointer}")) }
 }
 
 fn json_pointer_set(root: &mut Value, pointer: &str, val: Value) {
     let segments = pointer_segments(pointer);
-    if segments.is_empty() {
-        *root = val;
-        return;
-    }
+    if segments.is_empty() { *root = val; return; }
     let mut cursor = root;
     for seg in &segments[..segments.len() - 1] {
-        let arr_idx = seg
-            .parse::<usize>()
-            .ok()
-            .filter(|&idx| cursor.as_array().is_some_and(|arr| idx < arr.len()));
-        if let Some(idx) = arr_idx {
+        if let Some(idx) = seg.parse::<usize>().ok().filter(|&i| cursor.as_array().is_some_and(|a| i < a.len())) {
             cursor = &mut cursor.as_array_mut().unwrap()[idx];
             continue;
         }
-        if !cursor.is_object() {
-            *cursor = json!({});
-        }
-        let obj = cursor.as_object_mut().unwrap();
-        cursor = obj.entry(seg.clone()).or_insert_with(|| json!({}));
+        if !cursor.is_object() { *cursor = json!({}); }
+        cursor = cursor.as_object_mut().unwrap().entry(seg.clone()).or_insert_with(|| json!({}));
     }
-    let last_key = segments.last().unwrap();
-    if let Ok(idx) = last_key.parse::<usize>() {
-        if let Some(arr) = cursor.as_array_mut() {
-            if idx < arr.len() {
-                arr[idx] = val;
-                return;
-            }
-        }
+    let last = segments.last().unwrap();
+    if let Some(idx) = last.parse::<usize>().ok().filter(|&i| cursor.as_array().is_some_and(|a| i < a.len())) {
+        cursor.as_array_mut().unwrap()[idx] = val;
+        return;
     }
-    if !cursor.is_object() {
-        *cursor = json!({});
-    }
-    cursor.as_object_mut().unwrap().insert(last_key.clone(), val);
+    if !cursor.is_object() { *cursor = json!({}); }
+    cursor.as_object_mut().unwrap().insert(last.clone(), val);
 }
 
 fn json_pointer_delete(root: &mut Value, pointer: &str) {
     let segments = pointer_segments(pointer);
-    if segments.is_empty() {
-        return;
-    }
+    if segments.is_empty() { return; }
     let mut cursor = root;
     for seg in &segments[..segments.len() - 1] {
         if let Ok(idx) = seg.parse::<usize>() {
-            if let Some(arr_len) = cursor.as_array().map(|a| a.len()) {
-                if idx < arr_len {
-                    cursor = &mut cursor.as_array_mut().unwrap()[idx];
-                    continue;
-                }
+            if let Some(len) = cursor.as_array().map(Vec::len) {
+                if idx < len { cursor = &mut cursor.as_array_mut().unwrap()[idx]; continue; }
                 return;
             }
         }
-        let Some(next) = cursor.as_object_mut().and_then(|o| o.get_mut(seg)) else {
-            return;
-        };
+        let Some(next) = cursor.as_object_mut().and_then(|o| o.get_mut(seg)) else { return; };
         cursor = next;
     }
-    let last_key = segments.last().unwrap();
-    if let Ok(idx) = last_key.parse::<usize>() {
+    let last = segments.last().unwrap();
+    if let Ok(idx) = last.parse::<usize>() {
         if let Some(arr) = cursor.as_array_mut() {
-            if idx < arr.len() {
-                arr.remove(idx);
-                return;
-            }
+            if idx < arr.len() { arr.remove(idx); return; }
         }
     }
-    if let Some(obj) = cursor.as_object_mut() {
-        obj.remove(last_key);
-    }
+    if let Some(obj) = cursor.as_object_mut() { obj.remove(last); }
 }
 
 /// Pure-function expression & check evaluator with a shared 10,000-operation budget.
@@ -906,55 +860,34 @@ fn is_dynamic_expr(val: &Value) -> bool {
 fn validate_node(node: &UiNodeSnapshot) -> Result<Vec<String>, String> {
     let mut errors = Vec::new();
     let val = node.props.get("value");
-    let required = node
-        .props
-        .get("required")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let label = node
-        .props
-        .get("label")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&node.component_id);
-
-    if required && !val.is_some_and(is_value_present) {
+    let label = node.props.get("label").and_then(Value::as_str).unwrap_or(&node.component_id);
+    if node.props.get("required").and_then(Value::as_bool).unwrap_or(false) && !val.is_some_and(is_value_present) {
         errors.push(format!("{label} is required"));
     }
-
     if let Some(Value::String(s)) = val {
-        if let Some(min_len) = node.props.get("minLength").and_then(|v| v.as_u64()) {
-            if !s.is_empty() && (s.chars().count() as u64) < min_len {
-                errors.push(format!("{label} must be at least {min_len} characters"));
-            }
+        let len = s.chars().count() as u64;
+        if let Some(min_len) = node.props.get("minLength").and_then(Value::as_u64) {
+            if !s.is_empty() && len < min_len { errors.push(format!("{label} must be at least {min_len} characters")); }
         }
-        if let Some(max_len) = node.props.get("maxLength").and_then(|v| v.as_u64()) {
-            if (s.chars().count() as u64) > max_len {
-                errors.push(format!("{label} must be at most {max_len} characters"));
-            }
+        if let Some(max_len) = node.props.get("maxLength").and_then(Value::as_u64) {
+            if len > max_len { errors.push(format!("{label} must be at most {max_len} characters")); }
         }
         if node.component == "TextField" {
             if let Some(pattern) = node.props.get("validationRegexp").and_then(Value::as_str) {
-                let re = bounded_regex(pattern)?;
-                if !re.is_match(s) {
+                if !bounded_regex(pattern)?.is_match(s) {
                     errors.push(format!("{label} does not match required format"));
                 }
             }
         }
     }
-
-    if let Some(num) = val.and_then(|v| v.as_f64()) {
-        if let Some(min_v) = node.props.get("min").and_then(|v| v.as_f64()) {
-            if num < min_v {
-                errors.push(format!("{label} must be at least {min_v}"));
-            }
+    if let Some(num) = val.and_then(Value::as_f64) {
+        if let Some(min_v) = node.props.get("min").and_then(Value::as_f64) {
+            if num < min_v { errors.push(format!("{label} must be at least {min_v}")); }
         }
-        if let Some(max_v) = node.props.get("max").and_then(|v| v.as_f64()) {
-            if num > max_v {
-                errors.push(format!("{label} must be at most {max_v}"));
-            }
+        if let Some(max_v) = node.props.get("max").and_then(Value::as_f64) {
+            if num > max_v { errors.push(format!("{label} must be at most {max_v}")); }
         }
     }
-
     Ok(errors)
 }
 
@@ -1081,65 +1014,35 @@ fn stable_item_key(item: &Value, index: usize) -> String {
 /// & `ImmutableListIdentity`, evaluates pure-function expressions and `CheckRule`s under the shared
 /// 10,000-op budget, and checks node count limits.
 pub fn project_surface_nodes(
-    root_id: Option<&str>,
-    base_nodes: &BTreeMap<String, UiNodeSnapshot>,
-    data_model: &Value,
-    read_only: bool,
+    root_id: Option<&str>, base_nodes: &BTreeMap<String, UiNodeSnapshot>, data_model: &Value, read_only: bool,
 ) -> Result<(Option<String>, BTreeMap<String, UiNodeSnapshot>), String> {
     validate_component_graph(base_nodes)?;
-    let has_templates = base_nodes
-        .values()
-        .any(|n| n.props.contains_key(INTERNAL_TEMPLATE_PROP));
     let budget = Rc::new(Cell::new(MAX_EVAL_OPS));
-
-    if !has_templates {
+    if !base_nodes.values().any(|n| n.props.contains_key(INTERNAL_TEMPLATE_PROP)) {
         let mut out = BTreeMap::new();
         for (id, node) in base_nodes {
-            let projected = project_single_node(node, data_model, "", &budget, read_only)?;
-            out.insert(id.clone(), projected);
+            out.insert(id.clone(), project_single_node(node, data_model, "", &budget, read_only)?);
         }
         return Ok((root_id.map(ToString::to_string), out));
     }
 
-    let mut template_only_ids: BTreeSet<String> = BTreeSet::new();
-    for node in base_nodes.values() {
-        if let Some(tpl_id) = node
-            .props
-            .get(INTERNAL_TEMPLATE_PROP)
-            .and_then(|v| v.get("componentId"))
-            .and_then(Value::as_str)
-        {
-            template_only_ids.insert(tpl_id.to_string());
-        }
-    }
-    // Recursively collect all descendants of template roots so grandchildren of List templates
-    // are never expanded at root scope as phantom nodes.
-    let mut template_subtree_ids: BTreeSet<String> = BTreeSet::new();
-    let mut queue: std::collections::VecDeque<String> = template_only_ids.iter().cloned().collect();
+    let mut template_subtree_ids = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<String> = base_nodes.values()
+        .filter_map(|n| n.props.get(INTERNAL_TEMPLATE_PROP)?.get("componentId")?.as_str().map(str::to_string))
+        .collect();
     while let Some(id) = queue.pop_front() {
-        if !template_subtree_ids.insert(id.clone()) {
-            continue;
-        }
+        if !template_subtree_ids.insert(id.clone()) { continue; }
         if let Some(node) = base_nodes.get(&id) {
             for child_id in node_child_ids(node) {
-                if !template_subtree_ids.contains(&child_id) {
-                    queue.push_back(child_id);
-                }
+                if !template_subtree_ids.contains(&child_id) { queue.push_back(child_id); }
             }
         }
     }
-    // Exclude any node that is also referenced from a static slot outside a template subtree.
-    let mut outside_referenced_ids: BTreeSet<String> = BTreeSet::new();
-    for (nid, node) in base_nodes {
-        if !template_subtree_ids.contains(nid) {
-            for slot_ids in node.slots.values() {
-                for child_id in slot_ids {
-                    outside_referenced_ids.insert(child_id.clone());
-                }
-            }
-        }
-    }
-    template_subtree_ids.retain(|id| !outside_referenced_ids.contains(id));
+    let outside_refs: BTreeSet<String> = base_nodes.iter()
+        .filter(|(nid, _)| !template_subtree_ids.contains(*nid))
+        .flat_map(|(_, node)| node.slots.values().flatten().cloned())
+        .collect();
+    template_subtree_ids.retain(|id| !outside_refs.contains(id));
 
     struct SurfaceExpander<'a> {
         base_nodes: &'a BTreeMap<String, UiNodeSnapshot>,
@@ -1151,145 +1054,78 @@ pub fn project_surface_nodes(
     }
 
     impl<'a> SurfaceExpander<'a> {
-        fn expand(
-            &mut self,
-            comp_id: &str,
-            scope: &str,
-            instance_key: &str,
-            depth: usize,
-        ) -> Result<String, String> {
-            if depth > MAX_COMPONENT_DEPTH {
-                return Err(format!("component graph exceeds maximum depth of {MAX_COMPONENT_DEPTH}"));
-            }
+        fn expand(&mut self, comp_id: &str, scope: &str, instance_key: &str, depth: usize) -> Result<String, String> {
+            if depth > MAX_COMPONENT_DEPTH { return Err(format!("component graph exceeds maximum depth of {MAX_COMPONENT_DEPTH}")); }
             let inst_id = template_instance_id(comp_id, instance_key);
-            if self.out_nodes.contains_key(&inst_id) {
-                return Ok(inst_id);
-            }
-            if self.out_nodes.len() >= MAX_NODES_PER_SURFACE {
-                return Err(format!("UI surface exceeds max {MAX_NODES_PER_SURFACE} expanded nodes"));
-            }
-            let base = self
-                .base_nodes
-                .get(comp_id)
-                .ok_or_else(|| format!("referenced component '{comp_id}' not found"))?;
-            let mut projected =
-                project_single_node(base, self.data_model, scope, self.budget, self.read_only)?;
+            if self.out_nodes.contains_key(&inst_id) { return Ok(inst_id); }
+            if self.out_nodes.len() >= MAX_NODES_PER_SURFACE { return Err(format!("UI surface exceeds max {MAX_NODES_PER_SURFACE} expanded nodes")); }
+            let base = self.base_nodes.get(comp_id).ok_or_else(|| format!("referenced component '{comp_id}' not found"))?;
+            let mut projected = project_single_node(base, self.data_model, scope, self.budget, self.read_only)?;
             projected.instance_id = inst_id.clone();
-            for action_ref in projected.actions.values_mut() {
-                action_ref.instance_id = inst_id.clone();
-            }
+            for action_ref in projected.actions.values_mut() { action_ref.instance_id = inst_id.clone(); }
 
             projected.slots.clear();
             for (slot_name, child_ids) in &base.slots {
-                let mut expanded_children = Vec::with_capacity(child_ids.len());
+                let mut expanded = Vec::with_capacity(child_ids.len());
                 for child_id in child_ids {
-                    if self.base_nodes.contains_key(child_id) {
-                        expanded_children.push(self.expand(child_id, scope, instance_key, depth + 1)?);
+                    expanded.push(if self.base_nodes.contains_key(child_id) {
+                        self.expand(child_id, scope, instance_key, depth + 1)?
                     } else {
-                        expanded_children.push(child_id.clone());
-                    }
+                        child_id.clone()
+                    });
                 }
-                projected.slots.insert(slot_name.clone(), expanded_children);
+                projected.slots.insert(slot_name.clone(), expanded);
             }
 
             if let Some(tpl) = base.props.get(INTERNAL_TEMPLATE_PROP) {
-                let tpl_comp_id = tpl
-                    .get("componentId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "List template missing 'componentId'".to_string())?;
-                let raw_list_path = tpl
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "List template missing 'path'".to_string())?;
+                let tpl_comp_id = tpl.get("componentId").and_then(Value::as_str).ok_or_else(|| "List template missing 'componentId'".to_string())?;
+                let raw_list_path = tpl.get("path").and_then(Value::as_str).ok_or_else(|| "List template missing 'path'".to_string())?;
                 let abs_list_path = absolute_pointer(scope, raw_list_path);
-                let collection = json_pointer_get(self.data_model, &abs_list_path)
-                    .cloned()
-                    .unwrap_or_else(|| Value::Array(Vec::new()));
-                let items = collection.as_array().ok_or_else(|| {
-                    format!("List template path '{abs_list_path}' does not resolve to an array")
-                })?;
+                let collection = json_pointer_get(self.data_model, &abs_list_path).cloned().unwrap_or_else(|| Value::Array(Vec::new()));
+                let items = collection.as_array().ok_or_else(|| format!("List template path '{abs_list_path}' does not resolve to an array"))?;
                 if items.len() > MAX_NODES_PER_SURFACE {
-                    return Err(format!(
-                        "List at '{abs_list_path}' exceeds max {MAX_NODES_PER_SURFACE} items"
-                    ));
+                    return Err(format!("List at '{abs_list_path}' exceeds max {MAX_NODES_PER_SURFACE} items"));
                 }
-                let editable = !self.read_only
-                    && has_editable_descendant(tpl_comp_id, self.base_nodes, &mut BTreeSet::new())?;
-                let mut seen_ids = BTreeSet::new();
-                let mut expanded_children = Vec::with_capacity(items.len());
-
+                let editable = !self.read_only && has_editable_descendant(tpl_comp_id, self.base_nodes, &mut BTreeSet::new())?;
+                let (mut seen_ids, mut expanded_children) = (BTreeSet::new(), Vec::with_capacity(items.len()));
                 for (idx, item) in items.iter().enumerate() {
-                    let valid_id = item.get("id").filter(|id| {
-                        id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.is_number()
-                    });
                     if editable {
-                        let Some(id_val) = valid_id else {
-                            return Err(format!(
-                                "InvalidListIdentity: editable list '{abs_list_path}' item[{idx}] must have a non-empty string or numeric 'id'"
-                            ));
-                        };
-                        let key_encoded = serde_json::to_string(id_val).unwrap_or_default();
-                        if !seen_ids.insert(key_encoded) {
-                            return Err(format!(
-                                "InvalidListIdentity: editable list '{abs_list_path}' has duplicate item id {id_val}"
-                            ));
+                        let id_val = item.get("id").filter(|id| id.as_str().is_some_and(|s| !s.trim().is_empty()) || id.is_number())
+                            .ok_or_else(|| format!("InvalidListIdentity: editable list '{abs_list_path}' item[{idx}] must have a non-empty string or numeric 'id'"))?;
+                        if !seen_ids.insert(serde_json::to_string(id_val).unwrap_or_default()) {
+                            return Err(format!("InvalidListIdentity: editable list '{abs_list_path}' has duplicate item id {id_val}"));
                         }
-                        self.protected_identity_paths
-                            .insert(absolute_pointer(&abs_list_path, &format!("{idx}/id")));
+                        self.protected_identity_paths.insert(absolute_pointer(&abs_list_path, &format!("{idx}/id")));
                     }
                     let item_key = stable_item_key(item, idx);
-                    let nested_key = if instance_key.is_empty() {
-                        item_key
-                    } else {
-                        format!("{instance_key}_{item_key}")
-                    };
+                    let nested_key = if instance_key.is_empty() { item_key } else { format!("{instance_key}_{item_key}") };
                     let item_scope = absolute_pointer(&abs_list_path, &idx.to_string());
                     expanded_children.push(self.expand(tpl_comp_id, &item_scope, &nested_key, depth + 1)?);
                 }
                 projected.slots.insert("children".into(), expanded_children);
             }
-
             self.out_nodes.insert(inst_id.clone(), projected);
             Ok(inst_id)
         }
     }
 
     let mut expander = SurfaceExpander {
-        base_nodes,
-        data_model,
-        budget: &budget,
-        read_only,
-        out_nodes: BTreeMap::new(),
-        protected_identity_paths: BTreeSet::new(),
+        base_nodes, data_model, budget: &budget, read_only,
+        out_nodes: BTreeMap::new(), protected_identity_paths: BTreeSet::new(),
     };
-
-    let expanded_root = root_id
-        .map(|root| expander.expand(root, "", "", 0))
-        .transpose()?;
-
-    // Also include any non-template top-level nodes not already expanded (preserves disconnected static nodes)
+    let expanded_root = root_id.map(|root| expander.expand(root, "", "", 0)).transpose()?;
     for id in base_nodes.keys() {
         if !expander.out_nodes.contains_key(id) && !template_subtree_ids.contains(id) {
             expander.expand(id, "", "", 0)?;
         }
     }
-
-    // Enforce ImmutableListIdentity across all projected bindings
     for node in expander.out_nodes.values() {
         for binding_path in node.bindings.values() {
-            if expander
-                .protected_identity_paths
-                .iter()
-                .any(|id_path| overlapping_paths(binding_path, id_path))
-            {
-                return Err(format!(
-                    "ImmutableListIdentity: binding '{}' on '{}' cannot mutate protected list item identity",
-                    binding_path, node.instance_id
-                ));
+            if expander.protected_identity_paths.iter().any(|id_path| overlapping_paths(binding_path, id_path)) {
+                return Err(format!("ImmutableListIdentity: binding '{}' on '{}' cannot mutate protected list item identity", binding_path, node.instance_id));
             }
         }
     }
-
     Ok((expanded_root, expander.out_nodes))
 }
 
@@ -1439,81 +1275,53 @@ const KNOWN_COMPONENT_PROPS: &[&str] = &[
     "validationRegexp",
 ];
 
-fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNodeSnapshot, String> {
-    let id = map_str(obj, &["instance_id", "id"])
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("node_{idx}"));
-    let raw_component = map_str(obj, &["component", "type"]).unwrap_or("Text");
-    let component = normalize_component_name(raw_component);
-    if !SUPPORTED_COMPONENTS.contains(&component.as_str()) {
-        return Err(format!(
-            "unsupported A2UI component '{component}' (supported: {})",
-            SUPPORTED_COMPONENTS.join(", ")
-        ));
+fn validate_supported_component(component: &str) -> Result<(), String> {
+    if !SUPPORTED_COMPONENTS.contains(&component) {
+        return Err(format!("unsupported A2UI component '{component}' (supported: {})", SUPPORTED_COMPONENTS.join(", ")));
     }
-    let mut props = obj
-        .get("props")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    Ok(())
+}
+
+fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNodeSnapshot, String> {
+    let id = map_str(obj, &["instance_id", "id"]).filter(|s| !s.trim().is_empty()).map(str::to_string).unwrap_or_else(|| format!("node_{idx}"));
+    let component = normalize_component_name(map_str(obj, &["component", "type"]).unwrap_or("Text"));
+    validate_supported_component(&component)?;
+    let mut props = obj.get("props").and_then(Value::as_object).cloned().unwrap_or_default();
     for key in KNOWN_COMPONENT_PROPS {
         if !props.contains_key(*key) {
-            if let Some(val) = obj.get(*key) {
-                props.insert((*key).into(), val.clone());
-            }
+            if let Some(val) = obj.get(*key) { props.insert((*key).into(), val.clone()); }
         }
     }
-    if let Some(checks) = obj.get("checks").or_else(|| props.get("checks")).cloned() {
-        if checks.is_array() {
-            props.remove("checks");
-            props.insert(INTERNAL_CHECKS_PROP.into(), checks);
-        }
+    if let Some(checks) = obj.get("checks").or_else(|| props.get("checks")).cloned().filter(Value::is_array) {
+        props.remove("checks");
+        props.insert(INTERNAL_CHECKS_PROP.into(), checks);
     }
     if component == "Slider" && !props.contains_key("steps") {
         if let Some(step) = props.get("step").or_else(|| obj.get("step")).and_then(Value::as_f64) {
-            let min = props.get("min").and_then(Value::as_f64).unwrap_or(0.0);
-            let max = props.get("max").and_then(Value::as_f64).unwrap_or(100.0);
+            let (min, max) = (props.get("min").and_then(Value::as_f64).unwrap_or(0.0), props.get("max").and_then(Value::as_f64).unwrap_or(100.0));
             if step.is_finite() && min.is_finite() && max.is_finite() && step > 0.0 && max > min {
-                let intervals = ((max - min) / step).round().max(1.0) as u64;
-                props.insert("steps".into(), json!(intervals));
+                props.insert("steps".into(), json!(((max - min) / step).round().max(1.0) as u64));
             }
         }
     }
     if component == "ChoicePicker" {
         if let Some(Value::Array(raw_opts)) = props.get("options").cloned() {
-            let normalized_opts: Vec<Value> = raw_opts
-                .into_iter()
-                .filter_map(|item| match item {
-                    Value::String(s) if !s.trim().is_empty() => Some(json!({ "label": s, "value": s })),
-                    Value::Number(n) => {
-                        let s = n.to_string();
-                        Some(json!({ "label": s, "value": s }))
-                    }
-                    Value::Object(mut o) => {
-                        let label = map_str(&o, &["label", "title", "text", "value"]).map(str::to_string);
-                        let value = o.get("value").cloned().or_else(|| label.as_ref().map(|l| Value::String(l.clone())));
-                        match (label, value) {
-                            (Some(l), Some(v)) => {
-                                o.insert("label".into(), Value::String(l));
-                                o.insert("value".into(), v);
-                                Some(Value::Object(o))
-                            }
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                })
-                .collect();
-            if !normalized_opts.is_empty() {
-                props.insert("options".into(), Value::Array(normalized_opts));
-            }
+            let normalized_opts: Vec<Value> = raw_opts.into_iter().filter_map(|item| match item {
+                Value::String(s) if !s.trim().is_empty() => Some(json!({ "label": s, "value": s })),
+                Value::Number(n) => { let s = n.to_string(); Some(json!({ "label": s, "value": s })) }
+                Value::Object(mut o) => {
+                    let label = map_str(&o, &["label", "title", "text", "value"]).map(str::to_string)?;
+                    let value = o.get("value").cloned().unwrap_or_else(|| Value::String(label.clone()));
+                    o.insert("label".into(), Value::String(label));
+                    o.insert("value".into(), value);
+                    Some(Value::Object(o))
+                }
+                _ => None,
+            }).collect();
+            if !normalized_opts.is_empty() { props.insert("options".into(), Value::Array(normalized_opts)); }
         }
     }
-    if component == "DateTimeInput"
-        && !props.contains_key("enableDate")
-        && !props.contains_key("enableTime")
-    {
+    if component == "DateTimeInput" && !props.contains_key("enableDate") && !props.contains_key("enableTime") {
         props.insert("enableDate".into(), Value::Bool(true));
     }
 
@@ -1521,9 +1329,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     if let Some(raw_slots) = obj.get("slots").and_then(Value::as_object) {
         for (slot_name, ids_val) in raw_slots {
             let ids = extract_slot_ids(ids_val);
-            if !ids.is_empty() || ids_val.is_array() {
-                slots.insert(slot_name.clone(), ids);
-            }
+            if !ids.is_empty() || ids_val.is_array() { slots.insert(slot_name.clone(), ids); }
         }
     }
     if let Some(child_id) = take_prop(obj, &mut props, "child").as_ref().and_then(Value::as_str) {
@@ -1533,9 +1339,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         for slot_key in ["trigger", "content"] {
             if let Some(val) = take_prop(obj, &mut props, slot_key) {
                 let ids = extract_slot_ids(&val);
-                if !ids.is_empty() {
-                    slots.entry(slot_key.into()).or_insert(ids);
-                }
+                if !ids.is_empty() { slots.entry(slot_key.into()).or_insert(ids); }
             }
         }
     }
@@ -1543,9 +1347,7 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
         if let Some(tabs) = take_prop(obj, &mut props, "tabs").as_ref().and_then(Value::as_array) {
             let mut titles = Vec::with_capacity(tabs.len());
             for (tab_idx, tab) in tabs.iter().enumerate() {
-                if let Some(title) = tab.get("title") {
-                    titles.push(title.clone());
-                }
+                if let Some(title) = tab.get("title") { titles.push(title.clone()); }
                 if let Some(child_id) = tab.get("child").and_then(Value::as_str) {
                     slots.entry(format!("tab:{tab_idx}")).or_insert_with(|| vec![child_id.to_string()]);
                 }
@@ -1560,23 +1362,15 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             if component == "Tabs" {
                 for (tab_idx, child_val) in children.iter().enumerate() {
                     let ids = extract_slot_ids(child_val);
-                    if !ids.is_empty() {
-                        slots.entry(format!("tab:{tab_idx}")).or_insert(ids);
-                    }
+                    if !ids.is_empty() { slots.entry(format!("tab:{tab_idx}")).or_insert(ids); }
                 }
             }
-            slots.entry("children".into()).or_insert_with(|| {
-                children.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
-            });
+            slots.entry("children".into()).or_insert_with(|| children.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
         } else if let Some(tpl_obj) = children_val.as_object() {
-            if tpl_obj.get("componentId").and_then(Value::as_str).is_some()
-                && tpl_obj.get("path").and_then(Value::as_str).is_some()
-            {
+            if tpl_obj.get("componentId").and_then(Value::as_str).is_some() && tpl_obj.get("path").and_then(Value::as_str).is_some() {
                 props.insert(INTERNAL_TEMPLATE_PROP.into(), children_val.clone());
             } else {
-                return Err(format!(
-                    "component '{id}' template children requires string 'componentId' and 'path'"
-                ));
+                return Err(format!("component '{id}' template children requires string 'componentId' and 'path'"));
             }
         }
     }
@@ -1584,21 +1378,13 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     let mut bindings = BTreeMap::new();
     if let Some(raw_bindings) = obj.get("bindings").and_then(Value::as_object) {
         for (b_name, ptr) in raw_bindings {
-            if let Some(s) = ptr.as_str() {
-                bindings.insert(b_name.clone(), s.to_string());
-            }
+            if let Some(s) = ptr.as_str() { bindings.insert(b_name.clone(), s.to_string()); }
         }
     }
     if let Some(bind_path) = take_prop(obj, &mut props, "bind").as_ref().and_then(Value::as_str) {
         bindings.entry("value".into()).or_insert_with(|| bind_path.to_string());
     }
-    // Support v0.9.1 `value: {"path": "/..."}` two-way binding declaration
-    if let Some(path) = props
-        .get("value")
-        .and_then(Value::as_object)
-        .filter(|o| o.len() == 1)
-        .and_then(|o| o.get("path").and_then(Value::as_str))
-    {
+    if let Some(path) = props.get("value").and_then(Value::as_object).filter(|o| o.len() == 1).and_then(|o| o.get("path").and_then(Value::as_str)) {
         bindings.entry("value".into()).or_insert_with(|| path.to_string());
     }
 
@@ -1608,30 +1394,17 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
             if let Ok(a_ref) = serde_json::from_value::<UiActionRef>(a_val.clone()) {
                 actions.insert(a_name.clone(), a_ref);
             } else if let Some(action_id) = a_val.as_str() {
-                actions.insert(
-                    a_name.clone(),
-                    UiActionRef { instance_id: id.clone(), action_id: action_id.to_string() },
-                );
+                actions.insert(a_name.clone(), UiActionRef { instance_id: id.clone(), action_id: action_id.to_string() });
             }
         }
     }
     let action_id_val = take_prop(obj, &mut props, "action_id");
     let action_val = take_prop(obj, &mut props, "action");
     if let Some(action_id) = action_id_val.as_ref().or(action_val.as_ref()).and_then(Value::as_str) {
-        actions.entry("action".into()).or_insert(UiActionRef {
-            instance_id: id.clone(),
-            action_id: action_id.to_string(),
-        });
+        actions.entry("action".into()).or_insert(UiActionRef { instance_id: id.clone(), action_id: action_id.to_string() });
     } else if let Some(action_obj) = action_val.as_ref().and_then(Value::as_object) {
-        let action_name = action_obj
-            .get("event")
-            .and_then(|e| e.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or("action");
-        actions.entry("action".into()).or_insert(UiActionRef {
-            instance_id: id.clone(),
-            action_id: action_name.to_string(),
-        });
+        let action_name = action_obj.get("event").and_then(|e| e.get("name")).and_then(Value::as_str).unwrap_or("action");
+        actions.entry("action".into()).or_insert(UiActionRef { instance_id: id.clone(), action_id: action_name.to_string() });
         props.insert(INTERNAL_ACTION_EVENT_PROP.into(), Value::Object(action_obj.clone()));
     }
     if component == "Button" && actions.is_empty() {
@@ -1642,81 +1415,41 @@ fn parse_component_object(idx: usize, obj: &Map<String, Value>) -> Result<UiNode
     Ok(UiNodeSnapshot {
         instance_id: id.clone(),
         component_id: map_str(obj, &["component_id"]).unwrap_or(&id).to_string(),
-        component,
-        props,
-        slots,
-        bindings,
-        actions,
-        validation_errors: Vec::new(),
+        component, props, slots, bindings, actions, validation_errors: Vec::new(),
     })
 }
 
-/// Parse LLM tool arguments (`components` array, `nodes` map, or v0.9.1 `updateComponents` envelope)
-/// into normalized `UiNodeSnapshot`s and validate the component graph for cycles and max depth (32).
-pub fn build_nodes_from_spec(
-    raw: &Value,
-) -> Result<(Option<String>, BTreeMap<String, UiNodeSnapshot>), String> {
+pub fn build_nodes_from_spec(raw: &Value) -> Result<(Option<String>, BTreeMap<String, UiNodeSnapshot>), String> {
     let effective = raw.get("updateComponents").unwrap_or(raw);
     let mut nodes = BTreeMap::new();
-    let explicit_root = effective
-        .get("root_instance_id")
-        .or_else(|| effective.get("root_id"))
-        .or_else(|| effective.get("root"))
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
+    let explicit_root = Args(effective).str_any(&["root_instance_id", "root_id", "root"]).map(ToString::to_string);
     let mut first_id: Option<String> = None;
 
-    if let Some(arr) = effective.get("components").and_then(|v| v.as_array()) {
+    if let Some(arr) = effective.get("components").and_then(Value::as_array) {
         for (idx, item) in arr.iter().enumerate() {
-            let Some(obj) = item.as_object() else {
-                return Err(format!("component[{idx}] must be an object"));
-            };
+            let obj = item.as_object().ok_or_else(|| format!("component[{idx}] must be an object"))?;
             let node = parse_component_object(idx, obj)?;
-            if first_id.is_none() {
-                first_id = Some(node.instance_id.clone());
-            }
+            if first_id.is_none() { first_id = Some(node.instance_id.clone()); }
             nodes.insert(node.instance_id.clone(), node);
         }
-    } else if let Some(map) = effective.get("nodes").and_then(|v| v.as_object()) {
+    } else if let Some(map) = effective.get("nodes").and_then(Value::as_object) {
         for (id, node_val) in map {
-            let mut node: UiNodeSnapshot = serde_json::from_value(node_val.clone())
-                .map_err(|e| format!("invalid node '{id}': {e}"))?;
+            let mut node: UiNodeSnapshot = serde_json::from_value(node_val.clone()).map_err(|e| format!("invalid node '{id}': {e}"))?;
             node.component = normalize_component_name(&node.component);
-            if !SUPPORTED_COMPONENTS.contains(&node.component.as_str()) {
-                return Err(format!(
-                    "unsupported A2UI component '{}' (supported: {})",
-                    node.component,
-                    SUPPORTED_COMPONENTS.join(", ")
-                ));
-            }
-            if node.instance_id.is_empty() {
-                node.instance_id = id.clone();
-            }
+            validate_supported_component(&node.component)?;
+            if node.instance_id.is_empty() { node.instance_id = id.clone(); }
             strip_value_input_actions(&node.component, &mut node.actions, &mut node.props);
-            if first_id.is_none() {
-                first_id = Some(node.instance_id.clone());
-            }
+            if first_id.is_none() { first_id = Some(node.instance_id.clone()); }
             nodes.insert(node.instance_id.clone(), node);
         }
     } else {
         return Err("missing 'components' array or 'nodes' map".into());
     }
 
-    let root = explicit_root
-        .or_else(|| {
-            if nodes.contains_key("root") {
-                Some("root".to_string())
-            } else {
-                None
-            }
-        })
-        .or(first_id);
+    let root = explicit_root.or_else(|| nodes.contains_key("root").then(|| "root".to_string())).or(first_id);
     if let Some(ref r) = root {
-        if !nodes.contains_key(r) {
-            return Err(format!("root component '{r}' not found in components"));
-        }
+        if !nodes.contains_key(r) { return Err(format!("root component '{r}' not found in components")); }
     }
-
     validate_component_graph(&nodes)?;
     Ok((root, nodes))
 }
@@ -1726,179 +1459,88 @@ pub fn build_nodes_from_spec(
 /// so controls are never rendered permanently disabled. Matches existing `data_model` keys first
 /// (exact -> case-insensitive -> unique prefix like `dest` -> `destination`), falling back to `/<id>`,
 /// and seeds missing `data_model` entries from literal component defaults (e.g. `TextField.text`).
-fn auto_bind_unbound_input_nodes(
-    raw_nodes: &mut BTreeMap<String, UiNodeSnapshot>,
-    data_model: &mut Value,
-) {
-    if !data_model.is_object() {
-        *data_model = json!({});
-    }
-    // Collect already-claimed top-level pointers so prefix matching never steals another node's key.
-    let mut claimed: BTreeSet<String> = raw_nodes
-        .values()
-        .flat_map(|n| n.bindings.values().cloned())
+fn auto_bind_unbound_input_nodes(raw_nodes: &mut BTreeMap<String, UiNodeSnapshot>, data_model: &mut Value) {
+    if !data_model.is_object() { *data_model = json!({}); }
+    let mut claimed: BTreeSet<String> = raw_nodes.values().flat_map(|n| n.bindings.values().cloned()).collect();
+    let template_children: BTreeSet<String> = raw_nodes.values()
+        .filter_map(|n| n.props.get(INTERNAL_TEMPLATE_PROP)?.get("componentId")?.as_str().map(str::to_string))
         .collect();
-    // Skip nodes referenced as template children (they resolve relative to a list item scope).
-    let template_children: BTreeSet<String> = raw_nodes
-        .values()
-        .filter_map(|n| {
-            n.props
-                .get(INTERNAL_TEMPLATE_PROP)
-                .and_then(|v| v.get("componentId"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-
-    let model_keys: Vec<String> = data_model
-        .as_object()
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
+    let model_keys: Vec<String> = data_model.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
 
     for node in raw_nodes.values_mut() {
-        if !is_value_input_component(&node.component)
-            || node.bindings.contains_key("value")
-            || template_children.contains(&node.component_id)
-        {
+        if !is_value_input_component(&node.component) || node.bindings.contains_key("value") || template_children.contains(&node.component_id) {
             continue;
         }
         let cid = node.component_id.as_str();
         let cid_lc = cid.to_ascii_lowercase();
-        let matched_key = model_keys
-            .iter()
-            .find(|k| k.as_str() == cid && !claimed.contains(&format!("/{k}")))
+        let unclaimed = |k: &&String| !claimed.contains(&format!("/{k}"));
+        let matched_key = model_keys.iter().find(|k| k.as_str() == cid && unclaimed(k))
+            .or_else(|| model_keys.iter().find(|k| k.to_ascii_lowercase() == cid_lc && unclaimed(k)))
             .or_else(|| {
-                model_keys
-                    .iter()
-                    .find(|k| k.to_ascii_lowercase() == cid_lc && !claimed.contains(&format!("/{k}")))
-            })
-            .or_else(|| {
-                let prefix_hits: Vec<&String> = model_keys
-                    .iter()
-                    .filter(|k| {
-                        let klc = k.to_ascii_lowercase();
-                        (klc.starts_with(&cid_lc) || cid_lc.starts_with(&klc))
-                            && !claimed.contains(&format!("/{k}"))
-                    })
-                    .collect();
-                if prefix_hits.len() == 1 {
-                    Some(prefix_hits[0])
-                } else {
-                    None
-                }
+                let hits: Vec<&String> = model_keys.iter().filter(|k| {
+                    let klc = k.to_ascii_lowercase();
+                    (klc.starts_with(&cid_lc) || cid_lc.starts_with(&klc)) && unclaimed(k)
+                }).collect();
+                (hits.len() == 1).then(|| hits[0])
             })
             .cloned()
             .unwrap_or_else(|| cid.to_string());
 
         let ptr = format!("/{matched_key}");
         claimed.insert(ptr.clone());
-        node.bindings.insert("value".into(), ptr.clone());
+        node.bindings.insert("value".into(), ptr);
 
-        if let Some(obj) = data_model.as_object_mut() {
-            if !obj.contains_key(&matched_key) {
-                let seed = match node.component.as_str() {
-                    "TextField" => node
-                        .props
-                        .get("text")
-                        .or_else(|| node.props.get("value"))
-                        .or_else(|| node.props.get("defaultValue"))
-                        .filter(|v| v.is_string())
-                        .cloned()
-                        .unwrap_or_else(|| Value::String(String::new())),
-                    "Slider" => node
-                        .props
-                        .get("value")
-                        .or_else(|| node.props.get("defaultValue"))
-                        .or_else(|| node.props.get("min"))
-                        .filter(|v| v.is_number())
-                        .cloned()
-                        .unwrap_or_else(|| json!(0)),
-                    "CheckBox" => node
-                        .props
-                        .get("checked")
-                        .or_else(|| node.props.get("value"))
-                        .filter(|v| v.is_boolean())
-                        .cloned()
-                        .unwrap_or(Value::Bool(false)),
-                    "ChoicePicker" => match node
-                        .props
-                        .get("value")
-                        .or_else(|| node.props.get("defaultValue"))
-                    {
-                        Some(Value::Array(arr)) => Value::Array(arr.clone()),
-                        Some(Value::String(s)) if !s.is_empty() => {
-                            Value::Array(vec![Value::String(s.clone())])
-                        }
-                        _ => Value::Array(Vec::new()),
-                    },
-                    "DateTimeInput" => node
-                        .props
-                        .get("value")
-                        .filter(|v| v.is_string())
-                        .cloned()
-                        .unwrap_or_else(|| Value::String(String::new())),
-                    _ => Value::Null,
-                };
-                if !seed.is_null() {
-                    obj.insert(matched_key, seed);
-                }
-            }
+        if let Some(obj) = data_model.as_object_mut().filter(|o| !o.contains_key(&matched_key)) {
+            let p = &node.props;
+            let seed = match node.component.as_str() {
+                "TextField" => p.get("text").or_else(|| p.get("value")).or_else(|| p.get("defaultValue")).filter(|v| v.is_string()).cloned().unwrap_or_else(|| json!("")),
+                "Slider" => p.get("value").or_else(|| p.get("defaultValue")).or_else(|| p.get("min")).filter(|v| v.is_number()).cloned().unwrap_or_else(|| json!(0)),
+                "CheckBox" => p.get("checked").or_else(|| p.get("value")).filter(|v| v.is_boolean()).cloned().unwrap_or(Value::Bool(false)),
+                "ChoicePicker" => match p.get("value").or_else(|| p.get("defaultValue")) {
+                    Some(Value::Array(arr)) => Value::Array(arr.clone()),
+                    Some(Value::String(s)) if !s.is_empty() => Value::Array(vec![Value::String(s.clone())]),
+                    _ => Value::Array(Vec::new()),
+                },
+                "DateTimeInput" => p.get("value").filter(|v| v.is_string()).cloned().unwrap_or_else(|| json!("")),
+                _ => Value::Null,
+            };
+            if !seed.is_null() { obj.insert(matched_key, seed); }
         }
     }
 }
 
 impl StoredUiSurface {
     fn source_nodes(&self) -> &BTreeMap<String, UiNodeSnapshot> {
-        if self.base_nodes.is_empty() {
-            &self.current.nodes
-        } else {
-            &self.base_nodes
-        }
+        if self.base_nodes.is_empty() { &self.current.nodes } else { &self.base_nodes }
     }
 
     fn source_root(&self) -> Option<&str> {
-        self.base_root_id
-            .as_deref()
-            .or(self.current.root_instance_id.as_deref())
+        self.base_root_id.as_deref().or(self.current.root_instance_id.as_deref())
     }
 
     fn record_revision(&mut self, rev: u64, snap: &UiSnapshot) {
-        self.revisions.insert(rev, to_read_only_snapshot(snap));
-        trim_revisions(&mut self.revisions);
-        self.live_revisions.insert(rev, snap.clone());
-        trim_revisions(&mut self.live_revisions);
+        push_revision(&mut self.revisions, &mut self.live_revisions, rev, snap);
     }
 }
 
+fn load_surface_record(store: &Store, conversation_id: &str, surface_id: &str) -> Result<(String, Option<StoredUiSurface>), String> {
+    let key = surface_storage_key(conversation_id, surface_id);
+    let rec = store.get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key).map_err(|e| e.to_string())?;
+    Ok((key, rec))
+}
+
 fn load_active_surface(
-    store: &Store,
-    identity: &UiSurfaceIdentity,
-    expected_rev: u64,
-    deleted_err: &str,
-    check_owner: bool,
+    store: &Store, identity: &UiSurfaceIdentity, expected_rev: u64, deleted_err: &str, check_owner: bool,
 ) -> Result<(String, StoredUiSurface), String> {
-    let key = surface_storage_key(&identity.owner.conversation_id, &identity.surface_id);
-    let stored = store
-        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "UI surface not found".to_string())?;
-    if check_owner && stored.current.identity.owner != identity.owner {
-        return Err("UI surface owner mismatch".into());
-    }
-    if stored.current.phase == "deleted" {
-        return Err(deleted_err.into());
-    }
+    let (key, stored_opt) = load_surface_record(store, &identity.owner.conversation_id, &identity.surface_id)?;
+    let stored = stored_opt.ok_or_else(|| "UI surface not found".to_string())?;
+    if check_owner && stored.current.identity.owner != identity.owner { return Err("UI surface owner mismatch".into()); }
+    if stored.current.phase == "deleted" { return Err(deleted_err.into()); }
     if stored.current.identity.generation != identity.generation {
-        return Err(format!(
-            "generation conflict: expected {}, actual {}",
-            identity.generation, stored.current.identity.generation
-        ));
+        return Err(format!("generation conflict: expected {}, actual {}", identity.generation, stored.current.identity.generation));
     }
     if stored.current.revision != expected_rev {
-        return Err(format!(
-            "revision conflict: expected {}, actual {}",
-            expected_rev, stored.current.revision
-        ));
+        return Err(format!("revision conflict: expected {}, actual {}", expected_rev, stored.current.revision));
     }
     Ok((key, stored))
 }
@@ -1915,327 +1557,162 @@ fn push_revision(
     trim_revisions(live_revisions);
 }
 
-/// Upsert a surface in SQLite and return the projected `UiSnapshot`.
 pub fn upsert_ui_surface(
-    store: &Store,
-    owner: UiSurfaceOwner,
-    surface_id: &str,
-    summary: &str,
-    root_instance_id: Option<String>,
-    raw_nodes: BTreeMap<String, UiNodeSnapshot>,
-    data_model: Value,
+    store: &Store, owner: UiSurfaceOwner, surface_id: &str, summary: &str,
+    root_instance_id: Option<String>, raw_nodes: BTreeMap<String, UiNodeSnapshot>, data_model: Value,
 ) -> Result<UiSnapshot, String> {
-    upsert_ui_surface_with_options(
-        store,
-        owner,
-        surface_id,
-        summary,
-        root_instance_id,
-        raw_nodes,
-        data_model,
-        false,
-    )
+    upsert_ui_surface_with_options(store, owner, surface_id, summary, root_instance_id, raw_nodes, data_model, false)
 }
 
-/// Upsert a surface with explicit `send_data_model` setting.
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_ui_surface_with_options(
-    store: &Store,
-    owner: UiSurfaceOwner,
-    surface_id: &str,
-    summary: &str,
-    root_instance_id: Option<String>,
-    raw_nodes: BTreeMap<String, UiNodeSnapshot>,
-    data_model: Value,
-    send_data_model: bool,
+    store: &Store, owner: UiSurfaceOwner, surface_id: &str, summary: &str,
+    root_instance_id: Option<String>, mut raw_nodes: BTreeMap<String, UiNodeSnapshot>,
+    mut data_model: Value, send_data_model: bool,
 ) -> Result<UiSnapshot, String> {
     if summary.len() > MAX_SUMMARY_BYTES {
-        return Err(format!(
-            "UI surface summary exceeds {} byte budget ({} bytes)",
-            MAX_SUMMARY_BYTES,
-            summary.len()
-        ));
+        return Err(format!("UI surface summary exceeds {} byte budget ({} bytes)", MAX_SUMMARY_BYTES, summary.len()));
     }
     if raw_nodes.len() > MAX_NODES_PER_SURFACE {
-        return Err(format!(
-            "UI surface exceeds max {} nodes ({} provided)",
-            MAX_NODES_PER_SURFACE,
-            raw_nodes.len()
-        ));
+        return Err(format!("UI surface exceeds max {} nodes ({} provided)", MAX_NODES_PER_SURFACE, raw_nodes.len()));
     }
     if send_data_model && !data_model.is_object() {
         return Err("sendDataModel requires data_model to be a JSON object".into());
     }
 
-    let key = surface_storage_key(&owner.conversation_id, surface_id);
-    let existing: Option<StoredUiSurface> = store
-        .get_module_record(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?;
-
-    let needs_new_active_slot = match &existing {
-        None => true,
-        Some(prev) => prev.current.phase == "deleted",
-    };
-    if needs_new_active_slot {
-        let active_count = list_conversation_surfaces(store, &owner.conversation_id)
-            .into_iter()
-            .filter(|s| s.phase != "deleted")
-            .count();
+    let (key, existing) = load_surface_record(store, &owner.conversation_id, surface_id)?;
+    if existing.as_ref().is_none_or(|prev| prev.current.phase == "deleted") {
+        let active_count = list_conversation_surfaces(store, &owner.conversation_id).into_iter().filter(|s| s.phase != "deleted").count();
         if active_count >= MAX_ACTIVE_SURFACES_PER_CONVERSATION {
-            return Err(format!(
-                "conversation '{}' already has the maximum {} active UI surfaces",
-                owner.conversation_id, MAX_ACTIVE_SURFACES_PER_CONVERSATION
-            ));
+            return Err(format!("conversation '{}' already has the maximum {} active UI surfaces", owner.conversation_id, MAX_ACTIVE_SURFACES_PER_CONVERSATION));
         }
     }
 
     let (generation, revision, mut revisions, mut live_revisions) = match existing {
-        Some(prev) if prev.current.phase == "deleted" => (
-            prev.current.identity.generation.saturating_add(1),
-            1,
-            BTreeMap::new(),
-            BTreeMap::new(),
-        ),
-        Some(prev) => (
-            prev.current.identity.generation,
-            prev.current.revision + 1,
-            prev.revisions,
-            prev.live_revisions,
-        ),
+        Some(prev) if prev.current.phase == "deleted" => (prev.current.identity.generation.saturating_add(1), 1, BTreeMap::new(), BTreeMap::new()),
+        Some(prev) => (prev.current.identity.generation, prev.current.revision + 1, prev.revisions, prev.live_revisions),
         None => (1, 1, BTreeMap::new(), BTreeMap::new()),
     };
 
-    let mut raw_nodes = raw_nodes;
-    let mut data_model = data_model;
     auto_bind_unbound_input_nodes(&mut raw_nodes, &mut data_model);
-
-    let (projected_root, projected) =
-        project_surface_nodes(root_instance_id.as_deref(), &raw_nodes, &data_model, false)?;
-    let identity = UiSurfaceIdentity {
-        owner: owner.clone(),
-        surface_id: surface_id.to_string(),
-        generation,
-    };
+    let (projected_root, projected) = project_surface_nodes(root_instance_id.as_deref(), &raw_nodes, &data_model, false)?;
     let snapshot = UiSnapshot {
-        identity,
-        revision,
-        catalog_id: DEFAULT_CATALOG_ID.into(),
-        catalog_digest: catalog_digest(),
-        phase: "ready".into(),
-        root_instance_id: projected_root,
-        nodes: projected,
-        summary: summary.to_string(),
+        identity: UiSurfaceIdentity { owner: owner.clone(), surface_id: surface_id.to_string(), generation },
+        revision, catalog_id: DEFAULT_CATALOG_ID.into(), catalog_digest: catalog_digest(),
+        phase: "ready".into(), root_instance_id: projected_root, nodes: projected, summary: summary.to_string(),
     };
 
-    let payload_size = serde_json::to_vec(&json!({
-        "snapshot": &snapshot,
-        "data_model": &data_model
-    }))
-    .map(|v| v.len())
-    .unwrap_or(0);
+    let payload_size = serde_json::to_vec(&json!({ "snapshot": &snapshot, "data_model": &data_model })).map_or(0, |v| v.len());
     if payload_size > MAX_SURFACE_PAYLOAD_BYTES {
-        return Err(format!(
-            "UI surface serialized payload exceeds {} byte budget ({} bytes)",
-            MAX_SURFACE_PAYLOAD_BYTES, payload_size
-        ));
+        return Err(format!("UI surface serialized payload exceeds {} byte budget ({} bytes)", MAX_SURFACE_PAYLOAD_BYTES, payload_size));
     }
 
     push_revision(&mut revisions, &mut live_revisions, revision, &snapshot);
-
     let stored = StoredUiSurface {
-        storage_key: key.clone(),
-        conversation_id: owner.conversation_id,
-        surface_id: surface_id.to_string(),
-        current: snapshot.clone(),
-        data_model,
-        revisions,
-        updated_at_ms: now_ms(),
-        base_nodes: raw_nodes,
-        base_root_id: root_instance_id,
-        send_data_model,
-        live_revisions,
+        storage_key: key.clone(), conversation_id: owner.conversation_id, surface_id: surface_id.to_string(),
+        current: snapshot.clone(), data_model, revisions, updated_at_ms: now_ms(),
+        base_nodes: raw_nodes, base_root_id: root_instance_id, send_data_model, live_revisions,
     };
-    store
-        .put_module_record(KIND_UI_SURFACE, &key, &stored)
-        .map_err(|e| e.to_string())?;
+    store.put_module_record(KIND_UI_SURFACE, &key, &stored).map_err(|e| e.to_string())?;
     Ok(snapshot)
 }
 
-/// Apply one or more A2UI v0.9.1 protocol messages (`createSurface`, `updateComponents`,
-/// `updateDataModel`, `deleteSurface`) atomically to SQLite storage.
-pub fn apply_a2ui_messages(
-    store: &Store,
-    mut owner: UiSurfaceOwner,
-    messages: &[Value],
-) -> Result<Option<UiSnapshot>, String> {
-    if messages.is_empty() {
-        return Err("A2UI messages array must not be empty".into());
+pub fn apply_a2ui_messages(store: &Store, mut owner: UiSurfaceOwner, messages: &[Value]) -> Result<Option<UiSnapshot>, String> {
+    if messages.is_empty() { return Err("A2UI messages array must not be empty".into()); }
+    struct Batch {
+        sid: Option<String>,
+        base_nodes: BTreeMap<String, UiNodeSnapshot>,
+        root_id: Option<String>,
+        data_model: Value,
+        send_data_model: bool,
+        summary: String,
+        deleted: bool,
+        loaded: bool,
     }
-    let mut active_surface_id: Option<String> = None;
-    let mut base_nodes: BTreeMap<String, UiNodeSnapshot> = BTreeMap::new();
-    let mut root_id: Option<String> = None;
-    let mut data_model = json!({});
-    let mut send_data_model = false;
-    let mut summary = "Interactive UI Surface".to_string();
-    let mut deleted = false;
-    let mut loaded_existing = false;
-
-    let check_surface_id = |active: &mut Option<String>, sid: &str| -> Result<(), String> {
-        if let Some(existing) = active.as_deref() {
-            if existing != sid {
-                return Err(format!(
-                    "mixed surfaceId in single A2UI messages batch: '{existing}' vs '{sid}'"
-                ));
+    impl Batch {
+        fn check_sid(&mut self, sid: &str) -> Result<(), String> {
+            if let Some(existing) = self.sid.as_deref() {
+                if existing != sid { return Err(format!("mixed surfaceId in single A2UI messages batch: '{existing}' vs '{sid}'")); }
+            } else {
+                self.sid = Some(sid.to_string());
             }
-        } else {
-            *active = Some(sid.to_string());
+            Ok(())
         }
-        Ok(())
-    };
-
-    let resolve_sid = |map: &Map<String, Value>, active: &mut Option<String>, op: &str| -> Result<String, String> {
-        let sid = map_str(map, &["surfaceId", "surface_id"])
-            .map(str::to_string)
-            .or_else(|| active.clone())
-            .ok_or_else(|| format!("{op} missing 'surfaceId'"))?;
-        check_surface_id(active, &sid)?;
-        Ok(sid)
+        fn resolve_sid(&mut self, map: &Map<String, Value>, op: &str) -> Result<String, String> {
+            let sid = map_str(map, &["surfaceId", "surface_id"]).map(str::to_string).or_else(|| self.sid.clone())
+                .ok_or_else(|| format!("{op} missing 'surfaceId'"))?;
+            self.check_sid(&sid)?;
+            Ok(sid)
+        }
+        fn load_existing(&mut self, store: &Store, conv_id: &str, sid: &str) -> Result<(), String> {
+            if self.loaded { return Ok(()); }
+            if let Some(prev) = load_surface_record(store, conv_id, sid)?.1 {
+                self.base_nodes = if prev.base_nodes.is_empty() { prev.current.nodes } else { prev.base_nodes };
+                self.root_id = prev.base_root_id.or(prev.current.root_instance_id);
+                self.data_model = prev.data_model;
+                self.send_data_model = prev.send_data_model;
+                self.summary = prev.current.summary;
+            }
+            self.loaded = true;
+            Ok(())
+        }
+    }
+    let mut b = Batch {
+        sid: None, base_nodes: BTreeMap::new(), root_id: None, data_model: json!({}),
+        send_data_model: false, summary: "Interactive UI Surface".into(), deleted: false, loaded: false,
     };
 
     for msg in messages {
-        let Some(raw_obj) = msg.as_object() else {
-            return Err("each A2UI message must be a JSON object".into());
-        };
-        let normalized_obj = normalize_a2ui_message_envelope(raw_obj);
-        let obj = normalized_obj.as_ref().unwrap_or(raw_obj);
-        let load_existing_if_needed = |sid: &str,
-                                       loaded: &mut bool,
-                                       base_nodes: &mut BTreeMap<String, UiNodeSnapshot>,
-                                       root_id: &mut Option<String>,
-                                       data_model: &mut Value,
-                                       send_data_model: &mut bool,
-                                       summary: &mut String|
-         -> Result<(), String> {
-            if *loaded {
-                return Ok(());
-            }
-            let key = surface_storage_key(&owner.conversation_id, sid);
-            if let Some(prev) = store
-                .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-                .map_err(|e| e.to_string())?
-            {
-                *base_nodes = if prev.base_nodes.is_empty() {
-                    prev.current.nodes
-                } else {
-                    prev.base_nodes
-                };
-                *root_id = prev.base_root_id.or(prev.current.root_instance_id);
-                *data_model = prev.data_model;
-                *send_data_model = prev.send_data_model;
-                *summary = prev.current.summary;
-            }
-            *loaded = true;
-            Ok(())
-        };
+        let raw_obj = msg.as_object().ok_or_else(|| "each A2UI message must be a JSON object".to_string())?;
+        let normalized = normalize_a2ui_message_envelope(raw_obj);
+        let obj = normalized.as_ref().unwrap_or(raw_obj);
         if let Some(create) = obj.get("createSurface").and_then(Value::as_object) {
-            let sid = map_str(create, &["surfaceId", "surface_id"])
-                .filter(|s| !s.trim().is_empty())
+            let sid = map_str(create, &["surfaceId", "surface_id"]).filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| "createSurface missing non-empty 'surfaceId'".to_string())?;
-            check_surface_id(&mut active_surface_id, sid)?;
-            send_data_model = create
-                .get("sendDataModel")
-                .or_else(|| create.get("send_data_model"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if let Some(s) = map_str(create, &["summary"]) {
-                summary = s.to_string();
-            }
-            base_nodes.clear();
-            root_id = None;
-            data_model = json!({});
-            deleted = false;
-            loaded_existing = true;
+            b.check_sid(sid)?;
+            b.send_data_model = create.get("sendDataModel").or_else(|| create.get("send_data_model")).and_then(Value::as_bool).unwrap_or(false);
+            if let Some(s) = map_str(create, &["summary"]) { b.summary = s.to_string(); }
+            b.base_nodes.clear();
+            b.root_id = None;
+            b.data_model = json!({});
+            b.deleted = false;
+            b.loaded = true;
         } else if let Some(update) = obj.get("updateComponents").and_then(Value::as_object) {
-            let sid = resolve_sid(update, &mut active_surface_id, "updateComponents")?;
-            load_existing_if_needed(
-                &sid,
-                &mut loaded_existing,
-                &mut base_nodes,
-                &mut root_id,
-                &mut data_model,
-                &mut send_data_model,
-                &mut summary,
-            )?;
-            let explicit_root_in_update =
-                map_str(update, &["root_instance_id", "root_id", "root"]).is_some();
+            let sid = b.resolve_sid(update, "updateComponents")?;
+            b.load_existing(store, &owner.conversation_id, &sid)?;
+            let explicit_root = map_str(update, &["root_instance_id", "root_id", "root"]).is_some();
             let (parsed_root, parsed_nodes) = build_nodes_from_spec(&Value::Object(update.clone()))?;
-            let has_root_in_update = parsed_nodes.contains_key("root");
-            base_nodes.extend(parsed_nodes);
-            if explicit_root_in_update || has_root_in_update || root_id.is_none() {
-                root_id = parsed_root.or(root_id);
-            }
-            validate_component_graph(&base_nodes)?;
+            let has_root = parsed_nodes.contains_key("root");
+            b.base_nodes.extend(parsed_nodes);
+            if explicit_root || has_root || b.root_id.is_none() { b.root_id = parsed_root.or(b.root_id); }
+            validate_component_graph(&b.base_nodes)?;
         } else if let Some(dm) = obj.get("updateDataModel").and_then(Value::as_object) {
-            let sid = resolve_sid(dm, &mut active_surface_id, "updateDataModel")?;
-            load_existing_if_needed(
-                &sid,
-                &mut loaded_existing,
-                &mut base_nodes,
-                &mut root_id,
-                &mut data_model,
-                &mut send_data_model,
-                &mut summary,
-            )?;
+            let sid = b.resolve_sid(dm, "updateDataModel")?;
+            b.load_existing(store, &owner.conversation_id, &sid)?;
             let path = map_str(dm, &["path"]).unwrap_or("/");
             if let Some(val) = dm.get("value") {
-                json_pointer_set(&mut data_model, path, val.clone());
-            } else if let Some(val) = dm
-                .get("data")
-                .or_else(|| dm.get("data_model"))
-                .or_else(|| dm.get("dataModel"))
-            {
-                if path == "/" {
-                    if let (Some(dst), Some(src)) = (data_model.as_object_mut(), val.as_object()) {
-                        for (k, v) in src {
-                            dst.insert(k.clone(), v.clone());
-                        }
-                    } else {
-                        json_pointer_set(&mut data_model, path, val.clone());
-                    }
+                json_pointer_set(&mut b.data_model, path, val.clone());
+            } else if let Some(val) = dm.get("data").or_else(|| dm.get("data_model")).or_else(|| dm.get("dataModel")) {
+                if path == "/" && b.data_model.is_object() && val.is_object() {
+                    b.data_model.as_object_mut().unwrap().extend(val.as_object().unwrap().clone());
                 } else {
-                    json_pointer_set(&mut data_model, path, val.clone());
+                    json_pointer_set(&mut b.data_model, path, val.clone());
                 }
             } else {
-                json_pointer_delete(&mut data_model, path);
+                json_pointer_delete(&mut b.data_model, path);
             }
         } else if let Some(del) = obj.get("deleteSurface").and_then(Value::as_object) {
-            let _ = resolve_sid(del, &mut active_surface_id, "deleteSurface")?;
-            deleted = true;
+            let _ = b.resolve_sid(del, "deleteSurface")?;
+            b.deleted = true;
         } else {
-            return Err(
-                "unsupported A2UI message envelope: use an operation key (createSurface, updateComponents, updateDataModel, deleteSurface), e.g. {\"updateDataModel\":{\"surfaceId\":\"form\",\"path\":\"/days\",\"value\":5}}"
-                    .into(),
-            );
+            return Err("unsupported A2UI message envelope: use an operation key (createSurface, updateComponents, updateDataModel, deleteSurface), e.g. {\"updateDataModel\":{\"surfaceId\":\"form\",\"path\":\"/days\",\"value\":5}}".into());
         }
     }
 
-    let sid = active_surface_id
-        .ok_or_else(|| "A2UI messages did not identify a surfaceId".to_string())?;
+    let sid = b.sid.ok_or_else(|| "A2UI messages did not identify a surfaceId".to_string())?;
     owner.part_id = format!("part-{sid}");
-    if deleted {
-        return delete_ui_surface(store, &owner.conversation_id, &sid);
-    }
-    let snap = upsert_ui_surface_with_options(
-        store,
-        owner,
-        &sid,
-        &summary,
-        root_id,
-        base_nodes,
-        data_model,
-        send_data_model,
-    )?;
-    Ok(Some(snap))
+    if b.deleted { return delete_ui_surface(store, &owner.conversation_id, &sid); }
+    Ok(Some(upsert_ui_surface_with_options(store, owner, &sid, &b.summary, b.root_id, b.base_nodes, b.data_model, b.send_data_model)?))
 }
 
 pub fn list_conversation_surfaces(store: &Store, conversation_id: &str) -> Vec<UiSnapshot> {
@@ -2249,156 +1726,60 @@ pub fn list_conversation_surfaces(store: &Store, conversation_id: &str) -> Vec<U
         .collect()
 }
 
-pub fn read_ui_surface_revision(
-    store: &Store,
-    reference: &UiSurfaceRevisionRef,
-) -> Result<Option<UiSnapshot>, String> {
-    let key = surface_storage_key(
-        &reference.identity.owner.conversation_id,
-        &reference.identity.surface_id,
-    );
-    let Some(stored) = store
-        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?
-    else {
+pub fn read_ui_surface_revision(store: &Store, reference: &UiSurfaceRevisionRef) -> Result<Option<UiSnapshot>, String> {
+    let Some(stored) = load_surface_record(store, &reference.identity.owner.conversation_id, &reference.identity.surface_id)?.1
+        .filter(|s| s.current.identity.generation == reference.identity.generation) else {
         return Ok(None);
     };
-    if stored.current.identity.generation != reference.identity.generation {
-        return Ok(None);
-    }
     if let Some(rev) = stored.revisions.get(&reference.revision) {
         return Ok(Some(rev.clone()));
     }
-    if stored.current.revision == reference.revision {
-        return Ok(Some(to_read_only_snapshot(&stored.current)));
-    }
-    Ok(None)
+    Ok((stored.current.revision == reference.revision).then(|| to_read_only_snapshot(&stored.current)))
 }
 
-/// Compare `base_revision` snapshot against current snapshot; emit an incremental `UiChangeSet`
-/// (`kind: "changes"`, `upserted_nodes`, `removed_instance_ids`) when the serialized diff is
-/// smaller than the full snapshot, otherwise emit `"snapshot"`.
-pub fn read_ui_surface_changes(
-    store: &Store,
-    identity: &UiSurfaceIdentity,
-    base_revision: Option<u64>,
-) -> Result<Value, String> {
-    let key = surface_storage_key(&identity.owner.conversation_id, &identity.surface_id);
-    let Some(stored) = store
-        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(json!({
-            "type": "missing",
-            "kind": "missing",
-            "identity": identity
-        }));
+pub fn read_ui_surface_changes(store: &Store, identity: &UiSurfaceIdentity, base_revision: Option<u64>) -> Result<Value, String> {
+    let Some(stored) = load_surface_record(store, &identity.owner.conversation_id, &identity.surface_id)?.1
+        .filter(|s| s.current.identity.generation == identity.generation) else {
+        return Ok(json!({ "type": "missing", "kind": "missing", "identity": identity }));
     };
-    if stored.current.identity.generation != identity.generation {
-        return Ok(json!({
-            "type": "missing",
-            "kind": "missing",
-            "identity": identity
-        }));
-    }
     if base_revision == Some(stored.current.revision) {
-        return Ok(json!({
-            "type": "unchanged",
-            "kind": "unchanged",
-            "identity": stored.current.identity,
-            "revision": stored.current.revision
-        }));
+        return Ok(json!({ "type": "unchanged", "kind": "unchanged", "identity": stored.current.identity, "revision": stored.current.revision }));
     }
-
-    if let Some(base_rev) = base_revision {
-        if base_rev < stored.current.revision {
-            if let Some(prev) = stored.live_revisions.get(&base_rev) {
-                let upserted_nodes: Vec<UiNodeSnapshot> = stored
-                    .current
-                    .nodes
-                    .iter()
-                    .filter(|(id, node)| prev.nodes.get(*id) != Some(*node))
-                    .map(|(_, node)| node.clone())
-                    .collect();
-                let removed_instance_ids: Vec<String> = prev
-                    .nodes
-                    .keys()
-                    .filter(|id| !stored.current.nodes.contains_key(*id))
-                    .cloned()
-                    .collect();
-
-                let changes = UiChangeSet {
-                    identity: stored.current.identity.clone(),
-                    base_revision: prev.revision,
-                    revision: stored.current.revision,
-                    catalog_digest: stored.current.catalog_digest.clone(),
-                    phase: stored.current.phase.clone(),
-                    root_instance_id: stored.current.root_instance_id.clone(),
-                    upserted_nodes,
-                    removed_instance_ids,
-                    summary: stored.current.summary.clone(),
-                };
-                let diff_size = serde_json::to_vec(&changes)
-                    .map(|v| v.len())
-                    .unwrap_or(usize::MAX);
-                let snap_size = serde_json::to_vec(&stored.current)
-                    .map(|v| v.len())
-                    .unwrap_or(0);
-                if diff_size < snap_size {
-                    return Ok(json!({
-                        "type": "changes",
-                        "kind": "changes",
-                        "identity": changes.identity,
-                        "base_revision": changes.base_revision,
-                        "revision": changes.revision,
-                        "catalog_digest": changes.catalog_digest,
-                        "phase": changes.phase,
-                        "root_instance_id": changes.root_instance_id,
-                        "upserted_nodes": changes.upserted_nodes,
-                        "removed_instance_ids": changes.removed_instance_ids,
-                        "summary": changes.summary,
-                        "changes": changes
-                    }));
-                }
+    if let Some(prev) = base_revision.filter(|&r| r < stored.current.revision).and_then(|r| stored.live_revisions.get(&r)) {
+        let upserted_nodes: Vec<UiNodeSnapshot> = stored.current.nodes.iter()
+            .filter(|(id, node)| prev.nodes.get(*id) != Some(*node)).map(|(_, node)| node.clone()).collect();
+        let removed_instance_ids: Vec<String> = prev.nodes.keys()
+            .filter(|id| !stored.current.nodes.contains_key(*id)).cloned().collect();
+        let changes = UiChangeSet {
+            identity: stored.current.identity.clone(), base_revision: prev.revision, revision: stored.current.revision,
+            catalog_digest: stored.current.catalog_digest.clone(), phase: stored.current.phase.clone(),
+            root_instance_id: stored.current.root_instance_id.clone(), upserted_nodes, removed_instance_ids,
+            summary: stored.current.summary.clone(),
+        };
+        let diff_size = serde_json::to_vec(&changes).map_or(usize::MAX, |v| v.len());
+        let snap_size = serde_json::to_vec(&stored.current).map_or(0, |v| v.len());
+        if diff_size < snap_size {
+            let mut val = serde_json::to_value(&changes).map_err(|e| e.to_string())?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("type".into(), json!("changes"));
+                obj.insert("kind".into(), json!("changes"));
+                obj.insert("changes".into(), serde_json::to_value(&changes).map_err(|e| e.to_string())?);
             }
+            return Ok(val);
         }
     }
-
-    Ok(json!({
-        "type": "snapshot",
-        "kind": "snapshot",
-        "snapshot": stored.current
-    }))
+    Ok(json!({ "type": "snapshot", "kind": "snapshot", "snapshot": stored.current }))
 }
 
-pub fn preview_ui_surface(
-    store: &Store,
-    input: &UiDraftPreviewInput,
-) -> Result<UiDraftPreview, String> {
-    let (_key, stored) = load_active_surface(
-        store,
-        &input.identity,
-        input.expected_surface_revision,
-        "cannot preview a deleted UI surface",
-        false,
-    )?;
+pub fn preview_ui_surface(store: &Store, input: &UiDraftPreviewInput) -> Result<UiDraftPreview, String> {
+    let (_, stored) = load_active_surface(store, &input.identity, input.expected_surface_revision, "cannot preview a deleted UI surface", false)?;
     let mut draft_model = stored.data_model.clone();
     apply_edits_to_model(&stored.current.nodes, &mut draft_model, &input.edits)?;
-    let (projected_root, projected_nodes) = project_surface_nodes(
-        stored.source_root(),
-        stored.source_nodes(),
-        &draft_model,
-        false,
-    )?;
+    let (projected_root, projected_nodes) = project_surface_nodes(stored.source_root(), stored.source_nodes(), &draft_model, false)?;
     let mut snapshot = stored.current.clone();
     snapshot.root_instance_id = projected_root;
     snapshot.nodes = projected_nodes;
-    Ok(UiDraftPreview {
-        identity: stored.current.identity,
-        base_revision: stored.current.revision,
-        draft_generation: input.draft_generation,
-        snapshot,
-    })
+    Ok(UiDraftPreview { identity: stored.current.identity, base_revision: stored.current.revision, draft_generation: input.draft_generation, snapshot })
 }
 
 pub fn commit_ui_interaction(
@@ -2410,68 +1791,35 @@ pub fn commit_ui_interaction(
 
 /// A queued action and the surface revision it refers to must become visible together.
 pub fn commit_ui_submission(
-    store: &Store,
-    interaction: &UiInteraction,
-    queue: Option<(&str, &str)>,
+    store: &Store, interaction: &UiInteraction, queue: Option<(&str, &str)>,
 ) -> Result<CommittedInteraction, String> {
-    let interaction_bytes = serde_json::to_vec(interaction)
-        .map(|v| v.len())
-        .unwrap_or(0);
+    let interaction_bytes = serde_json::to_vec(interaction).map_or(0, |v| v.len());
     if interaction_bytes > MAX_INTERACTION_PAYLOAD_BYTES {
-        return Err(format!(
-            "UI interaction payload exceeds {} byte budget ({} bytes)",
-            MAX_INTERACTION_PAYLOAD_BYTES, interaction_bytes
-        ));
+        return Err(format!("UI interaction payload exceeds {} byte budget ({} bytes)", MAX_INTERACTION_PAYLOAD_BYTES, interaction_bytes));
     }
 
-    let (key, mut stored) = load_active_surface(
-        store,
-        &interaction.identity,
-        interaction.expected_surface_revision,
-        "cannot interact with a deleted UI surface",
-        true,
-    )?;
+    let (key, mut stored) = load_active_surface(store, &interaction.identity, interaction.expected_surface_revision, "cannot interact with a deleted UI surface", true)?;
     let mut next_model = stored.data_model.clone();
     apply_edits_to_model(&stored.current.nodes, &mut next_model, &interaction.edits)?;
     if stored.send_data_model && !next_model.is_object() {
         return Err("sendDataModel requires data_model to remain a JSON object".into());
     }
 
-    let (projected_root, projected_nodes) = project_surface_nodes(
-        stored.source_root(),
-        stored.source_nodes(),
-        &next_model,
-        false,
-    )?;
-
-    let all_errors: Vec<String> = projected_nodes
-        .values()
-        .flat_map(|n| n.validation_errors.iter().cloned())
-        .collect();
+    let (projected_root, projected_nodes) = project_surface_nodes(stored.source_root(), stored.source_nodes(), &next_model, false)?;
+    let all_errors: Vec<String> = projected_nodes.values().flat_map(|n| n.validation_errors.iter().cloned()).collect();
     if !all_errors.is_empty() && interaction.action.is_some() {
         return Err(format!("validation failed: {}", all_errors.join("; ")));
     }
 
     let action_id = interaction.action.as_ref().map(|a| a.action_id.clone());
     if let Some(ref act) = interaction.action {
-        let Some(target_node) = projected_nodes.get(&act.instance_id) else {
-            return Err(format!(
-                "action '{}' not found on node '{}'",
-                act.action_id, act.instance_id
-            ));
-        };
+        let target_node = projected_nodes.get(&act.instance_id)
+            .ok_or_else(|| format!("action '{}' not found on node '{}'", act.action_id, act.instance_id))?;
         if target_node.props.get("disabled") == Some(&Value::Bool(true)) {
             return Err(format!("UI node '{}' is disabled", act.instance_id));
         }
-        let valid_action = target_node
-            .actions
-            .values()
-            .any(|a| a.action_id == act.action_id);
-        if !valid_action {
-            return Err(format!(
-                "action '{}' not found on node '{}'",
-                act.action_id, act.instance_id
-            ));
+        if !target_node.actions.values().any(|a| a.action_id == act.action_id) {
+            return Err(format!("action '{}' not found on node '{}'", act.action_id, act.instance_id));
         }
     }
 
@@ -2483,49 +1831,28 @@ pub fn commit_ui_submission(
     let snap_for_rev = stored.current.clone();
     stored.record_revision(next_rev, &snap_for_rev);
     stored.updated_at_ms = now_ms();
-    let a2ui_client_data_model = if stored.send_data_model && action_id.is_some() {
-        Some(json!({
-            "version": "v0.9",
-            "surfaces": {
-                stored.surface_id.clone(): next_model.clone()
-            }
-        }))
-    } else {
-        None
-    };
+    let a2ui_client_data_model = (stored.send_data_model && action_id.is_some()).then(|| json!({
+        "version": "v0.9", "surfaces": { stored.surface_id.clone(): next_model.clone() }
+    }));
 
     let submission_text = interaction.action.as_ref().map(|action| {
         let nodes = &stored.current.nodes;
-        let button = &nodes[&action.instance_id];
-        let caption = button
-            .slots
-            .get("child")
-            .into_iter()
-            .flatten()
-            .filter_map(|id| nodes.get(id)?.props.get("text")?.as_str())
-            .next()
-            .unwrap_or(&action.action_id);
+        let caption = nodes[&action.instance_id].slots.get("child").into_iter().flatten()
+            .filter_map(|id| nodes.get(id)?.props.get("text")?.as_str()).next().unwrap_or(&action.action_id);
         let mut lines = vec![caption.to_owned()];
         if stored.send_data_model {
-            if let Some(fields) = next_model.as_object() {
-                for (key, value) in fields {
-                    // Empty optional fields stay in the structured model, not in the transcript.
-                    if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) {
-                        continue;
-                    }
-                    let path = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
-                    let label = nodes.values()
-                        .find(|node| node.bindings.get("value") == Some(&path))
-                        .and_then(|node| node.props.get("label")?.as_str())
-                        .unwrap_or(key);
-                    let display = match value {
-                        Value::String(text) if !text.is_empty() => text.clone(),
-                        Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) =>
-                            items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
-                        value => value.to_string(),
-                    };
-                    lines.push(format!("{label}: {display}"));
-                }
+            for (key, value) in next_model.as_object().into_iter().flatten() {
+                if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) { continue; }
+                let path = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
+                let label = nodes.values().find(|n| n.bindings.get("value") == Some(&path))
+                    .and_then(|n| n.props.get("label")?.as_str()).unwrap_or(key);
+                let display = match value {
+                    Value::String(text) if !text.is_empty() => text.clone(),
+                    Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) =>
+                        items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                    value => value.to_string(),
+                };
+                lines.push(format!("{label}: {display}"));
             }
         }
         lines.join("\n")
@@ -2533,8 +1860,7 @@ pub fn commit_ui_submission(
     let summary = submission_text.clone().unwrap_or_else(|| stored.current.summary.clone());
     store.with_write_tx(|tx| {
         let current = tx.get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)?;
-        if !current.is_some_and(|s| s.current.identity == interaction.identity &&
-            s.current.revision == interaction.expected_surface_revision) {
+        if !current.is_some_and(|s| s.current.identity == interaction.identity && s.current.revision == interaction.expected_surface_revision) {
             return Err(nola_store::StoreError::Other("revision conflict".into()));
         }
         tx.put_module_record(KIND_UI_SURFACE, &key, &stored)?;
@@ -2545,41 +1871,18 @@ pub fn commit_ui_submission(
                 return Err(nola_store::StoreError::Other("invalid or duplicate submission id".into()));
             }
             let message_id = format!("ui:{command_id}:user");
-            let item = json!({"type":"ui_action","id":message_id,"action":{
-                "action_id":action_id,"summary":text,
-                "surface":{"identity":interaction.identity,"revision":next_rev}
-            }});
-            let payload = json!({"type":"submission","submission":{"type":"user_input",
-                "submission_id":command_id,"items":[item]}});
-            fifo.push(json!({"session_id":interaction.identity.owner.conversation_id,
-                "kind":"user_input","command_id":command_id,"user_message_id":message_id,
-                "submission_text":text,"payload_json":payload.to_string()}));
+            let item = json!({"type":"ui_action","id":message_id,"action":{"action_id":action_id,"summary":text,"surface":{"identity":interaction.identity,"revision":next_rev}}});
+            let payload = json!({"type":"submission","submission":{"type":"user_input","submission_id":command_id,"items":[item]}});
+            fifo.push(json!({"session_id":interaction.identity.owner.conversation_id,"kind":"user_input","command_id":command_id,"user_message_id":message_id,"submission_text":text,"payload_json":payload.to_string()}));
             tx.set_kv(queue_key, &entries)?;
         }
         Ok(())
     }).map_err(|e| e.to_string())?;
-    Ok(CommittedInteraction {
-        submission_text,
-        snapshot: stored.current,
-        data_model: next_model,
-        action_id,
-        summary,
-        a2ui_client_data_model,
-    })
+    Ok(CommittedInteraction { submission_text, snapshot: stored.current, data_model: next_model, action_id, summary, a2ui_client_data_model })
 }
 
-pub fn delete_ui_surface(
-    store: &Store,
-    conversation_id: &str,
-    surface_id: &str,
-) -> Result<Option<UiSnapshot>, String> {
-    let key = surface_storage_key(conversation_id, surface_id);
-    let Some(mut stored) = store
-        .get_module_record::<StoredUiSurface>(KIND_UI_SURFACE, &key)
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
+pub fn delete_ui_surface(store: &Store, conversation_id: &str, surface_id: &str) -> Result<Option<UiSnapshot>, String> {
+    let (key, Some(mut stored)) = load_surface_record(store, conversation_id, surface_id)? else { return Ok(None); };
     stored.current.revision += 1;
     stored.current.phase = "deleted".into();
     stored.current.root_instance_id = None;
@@ -2589,9 +1892,7 @@ pub fn delete_ui_surface(
     let del_snap = stored.current.clone();
     stored.record_revision(del_snap.revision, &del_snap);
     stored.updated_at_ms = now_ms();
-    store
-        .put_module_record(KIND_UI_SURFACE, &key, &stored)
-        .map_err(|e| e.to_string())?;
+    store.put_module_record(KIND_UI_SURFACE, &key, &stored).map_err(|e| e.to_string())?;
     Ok(Some(stored.current))
 }
 

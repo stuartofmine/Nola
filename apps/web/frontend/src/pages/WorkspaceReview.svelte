@@ -84,26 +84,25 @@
     let showWorktrees = $state(false);
     let showOrchestration = $state(false);
 
-    const stagedDiffMap = $derived.by(() => {
-        const map = new Map<string, ParsedFileDiff>();
-        for (const item of parseUnifiedDiffByFile(review?.staged.text)) {
-            map.set(item.path, item);
-        }
-        return map;
-    });
-
-    const unstagedDiffMap = $derived.by(() => {
-        const map = new Map<string, ParsedFileDiff>();
-        for (const item of parseUnifiedDiffByFile(review?.unstaged.text)) {
-            map.set(item.path, item);
-        }
-        return map;
-    });
+    const diffMap = (text?: string | null) => new Map(parseUnifiedDiffByFile(text).map(item => [item.path, item]));
+    const stagedDiffMap = $derived(diffMap(review?.staged.text));
+    const unstagedDiffMap = $derived(diffMap(review?.unstaged.text));
 
     const allFileRows = $derived.by<ReviewFileRow[]>(() => {
         if (!review?.isGitRepository) return [];
         const rows: ReviewFileRow[] = [];
         const seenKeys = new Set<string>();
+        const pushRow = (group: GitFileGroup, path: string, badge: GitBadgeInfo, diff: ParsedFileDiff | null) => {
+            const key = `${group}:${path}`;
+            if (seenKeys.has(key)) return;
+            seenKeys.add(key);
+            const { fileName, dirPath } = splitPathForDisplay(path);
+            rows.push({
+                key, path, fileName, dirPath, group, badge, diff,
+                additions: diff?.additions ?? 0,
+                deletions: diff?.deletions ?? 0,
+            });
+        };
 
         for (const entry of review.entries) {
             const idx = entry.index.trim();
@@ -111,124 +110,35 @@
             const isUntracked = idx === '?' || wt === '?';
             const hasStaged = !isUntracked && idx !== '' && idx !== '.';
             const hasUnstaged = !isUntracked && wt !== '' && wt !== '.';
-            const { fileName, dirPath } = splitPathForDisplay(entry.path);
-
             if (isUntracked) {
-                const badge = classifyGitEntryBadge(entry.index, entry.worktree);
-                const key = `untracked:${entry.path}`;
-                if (!seenKeys.has(key)) {
-                    seenKeys.add(key);
-                    rows.push({
-                        key,
-                        path: entry.path,
-                        fileName,
-                        dirPath,
-                        group: 'untracked',
-                        badge,
-                        diff: unstagedDiffMap.get(entry.path) ?? null,
-                        additions: unstagedDiffMap.get(entry.path)?.additions ?? 0,
-                        deletions: unstagedDiffMap.get(entry.path)?.deletions ?? 0,
-                    });
-                }
+                pushRow('untracked', entry.path, classifyGitEntryBadge(entry.index, entry.worktree), unstagedDiffMap.get(entry.path) ?? null);
                 continue;
             }
-
-            if (hasStaged) {
-                const badge = classifyGitEntryBadge(entry.index, '');
-                const diff = stagedDiffMap.get(entry.path) ?? null;
-                const key = `staged:${entry.path}`;
-                if (!seenKeys.has(key)) {
-                    seenKeys.add(key);
-                    rows.push({
-                        key,
-                        path: entry.path,
-                        fileName,
-                        dirPath,
-                        group: 'staged',
-                        badge,
-                        diff,
-                        additions: diff?.additions ?? 0,
-                        deletions: diff?.deletions ?? 0,
-                    });
-                }
-            }
-
-            if (hasUnstaged || (!hasStaged && !isUntracked)) {
-                const badge = classifyGitEntryBadge('', entry.worktree || entry.index);
-                const diff = unstagedDiffMap.get(entry.path) ?? null;
-                const key = `unstaged:${entry.path}`;
-                if (!seenKeys.has(key)) {
-                    seenKeys.add(key);
-                    rows.push({
-                        key,
-                        path: entry.path,
-                        fileName,
-                        dirPath,
-                        group: 'unstaged',
-                        badge,
-                        diff,
-                        additions: diff?.additions ?? 0,
-                        deletions: diff?.deletions ?? 0,
-                    });
-                }
+            if (hasStaged) pushRow('staged', entry.path, classifyGitEntryBadge(entry.index, ''), stagedDiffMap.get(entry.path) ?? null);
+            if (hasUnstaged || !hasStaged) {
+                pushRow('unstaged', entry.path, classifyGitEntryBadge('', entry.worktree || entry.index), unstagedDiffMap.get(entry.path) ?? null);
             }
         }
-
         // Also include any files present only in unified diff text
-        for (const [path, diff] of stagedDiffMap) {
-            const key = `staged:${path}`;
-            if (seenKeys.has(key)) continue;
-            seenKeys.add(key);
-            const { fileName, dirPath } = splitPathForDisplay(path);
-            rows.push({
-                key,
-                path,
-                fileName,
-                dirPath,
-                group: 'staged',
-                badge: classifyGitEntryBadge(diff.status, ''),
-                diff,
-                additions: diff.additions,
-                deletions: diff.deletions,
-            });
-        }
-        for (const [path, diff] of unstagedDiffMap) {
-            const key = `unstaged:${path}`;
-            if (seenKeys.has(key)) continue;
-            seenKeys.add(key);
-            const { fileName, dirPath } = splitPathForDisplay(path);
-            rows.push({
-                key,
-                path,
-                fileName,
-                dirPath,
-                group: 'unstaged',
-                badge: classifyGitEntryBadge('', diff.status),
-                diff,
-                additions: diff.additions,
-                deletions: diff.deletions,
-            });
-        }
-
+        for (const [path, diff] of stagedDiffMap) pushRow('staged', path, classifyGitEntryBadge(diff.status, ''), diff);
+        for (const [path, diff] of unstagedDiffMap) pushRow('unstaged', path, classifyGitEntryBadge('', diff.status), diff);
         return rows;
     });
 
     const filteredRows = $derived.by(() => {
         const q = searchQuery.trim().toLowerCase();
-        if (!q) return allFileRows;
-        return allFileRows.filter(row => row.path.toLowerCase().includes(q));
+        return q ? allFileRows.filter(row => row.path.toLowerCase().includes(q)) : allFileRows;
     });
 
-    const groupedRows = $derived.by<Array<{ group: GitFileGroup; labelKey: string; items: ReviewFileRow[] }>>(() => {
-        const staged = filteredRows.filter(r => r.group === 'staged');
-        const unstaged = filteredRows.filter(r => r.group === 'unstaged');
-        const untracked = filteredRows.filter(r => r.group === 'untracked');
-        const groups: Array<{ group: GitFileGroup; labelKey: string; items: ReviewFileRow[] }> = [];
-        if (staged.length) groups.push({ group: 'staged', labelKey: 'chatInspector.reviewGroupStaged', items: staged });
-        if (unstaged.length) groups.push({ group: 'unstaged', labelKey: 'chatInspector.reviewGroupUnstaged', items: unstaged });
-        if (untracked.length) groups.push({ group: 'untracked', labelKey: 'chatInspector.reviewGroupUntracked', items: untracked });
-        return groups;
-    });
+    const FILE_GROUPS: Array<[GitFileGroup, string]> = [
+        ['staged', 'chatInspector.reviewGroupStaged'],
+        ['unstaged', 'chatInspector.reviewGroupUnstaged'],
+        ['untracked', 'chatInspector.reviewGroupUntracked'],
+    ];
+    const groupedRows = $derived(
+        FILE_GROUPS.map(([group, labelKey]) => ({ group, labelKey, items: filteredRows.filter(r => r.group === group) }))
+            .filter(g => g.items.length > 0),
+    );
 
     const totalStats = $derived.by(() => {
         let additions = 0;
@@ -383,28 +293,29 @@
         return ORCHESTRATION_BACKEND_LABELS[backend.trim().toLowerCase()] ?? backend;
     }
 
-    async function runOrchestrationAction(kind: 'merge' | 'discard' | 'cancel', targetId: string) {
+    const ORCHESTRATION_ACTIONS = {
+        merge: { fn: mergeOrchestrationWork, notice: 'chatInspector.orchestrationMerged' },
+        discard: {
+            fn: discardOrchestrationWork,
+            notice: 'chatInspector.orchestrationDiscarded',
+            confirm: ['chatInspector.orchestrationDiscardConfirmTitle', 'chatInspector.orchestrationDiscardConfirmBody', 'chatInspector.orchestrationDiscard'] as const,
+        },
+        cancel: {
+            fn: cancelOrchestrationRun,
+            notice: 'chatInspector.orchestrationCancelled',
+            confirm: ['chatInspector.orchestrationCancelConfirmTitle', 'chatInspector.orchestrationCancelConfirmBody', 'chatInspector.orchestrationCancel'] as const,
+        },
+    };
+
+    async function runOrchestrationAction(kind: keyof typeof ORCHESTRATION_ACTIONS, targetId: string) {
         if (orchestrationBusyId) return;
-        if (kind === 'discard' || kind === 'cancel') {
+        const spec = ORCHESTRATION_ACTIONS[kind];
+        if ('confirm' in spec) {
+            const [title, description, confirmLabel] = spec.confirm;
             const approved = await confirmation.ask({
-                title: t(
-                    $locale,
-                    kind === 'discard'
-                        ? 'chatInspector.orchestrationDiscardConfirmTitle'
-                        : 'chatInspector.orchestrationCancelConfirmTitle',
-                ),
-                description: t(
-                    $locale,
-                    kind === 'discard'
-                        ? 'chatInspector.orchestrationDiscardConfirmBody'
-                        : 'chatInspector.orchestrationCancelConfirmBody',
-                ),
-                confirmLabel: t(
-                    $locale,
-                    kind === 'discard'
-                        ? 'chatInspector.orchestrationDiscard'
-                        : 'chatInspector.orchestrationCancel',
-                ),
+                title: t($locale, title),
+                description: t($locale, description),
+                confirmLabel: t($locale, confirmLabel),
                 destructive: true,
             });
             if (!approved || !mounted) return;
@@ -413,24 +324,12 @@
         orchestrationError = '';
         orchestrationNotice = '';
         try {
-            const res =
-                kind === 'merge'
-                    ? await mergeOrchestrationWork(targetId)
-                    : kind === 'discard'
-                      ? await discardOrchestrationWork(targetId)
-                      : await cancelOrchestrationRun(targetId);
+            const res = await spec.fn(targetId);
             if (!mounted) return;
             if (res.ok === false) {
                 orchestrationError = res.error || t($locale, 'chatInspector.reviewUnavailable');
             } else {
-                const notice = t(
-                    $locale,
-                    kind === 'merge'
-                        ? 'chatInspector.orchestrationMerged'
-                        : kind === 'discard'
-                          ? 'chatInspector.orchestrationDiscarded'
-                          : 'chatInspector.orchestrationCancelled',
-                );
+                const notice = t($locale, spec.notice);
                 await load();
                 if (mounted) orchestrationNotice = notice;
             }
@@ -969,671 +868,201 @@
 </section>
 
 <style>
-    .workspace-review {
-        min-width: 0;
-    }
-    .review-page-header {
-        padding-bottom: 12px;
-    }
-    .review-page-content {
-        padding-top: 8px;
-        gap: 14px;
-    }
-    .embedded-review {
-        display: grid;
-        gap: 12px;
-    }
-    .review-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-    }
-    .review-header h2 {
-        margin: 0;
-        font-size: 1rem;
-    }
+    .workspace-review { min-width: 0; }
+    .review-page-header { padding-bottom: 12px; }
+    .review-page-content { padding-top: 8px; gap: 14px; }
+    .embedded-review { display: grid; gap: 12px; }
+    .review-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .review-header h2 { margin: 0; font-size: 1rem; }
+
+    /* Shared truncation, surfaces & flex rows */
+    .workspace-path-text,
+    .file-row-name,
+    .file-row-dir,
+    .diff-header-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .summary-bar,
+    .collapsible-drawer,
+    .review-workbench { border: 1px solid var(--glass-rim); border-radius: var(--radius-panel); background: var(--surface); }
+    .summary-controls,
+    .summary-drawer-toggles,
+    .summary-actions,
+    .orch-run-title,
+    .orch-item-meta { display: flex; flex-wrap: wrap; align-items: center; }
 
     /* Top Summary Bar */
-    .summary-bar {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px 14px;
-        padding: 12px 16px;
-        border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-panel);
-        background: var(--surface);
-    }
-    .summary-left {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 10px;
-        min-width: 0;
-        flex: 1 1 260px;
-    }
+    .summary-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 12px 16px; }
+    .summary-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; flex: 1 1 260px; }
     .workspace-path-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        min-width: 0;
-        max-width: 100%;
-        padding: 4px 10px 4px 6px;
-        border-radius: 999px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle);
-        font-size: 12px;
+        display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 100%;
+        padding: 4px 10px 4px 6px; border-radius: 999px; border: 1px solid var(--hairline);
+        background: var(--surface-subtle); font-size: 12px;
     }
     .workspace-kind-tag {
-        padding: 1px 7px;
-        border-radius: 999px;
-        background: var(--surface);
-        border: 1px solid var(--hairline);
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--content);
-        flex: none;
+        padding: 1px 7px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hairline);
+        font-size: 11px; font-weight: 600; color: var(--content); flex: none;
     }
-    .workspace-path-text {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-size: 11.5px;
-        color: var(--muted);
-    }
-    .summary-stats {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 12.5px;
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-    }
-    .stat-files {
-        font-weight: 600;
-        color: var(--content);
-    }
-    .stat-add {
-        color: var(--success);
-        font-weight: 600;
-        font-family: var(--font-code, monospace);
-        font-size: 12px;
-    }
-    .stat-del {
-        color: var(--danger);
-        font-weight: 600;
-        font-family: var(--font-code, monospace);
-        font-size: 12px;
-    }
-    .summary-controls {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-    }
+    .workspace-path-text { min-width: 0; font-size: 11.5px; color: var(--muted); }
+    .summary-stats { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .stat-files { font-weight: 600; color: var(--content); }
+    .stat-add,
+    .stat-del { font-weight: 600; font-family: var(--font-code, monospace); font-size: 12px; }
+    .stat-add { color: var(--success); }
+    .stat-del { color: var(--danger); }
+    .summary-controls,
+    .orch-run-title { gap: 8px; }
     .summary-drawer-toggles,
-    .summary-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-    }
+    .summary-actions,
+    .orch-item-meta { gap: 6px; }
     .pill-toggle,
     .compact-control {
-        min-height: 32px;
-        min-width: 0;
-        padding: 4px 11px;
-        border-radius: 999px;
-        font-size: 12px;
-        font-weight: 500;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
+        min-height: 32px; min-width: 0; padding: 4px 11px; border-radius: 999px;
+        font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px;
     }
-    .pill-toggle.active {
-        background: var(--accent-subtle);
-        border-color: var(--outline);
-        color: var(--content);
-        font-weight: 600;
-    }
+    .pill-toggle.active,
+    .diff-tool-btn.active { background: var(--accent-subtle); border-color: var(--outline); color: var(--content); font-weight: 600; }
     .pill-count {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: 18px;
-        height: 18px;
-        padding: 0 5px;
-        border-radius: 999px;
-        background: var(--surface-subtle);
-        border: 1px solid var(--hairline);
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-        color: var(--muted);
+        display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px;
+        padding: 0 5px; border-radius: 999px; background: var(--surface-subtle); border: 1px solid var(--hairline);
+        font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted);
     }
-
     .status-banner {
-        margin: 0;
-        padding: 8px 12px;
-        border-radius: var(--radius-control);
-        border: 1px solid var(--hairline);
-        background: var(--surface);
-        font-size: 12.5px;
-        color: var(--muted);
+        margin: 0; padding: 8px 12px; border-radius: var(--radius-control);
+        border: 1px solid var(--hairline); background: var(--surface); font-size: 12.5px; color: var(--muted);
     }
-    .status-banner.error {
-        color: var(--danger);
-        border-color: var(--danger-border);
-        background: var(--danger-bg);
-    }
+    .status-banner.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
 
     /* Collapsible Drawers */
-    .collapsible-drawer {
-        display: grid;
-        gap: 10px;
-        padding: 14px 16px;
-        border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-panel);
-        background: var(--surface);
-    }
-    .drawer-head {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .drawer-head h3 {
-        margin: 0;
-        font-size: 0.875rem;
-        font-weight: 600;
-    }
+    .collapsible-drawer { display: grid; gap: 10px; padding: 14px 16px; }
+    .drawer-head { display: flex; align-items: center; gap: 8px; }
+    .drawer-head h3 { margin: 0; font-size: 0.875rem; font-weight: 600; }
     .checkpoint-list,
     .workspace-files,
-    .orch-items {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-    }
+    .orch-items,
+    .file-group-list { list-style: none; margin: 0; padding: 0; }
     .checkpoint-item,
     .workspace-files li {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 8px;
-        padding-block: 8px;
-        border-bottom: 1px solid var(--hairline);
-        font-size: 13px;
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+        gap: 8px; padding-block: 8px; border-bottom: 1px solid var(--hairline); font-size: 13px;
     }
     .checkpoint-item:last-child,
-    .workspace-files li:last-child {
-        border-bottom: none;
-    }
-    .checkpoint-summary {
-        font-size: 11.5px;
-        color: var(--muted);
-    }
-    .file-meta {
-        color: var(--muted);
-        font-size: 11.5px;
-        white-space: nowrap;
-    }
+    .workspace-files li:last-child { border-bottom: none; }
+    .checkpoint-summary,
+    .orch-branch { font-size: 11.5px; color: var(--muted); }
+    .file-meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
 
     /* Empty & Non-Git Cards */
-    .review-empty-card.choose-conversation {
-        justify-items: center;
-        padding-block: clamp(36px, 10vh, 104px);
-        background: transparent;
-        border: 0;
-        color: var(--muted);
-    }
+    .review-empty-card.choose-conversation { justify-items: center; padding-block: clamp(36px, 10vh, 104px); background: transparent; border: 0; color: var(--muted); }
     .review-empty-card,
     .non-git-card {
-        display: grid;
-        gap: 8px;
-        padding: 28px 20px;
-        border: 1px dashed var(--dashed-border);
-        border-radius: var(--radius-panel);
-        background: var(--surface);
-        text-align: center;
+        display: grid; gap: 8px; padding: 28px 20px; border: 1px dashed var(--dashed-border);
+        border-radius: var(--radius-panel); background: var(--surface); text-align: center;
     }
-    .non-git-card {
-        text-align: left;
-        border-style: solid;
-        border-color: var(--glass-rim);
-        padding: 14px 18px;
-    }
-    .empty-title {
-        margin: 0;
-        font-size: 0.9375rem;
-        font-weight: 600;
-        color: var(--content);
-    }
+    .non-git-card { text-align: left; border-style: solid; border-color: var(--glass-rim); padding: 14px 18px; }
+    .empty-title { margin: 0; font-size: 0.9375rem; font-weight: 600; color: var(--content); }
 
     /* Master-Detail Split Workbench */
-    .review-workbench {
-        display: grid;
-        grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
-        border: 1px solid var(--glass-rim);
-        border-radius: var(--radius-panel);
-        background: var(--surface);
-        overflow: hidden;
-        min-height: 460px;
-        max-height: calc(100dvh - 210px);
-    }
-    .review-workbench.stacked {
-        grid-template-columns: minmax(0, 1fr);
-        max-height: none;
-    }
+    .review-workbench { display: grid; grid-template-columns: minmax(250px, 310px) minmax(0, 1fr); overflow: hidden; min-height: 460px; max-height: calc(100dvh - 210px); }
+    .review-workbench.stacked { grid-template-columns: minmax(0, 1fr); max-height: none; }
     @media (max-width: 899px) {
-        .review-workbench {
-            grid-template-columns: minmax(0, 1fr);
-            max-height: none;
-        }
-        .file-list-pane {
-            border-inline-end: none;
-            border-bottom: 1px solid var(--hairline);
-            max-height: 280px;
-        }
-        .diff-scroll-body {
-            max-height: 60dvh;
-        }
+        .review-workbench { grid-template-columns: minmax(0, 1fr); max-height: none; }
+        .file-list-pane { border-inline-end: none; border-bottom: 1px solid var(--hairline); max-height: 280px; }
+        .diff-scroll-body { max-height: 60dvh; }
     }
 
     /* Left Pane */
-    .file-list-pane {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        border-inline-end: 1px solid var(--hairline);
-        background: var(--surface-subtle);
-    }
-    .file-search-bar {
-        padding: 10px;
-        border-bottom: 1px solid var(--hairline);
-        flex: none;
-    }
-    .file-search-input {
-        min-height: 32px;
-        padding: 5px 10px;
-        font-size: 12.5px;
-        border-radius: 10px;
-        background: var(--surface);
-    }
-    .file-groups-scroll {
-        flex: 1 1 auto;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 8px 6px 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-    }
-    .file-list-empty {
-        margin: 16px 10px;
-        font-size: 12.5px;
-        color: var(--muted);
-        text-align: center;
-    }
-    .file-group {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
+    .file-list-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-inline-end: 1px solid var(--hairline); background: var(--surface-subtle); }
+    .file-search-bar { padding: 10px; border-bottom: 1px solid var(--hairline); flex: none; }
+    .file-search-input { min-height: 32px; padding: 5px 10px; font-size: 12.5px; border-radius: 10px; background: var(--surface); }
+    .file-groups-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 6px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .file-list-empty { margin: 16px 10px; font-size: 12.5px; color: var(--muted); text-align: center; }
+    .file-group,
+    .file-group-list { display: flex; flex-direction: column; gap: 2px; }
     .file-group-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 4px 10px;
-        font-size: 11px;
-        font-weight: 650;
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-        color: var(--muted);
+        display: flex; align-items: center; justify-content: space-between; padding: 4px 10px;
+        font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted);
     }
-    .file-group-count {
-        font-variant-numeric: tabular-nums;
-        opacity: 0.8;
-    }
-    .file-group-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
+    .file-group-count { font-variant-numeric: tabular-nums; opacity: 0.8; }
     .file-row-btn {
-        width: 100%;
-        min-height: 36px;
-        min-width: 0;
-        padding: 6px 9px;
-        border: 1px solid transparent;
-        border-radius: 10px;
-        background: transparent;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        text-align: left;
-        cursor: pointer;
+        width: 100%; min-height: 36px; min-width: 0; padding: 6px 9px; border: 1px solid transparent;
+        border-radius: 10px; background: transparent; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer;
     }
-    .file-row-btn:hover {
-        background: var(--composer-pill-hover-bg);
-        border-color: transparent;
-    }
-    .file-row-btn.selected {
-        background: var(--surface);
-        border-color: var(--hairline);
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-    }
-    .file-row-names {
-        flex: 1 1 auto;
-        min-width: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 1px;
-    }
-    .file-row-name {
-        font-size: 12.5px;
-        font-weight: 550;
-        color: var(--content);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .file-row-dir {
-        font-size: 11px;
-        color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .file-row-stats {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        font-size: 11px;
-    }
+    .file-row-btn:hover { background: var(--composer-pill-hover-bg); border-color: transparent; }
+    .file-row-btn.selected { background: var(--surface); border-color: var(--hairline); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05); }
+    .file-row-names { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .file-row-name { font-size: 12.5px; font-weight: 550; color: var(--content); }
+    .file-row-dir { font-size: 11px; color: var(--muted); }
+    .file-row-stats { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
 
     /* Semantic Git Status Badges */
     .git-status-badge {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 20px;
-        height: 20px;
-        border-radius: 6px;
-        font-family: var(--font-code, monospace);
-        font-size: 11px;
-        font-weight: 700;
-        line-height: 1;
-        border: 1px solid transparent;
+        --badge-tone: var(--muted);
+        flex: none; display: inline-flex; align-items: center; justify-content: center;
+        width: 20px; height: 20px; border-radius: 6px; font-family: var(--font-code, monospace);
+        font-size: 11px; font-weight: 700; line-height: 1;
+        color: var(--badge-tone);
+        background: color-mix(in srgb, var(--badge-tone) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--badge-tone) 34%, transparent);
     }
-    .git-status-badge[data-tone='modified'] {
-        color: var(--warning);
-        background: color-mix(in srgb, var(--warning) 14%, transparent);
-        border-color: color-mix(in srgb, var(--warning) 34%, transparent);
-    }
+    .git-status-badge[data-tone='modified'] { --badge-tone: var(--warning); }
     .git-status-badge[data-tone='added'],
-    .git-status-badge[data-tone='untracked'] {
-        color: var(--success);
-        background: color-mix(in srgb, var(--success) 14%, transparent);
-        border-color: color-mix(in srgb, var(--success) 34%, transparent);
-    }
+    .git-status-badge[data-tone='untracked'] { --badge-tone: var(--success); }
     .git-status-badge[data-tone='deleted'],
-    .git-status-badge[data-tone='conflicted'] {
-        color: var(--danger);
-        background: color-mix(in srgb, var(--danger) 14%, transparent);
-        border-color: color-mix(in srgb, var(--danger) 34%, transparent);
-    }
-    .git-status-badge[data-tone='renamed'] {
-        color: var(--info);
-        background: color-mix(in srgb, var(--info) 14%, transparent);
-        border-color: color-mix(in srgb, var(--info) 34%, transparent);
-    }
+    .git-status-badge[data-tone='conflicted'] { --badge-tone: var(--danger); }
+    .git-status-badge[data-tone='renamed'] { --badge-tone: var(--info); }
 
     /* Right Pane: Diff Viewer */
-    .diff-viewer-pane {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        background: var(--surface);
-    }
+    .diff-viewer-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
     .diff-sticky-header {
-        position: sticky;
-        top: 0;
-        z-index: 2;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px 12px;
-        padding: 10px 14px;
-        border-bottom: 1px solid var(--hairline);
-        background: var(--surface);
-        flex: none;
+        position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center;
+        justify-content: space-between; gap: 8px 12px; padding: 10px 14px;
+        border-bottom: 1px solid var(--hairline); background: var(--surface); flex: none;
     }
-    .diff-header-identity {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-        flex: 1 1 200px;
-    }
-    .diff-header-path {
-        font-size: 12.5px;
-        font-weight: 550;
-        color: var(--content);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        min-width: 0;
-    }
-    .diff-header-stats {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        flex: none;
-    }
-    .diff-header-actions {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        flex: none;
-    }
-    .diff-tool-btn {
-        min-height: 28px;
-        min-width: 0;
-        padding: 3px 10px;
-        border-radius: 8px;
-        font-size: 11.5px;
-        font-weight: 500;
-    }
-    .diff-tool-btn.active {
-        background: var(--accent-subtle);
-        border-color: var(--outline);
-        color: var(--content);
-        font-weight: 600;
-    }
-
-    .diff-scroll-body {
-        flex: 1 1 auto;
-        min-height: 0;
-        overflow: auto;
-        background: var(--surface);
-    }
-    .diff-empty-state {
-        padding: 40px 20px;
-        text-align: center;
-        font-size: 13px;
-    }
-    .diff-code-table {
-        display: table;
-        width: 100%;
-        min-width: 100%;
-        font-family: var(--font-code, monospace);
-        font-size: 12px;
-        line-height: 1.62;
-    }
+    .diff-header-identity { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 200px; }
+    .diff-header-path { font-size: 12.5px; font-weight: 550; color: var(--content); min-width: 0; }
+    .diff-header-stats { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+    .diff-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+    .diff-tool-btn { min-height: 28px; min-width: 0; padding: 3px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 500; }
+    .diff-scroll-body { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--surface); }
+    .diff-empty-state { padding: 40px 20px; text-align: center; font-size: 13px; }
+    .diff-code-table { display: table; width: 100%; min-width: 100%; font-family: var(--font-code, monospace); font-size: 12px; line-height: 1.62; }
     .diff-hunk-row {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 4px 12px;
+        display: flex; align-items: center; gap: 10px; padding: 4px 12px;
         background: color-mix(in srgb, var(--info) 8%, var(--surface-subtle));
-        border-block: 1px solid var(--hairline);
-        color: var(--muted);
-        font-size: 11.5px;
+        border-block: 1px solid var(--hairline); color: var(--muted); font-size: 11.5px;
     }
-    .diff-hunk-gutter {
-        width: 82px;
-        flex: none;
-        text-align: center;
-        opacity: 0.6;
-        user-select: none;
-    }
-    .diff-hunk-header {
-        color: var(--info);
-        font-size: 11.5px;
-        white-space: pre;
-    }
-    .diff-line {
-        display: flex;
-        align-items: stretch;
-        min-width: 100%;
-    }
-    .diff-line[data-kind='add'] {
-        background: color-mix(in srgb, var(--success) 13%, transparent);
-    }
-    .diff-line[data-kind='delete'] {
-        background: color-mix(in srgb, var(--danger) 12%, transparent);
-    }
-    .diff-line[data-kind='meta'] {
-        background: var(--surface-subtle);
-        color: var(--muted);
-        font-style: italic;
-    }
+    .diff-hunk-gutter { width: 82px; flex: none; text-align: center; opacity: 0.6; user-select: none; }
+    .diff-hunk-header { color: var(--info); font-size: 11.5px; white-space: pre; }
+    .diff-line { display: flex; align-items: stretch; min-width: 100%; }
+    .diff-line[data-kind='add'] { background: color-mix(in srgb, var(--success) 13%, transparent); }
+    .diff-line[data-kind='delete'] { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .diff-line[data-kind='meta'] { background: var(--surface-subtle); color: var(--muted); font-style: italic; }
     .diff-ln {
-        width: 44px;
-        flex: none;
-        padding: 0 7px;
-        text-align: right;
-        color: var(--muted);
-        opacity: 0.68;
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-        user-select: none;
-        border-inline-end: 1px solid var(--hairline);
+        width: 44px; flex: none; padding: 0 7px; text-align: right; color: var(--muted); opacity: 0.68;
+        font-size: 11px; font-variant-numeric: tabular-nums; user-select: none; border-inline-end: 1px solid var(--hairline);
     }
-    .diff-sign {
-        width: 22px;
-        flex: none;
-        text-align: center;
-        user-select: none;
-        font-weight: 600;
-        color: var(--muted);
-    }
-    .diff-line[data-kind='add'] .diff-sign {
-        color: var(--success);
-    }
-    .diff-line[data-kind='delete'] .diff-sign {
-        color: var(--danger);
-    }
-    .diff-code {
-        flex: 1 1 auto;
-        padding: 0 12px 0 4px;
-        white-space: pre;
-        color: var(--content);
-    }
-    .diff-scroll-body.wrap-lines .diff-code {
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-    }
+    .diff-sign { width: 22px; flex: none; text-align: center; user-select: none; font-weight: 600; color: var(--muted); }
+    .diff-line[data-kind='add'] .diff-sign { color: var(--success); }
+    .diff-line[data-kind='delete'] .diff-sign { color: var(--danger); }
+    .diff-code { flex: 1 1 auto; padding: 0 12px 0 4px; white-space: pre; color: var(--content); }
+    .diff-scroll-body.wrap-lines .diff-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
     /* Orchestration */
     .badge {
-        display: inline-flex;
-        align-items: center;
-        flex: none;
-        padding: 2px 9px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 999px;
-        background: var(--surface-subtle);
-        color: var(--muted);
-        font-size: 11.5px;
-        font-weight: 500;
-        line-height: 1.4;
-        white-space: nowrap;
+        display: inline-flex; align-items: center; flex: none; padding: 2px 9px;
+        border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface-subtle);
+        color: var(--muted); font-size: 11.5px; font-weight: 500; line-height: 1.4; white-space: nowrap;
     }
-    .orch-run {
-        display: grid;
-        gap: 8px;
-        padding-top: 8px;
-        border-top: 1px solid var(--hairline);
-    }
-    .orch-run:first-of-type {
-        border-top: none;
-        padding-top: 0;
-    }
-    .orch-run-head {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .orch-run-title {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 8px;
-    }
-    .orch-items {
-        display: grid;
-        gap: 8px;
-    }
-    .orch-item {
-        display: grid;
-        gap: 6px;
-        padding-top: 6px;
-        border-top: 1px solid var(--hairline);
-    }
-    .orch-item-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .orch-item-meta {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
-    }
-    .orch-item-title {
-        font-weight: 550;
-        font-size: 13px;
-    }
-    .orch-branch {
-        font-size: 11.5px;
-        color: var(--muted);
-    }
+    .orch-run { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+    .orch-run:first-of-type { border-top: none; padding-top: 0; }
+    .orch-run-head,
+    .orch-item-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .orch-items { display: grid; gap: 8px; }
+    .orch-item { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--hairline); }
+    .orch-item-meta { min-width: 0; }
+    .orch-item-title { font-weight: 550; font-size: 13px; }
     .orch-diff-pre {
-        max-height: 360px;
-        overflow: auto;
-        padding: 12px;
-        border: 1px solid var(--hairline);
-        border-radius: 12px;
-        background: var(--surface-subtle);
-        font: 12px/1.6 var(--font-code, monospace);
-        white-space: pre;
-        margin: 0;
+        max-height: 360px; overflow: auto; padding: 12px; border: 1px solid var(--hairline);
+        border-radius: 12px; background: var(--surface-subtle); font: 12px/1.6 var(--font-code, monospace);
+        white-space: pre; margin: 0;
     }
 </style>

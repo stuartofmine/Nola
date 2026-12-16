@@ -269,37 +269,28 @@ class AndroidApplicationRuntime(
         val models: List<ChatGptPlanModel> = emptyList(),
     )
 
-    private fun decodeChatGptPlanStatus(raw: JsonObject): ChatGptPlanStatus {
-        val modelsList = raw["models"]?.jsonArray?.mapNotNull { elem ->
+    private fun decodeChatGptPlanStatus(raw: JsonObject): ChatGptPlanStatus = ChatGptPlanStatus(
+        state = raw.optStr("state") ?: "signed_out",
+        attemptId = raw.optStr("attemptId"),
+        authorizationUrl = raw.optStr("authorizationUrl"),
+        account = raw.optStr("account"),
+        error = raw.optStr("error"),
+        models = raw["models"]?.jsonArray?.mapNotNull { elem ->
             val obj = elem.jsonObject
             val id = obj.optStr("id") ?: return@mapNotNull null
-            val name = obj.optStr("name") ?: id
-            ChatGptPlanModel(id = id, name = name)
-        }.orEmpty()
-        return ChatGptPlanStatus(
-            state = raw.optStr("state") ?: "signed_out",
-            attemptId = raw.optStr("attemptId"),
-            authorizationUrl = raw.optStr("authorizationUrl"),
-            account = raw.optStr("account"),
-            error = raw.optStr("error"),
-            models = modelsList,
-        )
-    }
+            ChatGptPlanModel(id = id, name = obj.optStr("name") ?: id)
+        }.orEmpty(),
+    )
 
     fun chatgptPlanStatus(): ChatGptPlanStatus =
         decodeChatGptPlanStatus(exec("chatgpt_plan_status").jsonObject)
 
-    fun chatgptPlanAction(action: String, attemptId: String? = null): ChatGptPlanStatus =
-        decodeChatGptPlanStatus(
-            exec("chatgpt_plan_action") {
-                put("action", action)
-                if (attemptId != null) {
-                    put("body", kotlinx.serialization.json.buildJsonObject {
-                        put("attemptId", attemptId)
-                    })
-                }
-            }.jsonObject,
-        )
+    fun chatgptPlanAction(action: String, attemptId: String? = null): ChatGptPlanStatus = decodeChatGptPlanStatus(
+        exec("chatgpt_plan_action") {
+            put("action", action)
+            attemptId?.let { put("body", buildJsonObject { put("attemptId", it) }) }
+        }.jsonObject,
+    )
 
     data class SystemSources(val allowed: Set<String>, val selectable: Set<String>, val configurationRevision: Long?)
 
@@ -1203,37 +1194,34 @@ class AndroidApplicationRuntime(
         exec("load_conversation_settings") { put("conversation_id", id) }
             .takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
 
-    fun listRootConversationHeaders(): List<CanonicalConversation> {
-        val result = mutableListOf<CanonicalConversation>()
+    private fun <T> listDirectoryPages(command: String, arrayKeys: Array<String>, mapItem: (JsonObject) -> T): List<T> {
+        val result = mutableListOf<T>()
         while (true) {
-            val response = exec("list_root_conversations") {
+            val page = exec(command) {
                 put("query", buildJsonObject {
                     put("project_root", JsonNull); put("non_empty", false)
                     put("limit", 1024); put("offset", result.size); put("directory_only", true)
                 })
-            }
-            val page = (response as? JsonObject)?.get("conversations") as? JsonArray
-                ?: response.extractJsonArray("conversations", "sessions", "items", "records")
-            result += page.map { value ->
-                val r = value.jsonObject
-                val id = r.optStr("id") ?: r.reqStr("conversationId")
-                val configRev = r.optLong("configurationRevision") ?: r.optLong("configuration_revision")
-                val rev = r.optLong("revision") ?: 0L
-                CanonicalConversation(
-                    id = id,
-                    title = r.optStr("title").orEmpty(),
-                    createdAtMs = r.reqLong("created_at_ms"),
-                    updatedAtMs = r.reqLong("updated_at_ms"),
-                    settingsJson = r.optStr("settings_json"),
-                    revision = rev,
-                    configurationRevision = configRev,
-                    isPinned = r["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
-                    messages = emptyList(),
-                )
-            }
+            }.extractJsonArray(*arrayKeys)
+            result += page.map { mapItem(it.jsonObject) }
             if (page.size < 1024) return result
         }
     }
+
+    fun listRootConversationHeaders(): List<CanonicalConversation> =
+        listDirectoryPages("list_root_conversations", arrayOf("conversations", "sessions", "items", "records")) { r ->
+            CanonicalConversation(
+                id = r.optStr("id") ?: r.reqStr("conversationId"),
+                title = r.optStr("title").orEmpty(),
+                createdAtMs = r.reqLong("created_at_ms"),
+                updatedAtMs = r.reqLong("updated_at_ms"),
+                settingsJson = r.optStr("settings_json"),
+                revision = r.optLong("revision") ?: 0L,
+                configurationRevision = r.optLong("configurationRevision", "configuration_revision"),
+                isPinned = r["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
+                messages = emptyList(),
+            )
+        }
 
     fun loadConversationProjectionV1(id: String): ConversationProjectionV1 =
         loadConversationProjectionWindowV1(id).projection
@@ -1250,22 +1238,10 @@ class AndroidApplicationRuntime(
         },
     )
 
-    fun listConversations(): List<CanonicalConversationSummary> {
-        val result = mutableListOf<CanonicalConversationSummary>()
-        while (true) {
-            val page = exec("list_conversations") {
-                put("query", buildJsonObject {
-                    put("project_root", JsonNull); put("non_empty", false)
-                    put("limit", 1024); put("offset", result.size); put("directory_only", true)
-                })
-            }.extractJsonArray("sessions", "conversations", "items", "records")
-            result += page.map { value ->
-                val r = value.jsonObject
-                CanonicalConversationSummary(r.reqStr("id"), r.reqStr("title"), r.reqLong("created_at_ms"), r.reqLong("updated_at_ms"))
-            }
-            if (page.size < 1024) return result
+    fun listConversations(): List<CanonicalConversationSummary> =
+        listDirectoryPages("list_conversations", arrayOf("sessions", "conversations", "items", "records")) { r ->
+            CanonicalConversationSummary(r.reqStr("id"), r.reqStr("title"), r.reqLong("created_at_ms"), r.reqLong("updated_at_ms"))
         }
-    }
 
     fun renameConversation(id: String, title: String, updatedAtMs: Long) {
         exec("rename_conversation") { put("conversation_id", id); put("title", title); put("updated_at_ms", updatedAtMs) }
@@ -1374,8 +1350,9 @@ private fun JsonObject.reqStr(key: String): String = getValue(key).jsonPrimitive
 private fun JsonObject.reqLong(key: String): Long = reqStr(key).toLong()
 private fun JsonObject.reqInt(key: String): Int = reqStr(key).toInt()
 private fun JsonObject.reqBool(key: String): Boolean = reqStr(key).toBoolean()
-private fun JsonObject.optStr(key: String): String? = this[key]?.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull
-private fun JsonObject.optLong(key: String): Long? = optStr(key)?.toLongOrNull()
+private fun JsonObject.optStr(vararg keys: String): String? =
+    keys.firstNotNullOfOrNull { this[it]?.takeUnless { v -> v == JsonNull }?.jsonPrimitive?.contentOrNull }
+private fun JsonObject.optLong(vararg keys: String): Long? = keys.firstNotNullOfOrNull { optStr(it)?.toLongOrNull() }
 
 internal fun JsonElement.extractJsonArray(vararg keys: String): JsonArray = when (this) {
     is JsonArray -> this
@@ -1491,10 +1468,10 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
         isPinned = root["isPinned"]?.jsonPrimitive?.content?.toBooleanStrict() ?: false,
         title = root.optStr("title").orEmpty(),
         revision = root.optLong("revision") ?: 0L,
-        configurationRevision = root.optLong("configuration_revision") ?: root.optLong("configurationRevision") ?: 0L,
-        createdAtMs = root.optLong("created_at_ms") ?: root.optLong("createdAtMs") ?: 0L,
-        updatedAtMs = root.optLong("updated_at_ms") ?: root.optLong("updatedAtMs") ?: 0L,
-        settingsJson = root.optStr("settings_json") ?: root.optStr("settingsJson") ?: optStr("settings_json") ?: optStr("settingsJson"),
+        configurationRevision = root.optLong("configuration_revision", "configurationRevision") ?: 0L,
+        createdAtMs = root.optLong("created_at_ms", "createdAtMs") ?: 0L,
+        updatedAtMs = root.optLong("updated_at_ms", "updatedAtMs") ?: 0L,
+        settingsJson = root.optStr("settings_json", "settingsJson") ?: optStr("settings_json", "settingsJson"),
         messages = rawMessages.map { messageValue ->
             val message = messageValue.jsonObject
             val textPart = message.arr("parts")?.mapNotNull { it as? JsonObject }?.firstOrNull { it.str("kind") == "text" }
@@ -1504,7 +1481,7 @@ private fun JsonObject.toCanonicalConversation(): CanonicalConversation {
                 role = message.reqStr("role"),
                 text = text,
                 metadataJson = textPart?.optStr("content_json"),
-                createdAtMs = message.optLong("created_at_ms") ?: message.optLong("createdAtMs") ?: 0L,
+                createdAtMs = message.optLong("created_at_ms", "createdAtMs") ?: 0L,
                 replyAttribution = com.nola.domain.model.ReplyAttribution.parseOptionalFromMessageJson(message),
             )
         },

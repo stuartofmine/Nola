@@ -135,10 +135,6 @@ private enum MacBackgroundGoalRunner {
         )
     }
 
-    private static func selectedModelID(_ selectionID: String?) -> String? {
-        MacChatModelOption.parse(selectionID)?.modelID
-    }
-
     private static func loadGoalControl(
         sessionID: String,
         repository: MacCanonicalConversationRepository
@@ -356,195 +352,92 @@ struct NolaMacApp: App {
         }
     }
 
+    @SceneBuilder
+    private func standardWindow<Content: View>(
+        _ title: LocalizedStringKey,
+        id: String,
+        minimum: CGSize = MacWindowMetrics.primaryMinimum,
+        defaultSize: CGSize = MacWindowMetrics.primaryDefault,
+        gated: Bool = true,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some Scene {
+        Window(title, id: id) {
+            Group {
+                if gated { MacApplicationStartupGate { content() } } else { content() }
+            }
+            .frame(minWidth: minimum.width, minHeight: minimum.height)
+        }
+        .defaultSize(defaultSize)
+    }
+
     var body: some Scene {
         let environment = ProcessInfo.processInfo.environment
         let isVisualSnapshot = environment["NOLA_CAPTURE_UI"] != nil
         let isRuntimeAcceptance = environment["NOLA_MAC_RUNTIME_ACCEPTANCE"] != nil
-        let suppressProductWindow = MacProcessRuntimePolicy.isRunningTests
-            && !isVisualSnapshot
-            && !isRuntimeAcceptance
+        let suppressProductWindow = MacProcessRuntimePolicy.isRunningTests && !isVisualSnapshot && !isRuntimeAcceptance
         WindowGroup(id: "chat") {
             if isVisualSnapshot || suppressProductWindow {
-                Color.clear
-                    .frame(minWidth: 620, minHeight: 520)
+                Color.clear.frame(minWidth: 620, minHeight: 520)
             } else {
                 MacApplicationStartupGate {
                     MacOnboardingRootView {
-                        MacChatWorkspaceView(
-                            canonicalRepository: conversationRepository,
-                            localAgentRuntime: localAgentRuntime,
-                            remoteHost: remoteHost,
-                            inspectorDependencies: inspectorDependencies
-                        )
+                        MacChatWorkspaceView(canonicalRepository: conversationRepository, localAgentRuntime: localAgentRuntime,
+                                             remoteHost: remoteHost, inspectorDependencies: inspectorDependencies)
                     }
                 }
-                    .frame(minWidth: 920, minHeight: 640)
+                .frame(minWidth: 920, minHeight: 640)
             }
         }
         .defaultSize(width: 1280, height: 820)
         .windowStyle(.hiddenTitleBar)
-        .commands {
-            NolaMacCommands()
-        }
+        .commands { NolaMacCommands() }
 
         WindowGroup("mac.window.conversation", for: String.self) { $conversationID in
             MacApplicationStartupGate {
-                MacChatWorkspaceView(
-                    initialConversationID: conversationID,
-                    canonicalRepository: conversationRepository,
-                    localAgentRuntime: localAgentRuntime,
-                    remoteHost: remoteHost,
-                    inspectorDependencies: inspectorDependencies
-                )
+                MacChatWorkspaceView(initialConversationID: conversationID, canonicalRepository: conversationRepository,
+                                     localAgentRuntime: localAgentRuntime, remoteHost: remoteHost, inspectorDependencies: inspectorDependencies)
             }
-                .frame(minWidth: 920, minHeight: 640)
+            .frame(minWidth: 920, minHeight: 640)
         }
         .defaultSize(width: 1180, height: 780)
         .windowStyle(.hiddenTitleBar)
         .restorationBehavior(MacProcessRuntimePolicy.isRunningTests ? .disabled : .automatic)
 
         Window("mac.welcome.title", id: "welcome") {
-            MacApplicationStartupGate { MacWelcomeHelpWindow() }
-                .frame(minWidth: 420, minHeight: 280)
+            MacApplicationStartupGate { MacWelcomeHelpWindow() }.frame(minWidth: 420, minHeight: 280)
         }
         .defaultSize(width: 580, height: 360)
         .windowStyle(.hiddenTitleBar)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
-        Window("mac.window.data_center", id: "data-center") {
-            MacApplicationStartupGate { MacDataCenterView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("Long-term Memory", id: "memory-center") {
-            MacApplicationStartupGate {
-                MacMemoryCenterPage()
-            }
-            .frame(
-                minWidth: MacWindowMetrics.primaryMinimum.width,
-                minHeight: MacWindowMetrics.primaryMinimum.height
-            )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("System Access", id: "capability-center") {
-            MacApplicationStartupGate { MacCapabilityCenterView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.automations", id: "automation-center") {
-            MacApplicationStartupGate { MacAutomationCenterView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.activity", id: "activity-center") {
-            MacApplicationStartupGate { MacActivityCenterView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.model_center", id: "model-center") {
-            MacApplicationStartupGate {
-                MacModelCenterView(remoteHost: remoteHost, navigation: .shared)
-            }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
+        standardWindow("mac.window.data_center", id: "data-center") { MacDataCenterView() }
+        standardWindow("Long-term Memory", id: "memory-center") { MacMemoryCenterPage() }
+        standardWindow("System Access", id: "capability-center") { MacCapabilityCenterView() }
+        standardWindow("mac.window.automations", id: "automation-center") { MacAutomationCenterView() }
+        standardWindow("mac.window.activity", id: "activity-center") { MacActivityCenterView() }
+        standardWindow("mac.window.model_center", id: "model-center") { MacModelCenterView(remoteHost: remoteHost, navigation: .shared) }
 
         WindowGroup("mac.window.workspace_changes", for: MacWorkspaceReviewRoute.self) { $route in
-            if let route {
-                MacApplicationStartupGate { MacWorkspaceReviewView(route: route) }
-                    .frame(minWidth: 900, minHeight: 620)
-            }
+            if let route { MacApplicationStartupGate { MacWorkspaceReviewView(route: route) }.frame(minWidth: 900, minHeight: 620) }
         }
         .defaultSize(width: 1180, height: 760)
 
-        Window("mac.window.extensions", id: "extensions-center") {
-            MacApplicationStartupGate { MacExtensionsCenterView(remoteHost: remoteHost) }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.diagnostics", id: "diagnostics-center") {
-            MacDiagnosticsCenterView()
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.data_management", id: "data-management") {
-            MacApplicationStartupGate { MacDataManagementView() }
-                .frame(
-                    minWidth: MacWindowMetrics.utilityMinimum.width,
-                    minHeight: MacWindowMetrics.utilityMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.utilityDefault)
-
-        Window("mac.window.web_sources", id: "web-sources") {
-            MacApplicationStartupGate { MacWebSourcesView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.notifications", id: "notification-center") {
-            MacApplicationStartupGate { MacNotificationCenterView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
-
-        Window("mac.window.model_test", id: "model-test") {
-            MacApplicationStartupGate { MacModelTestView() }
-                .frame(
-                    minWidth: MacWindowMetrics.primaryMinimum.width,
-                    minHeight: MacWindowMetrics.primaryMinimum.height
-                )
-        }
-        .defaultSize(MacWindowMetrics.primaryDefault)
+        standardWindow("mac.window.extensions", id: "extensions-center") { MacExtensionsCenterView(remoteHost: remoteHost) }
+        standardWindow("mac.window.diagnostics", id: "diagnostics-center", gated: false) { MacDiagnosticsCenterView() }
+        standardWindow("mac.window.data_management", id: "data-management", minimum: MacWindowMetrics.utilityMinimum, defaultSize: MacWindowMetrics.utilityDefault) { MacDataManagementView() }
+        standardWindow("mac.window.web_sources", id: "web-sources") { MacWebSourcesView() }
+        standardWindow("mac.window.notifications", id: "notification-center") { MacNotificationCenterView() }
+        standardWindow("mac.window.model_test", id: "model-test") { MacModelTestView() }
 
         WindowGroup("mac.window.model_parameters", for: MacModelParametersRoute.self) { $route in
-            if let route {
-                MacApplicationStartupGate { MacModelParametersView(route: route) }
-                    .frame(minWidth: 680, minHeight: 620)
-            }
+            if let route { MacApplicationStartupGate { MacModelParametersView(route: route) }.frame(minWidth: 680, minHeight: 620) }
         }
         .defaultSize(width: 760, height: 760)
 
-        Settings {
-            MacSettingsView()
-        }
-        .defaultSize(width: 820, height: 620)
-        .windowResizability(.contentMinSize)
+        Settings { MacSettingsView() }
+            .defaultSize(width: 820, height: 620)
+            .windowResizability(.contentMinSize)
     }
 }
 
@@ -583,66 +476,31 @@ private struct NolaMacCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.nolaMacCommandActions) private var actions
 
+    private func actionButton(_ title: LocalizedStringKey, key: KeyEquivalent, modifiers: EventModifiers = .command, perform: @escaping (MacCommandActions) -> Void) -> some View {
+        Button(title) { if let actions { perform(actions) } }
+            .keyboardShortcut(key, modifiers: modifiers)
+            .disabled(actions == nil)
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("mac.command.new_conversation") {
-                actions?.newConversation()
-            }
-            .keyboardShortcut("n", modifiers: .command)
-            .disabled(actions == nil)
-
+            actionButton("mac.command.new_conversation", key: "n") { $0.newConversation() }
             Button("mac.command.new_window") {
-                if let actions {
-                    actions.openConversationWindow()
-                } else {
-                    openWindow(id: "chat")
-                }
+                if let actions { actions.openConversationWindow() } else { openWindow(id: "chat") }
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
         }
 
         CommandMenu("mac.command.menu.conversation") {
-            Button("mac.command.command_palette") {
-                actions?.showCommandPalette()
-            }
-            .keyboardShortcut("k", modifiers: .command)
-            .disabled(actions == nil)
-
+            actionButton("mac.command.command_palette", key: "k") { $0.showCommandPalette() }
             Divider()
-
-            Button("mac.command.focus_composer") {
-                actions?.focusComposer()
-            }
-            .keyboardShortcut("l", modifiers: .command)
-            .disabled(actions == nil)
-
-            Button("Search Conversation") {
-                actions?.findInConversation()
-            }
-            .keyboardShortcut("f", modifiers: .command)
-            .disabled(actions == nil)
-
+            actionButton("mac.command.focus_composer", key: "l") { $0.focusComposer() }
+            actionButton("Search Conversation", key: "f") { $0.findInConversation() }
             Divider()
-
-            Button("mac.command.open_workspace") {
-                actions?.openWorkspace()
-            }
-            .keyboardShortcut("o", modifiers: [.command, .shift])
-            .disabled(actions == nil)
-
-            Button("mac.command.review_workspace") {
-                actions?.reviewWorkspace()
-            }
-            .keyboardShortcut("g", modifiers: [.command, .shift])
-            .disabled(actions == nil)
-
+            actionButton("mac.command.open_workspace", key: "o", modifiers: [.command, .shift]) { $0.openWorkspace() }
+            actionButton("mac.command.review_workspace", key: "g", modifiers: [.command, .shift]) { $0.reviewWorkspace() }
             Divider()
-
-            Button("mac.command.stop_run") {
-                actions?.stop()
-            }
-            .keyboardShortcut(".", modifiers: .command)
-            .disabled(actions == nil)
+            actionButton("mac.command.stop_run", key: ".") { $0.stop() }
         }
 
         CommandGroup(after: .help) {
@@ -650,66 +508,25 @@ private struct NolaMacCommands: Commands {
         }
 
         CommandGroup(after: .sidebar) {
-            Button("mac.command.toggle_sidebar") {
-                actions?.toggleSidebar()
-            }
-            .keyboardShortcut("s", modifiers: [.command, .control])
-            .disabled(actions == nil)
-
-            Button("mac.command.toggle_inspector") {
-                actions?.toggleInspector()
-            }
-            .keyboardShortcut("i", modifiers: [.command, .option])
-            .disabled(actions == nil)
+            actionButton("mac.command.toggle_sidebar", key: "s", modifiers: [.command, .control]) { $0.toggleSidebar() }
+            actionButton("mac.command.toggle_inspector", key: "i", modifiers: [.command, .option]) { $0.toggleInspector() }
         }
 
         CommandMenu("Workspace") {
-            Button("mac.command.open_data_center") {
-                openWindow(id: "data-center")
-            }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
-
-            Button("mac.command.automations") {
-                openWindow(id: "automation-center")
-            }
-            .keyboardShortcut("a", modifiers: [.command, .shift])
-
+            Button("mac.command.open_data_center") { openWindow(id: "data-center") }.keyboardShortcut("d", modifiers: [.command, .shift])
+            Button("mac.command.automations") { openWindow(id: "automation-center") }.keyboardShortcut("a", modifiers: [.command, .shift])
             Divider()
-
-            Button("mac.window.model_center") {
-                openWindow(id: "model-center")
-            }
-            .keyboardShortcut("m", modifiers: [.command, .shift])
-
-            Button("mac.command.extensions") {
-                openWindow(id: "extensions-center")
-            }
-            .keyboardShortcut("e", modifiers: [.command, .shift])
-
-            Button("System Access") {
-                openWindow(id: "capability-center")
-            }
-
+            Button("mac.window.model_center") { openWindow(id: "model-center") }.keyboardShortcut("m", modifiers: [.command, .shift])
+            Button("mac.command.extensions") { openWindow(id: "extensions-center") }.keyboardShortcut("e", modifiers: [.command, .shift])
+            Button("System Access") { openWindow(id: "capability-center") }
             Divider()
-
-            Button("mac.command.activity_center") {
-                openWindow(id: "activity-center")
-            }
-
-            Button("mac.command.notification_center") {
-                openWindow(id: "notification-center")
-            }
-
+            Button("mac.command.activity_center") { openWindow(id: "activity-center") }
+            Button("mac.command.notification_center") { openWindow(id: "notification-center") }
             Divider()
-
-            Button("mac.command.runtime_diagnostics") {
-                openWindow(id: "diagnostics-center")
-            }
-
+            Button("mac.command.runtime_diagnostics") { openWindow(id: "diagnostics-center") }
             Button("mac.window.model_test") { openWindow(id: "model-test") }
             Button("mac.window.data_management") { openWindow(id: "data-management") }
         }
-
     }
 }
 
@@ -1505,120 +1322,63 @@ struct MacSettingsView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Toggle(
-                        macSettingsText("mac.settings.server.tailcat.title", "Tailcat Remote Tunnel"),
-                        isOn: $managedServerTailcatEnabled
-                    )
-                    .font(.callout)
-                    .toggleStyle(.macSwitch)
-                    .disabled(!managedServerPermissionModeIsEditable)
-                    .accessibilityIdentifier("mac.server.tailcat.enable")
-
+                    Toggle(macSettingsText("mac.settings.server.tailcat.title", "Tailcat Remote Tunnel"), isOn: $managedServerTailcatEnabled)
+                        .font(.callout).toggleStyle(.macSwitch).disabled(!managedServerPermissionModeIsEditable)
+                        .accessibilityIdentifier("mac.server.tailcat.enable")
                     if case .ready(let info) = managedServer.state, info.tailcatIngressActive {
-                        Text(macSettingsText("mac.settings.server.tailcat.badge_on", "Active"))
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(MacDesignColor.subtleFill, in: Capsule())
+                        capsuleBadge(macSettingsText("mac.settings.server.tailcat.badge_on", "Active"), weight: .medium)
                     }
                 }
-
                 if let managedServerTailcatError {
-                    Text(managedServerTailcatError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    Text(managedServerTailcatError).font(.caption).foregroundStyle(.red)
                 } else if case .ready(let info) = managedServer.state, info.tailcatIngressActive {
-                    Label(
-                        macSettingsText("mac.settings.server.tailcat.status_active", "Tailcat remote tunnel is active."),
-                        systemImage: "checkmark.circle"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Label(macSettingsText("mac.settings.server.tailcat.status_active", "Tailcat remote tunnel is active."), systemImage: "checkmark.circle")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else if MacManagedTailcatConfiguration.bundledHelperURL() != nil &&
                             managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(macSettingsText(
-                        "mac.settings.server.tailcat.bundled_note",
-                        "Uses the built-in nola-tailcat helper to accept encrypted remote tunnel connections without manual setup. Stop the server to change."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text(macSettingsText("mac.settings.server.tailcat.bundled_note", "Uses the built-in nola-tailcat helper to accept encrypted remote tunnel connections without manual setup. Stop the server to change."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(macSettingsText(
-                        "mac.settings.server.tailcat.note",
-                        "Optional. Accepts encrypted remote tunnel connections via a verified Tailcat helper. Stop the server to edit settings."
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text(macSettingsText("mac.settings.server.tailcat.note", "Optional. Accepts encrypted remote tunnel connections via a verified Tailcat helper. Stop the server to edit settings."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
 
                 DisclosureGroup(macSettingsText("mac.settings.server.tailcat.advanced", "Advanced: Custom Tailcat Helper")) {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
+                            Text(macSettingsText("mac.settings.server.tailcat.helper_path", "Helper executable path")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
-                                TextField(
-                                    macSettingsText("mac.settings.server.tailcat.helper_placeholder", "/path/to/nola-tailcat"),
-                                    text: $managedServerTailcatHelperPath
-                                )
-                                .font(.system(.caption, design: .monospaced))
-                                .textFieldStyle(.roundedBorder)
-                                .disabled(!managedServerPermissionModeIsEditable)
-                                .accessibilityIdentifier("mac.server.tailcat.helperPath")
-                                Button(macSettingsText("mac.settings.server.tailcat.choose", "Choose…")) {
-                                    chooseTailcatHelperBinary()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(!managedServerPermissionModeIsEditable)
-                                .accessibilityIdentifier("mac.server.tailcat.choose")
+                                TextField(macSettingsText("mac.settings.server.tailcat.helper_placeholder", "/path/to/nola-tailcat"), text: $managedServerTailcatHelperPath)
+                                    .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
+                                    .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.helperPath")
+                                Button(macSettingsText("mac.settings.server.tailcat.choose", "Choose…")) { chooseTailcatHelperBinary() }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                                    .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.choose")
                             }
                         }
-
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(macSettingsText("mac.settings.server.tailcat.sha256", "Helper SHA-256"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
+                            Text(macSettingsText("mac.settings.server.tailcat.sha256", "Helper SHA-256")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                             HStack(spacing: 8) {
-                                TextField(
-                                    macSettingsText("mac.settings.server.tailcat.sha256_placeholder", "64-character lowercase hex digest"),
-                                    text: $managedServerTailcatHelperSHA256
-                                )
-                                .font(.system(.caption, design: .monospaced))
-                                .textFieldStyle(.roundedBorder)
-                                .disabled(!managedServerPermissionModeIsEditable)
-                                .accessibilityIdentifier("mac.server.tailcat.sha256")
-                                Button(macSettingsText("mac.settings.server.tailcat.compute", "Compute SHA-256")) {
-                                    computeTailcatHelperSHA256()
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(!managedServerPermissionModeIsEditable || managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                TextField(macSettingsText("mac.settings.server.tailcat.sha256_placeholder", "64-character lowercase hex digest"), text: $managedServerTailcatHelperSHA256)
+                                    .font(.system(.caption, design: .monospaced)).textFieldStyle(.roundedBorder)
+                                    .disabled(!managedServerPermissionModeIsEditable).accessibilityIdentifier("mac.server.tailcat.sha256")
+                                Button(macSettingsText("mac.settings.server.tailcat.compute", "Compute SHA-256")) { computeTailcatHelperSHA256() }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                                    .disabled(!managedServerPermissionModeIsEditable || managedServerTailcatHelperPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 if !managedServerTailcatHelperPath.isEmpty || !managedServerTailcatHelperSHA256.isEmpty {
                                     Button(macSettingsText("mac.settings.server.tailcat.clear", "Use Built-in")) {
-                                        managedServerTailcatHelperPath = ""
-                                        managedServerTailcatHelperSHA256 = ""
-                                        managedServerTailcatError = nil
+                                        managedServerTailcatHelperPath = ""; managedServerTailcatHelperSHA256 = ""; managedServerTailcatError = nil
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(!managedServerPermissionModeIsEditable)
+                                    .buttonStyle(.bordered).controlSize(.small).disabled(!managedServerPermissionModeIsEditable)
                                 }
                             }
                         }
                     }
                     .padding(.top, 6)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
             }
-            .disclosureGroupStyle(MacRowDisclosureStyle())
-            .font(.callout)
-            .foregroundStyle(.secondary)
+            .disclosureGroupStyle(MacRowDisclosureStyle()).font(.callout).foregroundStyle(.secondary)
 
             if case .ready(let info) = managedServer.state {
                 Divider()
@@ -1630,9 +1390,7 @@ struct MacSettingsView: View {
             if case .ready(let info) = managedServer.state {
                 await loadLocalHostWorkspaceSettings(info: info)
             } else {
-                localHostWorkspaceSettings = nil
-                localWorkspaceSettingsError = nil
-                localWorkspaceSettingsFeedback = nil
+                localHostWorkspaceSettings = nil; localWorkspaceSettingsError = nil; localWorkspaceSettingsFeedback = nil
             }
         }
     }
@@ -1641,122 +1399,67 @@ struct MacSettingsView: View {
     private func managedServerWorkspaceSettingsCard(info: MacManagedNolaServerInfo) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "folder.badge.gearshape")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
-                Text(String(localized: "Host Workspace Settings"))
-                    .font(.callout.weight(.semibold))
+                Image(systemName: "folder.badge.gearshape").font(.system(size: 13, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
+                Text(String(localized: "Host Workspace Settings")).font(.callout.weight(.semibold))
                 Spacer()
-                if isLoadingLocalWorkspaceSettings || isSavingLocalWorkspaceSettings {
-                    ProgressView().controlSize(.small)
-                }
+                if isLoadingLocalWorkspaceSettings || isSavingLocalWorkspaceSettings { ProgressView().controlSize(.small) }
             }
-
             if let error = localWorkspaceSettingsError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("mac.server.workspaceError")
             }
-
             if let feedback = localWorkspaceSettingsFeedback {
-                Label(feedback, systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
+                Label(feedback, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(String(localized: "Default Workspace Directory"))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                Text(String(localized: "Default Workspace Directory")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     Text(localHostWorkspaceSettings?.defaultWorkspaceDir ?? String(localized: "Sandbox Default"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(localHostWorkspaceSettings?.defaultWorkspaceDir == nil ? .secondary : .primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
                         .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 6))
-                    Button(String(localized: "Choose Folder…")) {
-                        chooseLocalHostDefaultWorkspace(info: info)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isSavingLocalWorkspaceSettings)
+                    Button(String(localized: "Choose Folder…")) { chooseLocalHostDefaultWorkspace(info: info) }
+                        .buttonStyle(.bordered).controlSize(.small).disabled(isSavingLocalWorkspaceSettings)
                     if localHostWorkspaceSettings?.defaultWorkspaceDir != nil {
                         Button(String(localized: "Use Sandbox Default")) {
-                            Task {
-                                await saveLocalHostWorkspaceSettings(
-                                    info: info,
-                                    defaultWorkspaceDir: nil,
-                                    sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []
-                                )
-                            }
+                            Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: nil, sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []) }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isSavingLocalWorkspaceSettings)
+                        .buttonStyle(.bordered).controlSize(.small).disabled(isSavingLocalWorkspaceSettings)
                     }
                 }
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text(String(localized: "Shared Root Directories"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                    Text(String(localized: "Shared Root Directories")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     Spacer()
-                    Button {
-                        addLocalHostSharedRootDir(info: info)
-                    } label: {
-                        Label(String(localized: "Add Folder…"), systemImage: "plus")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isSavingLocalWorkspaceSettings)
-                    .accessibilityIdentifier("mac.server.addSharedRoot")
+                    Button { addLocalHostSharedRootDir(info: info) } label: { Label(String(localized: "Add Folder…"), systemImage: "plus") }
+                        .buttonStyle(.bordered).controlSize(.small).disabled(isSavingLocalWorkspaceSettings)
+                        .accessibilityIdentifier("mac.server.addSharedRoot")
                 }
-
                 let roots = localHostWorkspaceSettings?.sharedRootDirs ?? []
                 if roots.isEmpty {
                     Text(String(localized: "No shared folders configured. Remote clients can only use the default workspace."))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(roots, id: \.self) { root in
                             HStack(spacing: 6) {
-                                Image(systemName: "folder")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text(root)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                Image(systemName: "folder").font(.caption2).foregroundStyle(.secondary)
+                                Text(root).font(.system(.caption2, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 4)
                                 Button {
                                     let updated = roots.filter { $0 != root }
-                                    Task {
-                                        await saveLocalHostWorkspaceSettings(
-                                            info: info,
-                                            defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir,
-                                            sharedRootDirs: updated
-                                        )
-                                    }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .semibold))
-                                }
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.secondary)
-                                .disabled(isSavingLocalWorkspaceSettings)
+                                    Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir, sharedRootDirs: updated) }
+                                } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                                .buttonStyle(.borderless).foregroundStyle(.secondary).disabled(isSavingLocalWorkspaceSettings)
                                 .help(String(localized: "Remove"))
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
@@ -1770,74 +1473,39 @@ struct MacSettingsView: View {
         isLoadingLocalWorkspaceSettings = true
         defer { isLoadingLocalWorkspaceSettings = false }
         do {
-            let loaded = try await MacRemoteHostService.shared.fetchLocalHostWorkspaceSettings(
-                baseURL: info.origin,
-                token: info.accessToken
-            )
-            localHostWorkspaceSettings = loaded
+            localHostWorkspaceSettings = try await MacRemoteHostService.shared.fetchLocalHostWorkspaceSettings(baseURL: info.origin, token: info.accessToken)
             localWorkspaceSettingsError = nil
-        } catch {
-            localWorkspaceSettingsError = macRemoteHostUserFacingError(error)
-        }
+        } catch { localWorkspaceSettingsError = macRemoteHostUserFacingError(error) }
+    }
+
+    private func pickDirectory(title: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
+        panel.title = title
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     private func chooseLocalHostDefaultWorkspace(info: MacManagedNolaServerInfo) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.title = String(localized: "Choose Default Host Workspace Directory")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task {
-            await saveLocalHostWorkspaceSettings(
-                info: info,
-                defaultWorkspaceDir: url.path,
-                sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []
-            )
-        }
+        guard let url = pickDirectory(title: String(localized: "Choose Default Host Workspace Directory")) else { return }
+        Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: url.path, sharedRootDirs: localHostWorkspaceSettings?.sharedRootDirs ?? []) }
     }
 
     private func addLocalHostSharedRootDir(info: MacManagedNolaServerInfo) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.title = String(localized: "Add Shared Root Directory")
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = pickDirectory(title: String(localized: "Add Shared Root Directory")) else { return }
         var roots = localHostWorkspaceSettings?.sharedRootDirs ?? []
-        if !roots.contains(url.path) {
-            roots.append(url.path)
-        }
-        Task {
-            await saveLocalHostWorkspaceSettings(
-                info: info,
-                defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir,
-                sharedRootDirs: roots
-            )
-        }
+        if !roots.contains(url.path) { roots.append(url.path) }
+        Task { await saveLocalHostWorkspaceSettings(info: info, defaultWorkspaceDir: localHostWorkspaceSettings?.defaultWorkspaceDir, sharedRootDirs: roots) }
     }
 
-    private func saveLocalHostWorkspaceSettings(
-        info: MacManagedNolaServerInfo,
-        defaultWorkspaceDir: String?,
-        sharedRootDirs: [String]
-    ) async {
-        isSavingLocalWorkspaceSettings = true
-        localWorkspaceSettingsError = nil
-        localWorkspaceSettingsFeedback = nil
+    private func saveLocalHostWorkspaceSettings(info: MacManagedNolaServerInfo, defaultWorkspaceDir: String?, sharedRootDirs: [String]) async {
+        isSavingLocalWorkspaceSettings = true; localWorkspaceSettingsError = nil; localWorkspaceSettingsFeedback = nil
         defer { isSavingLocalWorkspaceSettings = false }
         do {
-            let updated = try await MacRemoteHostService.shared.updateLocalHostWorkspaceSettings(
-                baseURL: info.origin,
-                token: info.accessToken,
-                defaultWorkspaceDir: defaultWorkspaceDir,
-                sharedRootDirs: sharedRootDirs
+            localHostWorkspaceSettings = try await MacRemoteHostService.shared.updateLocalHostWorkspaceSettings(
+                baseURL: info.origin, token: info.accessToken, defaultWorkspaceDir: defaultWorkspaceDir, sharedRootDirs: sharedRootDirs
             )
-            localHostWorkspaceSettings = updated
             localWorkspaceSettingsFeedback = String(localized: "Host workspace settings saved.")
-        } catch {
-            localWorkspaceSettingsError = macRemoteHostUserFacingError(error)
-        }
+        } catch { localWorkspaceSettingsError = macRemoteHostUserFacingError(error) }
     }
 
     private func chooseTailcatHelperBinary() {
@@ -1891,103 +1559,121 @@ struct MacSettingsView: View {
     }
 
     @ViewBuilder
+    private func settingsCard<Content: View>(
+        fill: Color = MacDesignColor.panel,
+        border: Color = MacDesignColor.glassRim,
+        lineWidth: CGFloat = 1,
+        hPadding: CGFloat = 16,
+        vPadding: CGFloat = 16,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        content()
+            .padding(.horizontal, hPadding)
+            .padding(.vertical, vPadding)
+            .background(fill, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
+                    .strokeBorder(border, lineWidth: lineWidth)
+            }
+    }
+
+    private func iconBadge(_ systemName: String, color: Color, size: CGFloat = 28, fontSize: CGFloat = 14, radius: CGFloat = 8, fillOpacity: Double = 0.10) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: fontSize, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(fillOpacity), in: RoundedRectangle(cornerRadius: radius))
+    }
+
+    private func capsuleBadge(_ text: String, foreground: Color = .secondary, background: Color = MacDesignColor.subtleFill, hPad: CGFloat = 6, vPad: CGFloat = 1, weight: Font.Weight = .semibold) -> some View {
+        Text(text)
+            .font(.caption2.weight(weight))
+            .foregroundStyle(foreground)
+            .padding(.horizontal, hPad)
+            .padding(.vertical, vPad)
+            .background(background, in: Capsule())
+    }
+
+    private func persistedBinding<T>(_ binding: Binding<T>, save: @escaping (T) -> Void) -> Binding<T> {
+        Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; save($0) })
+    }
+
+    private func modelCountSummary(count: Int, defaultName: String?) -> String {
+        defaultName.map { String(format: String(localized: "%lld models · Default %@"), Int64(count), $0) }
+            ?? String(format: String(localized: "%lld models"), Int64(count))
+    }
+
+    private func latestConversationID() async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            ((try? MacApplicationPort.shared.listConversations()) ?? [])
+                .sorted { $0.updatedAtMs > $1.updatedAtMs }
+                .first?.id
+        }.value
+    }
+
+    @ViewBuilder
     private var lanDiscoveryCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if lanHostBrowser.isSearching {
-                    ProgressView().controlSize(.small)
+        settingsCard(fill: MacDesignColor.brand.opacity(0.06), border: MacDesignColor.brand.opacity(0.28), hPadding: 14, vPadding: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    if lanHostBrowser.isSearching {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "bonjour").font(.system(size: 13, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
+                    }
+                    Text(lanHostBrowser.isSearching
+                        ? String(localized: "Scanning local network for Nola Hosts…")
+                        : String(localized: "LAN Discovery"))
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Button(String(localized: "Stop")) {
+                        lanHostBrowser.stop()
+                        showsLanDiscovery = false
+                    }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                }
+                if let error = lanHostBrowser.lastError, !error.isEmpty {
+                    Text(error).font(.caption2).foregroundStyle(.red)
+                }
+                if lanHostBrowser.hosts.isEmpty {
+                    Text(String(localized: "Searching for `_nola._tcp` hosts on your local network…")).font(.caption2).foregroundStyle(.secondary)
                 } else {
-                    Image(systemName: "bonjour")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(MacDesignColor.brand)
-                }
-                Text(lanHostBrowser.isSearching
-                    ? String(localized: "Scanning local network for Nola Hosts…")
-                    : String(localized: "LAN Discovery"))
-                    .font(.caption.weight(.semibold))
-                Spacer()
-                Button(String(localized: "Stop")) {
-                    lanHostBrowser.stop()
-                    showsLanDiscovery = false
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-            }
-            if let error = lanHostBrowser.lastError, !error.isEmpty {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-            }
-            if lanHostBrowser.hosts.isEmpty {
-                Text(String(localized: "Searching for `_nola._tcp` hosts on your local network…"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(lanHostBrowser.hosts) { discovered in
-                        HStack(spacing: 8) {
-                            Image(systemName: "desktopcomputer")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(MacDesignColor.brand)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 5) {
-                                    Text(discovered.displayName)
-                                        .font(.caption.weight(.semibold))
-                                        .lineLimit(1)
-                                    Text(discovered.tailcatAvailable ? "LAN · Tailcat" : "LAN")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(MacDesignColor.subtleFill, in: Capsule())
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(lanHostBrowser.hosts) { discovered in
+                            HStack(spacing: 8) {
+                                Image(systemName: "desktopcomputer").font(.system(size: 13, weight: .medium)).foregroundStyle(MacDesignColor.brand)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 5) {
+                                        Text(discovered.displayName).font(.caption.weight(.semibold)).lineLimit(1)
+                                        capsuleBadge(discovered.tailcatAvailable ? "LAN · Tailcat" : "LAN", hPad: 5, weight: .medium)
+                                    }
+                                    Text(discovered.origin.absoluteString)
+                                        .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
                                 }
-                                Text(discovered.origin.absoluteString)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                Button(String(localized: "Pair")) { selectDiscoveredLanHost(discovered) }
+                                    .buttonStyle(.nolaProminent).tint(MacDesignColor.brand).controlSize(.small)
                             }
-                            Spacer(minLength: 6)
-                            Button(String(localized: "Pair")) {
-                                selectDiscoveredLanHost(discovered)
-                            }
-                            .buttonStyle(.nolaProminent)
-                            .tint(MacDesignColor.brand)
-                            .controlSize(.small)
+                            .padding(8)
+                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                         }
-                        .padding(8)
-                        .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
-        }
-        .padding(14)
-        .background(
-            MacDesignColor.brand.opacity(0.06),
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.brand.opacity(0.28), lineWidth: 1)
         }
     }
 
     @ViewBuilder
     private var savedHostsRosterCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if showsLanDiscovery {
-                lanDiscoveryCard
-            }
+            if showsLanDiscovery { lanDiscoveryCard }
             if savedHosts.isEmpty {
                 Text(String(localized: "No saved Hosts yet. Scan your LAN or connect to a Nola Server below to add it to your roster."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(savedHosts) { host in
-                    if host.id == activeSavedHostID {
-                        activeSavedHostCard(host)
-                    } else {
-                        inactiveSavedHostCard(host)
-                    }
+                    if host.id == activeSavedHostID { activeSavedHostCard(host) }
+                    else { inactiveSavedHostCard(host) }
                 }
             }
         }
@@ -2016,227 +1702,136 @@ struct MacSettingsView: View {
             var result: [String] = []
             for path in activeRecentWorkspaces + (connectedReport?.recentWorkspaces ?? []) + activeSharedRootDirs + (connectedReport?.sharedRootDirs ?? []) {
                 let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, seen.insert(trimmed).inserted {
-                    result.append(trimmed)
-                }
+                if !trimmed.isEmpty, seen.insert(trimmed).inserted { result.append(trimmed) }
             }
-            if !resolvedWorkspace.isEmpty, seen.insert(resolvedWorkspace).inserted {
-                result.insert(resolvedWorkspace, at: 0)
-            }
+            if !resolvedWorkspace.isEmpty, seen.insert(resolvedWorkspace).inserted { result.insert(resolvedWorkspace, at: 0) }
             return result
         }()
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
-                    .frame(width: 34, height: 34)
-                    .background(MacDesignColor.brand.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(host.displayName)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(activeHostStatusColor)
-                            .frame(width: 7, height: 7)
-                        Text(activeHostStatusLine(latencyMs: latencyMs, transport: transport))
-                            .font(.caption)
-                            .foregroundStyle(activeHostStatusColor)
-                    }
-                }
-                Spacer(minLength: 8)
-                Text(String(localized: "Active"))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(MacDesignColor.brand)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(MacDesignColor.brand.opacity(0.14), in: Capsule())
-                hostRowMenu(host)
-            }
-
-            HStack(spacing: 6) {
-                if let hostIDPrefix {
-                    Text(hostIDPrefix)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    Text("·").foregroundStyle(.tertiary)
-                }
-                if !resolvedWorkspace.isEmpty {
-                    Label(resolvedWorkspace, systemImage: "folder")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text("·").foregroundStyle(.tertiary)
-                }
-                Text(defaultModelName.map {
-                    String(format: String(localized: "%lld models · Default %@"), Int64(effectiveModelCount), $0)
-                } ?? String(format: String(localized: "%lld models"), Int64(effectiveModelCount)))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if !profiles.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(String(format: String(localized: "Host Models (%lld)"), Int64(profiles.count)))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        if isLoadingRemoteModels {
-                            ProgressView().controlSize(.mini)
-                        }
-                        Spacer()
-                        if let feedback = hostModelSwitchFeedback {
-                            Text(feedback)
-                                .font(.caption2)
-                                .foregroundStyle(.green)
+        return settingsCard(border: MacDesignColor.brand.opacity(0.55), lineWidth: 1.25) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    iconBadge("desktopcomputer", color: MacDesignColor.brand, size: 34, fontSize: 16, radius: 9, fillOpacity: 0.12)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(host.displayName).font(.callout.weight(.semibold)).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Circle().fill(activeHostStatusColor).frame(width: 7, height: 7)
+                            Text(activeHostStatusLine(latencyMs: latencyMs, transport: transport))
+                                .font(.caption).foregroundStyle(activeHostStatusColor)
                         }
                     }
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    Spacer(minLength: 8)
+                    capsuleBadge(String(localized: "Active"), foreground: MacDesignColor.brand, background: MacDesignColor.brand.opacity(0.14), hPad: 8, vPad: 3)
+                    hostRowMenu(host)
+                }
+
+                HStack(spacing: 6) {
+                    if let hostIDPrefix {
+                        Text(hostIDPrefix).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                        Text("·").foregroundStyle(.tertiary)
+                    }
+                    if !resolvedWorkspace.isEmpty {
+                        Label(resolvedWorkspace, systemImage: "folder")
+                            .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text("·").foregroundStyle(.tertiary)
+                    }
+                    Text(modelCountSummary(count: effectiveModelCount, defaultName: defaultModelName))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+
+                if !profiles.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            ForEach(profiles, id: \.profileID) { profile in
-                                let isDefault = defaultProfileID == profile.profileID
-                                let isSelected = (activeSelectedHostModelID ?? defaultProfileID) == profile.profileID
-                                Button {
-                                    Task { await switchActiveHostModel(profile) }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(profile.displayName)
-                                            .font(.caption.weight(isSelected ? .semibold : .medium))
-                                        if isDefault {
-                                            Text("(\(String(localized: "Default")))")
-                                                .font(.caption2)
-                                                .opacity(0.85)
-                                        }
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .foregroundStyle(isSelected ? MacDesignColor.brand : .primary)
-                                    .background(
-                                        isSelected ? MacDesignColor.brand.opacity(0.14) : MacDesignColor.subtleFill,
-                                        in: Capsule()
-                                    )
-                                    .overlay {
-                                        Capsule().stroke(
-                                            isSelected ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.borderSubtle,
-                                            lineWidth: 0.75
-                                        )
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            Text(String(format: String(localized: "Host Models (%lld)"), Int64(profiles.count)))
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            if isLoadingRemoteModels { ProgressView().controlSize(.mini) }
+                            Spacer()
+                            if let feedback = hostModelSwitchFeedback { Text(feedback).font(.caption2).foregroundStyle(.green) }
                         }
-                    }
-                }
-            }
-
-            if connectedReport != nil || !resolvedWorkspace.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(String(localized: "Host Workspace Directory"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        if isScratch {
-                            Text(String(localized: "Sandbox"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.14), in: Capsule())
-                        }
-                        Spacer()
-                        if isSwitchingActiveHostWorkspace {
-                            ProgressView().controlSize(.mini)
-                        }
-                    }
-                    HStack(spacing: 8) {
-                        Menu {
-                            if !workspaceChoices.isEmpty {
-                                Section(String(localized: "Recent & Shared Workspaces")) {
-                                    ForEach(workspaceChoices, id: \.self) { path in
-                                        Button {
-                                            Task { await quickSwitchActiveHostWorkspace(to: path) }
-                                        } label: {
-                                            Label(
-                                                path,
-                                                systemImage: path == resolvedWorkspace ? "checkmark" : "folder"
-                                            )
-                                        }
-                                    }
-                                }
-                                Divider()
-                            }
-                            Button {
-                                Task { await quickSwitchActiveHostWorkspace(to: "default") }
-                            } label: {
-                                Label(String(localized: "Use Default Workspace"), systemImage: "arrow.uturn.backward")
-                            }
-                        } label: {
+                        ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                Text(resolvedWorkspace.isEmpty ? String(localized: "Default Host workspace") : resolvedWorkspace)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 7))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
+                                ForEach(profiles, id: \.profileID) { profile in
+                                    let isDefault = defaultProfileID == profile.profileID
+                                    let isSelected = (activeSelectedHostModelID ?? defaultProfileID) == profile.profileID
+                                    Button { Task { await switchActiveHostModel(profile) } } label: {
+                                        HStack(spacing: 4) {
+                                            Text(profile.displayName).font(.caption.weight(isSelected ? .semibold : .medium))
+                                            if isDefault { Text("(\(String(localized: "Default")))").font(.caption2).opacity(0.85) }
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .foregroundStyle(isSelected ? MacDesignColor.brand : .primary)
+                                        .background(isSelected ? MacDesignColor.brand.opacity(0.14) : MacDesignColor.subtleFill, in: Capsule())
+                                        .overlay { Capsule().stroke(isSelected ? MacDesignColor.brand.opacity(0.45) : MacDesignColor.borderSubtle, lineWidth: 0.75) }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
                         }
-                        .menuStyle(.borderlessButton)
-                        .disabled(isSwitchingActiveHostWorkspace)
-
-                        Button(String(localized: "Browse…")) {
-                            showsWorkspaceBrowserSheet = true
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("mac.host.browseWorkspace")
                     }
+                }
 
-                    if isScratch {
+                if connectedReport != nil || !resolvedWorkspace.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                            Text(String(localized: "Sandbox directory notice: temporary sandbox files are not synced across hosts."))
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
+                            Text(String(localized: "Host Workspace Directory")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            if isScratch { capsuleBadge(String(localized: "Sandbox"), foreground: .orange, background: Color.orange.opacity(0.14)) }
+                            Spacer()
+                            if isSwitchingActiveHostWorkspace { ProgressView().controlSize(.mini) }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
-                    }
+                        HStack(spacing: 8) {
+                            Menu {
+                                if !workspaceChoices.isEmpty {
+                                    Section(String(localized: "Recent & Shared Workspaces")) {
+                                        ForEach(workspaceChoices, id: \.self) { path in
+                                            Button { Task { await quickSwitchActiveHostWorkspace(to: path) } } label: {
+                                                Label(path, systemImage: path == resolvedWorkspace ? "checkmark" : "folder")
+                                            }
+                                        }
+                                    }
+                                    Divider()
+                                }
+                                Button { Task { await quickSwitchActiveHostWorkspace(to: "default") } } label: {
+                                    Label(String(localized: "Use Default Workspace"), systemImage: "arrow.uturn.backward")
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(resolvedWorkspace.isEmpty ? String(localized: "Default Host workspace") : resolvedWorkspace)
+                                        .font(.system(.caption, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(MacDesignColor.subtleFill, in: RoundedRectangle(cornerRadius: 7))
+                                .overlay { RoundedRectangle(cornerRadius: 7).stroke(MacDesignColor.borderSubtle, lineWidth: 0.5) }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .disabled(isSwitchingActiveHostWorkspace)
 
-                    if let feedback = workspaceSwitchFeedback {
-                        Label(feedback, systemImage: "checkmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
+                            Button(String(localized: "Browse…")) { showsWorkspaceBrowserSheet = true }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .accessibilityIdentifier("mac.host.browseWorkspace")
+                        }
+
+                        if isScratch {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill").font(.caption2).foregroundStyle(.orange)
+                                Text(String(localized: "Sandbox directory notice: temporary sandbox files are not synced across hosts."))
+                                    .font(.caption2).foregroundStyle(.orange)
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                        }
+
+                        if let feedback = workspaceSwitchFeedback {
+                            Label(feedback, systemImage: "checkmark.circle.fill").font(.caption2).foregroundStyle(.green)
+                        }
                     }
                 }
             }
-        }
-        .padding(16)
-        .background(
-            MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.brand.opacity(0.55), lineWidth: 1.25)
         }
     }
 
@@ -2249,80 +1844,45 @@ struct MacSettingsView: View {
         let workspace = probe?.workspaceRoot ?? host.lastWorkspaceRoot
         let modelCount = probe?.modelCount ?? host.lastModelCount
 
-        return HStack(alignment: .center, spacing: 10) {
-            Image(systemName: "laptopcomputer")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(isOnline ? Color.green : Color.secondary)
-                .frame(width: 30, height: 30)
-                .background(
-                    (isOnline ? Color.green : Color.secondary).opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 8)
-                )
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(host.displayName)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                    Circle()
-                        .fill(isOnline ? Color.green : Color.secondary.opacity(0.6))
-                        .frame(width: 6, height: 6)
-                    if isOnline {
-                        Text(latency.map {
-                            "\(String(localized: "Online")) · \($0)ms · \(transport)"
-                        } ?? "\(String(localized: "Online")) · \(transport)")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                    } else {
-                        Text(offlineSubtitle(for: host))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+        return settingsCard(vPadding: 14) {
+            HStack(alignment: .center, spacing: 10) {
+                iconBadge("laptopcomputer", color: isOnline ? .green : .secondary, size: 30)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(host.displayName).font(.callout.weight(.semibold)).lineLimit(1)
+                        Circle().fill(isOnline ? Color.green : Color.secondary.opacity(0.6)).frame(width: 6, height: 6)
+                        if isOnline {
+                            Text(latency.map { "\(String(localized: "Online")) · \($0)ms · \(transport)" } ?? "\(String(localized: "Online")) · \(transport)")
+                                .font(.caption2).foregroundStyle(.green)
+                        } else {
+                            Text(offlineSubtitle(for: host)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    HStack(spacing: 6) {
+                        if !isOnline {
+                            Text(URL(string: host.baseURLString)?.host ?? host.baseURLString)
+                                .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        if let ws = workspace, !ws.isEmpty {
+                            if !isOnline { Text("·").foregroundStyle(.tertiary) }
+                            Label(ws, systemImage: "folder")
+                                .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        if let modelCount {
+                            Text("·").foregroundStyle(.tertiary)
+                            Text(modelCountSummary(count: modelCount, defaultName: probe?.defaultModelName))
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
                 }
-                HStack(spacing: 6) {
-                    if !isOnline {
-                        Text(URL(string: host.baseURLString)?.host ?? host.baseURLString)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if let ws = workspace, !ws.isEmpty {
-                        if !isOnline { Text("·").foregroundStyle(.tertiary) }
-                        Label(ws, systemImage: "folder")
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    if let modelCount {
-                        Text("·").foregroundStyle(.tertiary)
-                        Text(probe?.defaultModelName.map {
-                            String(format: String(localized: "%lld models · Default %@"), Int64(modelCount), $0)
-                        } ?? String(format: String(localized: "%lld models"), Int64(modelCount)))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                Spacer(minLength: 8)
+                Button(reachability == .offline ? String(localized: "Reconnect") : String(localized: "Switch")) {
+                    switchToSavedHost(host)
                 }
+                .buttonStyle(.bordered).controlSize(.small).disabled(checkingHost)
+                hostRowMenu(host)
             }
-            Spacer(minLength: 8)
-            Button(reachability == .offline ? String(localized: "Reconnect") : String(localized: "Switch")) {
-                switchToSavedHost(host)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(checkingHost)
-            hostRowMenu(host)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(
-            MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -2396,16 +1956,10 @@ struct MacSettingsView: View {
     private func switchActiveHostModel(_ profile: MacRemoteModelProfile) async {
         activeSelectedHostModelID = profile.profileID
         hostModelSwitchFeedback = nil
-        let latestConvID = await Task.detached(priority: .userInitiated) {
-            ((try? MacApplicationPort.shared.listConversations()) ?? [])
-                .sorted { $0.updatedAtMs > $1.updatedAtMs }
-                .first?.id
-        }.value
-        if let convID = latestConvID {
+        if let convID = await latestConversationID() {
             do {
                 try await MacRemoteHostService.shared.updateRemoteConversationModelOverride(
-                    conversationId: convID,
-                    modelOverride: profile.profileID
+                    conversationId: convID, modelOverride: profile.profileID
                 )
             } catch {
                 settingsError = macRemoteHostUserFacingError(error)
@@ -2419,19 +1973,13 @@ struct MacSettingsView: View {
         isSwitchingActiveHostWorkspace = true
         workspaceSwitchFeedback = nil
         defer { isSwitchingActiveHostWorkspace = false }
-        let latestConvID = await Task.detached(priority: .userInitiated) {
-            ((try? MacApplicationPort.shared.listConversations()) ?? [])
-                .sorted { $0.updatedAtMs > $1.updatedAtMs }
-                .first?.id
-        }.value
-        guard let convID = latestConvID else {
+        guard let convID = await latestConversationID() else {
             showsWorkspaceBrowserSheet = true
             return
         }
         do {
             let result = try await MacRemoteHostService.shared.updateRemoteConversationWorkspace(
-                conversationId: convID,
-                workspaceRoot: path
+                conversationId: convID, workspaceRoot: path
             )
             activeWorkspaceRoot = result.workspaceRoot
             activeWorkspaceIsScratch = result.isScratch
@@ -2439,11 +1987,7 @@ struct MacSettingsView: View {
                 activeRecentWorkspaces.insert(result.workspaceRoot, at: 0)
             }
             if let activeID = activeSavedHostID {
-                hostConfigurationStore.updateHostMetadata(
-                    id: activeID,
-                    workspaceRoot: result.workspaceRoot,
-                    modelCount: nil
-                )
+                hostConfigurationStore.updateHostMetadata(id: activeID, workspaceRoot: result.workspaceRoot, modelCount: nil)
                 reloadSavedHostRoster()
             }
             workspaceSwitchFeedback = String(localized: "Switched Host workspace directory.")
@@ -2453,20 +1997,12 @@ struct MacSettingsView: View {
     }
 
     private func probeInactiveSavedHosts() {
-        let inactiveIDs = savedHosts
-            .filter { $0.id != activeSavedHostID }
-            .map(\.id)
+        let inactiveIDs = savedHosts.filter { $0.id != activeSavedHostID }.map(\.id)
         guard !inactiveIDs.isEmpty else { return }
         Task {
             await withTaskGroup(of: MacSavedHostProbeResult.self) { group in
-                for id in inactiveIDs {
-                    group.addTask {
-                        await MacRemoteHostService.shared.probeSavedHost(id: id)
-                    }
-                }
-                for await result in group {
-                    hostProbeResults[result.hostID] = result
-                }
+                for id in inactiveIDs { group.addTask { await MacRemoteHostService.shared.probeSavedHost(id: id) } }
+                for await result in group { hostProbeResults[result.hostID] = result }
             }
             reloadSavedHostRoster()
         }
@@ -2476,94 +2012,53 @@ struct MacSettingsView: View {
         let profiles = remoteModelCatalog?.profiles ?? []
         let defaultProfileID = remoteModelCatalog?.defaultResolution.profileID
         let displayedCount = remoteModelCatalog?.profiles.count ?? report.modelCount
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
-                    .frame(width: 28, height: 28)
-                    .background(MacDesignColor.brand.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(String(localized: "Host Models"))
-                            .font(.callout.weight(.semibold))
-                        Text(verbatim: "\(displayedCount)")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(MacDesignColor.subtleFill, in: Capsule())
-                    }
-                    Text(String(localized: "Models available on the connected Nola Server"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                if isLoadingRemoteModels {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button {
-                        guard let config = hostConfigurationStore.load() else { return }
-                        let revision = hostVerificationRevision
-                        let rosterID = activeSavedHostID
-                        Task {
-                            await refreshRemoteModelCatalog(
-                                configuration: config,
-                                revision: revision,
-                                rosterHostID: rosterID
-                            )
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help(String(localized: "Refresh Host Models"))
-                }
-            }
-
-            if let error = remoteModelCatalogError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            } else if !profiles.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(profiles, id: \.profileID) { profile in
+        return settingsCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
+                    iconBadge("cpu", color: MacDesignColor.brand)
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(profile.displayName)
-                                .font(.caption.weight(.medium))
-                            if profile.modelName != profile.displayName {
-                                Text(profile.modelName)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                            if defaultProfileID == profile.profileID {
-                                Text(String(localized: "Default"))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(MacDesignColor.brand)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(MacDesignColor.brand.opacity(0.12), in: Capsule())
-                            }
-                            Spacer(minLength: 0)
+                            Text(String(localized: "Host Models")).font(.callout.weight(.semibold))
+                            capsuleBadge("\(displayedCount)")
                         }
+                        Text(String(localized: "Models available on the connected Nola Server")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if isLoadingRemoteModels {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button {
+                            guard let config = hostConfigurationStore.load() else { return }
+                            let revision = hostVerificationRevision
+                            let rosterID = activeSavedHostID
+                            Task { await refreshRemoteModelCatalog(configuration: config, revision: revision, rosterHostID: rosterID) }
+                        } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .help(String(localized: "Refresh Host Models"))
                     }
                 }
-                .padding(.top, 2)
-            } else if !isLoadingRemoteModels {
-                Text(String(localized: "No models configured on this Host."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if let error = remoteModelCatalogError {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                } else if !profiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(profiles, id: \.profileID) { profile in
+                            HStack(spacing: 6) {
+                                Text(profile.displayName).font(.caption.weight(.medium))
+                                if profile.modelName != profile.displayName {
+                                    Text(profile.modelName).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                                }
+                                if defaultProfileID == profile.profileID {
+                                    capsuleBadge(String(localized: "Default"), foreground: MacDesignColor.brand, background: MacDesignColor.brand.opacity(0.12))
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                } else if !isLoadingRemoteModels {
+                    Text(String(localized: "No models configured on this Host.")).font(.caption).foregroundStyle(.secondary)
+                }
             }
-        }
-        .padding(16)
-        .background(
-            MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -2571,155 +2066,84 @@ struct MacSettingsView: View {
         let resolvedWorkspace = activeWorkspaceRoot ?? report.workspaceRoot ?? report.defaultWorkspaceDir ?? ""
         let isScratch = activeWorkspaceRoot != nil ? activeWorkspaceIsScratch : report.isScratchWorkspace
         let sharedRoots = activeSharedRootDirs.isEmpty ? report.sharedRootDirs : activeSharedRootDirs
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "folder")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isScratch ? Color.orange : MacDesignColor.brand)
-                    .frame(width: 28, height: 28)
-                    .background(
-                        (isScratch ? Color.orange : MacDesignColor.brand).opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 8)
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(String(localized: "Host Workspace Directory"))
-                            .font(.callout.weight(.semibold))
-                        if isScratch {
-                            Text(String(localized: "Sandbox"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Color.orange)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.orange.opacity(0.12), in: Capsule())
+        return settingsCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
+                    iconBadge("folder", color: isScratch ? .orange : MacDesignColor.brand)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(String(localized: "Host Workspace Directory")).font(.callout.weight(.semibold))
+                            if isScratch { capsuleBadge(String(localized: "Sandbox"), foreground: .orange, background: Color.orange.opacity(0.12)) }
+                        }
+                        Text(resolvedWorkspace.isEmpty ? String(localized: "Default Host workspace") : resolvedWorkspace)
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                            .textSelection(.enabled).lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Button(String(localized: "Browse / Switch Directory")) { showsWorkspaceBrowserSheet = true }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .accessibilityIdentifier("mac.host.browseWorkspace")
+                }
+                if let feedback = workspaceSwitchFeedback {
+                    Label(feedback, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                }
+                if !sharedRoots.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(localized: "Shared Root Directories")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(sharedRoots, id: \.self) { root in
+                            Text(root).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
+                                .textSelection(.enabled).lineLimit(1)
                         }
                     }
-                    Text(resolvedWorkspace.isEmpty
-                        ? String(localized: "Default Host workspace")
-                        : resolvedWorkspace)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(2)
+                    .padding(.top, 2)
                 }
-                Spacer(minLength: 8)
-                Button(String(localized: "Browse / Switch Directory")) {
-                    showsWorkspaceBrowserSheet = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityIdentifier("mac.host.browseWorkspace")
             }
-
-            if let feedback = workspaceSwitchFeedback {
-                Label(feedback, systemImage: "checkmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            }
-
-            if !sharedRoots.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(String(localized: "Shared Root Directories"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    ForEach(sharedRoots, id: \.self) { root in
-                        Text(root)
-                            .font(.system(.caption2, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(16)
-        .background(
-            MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
     private func messagingChannelStatusCard(_ report: MacRemoteHostConnectionReport) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "message.badge.waveform")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(report.messagingWorkerEnabled ? Color.green : Color.secondary)
-                .frame(width: 30, height: 30)
-                .background(
-                    (report.messagingWorkerEnabled ? Color.green : Color.secondary).opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: 9)
-                )
-            VStack(alignment: .leading, spacing: 3) {
-                Text(macSettingsText("mac.settings.messaging.title", "Messaging channels"))
-                    .font(.callout.weight(.semibold))
-                Text(String(format: macSettingsText(
-                    "mac.settings.messaging.summary",
-                    "%lld connected of %lld · worker %@"
-                ), Int64(report.messagingConnectedCount), Int64(report.messagingChannelCount), report.messagingWorkerEnabled
-                    ? macSettingsText("mac.settings.messaging.running", "running")
-                    : macSettingsText("mac.settings.messaging.stopped", "stopped")))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(macSettingsText(
-                    "mac.settings.messaging.providers",
-                    "Telegram · WhatsApp · WeChat Official Account · WeCom"
-                ))
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(MacDesignColor.brand)
-            }
-            Spacer(minLength: 12)
-            if let url = report.messagingManagementURL {
-                Button {
-                    isOpeningHostManagement = true
-                } label: {
-                    HStack(spacing: 6) {
-                        ZStack {
-                            Image(systemName: "arrow.up.right.square")
-                                .opacity(isOpeningHostManagement ? 0 : 1)
-                            if isOpeningHostManagement {
-                                ProgressView().controlSize(.small)
+        settingsCard {
+            HStack(alignment: .center, spacing: 12) {
+                iconBadge("message.badge.waveform", color: report.messagingWorkerEnabled ? .green : .secondary, size: 30, fontSize: 15, radius: 9)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(macSettingsText("mac.settings.messaging.title", "Messaging channels")).font(.callout.weight(.semibold))
+                    Text(String(format: macSettingsText("mac.settings.messaging.summary", "%lld connected of %lld · worker %@"),
+                                Int64(report.messagingConnectedCount), Int64(report.messagingChannelCount),
+                                report.messagingWorkerEnabled ? macSettingsText("mac.settings.messaging.running", "running") : macSettingsText("mac.settings.messaging.stopped", "stopped")))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text(macSettingsText("mac.settings.messaging.providers", "Telegram · WhatsApp · WeChat Official Account · WeCom"))
+                        .font(.caption2.weight(.medium)).foregroundStyle(MacDesignColor.brand)
+                }
+                Spacer(minLength: 12)
+                if let url = report.messagingManagementURL {
+                    Button { isOpeningHostManagement = true } label: {
+                        HStack(spacing: 6) {
+                            ZStack {
+                                Image(systemName: "arrow.up.right.square").opacity(isOpeningHostManagement ? 0 : 1)
+                                if isOpeningHostManagement { ProgressView().controlSize(.small) }
                             }
+                            .frame(width: 16, height: 16).accessibilityHidden(true)
+                            Text(macSettingsText("mac.settings.messaging.manage", "Manage on Nola Server"))
                         }
-                        .frame(width: 16, height: 16)
-                        .accessibilityHidden(true)
-                        Text(macSettingsText("mac.settings.messaging.manage", "Manage on Nola Server"))
                     }
-                }
-                .buttonStyle(.bordered)
-                .disabled(isOpeningHostManagement)
-                .task(id: isOpeningHostManagement) {
-                    guard isOpeningHostManagement else { return }
-                    defer { isOpeningHostManagement = false }
-                    let revision = hostVerificationRevision
-                    let target = url.path
-                        + (url.query.map { "?\($0)" } ?? "")
-                        + (url.fragment.map { "#\($0)" } ?? "")
-                    do {
-                        let managementURL = try await MacRemoteHostService.shared
-                            .requestWebManagementURL(target: target)
-                        guard !Task.isCancelled, revision == hostVerificationRevision else { return }
-                        openURL(managementURL)
-                    } catch {
-                        guard !Task.isCancelled, revision == hostVerificationRevision else { return }
-                        settingsError = macRemoteHostUserFacingError(error)
+                    .buttonStyle(.bordered).disabled(isOpeningHostManagement)
+                    .task(id: isOpeningHostManagement) {
+                        guard isOpeningHostManagement else { return }
+                        defer { isOpeningHostManagement = false }
+                        let revision = hostVerificationRevision
+                        let target = url.path + (url.query.map { "?\($0)" } ?? "") + (url.fragment.map { "#\($0)" } ?? "")
+                        do {
+                            let managementURL = try await MacRemoteHostService.shared.requestWebManagementURL(target: target)
+                            guard !Task.isCancelled, revision == hostVerificationRevision else { return }
+                            openURL(managementURL)
+                        } catch {
+                            guard !Task.isCancelled, revision == hostVerificationRevision else { return }
+                            settingsError = macRemoteHostUserFacingError(error)
+                        }
                     }
+                    .onDisappear { isOpeningHostManagement = false }
                 }
-                .onDisappear { isOpeningHostManagement = false }
             }
-        }
-        .padding(16)
-        .background(
-            MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
         }
     }
 
@@ -3155,29 +2579,13 @@ struct MacSettingsView: View {
             }
 
             Section(macSettingsText("mac.settings.section.interaction", "Input & Navigation")) {
-                Picker(
-                    macSettingsText("mac.settings.send_shortcut", "Send message with"),
-                    selection: Binding(
-                        get: { sendShortcut },
-                        set: { value in
-                            sendShortcut = value
-                            MacAssistantPreferences.setSendShortcut(value)
-                        }
-                    )
-                ) {
+                Picker(macSettingsText("mac.settings.send_shortcut", "Send message with"),
+                       selection: persistedBinding($sendShortcut) { MacAssistantPreferences.setSendShortcut($0) }) {
                     Text(macSettingsText("mac.settings.send_shortcut.return", "Return")).tag("enter")
                     Text(macSettingsText("mac.settings.send_shortcut.cmd_return", "⌘ + Return")).tag("cmd_enter")
                 }
-                Picker(
-                    macSettingsText("mac.settings.initial_section", "Start in"),
-                    selection: Binding(
-                        get: { initialSection },
-                        set: { value in
-                            initialSection = value
-                            MacAssistantPreferences.setInitialSection(value)
-                        }
-                    )
-                ) {
+                Picker(macSettingsText("mac.settings.initial_section", "Start in"),
+                       selection: persistedBinding($initialSection) { MacAssistantPreferences.setInitialSection($0) }) {
                     ForEach(MacWorkspaceSection.sidebarSections) { section in
                         Text(section.title).tag(section.rawValue)
                     }
@@ -3188,26 +2596,17 @@ struct MacSettingsView: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.bordered).controlSize(.small)
                 }
             }
             notificationSettingsSections
             Section { AppleSoftwareUpdateSection() }
         case .providers:
             Section(macSettingsText("mac.settings.section.provider", "API Providers")) {
-                Text(macSettingsText(
-                    "mac.settings.provider.detail",
-                    "Manage multiple endpoints and models in Model Center. Priorities, order, and allowed uses determine which models are available."
-                ))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                LabeledContent(macSettingsText("mac.settings.provider.endpoints", "Endpoints")) {
-                    Text(providerEndpointCount, format: .number)
-                }
-                LabeledContent(macSettingsText("mac.settings.provider.chat_models", "Chat models")) {
-                    Text(providerChatModelCount, format: .number)
-                }
+                Text(macSettingsText("mac.settings.provider.detail", "Manage multiple endpoints and models in Model Center. Priorities, order, and allowed uses determine which models are available."))
+                    .font(.callout).foregroundStyle(.secondary)
+                LabeledContent(macSettingsText("mac.settings.provider.endpoints", "Endpoints")) { Text(providerEndpointCount, format: .number) }
+                LabeledContent(macSettingsText("mac.settings.provider.chat_models", "Chat models")) { Text(providerChatModelCount, format: .number) }
                 MacSettingsDefaultChatModelSummary(preference: defaultChatModel) { remoteProfileID in
                     if let openModels { openModels(remoteProfileID) }
                     else {
@@ -3218,15 +2617,9 @@ struct MacSettingsView: View {
                 HStack(spacing: 10) {
                     Button {
                         if let openModels { openModels(nil) }
-                        else {
-                            MacModelCenterNavigationState.shared.showRemoteModels()
-                            openWindow(id: "model-center")
-                        }
+                        else { MacModelCenterNavigationState.shared.showRemoteModels(); openWindow(id: "model-center") }
                     } label: {
-                        Label(
-                            macSettingsText("mac.settings.provider.open_model_center", "Manage API Models"),
-                            systemImage: "arrow.up.forward.app"
-                        )
+                        Label(macSettingsText("mac.settings.provider.open_model_center", "Manage API Models"), systemImage: "arrow.up.forward.app")
                     }
                     .buttonStyle(.nolaProminent)
 
@@ -3234,10 +2627,7 @@ struct MacSettingsView: View {
                         MacModelCenterNavigationState.shared.showLocalModels()
                         openWindow(id: "model-center")
                     } label: {
-                        Label(
-                            macSettingsText("mac.settings.provider.manage_local_models", "Manage Local Models"),
-                            systemImage: "cpu"
-                        )
+                        Label(macSettingsText("mac.settings.provider.manage_local_models", "Manage Local Models"), systemImage: "cpu")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -3246,18 +2636,9 @@ struct MacSettingsView: View {
         case .agent:
             Section(macSettingsText("mac.settings.section.conversation_defaults", "Conversation Defaults")) {
                 Text(macSettingsText("mac.settings.agent.defaults_detail", "These defaults apply globally. Individual conversations can choose whether to use memory and retrieval."))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Picker(
-                    macSettingsText("mac.settings.agent.default_execution_backend", "Default execution engine"),
-                    selection: Binding(
-                        get: { defaultExecutionBackend },
-                        set: { value in
-                            defaultExecutionBackend = value
-                            MacAssistantPreferences.setDefaultExecutionBackend(value)
-                        }
-                    )
-                ) {
+                    .font(.callout).foregroundStyle(.secondary)
+                Picker(macSettingsText("mac.settings.agent.default_execution_backend", "Default execution engine"),
+                       selection: persistedBinding($defaultExecutionBackend) { MacAssistantPreferences.setDefaultExecutionBackend($0) }) {
                     Text(verbatim: "Nola").tag("nola")
                     Text(verbatim: "Codex").tag("codex")
                     Text(verbatim: "Claude Code").tag("claude_code")
@@ -3266,24 +2647,13 @@ struct MacSettingsView: View {
                 }
                 LabeledContent(macSettingsText("mac.settings.agent.default_permission", "Default permission mode")) {
                     Button(macSettingsText("mac.settings.agent.manage_permissions_button", "Manage in Permissions & Data →")) {
-                        withAnimation(MacDesignTokens.Motion.responsive) {
-                            selectedCategory = .permissions
-                        }
+                        withAnimation(MacDesignTokens.Motion.responsive) { selectedCategory = .permissions }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.bordered).controlSize(.small)
                     .accessibilityIdentifier("settings.agent.open_permissions_tab")
                 }
-                Picker(
-                    macSettingsText("mac.settings.agent.default_reasoning", "Default reasoning effort"),
-                    selection: Binding(
-                        get: { defaultReasoningEffort },
-                        set: { value in
-                            defaultReasoningEffort = value
-                            MacAssistantPreferences.setDefaultReasoningEffort(value)
-                        }
-                    )
-                ) {
+                Picker(macSettingsText("mac.settings.agent.default_reasoning", "Default reasoning effort"),
+                       selection: persistedBinding($defaultReasoningEffort) { MacAssistantPreferences.setDefaultReasoningEffort($0) }) {
                     Text(String(localized: "Automatic")).tag("automatic")
                     Text(String(localized: "reasoning.effort.none", table: "Reasoning")).tag("none")
                     Text(String(localized: "reasoning.effort.low", table: "Reasoning")).tag("low")
@@ -3292,33 +2662,15 @@ struct MacSettingsView: View {
                     Text(String(localized: "reasoning.effort.xhigh", table: "Reasoning")).tag("xhigh")
                     Text(String(localized: "reasoning.effort.max", table: "Reasoning")).tag("max")
                 }
-                Picker(
-                    macSettingsText("mac.settings.agent.response_style", "Response style"),
-                    selection: Binding(
-                        get: { defaultResponseStyle },
-                        set: { value in
-                            defaultResponseStyle = value
-                            MacAssistantPreferences.setDefaultResponseStyle(value)
-                        }
-                    )
-                ) {
+                Picker(macSettingsText("mac.settings.agent.response_style", "Response style"),
+                       selection: persistedBinding($defaultResponseStyle) { MacAssistantPreferences.setDefaultResponseStyle($0) }) {
                     Text(String(localized: "Concise")).tag("concise")
                     Text(String(localized: "Balanced")).tag("balanced")
                     Text(String(localized: "Detailed")).tag("detailed")
                 }
-                Picker(
-                    macSettingsText("mac.settings.agent.auto_compact", "Auto-compact context at"),
-                    selection: Binding(
-                        get: { autoCompactTriggerPercent },
-                        set: { value in
-                            autoCompactTriggerPercent = value
-                            MacAssistantPreferences.setAutoCompactTriggerPercent(value)
-                        }
-                    )
-                ) {
-                    ForEach([70, 75, 80, 85, 90], id: \.self) { pct in
-                        Text(verbatim: "\(pct)%").tag(pct)
-                    }
+                Picker(macSettingsText("mac.settings.agent.auto_compact", "Auto-compact context at"),
+                       selection: persistedBinding($autoCompactTriggerPercent) { MacAssistantPreferences.setAutoCompactTriggerPercent($0) }) {
+                    ForEach([70, 75, 80, 85, 90], id: \.self) { pct in Text(verbatim: "\(pct)%").tag(pct) }
                 }
             }
             Section(macSettingsText("mac.settings.section.long_term_memory", "Long-term Memory")) {
@@ -3610,25 +2962,17 @@ struct MacSettingsView: View {
                 .foregroundStyle(.secondary)
             notificationAuthorizationCard
             if let notificationFeedback {
-                if MacNotificationAuthorizationPolicy.needsSystemSettings(notificationAuthorizationStatus) {
-                    MacInlineNotice(
-                        title: macSettingsText("mac.notifications.status.disabled", "Notifications disabled"),
-                        message: notificationFeedback,
-                        kind: .warning,
-                        actionTitle: macSettingsText("mac.notifications.permission.settings", "Open Settings"),
-                        action: openNotificationSystemSettings,
-                        dismiss: { self.notificationFeedback = nil }
-                    )
-                    .macDisclosureTransition()
-                } else {
-                    MacInlineNotice(
-                        title: macSettingsText("mac.notifications.status.disabled", "Notifications disabled"),
-                        message: notificationFeedback,
-                        kind: .warning,
-                        dismiss: { self.notificationFeedback = nil }
-                    )
-                    .macDisclosureTransition()
-                }
+                let needsSettings = MacNotificationAuthorizationPolicy.needsSystemSettings(notificationAuthorizationStatus)
+                let openAction: (() -> Void)? = needsSettings ? { openNotificationSystemSettings() } : nil
+                MacInlineNotice(
+                    title: macSettingsText("mac.notifications.status.disabled", "Notifications disabled"),
+                    message: notificationFeedback,
+                    kind: .warning,
+                    actionTitle: needsSettings ? macSettingsText("mac.notifications.permission.settings", "Open Settings") : nil,
+                    action: openAction,
+                    dismiss: { self.notificationFeedback = nil }
+                )
+                .macDisclosureTransition()
             }
             Toggle(isOn: $notificationsEnabled) {
                 HStack(spacing: 8) {
@@ -3700,94 +3044,45 @@ struct MacSettingsView: View {
     }
 
     private var notificationAuthorizationCard: some View {
-        HStack(spacing: 10) {
-            Image(systemName: notificationAuthorizationSymbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(notificationAuthorizationTint)
-                .frame(width: 28, height: 28)
-                .background(
-                    notificationAuthorizationTint.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.control)
-                )
-
+        let meta = notificationAuthorizationMeta
+        return HStack(spacing: 10) {
+            iconBadge(meta.symbol, color: meta.tint, size: 28, fontSize: 13, radius: MacDesignTokens.Radius.control)
             VStack(alignment: .leading, spacing: 2) {
-                Text(notificationAuthorizationTitle)
-                    .font(.system(size: 12.5, weight: .semibold))
-                Text(notificationAuthorizationDetail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(meta.title).font(.system(size: 12.5, weight: .semibold))
+                Text(meta.detail).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-
             Spacer(minLength: 12)
-
             if isUpdatingNotificationSettings {
-                ProgressView()
-                    .controlSize(.small)
+                ProgressView().controlSize(.small)
             } else if MacNotificationAuthorizationPolicy.needsSystemSettings(notificationAuthorizationStatus) {
-                Button(
-                    macSettingsText("mac.notifications.permission.settings", "Open Settings"),
-                    action: openNotificationSystemSettings
-                )
-                .controlSize(.small)
+                Button(macSettingsText("mac.notifications.permission.settings", "Open Settings"), action: openNotificationSystemSettings)
+                    .controlSize(.small)
             }
         }
         .padding(10)
-        .background(
-            notificationAuthorizationTint.opacity(0.055),
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel)
-                .stroke(notificationAuthorizationTint.opacity(0.14), lineWidth: 0.5)
-        }
-        .animation(
-            MacDesignTokens.Motion.responsive,
-            value: notificationAuthorizationStatus.rawValue
-        )
+        .background(meta.tint.opacity(0.055), in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel))
+        .overlay { RoundedRectangle(cornerRadius: MacDesignTokens.Radius.panel).stroke(meta.tint.opacity(0.14), lineWidth: 0.5) }
+        .animation(MacDesignTokens.Motion.responsive, value: notificationAuthorizationStatus.rawValue)
     }
 
-    private var notificationAuthorizationTitle: String {
+    private var notificationAuthorizationMeta: (title: String, detail: String, symbol: String, tint: Color) {
         switch notificationAuthorizationStatus {
         case .authorized, .provisional, .ephemeral:
-            macSettingsText("mac.notifications.status.enabled", "Notifications enabled")
+            return (macSettingsText("mac.notifications.status.enabled", "Notifications enabled"),
+                    macSettingsText("mac.settings.notifications.permission_enabled_detail", "Nola can deliver selected events while the app is in the background."),
+                    "checkmark.circle.fill", .green)
         case .denied:
-            macSettingsText("mac.notifications.status.disabled", "Notifications disabled")
+            return (macSettingsText("mac.notifications.status.disabled", "Notifications disabled"),
+                    macSettingsText("mac.settings.notifications.permission_denied_detail", "macOS is blocking delivery. Change the permission in System Settings to enable it."),
+                    "bell.slash.fill", .orange)
         case .notDetermined:
-            macSettingsText("mac.notifications.status.unconfigured", "Notifications not configured")
+            return (macSettingsText("mac.notifications.status.unconfigured", "Notifications not configured"),
+                    macSettingsText("mac.settings.notifications.permission_not_requested_detail", "Turn on notifications below to request permission from macOS."),
+                    "bell.badge", MacDesignColor.brand)
         @unknown default:
-            macSettingsText("mac.notifications.status.unavailable", "Notification status unavailable")
-        }
-    }
-
-    private var notificationAuthorizationDetail: String {
-        switch notificationAuthorizationStatus {
-        case .authorized, .provisional, .ephemeral:
-            macSettingsText("mac.settings.notifications.permission_enabled_detail", "Nola can deliver selected events while the app is in the background.")
-        case .denied:
-            macSettingsText("mac.settings.notifications.permission_denied_detail", "macOS is blocking delivery. Change the permission in System Settings to enable it.")
-        case .notDetermined:
-            macSettingsText("mac.settings.notifications.permission_not_requested_detail", "Turn on notifications below to request permission from macOS.")
-        @unknown default:
-            macSettingsText("mac.settings.notifications.permission_unknown_detail", "Nola could not read the current macOS notification permission.")
-        }
-    }
-
-    private var notificationAuthorizationSymbol: String {
-        switch notificationAuthorizationStatus {
-        case .authorized, .provisional, .ephemeral: "checkmark.circle.fill"
-        case .denied: "bell.slash.fill"
-        case .notDetermined: "bell.badge"
-        @unknown default: "exclamationmark.triangle.fill"
-        }
-    }
-
-    private var notificationAuthorizationTint: Color {
-        switch notificationAuthorizationStatus {
-        case .authorized, .provisional, .ephemeral: .green
-        case .denied: .orange
-        case .notDetermined: MacDesignColor.brand
-        @unknown default: .secondary
+            return (macSettingsText("mac.notifications.status.unavailable", "Notification status unavailable"),
+                    macSettingsText("mac.settings.notifications.permission_unknown_detail", "Nola could not read the current macOS notification permission."),
+                    "exclamationmark.triangle.fill", .secondary)
         }
     }
 
@@ -3927,108 +3222,54 @@ struct MacApplicationStartupGate<Content: View>: View {
             if ready {
                 content()
             } else if let failure {
+                let incompatible = isIncompatible(failure)
                 VStack(alignment: .leading, spacing: 16) {
-                    Label(
-                        isIncompatible(failure)
-                            ? String(localized: "mac.startup.incompatible.title", table: "Startup")
-                            : String(localized: "mac.startup.failure.title"),
-                        systemImage: isIncompatible(failure)
-                            ? "externaldrive.badge.exclamationmark"
-                            : "exclamationmark.triangle"
-                    )
+                    Label(incompatible ? String(localized: "mac.startup.incompatible.title", table: "Startup") : String(localized: "mac.startup.failure.title"),
+                          systemImage: incompatible ? "externaldrive.badge.exclamationmark" : "exclamationmark.triangle")
                         .font(.title2)
-                    Text(
-                        isIncompatible(failure)
-                            ? String(localized: "mac.startup.incompatible.message", table: "Startup")
-                            : String(localized: "mac.startup.failure.message")
-                    )
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if isIncompatible(failure) {
-                        Text(
-                            String(
-                                format: String(
-                                    localized: "mac.startup.incompatible.archive_location",
-                                    table: "Startup"
-                                ),
-                                recoveryArchiveRoot.path
-                            )
-                        )
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    Text(incompatible ? String(localized: "mac.startup.incompatible.message", table: "Startup") : String(localized: "mac.startup.failure.message"))
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if incompatible {
+                        Text(String(format: String(localized: "mac.startup.incompatible.archive_location", table: "Startup"), recoveryArchiveRoot.path))
+                            .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     DisclosureGroup("mac.startup.failure.details") {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(verbatim: failure.localizedDescription)
-                                Text(verbatim: applicationPort.databaseURL.path)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
+                                Text(verbatim: applicationPort.databaseURL.path).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(.vertical, 8)
                         }
                         .frame(maxHeight: 160)
                     }
                     .disclosureGroupStyle(MacRowDisclosureStyle())
                     HStack(spacing: 12) {
-                        if isIncompatible(failure) {
-                            Button {
-                                recoveryRequested = true
-                                self.failure = nil
-                                attempt += 1
-                            } label: {
+                        if incompatible {
+                            Button { recoveryRequested = true; self.failure = nil; attempt += 1 } label: {
                                 Text("mac.startup.incompatible.recover", tableName: "Startup")
                             }
-                            .buttonStyle(.nolaProminent)
-                            .accessibilityIdentifier("mac.startup.recover")
-                            .keyboardShortcut(.defaultAction)
-                        }
-                        if isIncompatible(failure) {
-                            Button {
-                                self.failure = nil
-                                attempt += 1
-                            } label: {
-                                Text("mac.startup.failure.retry")
-                                    .font(.body.weight(.medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 9)
+                            .buttonStyle(.nolaProminent).accessibilityIdentifier("mac.startup.recover").keyboardShortcut(.defaultAction)
+
+                            Button { self.failure = nil; attempt += 1 } label: {
+                                Text("mac.startup.failure.retry").font(.body.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 9)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("mac.startup.retry")
+                            .buttonStyle(.plain).accessibilityIdentifier("mac.startup.retry")
                         } else {
-                            Button {
-                                self.failure = nil
-                                attempt += 1
-                            } label: {
+                            Button { self.failure = nil; attempt += 1 } label: {
                                 Text("mac.startup.failure.retry")
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(MacDesignColor.onPrimaryAction)
-                                    .padding(.horizontal, 18)
-                                    .padding(.vertical, 9)
-                                    .background(
-                                        MacDesignColor.primaryAction,
-                                        in: RoundedRectangle(cornerRadius: 8)
-                                    )
+                                    .font(.body.weight(.medium)).foregroundStyle(MacDesignColor.onPrimaryAction)
+                                    .padding(.horizontal, 18).padding(.vertical, 9)
+                                    .background(MacDesignColor.primaryAction, in: RoundedRectangle(cornerRadius: 8))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("mac.startup.retry")
-                            .keyboardShortcut(.defaultAction)
-                        }
-                        if !isIncompatible(failure) {
+                            .buttonStyle(.plain).accessibilityIdentifier("mac.startup.retry").keyboardShortcut(.defaultAction)
                             Spacer(minLength: 0)
                         }
                     }
                 }
-                .padding(32)
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(32).frame(maxWidth: 640).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView()
-                    .accessibilityLabel("Nola")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProgressView().accessibilityLabel("Nola").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .background(MacPageBackground())
@@ -4036,21 +3277,13 @@ struct MacApplicationStartupGate<Content: View>: View {
             let port = applicationPort
             let shouldRecover = recoveryRequested
             recoveryRequested = false
-            let startupFailure = await Task.detached(priority: .userInitiated) {
-                () -> MacApplicationServiceError? in
+            let startupFailure = await Task.detached(priority: .userInitiated) { () -> MacApplicationServiceError? in
                 do {
-                    if shouldRecover {
-                        _ = try port.archiveIncompatibleStoreAndPrepare()
-                    } else {
-                        try port.prepare()
-                    }
+                    if shouldRecover { _ = try port.archiveIncompatibleStoreAndPrepare() } else { try port.prepare() }
                     try MacBuiltInSkillRegistry.synchronizeCatalog(store: port)
                     return nil
-                } catch let error as MacApplicationServiceError {
-                    return error
-                } catch {
-                    return .launchFailed(error.localizedDescription)
-                }
+                } catch let error as MacApplicationServiceError { return error }
+                catch { return .launchFailed(error.localizedDescription) }
             }.value
             guard !Task.isCancelled else { return }
             failure = startupFailure
@@ -4086,118 +3319,69 @@ struct MacRemoteWorkspaceBrowserSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image(systemName: "folder.badge.gearshape")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(MacDesignColor.brand)
+                Image(systemName: "folder.badge.gearshape").font(.system(size: 16, weight: .semibold)).foregroundStyle(MacDesignColor.brand)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(String(localized: "Browse Host Workspace Directories"))
-                        .font(.headline)
+                    Text(String(localized: "Browse Host Workspace Directories")).font(.headline)
                     Text(listing?.path ?? initialWorkspaceRoot ?? String(localized: "Shared Root Directories"))
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Button(String(localized: "Close")) {
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Button(String(localized: "Close")) { dismiss() }.buttonStyle(.bordered).controlSize(.small)
             }
 
             if !conversations.isEmpty {
                 Picker(String(localized: "Conversation"), selection: $selectedConversationID) {
                     ForEach(conversations, id: \.id) { conv in
-                        Text(conv.title.isEmpty ? conv.id : conv.title)
-                            .tag(conv.id)
+                        Text(conv.title.isEmpty ? conv.id : conv.title).tag(conv.id)
                     }
                 }
                 .pickerStyle(.menu)
             } else {
                 Text(String(localized: "Start a conversation to switch its Host workspace directory. You can still browse shared directories below."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             HStack(spacing: 8) {
                 if let listing, listing.path != nil {
-                    Button {
-                        Task { await loadDirectory(path: listing.parent) }
-                    } label: {
-                        Label(
-                            listing.parent == nil
-                                ? String(localized: "Shared Roots")
-                                : String(localized: "Up"),
-                            systemImage: "arrow.up.left"
-                        )
+                    Button { Task { await loadDirectory(path: listing.parent) } } label: {
+                        Label(listing.parent == nil ? String(localized: "Shared Roots") : String(localized: "Up"), systemImage: "arrow.up.left")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isLoading || isSwitching)
+                    .buttonStyle(.bordered).controlSize(.small).disabled(isLoading || isSwitching)
                 }
-
                 if let currentPath = listing?.path, !selectedConversationID.isEmpty {
-                    Button {
-                        Task { await switchWorkspace(to: currentPath) }
-                    } label: {
+                    Button { Task { await switchWorkspace(to: currentPath) } } label: {
                         Label(String(localized: "Use Current Directory"), systemImage: "checkmark.circle")
                     }
-                    .buttonStyle(.nolaProminent)
-                    .tint(MacDesignColor.brand)
-                    .controlSize(.small)
-                    .disabled(isLoading || isSwitching)
+                    .buttonStyle(.nolaProminent).tint(MacDesignColor.brand).controlSize(.small).disabled(isLoading || isSwitching)
                 }
-
                 Spacer()
-
                 if !selectedConversationID.isEmpty {
-                    Button(String(localized: "Use Default Workspace")) {
-                        Task { await switchWorkspace(to: "default") }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isLoading || isSwitching)
+                    Button(String(localized: "Use Default Workspace")) { Task { await switchWorkspace(to: "default") } }
+                        .buttonStyle(.bordered).controlSize(.small).disabled(isLoading || isSwitching)
                 }
             }
 
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(.red) }
 
             if let recent = listing?.recentWorkspaces, !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(String(localized: "Recent Workspaces"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    Text(String(localized: "Recent Workspaces")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(recent, id: \.self) { recentPath in
+                                let label = URL(fileURLWithPath: recentPath).lastPathComponent
                                 Button {
-                                    if !selectedConversationID.isEmpty {
-                                        Task { await switchWorkspace(to: recentPath) }
-                                    } else {
-                                        Task { await loadDirectory(path: recentPath) }
+                                    Task {
+                                        if !selectedConversationID.isEmpty { await switchWorkspace(to: recentPath) }
+                                        else { await loadDirectory(path: recentPath) }
                                     }
                                 } label: {
-                                    Label(
-                                        URL(fileURLWithPath: recentPath).lastPathComponent.isEmpty
-                                            ? recentPath
-                                            : URL(fileURLWithPath: recentPath).lastPathComponent,
-                                        systemImage: "clock.arrow.circlepath"
-                                    )
-                                    .font(.caption)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(MacDesignColor.subtleFill, in: Capsule())
-                                    .overlay {
-                                        Capsule().stroke(MacDesignColor.borderSubtle, lineWidth: 0.5)
-                                    }
+                                    Label(label.isEmpty ? recentPath : label, systemImage: "clock.arrow.circlepath")
+                                        .font(.caption).padding(.horizontal, 8).padding(.vertical, 4)
+                                        .background(MacDesignColor.subtleFill, in: Capsule())
+                                        .overlay { Capsule().stroke(MacDesignColor.borderSubtle, lineWidth: 0.5) }
                                 }
-                                .buttonStyle(.plain)
-                                .help(recentPath)
-                                .disabled(isLoading || isSwitching)
+                                .buttonStyle(.plain).help(recentPath).disabled(isLoading || isSwitching)
                             }
                         }
                     }
@@ -4206,75 +3390,42 @@ struct MacRemoteWorkspaceBrowserSheet: View {
 
             Group {
                 if isLoading && listing == nil {
-                    VStack {
-                        Spacer()
-                        ProgressView(String(localized: "Loading Host directories…"))
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
+                    ProgressView(String(localized: "Loading Host directories…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let entries = listing?.entries, !entries.isEmpty {
                     List(entries) { entry in
                         HStack(spacing: 10) {
                             Image(systemName: entry.isRoot ? "externaldrive" : "folder")
                                 .foregroundStyle(entry.isRoot ? MacDesignColor.brand : .secondary)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.name)
-                                    .font(.callout.weight(.medium))
-                                Text(entry.path)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                Text(entry.name).font(.callout.weight(.medium))
+                                Text(entry.path).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
-                            Button(String(localized: "Open")) {
-                                Task { await loadDirectory(path: entry.path) }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(isLoading || isSwitching)
+                            Button(String(localized: "Open")) { Task { await loadDirectory(path: entry.path) } }
+                                .buttonStyle(.bordered).controlSize(.small).disabled(isLoading || isSwitching)
                             if !selectedConversationID.isEmpty {
-                                Button(String(localized: "Select")) {
-                                    Task { await switchWorkspace(to: entry.path) }
-                                }
-                                .buttonStyle(.nolaProminent)
-                                .controlSize(.small)
-                                .disabled(isLoading || isSwitching)
+                                Button(String(localized: "Select")) { Task { await switchWorkspace(to: entry.path) } }
+                                    .buttonStyle(.nolaProminent).controlSize(.small).disabled(isLoading || isSwitching)
                             }
                         }
                         .padding(.vertical, 2)
                     }
                     .listStyle(.inset)
                 } else {
-                    VStack(spacing: 6) {
-                        Spacer()
-                        Text(String(localized: "No subdirectories available in this location."))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text(String(localized: "No subdirectories available in this location."))
+                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .frame(minHeight: 240, maxHeight: 340)
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(MacDesignColor.borderSubtle, lineWidth: 0.75)
-            }
+            .overlay { RoundedRectangle(cornerRadius: 8).stroke(MacDesignColor.borderSubtle, lineWidth: 0.75) }
 
             if let defaultDir = listing?.defaultWorkspaceDir, !defaultDir.isEmpty {
                 HStack(spacing: 6) {
-                    Text(String(localized: "Default workspace:"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(defaultDir)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    Text(String(localized: "Default workspace:")).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(defaultDir).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
                     if listing?.isScratchWorkspace == true {
-                        Text(String(localized: "Sandbox"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.orange)
+                        Text(String(localized: "Sandbox")).font(.caption2.weight(.semibold)).foregroundStyle(.orange)
                     }
                 }
             }
@@ -4283,12 +3434,10 @@ struct MacRemoteWorkspaceBrowserSheet: View {
         .frame(width: 580)
         .task {
             let loadedConversations = await Task.detached(priority: .userInitiated) {
-                ((try? MacApplicationPort.shared.listConversations()) ?? [])
-                    .sorted { $0.updatedAtMs > $1.updatedAtMs }
+                ((try? MacApplicationPort.shared.listConversations()) ?? []).sorted { $0.updatedAtMs > $1.updatedAtMs }
             }.value
             conversations = loadedConversations
-            if let preferred = initialConversationID,
-               loadedConversations.contains(where: { $0.id == preferred }) {
+            if let preferred = initialConversationID, loadedConversations.contains(where: { $0.id == preferred }) {
                 selectedConversationID = preferred
             } else if selectedConversationID.isEmpty, let first = loadedConversations.first {
                 selectedConversationID = first.id
@@ -4298,34 +3447,23 @@ struct MacRemoteWorkspaceBrowserSheet: View {
     }
 
     private func loadDirectory(path: String?) async {
-        isLoading = true
-        errorMessage = nil
+        isLoading = true; errorMessage = nil
         defer { isLoading = false }
         do {
-            listing = try await MacRemoteHostService.shared.fetchRemoteWorkspaceDirectories(
-                path: path,
-                configuration: configuration
-            )
-        } catch {
-            errorMessage = macRemoteHostUserFacingError(error)
-        }
+            listing = try await MacRemoteHostService.shared.fetchRemoteWorkspaceDirectories(path: path, configuration: configuration)
+        } catch { errorMessage = macRemoteHostUserFacingError(error) }
     }
 
     private func switchWorkspace(to workspaceRoot: String) async {
         guard !selectedConversationID.isEmpty else { return }
-        isSwitching = true
-        errorMessage = nil
+        isSwitching = true; errorMessage = nil
         defer { isSwitching = false }
         do {
             let result = try await MacRemoteHostService.shared.updateRemoteConversationWorkspace(
-                conversationId: selectedConversationID,
-                workspaceRoot: workspaceRoot,
-                configuration: configuration
+                conversationId: selectedConversationID, workspaceRoot: workspaceRoot, configuration: configuration
             )
             onSwitched(result.workspaceRoot, result.isScratch)
             dismiss()
-        } catch {
-            errorMessage = macRemoteHostUserFacingError(error)
-        }
+        } catch { errorMessage = macRemoteHostUserFacingError(error) }
     }
 }

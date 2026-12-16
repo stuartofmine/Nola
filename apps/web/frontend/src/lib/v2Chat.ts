@@ -103,6 +103,55 @@ const firstString = (...values: unknown[]): string | undefined =>
 const firstNum = (...values: unknown[]): number | undefined =>
     values.find((v): v is number => typeof v === 'number' && Number.isFinite(v));
 
+const mapObjList = <T>(raw: unknown, fn: (o: Obj, idx: number) => T | null | undefined): T[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: T[] = [];
+    raw.forEach((item, idx) => {
+        const o = asObj(item);
+        const mapped = o ? fn(o, idx) : null;
+        if (mapped != null) out.push(mapped);
+    });
+    return out;
+};
+
+const parseRiskLevel = (raw: unknown): 'normal' | 'high' | undefined =>
+    raw === 'high' ? 'high' : raw === 'normal' ? 'normal' : undefined;
+
+function parsePermissionPrompt(o: Obj): V2PermissionPrompt | null {
+    const requestId = pickNonBlank(o, 'requestId', 'request_id', 'id');
+    if (!requestId) return null;
+    return {
+        requestId,
+        tool: String(o.tool ?? o.tool_name ?? o.name ?? 'tool'),
+        reason: pickStr(o, 'reason', 'message') ?? '',
+        arguments: o.arguments ?? o.args,
+        riskLevel: parseRiskLevel(o.risk_level),
+        allowSessionGrant: pickBool(o, 'allow_session_grant', 'allowSessionGrant'),
+        targetPreview: pickNonBlank(o, 'target_preview'),
+        suggestedPrefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix),
+    };
+}
+
+function parseUserQuestion(o: Obj): V2UserQuestion | null {
+    const requestId = pickNonBlank(o, 'requestId', 'request_id', 'id');
+    if (!requestId) return null;
+    return {
+        requestId,
+        question: String(o.question ?? o.prompt ?? o.text ?? ''),
+        options: Array.isArray(o.options) ? o.options.map(String) : [],
+    };
+}
+
+async function openCheckedResponse(url: string, init: RequestInit, allow404 = false): Promise<Response | null> {
+    const response = await apiResponse(url, init);
+    if (!response.ok) {
+        if (allow404 && response.status === 404) return null;
+        const body = await response.json().catch(() => ({} as Record<string, unknown>));
+        throw apiErrorFromPayload(response.status, body);
+    }
+    return response;
+}
+
 const postJson = <T = unknown>(url: string, body: unknown = {}, signal?: AbortSignal) =>
     api<T>(url, { method: 'POST', body: JSON.stringify(body), signal });
 
@@ -283,20 +332,15 @@ export function parseV2ContextBreakdown(raw: unknown): V2ContextBreakdown | null
 }
 
 export function parseV2StageTimeline(raw: unknown): V2StageTimelineEntry[] {
-    if (!Array.isArray(raw)) return [];
-    const items: V2StageTimelineEntry[] = [];
-    for (const entry of raw) {
-        const o = asObj(entry);
-        const stage = o ? pickTrim(o, 'stage') : undefined;
-        if (!o || !stage) continue;
-        items.push({
+    return mapObjList(raw, o => {
+        const stage = pickTrim(o, 'stage');
+        return stage ? {
             stage,
             started_at_ms: readOptionalMs(o.started_at_ms ?? o.startedAtMs),
             finished_at_ms: readOptionalMs(o.finished_at_ms ?? o.finishedAtMs),
             step_count: pickNonNegInt(o, 'step_count', 'stepCount'),
-        });
-    }
-    return items;
+        } : null;
+    });
 }
 
 export function emptyV2TokenUsage(): V2TokenUsage {
@@ -617,28 +661,28 @@ export function reconcileCanonicalMessages(
         return { messages: incoming.map(m => ({ ...m })), reasoningOpenByMessage };
     }
 
-    const prevById = new Map<string, V2Message>();
-    for (const prev of previous) {
-        prevById.set(prev.id, prev);
-    }
+    const prevById = new Map(previous.map(prev => [prev.id, prev]));
     const incomingIds = new Set(incoming.map(m => m.id));
     const result: V2Message[] = incoming.map(m => ({ ...m }));
     const matchedIncomingIndices = new Set<number>();
     const usedRenderKeys = new Set<string>();
     const idMigrations: Array<[string, string]> = [];
+    const inheritPrev = (prev: V2Message, target: V2Message) => {
+        const key = messageRenderKey(prev);
+        if (!usedRenderKeys.has(key)) {
+            target.renderKey = key;
+            usedRenderKeys.add(key);
+        }
+        if (prev.role === 'assistant' && prev.reasoning?.trim() && !target.reasoning?.trim()) {
+            target.reasoning = prev.reasoning;
+        }
+    };
 
     for (let i = 0; i < result.length; i += 1) {
         const prev = prevById.get(result[i].id);
         if (!prev) continue;
         matchedIncomingIndices.add(i);
-        const key = messageRenderKey(prev);
-        if (!usedRenderKeys.has(key)) {
-            result[i].renderKey = key;
-            usedRenderKeys.add(key);
-        }
-        if (prev.role === 'assistant' && prev.reasoning?.trim() && !result[i].reasoning?.trim()) {
-            result[i].reasoning = prev.reasoning;
-        }
+        inheritPrev(prev, result[i]);
     }
 
     const unmatchedOptimistic = previous.filter(
@@ -650,27 +694,15 @@ export function reconcileCanonicalMessages(
             const prev = unmatchedOptimistic[p];
             let matchIdx = -1;
             for (let i = result.length - 1; i >= 0; i -= 1) {
-                if (matchedIncomingIndices.has(i) || pairedIncoming.has(i)) continue;
-                if (result[i].role === prev.role) {
+                if (!matchedIncomingIndices.has(i) && !pairedIncoming.has(i) && result[i].role === prev.role) {
                     matchIdx = i;
                     break;
                 }
             }
             if (matchIdx < 0) continue;
             pairedIncoming.add(matchIdx);
-            const key = messageRenderKey(prev);
-            if (!usedRenderKeys.has(key)) {
-                result[matchIdx].renderKey = key;
-                usedRenderKeys.add(key);
-            }
+            inheritPrev(prev, result[matchIdx]);
             idMigrations.push([prev.id, result[matchIdx].id]);
-            if (
-                prev.role === 'assistant' &&
-                prev.reasoning?.trim() &&
-                !result[matchIdx].reasoning?.trim()
-            ) {
-                result[matchIdx].reasoning = prev.reasoning;
-            }
         }
     }
 
@@ -807,84 +839,35 @@ export async function getV2Conversation(id: string, signal?: AbortSignal): Promi
     return parseChatConversation(await api(`${conversationUrl(id)}?header_only=true`, { signal }));
 }
 
-async function loadChatModels(signal?: AbortSignal) {
-    const [remoteRes, localRes] = await Promise.allSettled([
-        api<{
-            profiles?: Array<{
-                id?: string;
-                displayName?: string;
-                modelName?: string;
-                enabled?: boolean;
-                selected?: boolean;
-                capabilities?: string[];
-                reasoning?: ReasoningConfiguration;
-                endpoint?: { id?: string; enabled?: boolean; wireProtocol?: string };
-            }>;
-        }>('/api/model-profiles', { signal }),
-        api<{
-            models?: Array<{
-                id?: string;
-                displayName?: string;
-                name?: string;
-                runtime?: string;
-                installed?: boolean;
-                selected?: boolean;
-            }>;
-        }>('/api/local-models', { signal }),
-    ]);
-
-    const profiles = remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles)
-        ? remoteRes.value.profiles
-        : [];
-    const models = localRes.status === 'fulfilled' && Array.isArray(localRes.value.models)
-        ? localRes.value.models
-        : [];
-    return {
-        remote: profiles.filter(profile =>
-            profile.enabled !== false &&
-            profile.endpoint?.enabled !== false &&
-            (!profile.capabilities || profile.capabilities.includes('chat')),
-        ),
-        local: models.filter(model => model.installed === true),
-    };
-}
-
 export async function listV2ModelChoices(signal?: AbortSignal): Promise<V2ModelChoice[]> {
-    const { remote, local } = await loadChatModels(signal);
+    type RemoteItem = { id?: string; displayName?: string; modelName?: string; enabled?: boolean; selected?: boolean; capabilities?: string[]; reasoning?: ReasoningConfiguration; endpoint?: { id?: string; enabled?: boolean; wireProtocol?: string } };
+    type LocalItem = { id?: string; displayName?: string; name?: string; runtime?: string; installed?: boolean; selected?: boolean };
+    const [remoteRes, localRes] = await Promise.allSettled([
+        api<{ profiles?: RemoteItem[] }>('/api/model-profiles', { signal }),
+        api<{ models?: LocalItem[] }>('/api/local-models', { signal }),
+    ]);
     const choices: V2ModelChoice[] = [];
     const seen = new Set<string>();
+    const push = (c: V2ModelChoice) => { if (!seen.has(c.id)) { seen.add(c.id); choices.push(c); } };
 
-    for (const p of remote) {
-        if (!p.id) continue;
+    for (const p of (remoteRes.status === 'fulfilled' && Array.isArray(remoteRes.value.profiles) ? remoteRes.value.profiles : [])) {
+        if (!p.id || p.enabled === false || p.endpoint?.enabled === false || (p.capabilities && !p.capabilities.includes('chat'))) continue;
         const id = String(p.id);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        choices.push({
-            id,
-            displayName: String(p.displayName || p.modelName || p.id),
-            modelName: String(p.modelName || p.id),
+        push({
+            id, displayName: String(p.displayName || p.modelName || id), modelName: String(p.modelName || id),
             endpointId: String(p.endpoint?.id || ''),
             efforts: p.reasoning?.control === 'effort' ? reasoningOptions(p.reasoning, p.endpoint?.wireProtocol ?? '') : [],
-            selected: p.selected === true,
-            source: 'remote',
+            selected: p.selected === true, source: 'remote',
         });
     }
-
-    for (const m of local) {
-        if (!m.id) continue;
+    for (const m of (localRes.status === 'fulfilled' && Array.isArray(localRes.value.models) ? localRes.value.models : [])) {
+        if (!m.id || m.installed !== true) continue;
         const id = String(m.id);
-        if (seen.has(id)) continue;
-        seen.add(id);
-        choices.push({
-            id,
-            displayName: String(m.displayName || m.name || m.id),
-            modelName: String(m.name || m.id),
-            endpointId: String(m.runtime || 'local'),
-            selected: m.selected === true,
-            source: 'local',
+        push({
+            id, displayName: String(m.displayName || m.name || id), modelName: String(m.name || id),
+            endpointId: String(m.runtime || 'local'), selected: m.selected === true, source: 'local',
         });
     }
-
     return choices;
 }
 
@@ -906,12 +889,10 @@ function parseExpertReply(row: Obj, live = false): V2ExpertReply {
 }
 
 export function parseV2ExpertReplies(raw: unknown): V2ExpertReply[] {
-    if (!Array.isArray(raw)) return [];
-    return raw
-        .map(asObj)
-        .filter((row): row is Obj => row !== null)
-        .map(row => parseExpertReply(row))
-        .filter(reply => reply.content || reply.expertName);
+    return mapObjList(raw, row => {
+        const reply = parseExpertReply(row);
+        return reply.content || reply.expertName ? reply : null;
+    });
 }
 
 export async function loadV2MessagesWithUsage(
@@ -1064,21 +1045,14 @@ export async function getV2WorkspaceDiff(conversationId: string, signal?: AbortS
     const raw = await api<Obj>(`${conversationUrl(conversationId)}/workspace-review`, { signal });
     const review = pickObj(raw, 'review') ?? raw;
     const inventory = pickObj(review, 'inventory') ?? {};
-    const rawEntries = pickArr(inventory, 'entries') ?? pickArr(raw, 'entries') ?? [];
-    const entries = rawEntries
-        .map(asObj)
-        .filter((e): e is Obj => e !== null)
-        .map(e => ({
-            path: String(e.path ?? ''),
-            index: String(e.index_status ?? e.index ?? ''),
-            worktree: String(e.worktree_status ?? e.worktree ?? ''),
-        }))
-        .filter(e => e.path);
-    const files = (pickArr(raw, 'files') ?? [])
-        .map(asObj)
-        .filter((f): f is Obj => f !== null)
-        .map(f => ({ path: String(f.path ?? ''), size: Number(f.size ?? 0), isDir: f.is_dir === true || f.isDir === true }))
-        .filter(f => f.path);
+    const entries = mapObjList(pickArr(inventory, 'entries') ?? pickArr(raw, 'entries'), e => {
+        const path = String(e.path ?? '');
+        return path ? { path, index: String(e.index_status ?? e.index ?? ''), worktree: String(e.worktree_status ?? e.worktree ?? '') } : null;
+    });
+    const files = mapObjList(pickArr(raw, 'files'), f => {
+        const path = String(f.path ?? '');
+        return path ? { path, size: Number(f.size ?? 0), isDir: f.is_dir === true || f.isDir === true } : null;
+    });
     const readDiffText = (field: unknown): string =>
         typeof field === 'string' ? field : (pickStr(asObj(field) ?? {}, 'text') ?? '');
     return {
@@ -1094,8 +1068,7 @@ export async function getV2WorkspaceDiff(conversationId: string, signal?: AbortS
 
 export async function listV2WorkspaceCheckpoints(conversationId: string, signal?: AbortSignal): Promise<V2WorkspaceCheckpoint[]> {
     const res = await api<{ checkpoints?: unknown[] }>(`${conversationUrl(conversationId)}/workspace/checkpoints`, { signal });
-    return (Array.isArray(res.checkpoints) ? res.checkpoints : []).map((raw, idx) => {
-        const o = asObj(raw) ?? {};
+    return mapObjList(res.checkpoints, (o, idx) => {
         const id = String(o.id ?? o.checkpoint_id ?? `cp-${idx}`);
         const createdMs = pickNum(o, 'created_at_ms');
         return {
@@ -1324,38 +1297,21 @@ export function dispatchV2StreamFrame(
                 callbacks.onUiSurface?.(ev.snapshot as UiSnapshot);
             }
             break;
-        case 'permission_requested':
-            if (typeof ev.request_id === 'string') {
-                callbacks.onPermissionRequested?.({
-                    requestId: ev.request_id,
-                    tool: String(ev.tool ?? 'tool'),
-                    reason: typeof ev.reason === 'string' ? ev.reason : '',
-                    arguments: ev.arguments,
-                    riskLevel: ev.risk_level === 'high' ? 'high' : ev.risk_level === 'normal' ? 'normal' : undefined,
-                    allowSessionGrant: typeof ev.allow_session_grant === 'boolean' ? ev.allow_session_grant : undefined,
-                    targetPreview: typeof ev.target_preview === 'string' && ev.target_preview.trim() ? ev.target_preview : undefined,
-                    suggestedPrefix: parseSuggestedPrefix(ev.suggested_prefix ?? ev.suggestedPrefix),
-                });
-            }
+        case 'permission_requested': {
+            const prompt = parsePermissionPrompt(ev);
+            if (prompt) callbacks.onPermissionRequested?.(prompt);
             break;
+        }
         case 'permission_resolved':
-            if (typeof ev.request_id === 'string') {
-                callbacks.onPermissionResolved?.(ev.request_id);
-            }
+            if (typeof ev.request_id === 'string') callbacks.onPermissionResolved?.(ev.request_id);
             break;
-        case 'user_question':
-            if (typeof ev.request_id === 'string') {
-                callbacks.onUserQuestion?.({
-                    requestId: ev.request_id,
-                    question: String(ev.question ?? ''),
-                    options: Array.isArray(ev.options) ? ev.options.map(String) : [],
-                });
-            }
+        case 'user_question': {
+            const q = parseUserQuestion(ev);
+            if (q) callbacks.onUserQuestion?.(q);
             break;
+        }
         case 'user_question_resolved':
-            if (typeof ev.request_id === 'string') {
-                callbacks.onUserQuestionResolved?.(ev.request_id);
-            }
+            if (typeof ev.request_id === 'string') callbacks.onUserQuestionResolved?.(ev.request_id);
             break;
         case 'device_tool_request': {
             const requestId = pickNonBlank(ev, 'request_id', 'id', 'call_id');
@@ -1521,7 +1477,7 @@ export async function streamV2ChatMessage(
     signal?: AbortSignal,
     options: V2SendOptions = {},
 ): Promise<{ sawTerminalEvent: boolean }> {
-    const response = await apiResponse(`${conversationUrl(conversationId)}/messages`, {
+    const response = (await openCheckedResponse(`${conversationUrl(conversationId)}/messages`, {
         method: 'POST',
         body: JSON.stringify({
             content,
@@ -1541,11 +1497,7 @@ export async function streamV2ChatMessage(
         }),
         signal,
         headers: { Accept: 'text/event-stream' },
-    });
-    if (!response.ok) {
-        const body = await response.json().catch(() => ({} as Record<string, unknown>));
-        throw apiErrorFromPayload(response.status, body);
-    }
+    }))!;
     callbacks.onAccepted?.();
     let sawTerminalEvent = false;
 
@@ -1617,32 +1569,29 @@ function parseRoomItem(raw: unknown): V2AgentRoom | null {
 
 export async function fetchV2AgentRoomsDirectory(signal?: AbortSignal): Promise<V2AgentRoomsDirectory> {
     const res = await api<Obj>('/api/agent-rooms', { signal });
-    const roleTemplates: V2RoleTemplate[] = (pickArr(res, 'roleTemplates', 'role_templates') ?? [])
-        .map(asObj)
-        .filter((t): t is Obj => t !== null)
-        .map(t => {
-            const toolPack = pickObj(t, 'tool_pack');
-            const rawTools = pickArr(t, 'suggested_tools', 'suggestedTools') ?? (toolPack ? pickArr(toolPack, 'tools') : undefined) ?? [];
-            return {
-                id: String(t.id ?? ''),
-                name: String(t.name ?? t.title ?? t.id ?? ''),
-                description: pickStr(t, 'description'),
-                role: pickStr(t, 'role'),
-                systemPrompt: pickStr(t, 'system_prompt', 'prompt'),
-                suggestedTools: rawTools.map(String).filter(Boolean),
-            };
-        })
-        .filter(t => t.id);
-    const executionBackends: V2ExecutionBackendOption[] = (pickArr(res, 'executionBackends', 'execution_backends') ?? [])
-        .map(asObj)
-        .filter((b): b is Obj => b !== null)
-        .map(b => ({
-            id: String(b.id ?? ''),
-            displayName: String(b.display_name ?? b.displayName ?? b.id ?? ''),
-            kind: (b.kind === 'builtin' ? 'builtin' : 'external_cli') as 'builtin' | 'external_cli',
+    const roleTemplates = mapObjList<V2RoleTemplate>(pickArr(res, 'roleTemplates', 'role_templates'), t => {
+        const id = String(t.id ?? '');
+        if (!id) return null;
+        const toolPack = pickObj(t, 'tool_pack');
+        const rawTools = pickArr(t, 'suggested_tools', 'suggestedTools') ?? (toolPack ? pickArr(toolPack, 'tools') : undefined) ?? [];
+        return {
+            id,
+            name: String(t.name ?? t.title ?? id),
+            description: pickStr(t, 'description'),
+            role: pickStr(t, 'role'),
+            systemPrompt: pickStr(t, 'system_prompt', 'prompt'),
+            suggestedTools: rawTools.map(String).filter(Boolean),
+        };
+    });
+    const executionBackends = mapObjList<V2ExecutionBackendOption>(pickArr(res, 'executionBackends', 'execution_backends'), b => {
+        const id = String(b.id ?? '');
+        return id ? {
+            id,
+            displayName: String(b.display_name ?? b.displayName ?? id),
+            kind: b.kind === 'builtin' ? 'builtin' : 'external_cli',
             installed: b.installed !== false,
-        }))
-        .filter(b => b.id);
+        } : null;
+    });
     return {
         hostId: String(res.host_id ?? res.hostId ?? 'local'),
         rooms: (pickArr(res, 'rooms') ?? []).map(parseRoomItem).filter((r): r is V2AgentRoom => !!r),
@@ -1704,8 +1653,8 @@ export async function upsertV2Expert(
             },
         },
     };
-    await api('/api/agent-rooms', { method: 'POST', body: JSON.stringify(payload), signal });
-        return fetchV2AgentRoomsDirectory(signal);
+    await postJson('/api/agent-rooms', payload, signal);
+    return fetchV2AgentRoomsDirectory(signal);
 }
 
 export async function deleteV2Expert(expertId: string, signal?: AbortSignal): Promise<V2AgentRoomsDirectory> {
@@ -1713,13 +1662,7 @@ export async function deleteV2Expert(expertId: string, signal?: AbortSignal): Pr
         await api(`/api/agent-rooms/experts/${encodeURIComponent(expertId)}`, { method: 'DELETE', signal });
     } catch (cause) {
         if (cause instanceof ApiError && (cause.status === 404 || cause.status === 405)) {
-            await api('/api/agent-rooms', {
-                method: 'POST',
-                body: JSON.stringify({
-                    command: { type: 'delete_agent', input: { id: expertId, expert_id: expertId } },
-                }),
-                signal,
-            });
+            await postJson('/api/agent-rooms', { command: { type: 'delete_agent', input: { id: expertId, expert_id: expertId } } }, signal);
         } else {
             throw cause;
         }
@@ -1727,11 +1670,7 @@ export async function deleteV2Expert(expertId: string, signal?: AbortSignal): Pr
     return fetchV2AgentRoomsDirectory(signal);
 }
 
-export interface V2WorkspaceDirectoryEntry {
-    name: string;
-    path: string;
-    isRoot: boolean;
-}
+export interface V2WorkspaceDirectoryEntry { name: string; path: string; isRoot: boolean; }
 
 export interface V2WorkspaceDirectoryListing {
     path: string | null;
@@ -1743,28 +1682,20 @@ export interface V2WorkspaceDirectoryListing {
     recentWorkspaces: string[];
 }
 
-export async function listV2WorkspaceDirectories(
-    path?: string | null,
-    signal?: AbortSignal,
-): Promise<V2WorkspaceDirectoryListing> {
-    const query = path && path.trim() ? `?path=${encodeURIComponent(path.trim())}` : '';
-    const res = await api<Record<string, unknown>>(`/api/workspace/directories${query}`, { signal });
-    const rawEntries = Array.isArray(res.entries) ? res.entries : [];
+export async function listV2WorkspaceDirectories(path?: string | null, signal?: AbortSignal): Promise<V2WorkspaceDirectoryListing> {
+    const query = path?.trim() ? `?path=${encodeURIComponent(path.trim())}` : '';
+    const res = await api<Obj>(`/api/workspace/directories${query}`, { signal });
     return {
-        path: typeof res.path === 'string' ? res.path : null,
-        parent: typeof res.parent === 'string' ? res.parent : null,
-        entries: rawEntries
-            .filter((e): e is Record<string, unknown> => !!e && typeof e === 'object')
-            .map(e => ({
-                name: String(e.name ?? ''),
-                path: String(e.path ?? ''),
-                isRoot: e.is_root === true,
-            }))
-            .filter(e => e.path.length > 0),
-        sharedRootDirs: Array.isArray(res.shared_root_dirs) ? res.shared_root_dirs.map(String) : [],
-        defaultWorkspaceDir: typeof res.default_workspace_dir === 'string' ? res.default_workspace_dir : '',
+        path: pickStr(res, 'path') ?? null,
+        parent: pickStr(res, 'parent') ?? null,
+        entries: mapObjList(res.entries, e => {
+            const p = String(e.path ?? '');
+            return p ? { name: String(e.name ?? ''), path: p, isRoot: e.is_root === true } : null;
+        }),
+        sharedRootDirs: (pickArr(res, 'shared_root_dirs') ?? []).map(String),
+        defaultWorkspaceDir: pickStr(res, 'default_workspace_dir') ?? '',
         isScratchWorkspace: res.is_scratch_workspace === true,
-        recentWorkspaces: Array.isArray(res.recent_workspaces) ? res.recent_workspaces.map(String) : [],
+        recentWorkspaces: (pickArr(res, 'recent_workspaces') ?? []).map(String),
     };
 }
 
@@ -1772,12 +1703,9 @@ export async function updateV2ConversationWorkspace(
     conversationId: string,
     workspaceRoot: string,
 ): Promise<{ workspaceRoot: string; isScratchWorkspace: boolean }> {
-    const res = await api<Record<string, unknown>>(`${conversationUrl(conversationId)}/workspace`, {
-        method: 'PATCH',
-        body: JSON.stringify({ workspace_root: workspaceRoot }),
-    });
+    const res = await patchJson<Obj>(`${conversationUrl(conversationId)}/workspace`, { workspace_root: workspaceRoot });
     return {
-        workspaceRoot: typeof res.workspace_root === 'string' ? res.workspace_root : workspaceRoot,
+        workspaceRoot: pickStr(res, 'workspace_root') ?? workspaceRoot,
         isScratchWorkspace: res.is_scratch_workspace === true,
     };
 }
@@ -1786,27 +1714,24 @@ export async function listV2ConversationArtifacts(conversationId: string, signal
     return orOn404(async () => {
         const res = await api<Obj>(`${conversationUrl(conversationId)}/artifacts`, { signal });
         const raw = pickArr(res, 'artifacts', 'items') ?? (Array.isArray(res) ? (res as unknown[]) : []);
-        return raw
-            .map(asObj)
-            .filter((entry): entry is Obj => entry !== null)
-            .map((entry, idx) => {
-                const item = pickObj(entry, 'item') ?? entry;
-                const createdMs = firstNum(item.createdAtMs, item.created_at_ms, entry.createdAtMs, entry.created_at_ms);
-                const identityObj = pickObj(item, 'identity');
-                return {
-                    id: String(entry.id ?? item.id ?? item.artifact_id ?? item.artifactId ?? identityObj?.surface_id ?? (entry.seq != null ? `art-seq-${entry.seq}-${idx}` : `art-${idx}`)),
-                    title: String(item.title ?? item.name ?? item.filename ?? item.path ?? entry.title ?? entry.name ?? entry.path ?? item.summary ?? `Artifact ${idx + 1}`),
-                    kind: String(entry.kind ?? item.kind ?? item.type ?? 'file'),
-                    path: firstString(item.path, entry.path),
-                    mimeType: firstString(item.mimeType, item.mime_type, entry.mimeType, entry.mime_type),
-                    size: firstNum(item.size, item.byte_count, item.size_bytes, entry.size),
-                    content: firstString(item.content, item.text, entry.content),
-                    preview: firstString(item.preview, item.summary, entry.preview, entry.summary),
-                    createdAt: firstString(item.createdAt, item.created_at, entry.createdAt, entry.created_at) ??
-                        (createdMs !== undefined ? new Date(createdMs).toLocaleString() : undefined),
-                    messageId: firstString(item.messageId, item.message_id, entry.messageId, entry.message_id),
-                };
-            });
+        return mapObjList(raw, (entry, idx) => {
+            const item = pickObj(entry, 'item') ?? entry;
+            const createdMs = firstNum(item.createdAtMs, item.created_at_ms, entry.createdAtMs, entry.created_at_ms);
+            const identityObj = pickObj(item, 'identity');
+            return {
+                id: String(entry.id ?? item.id ?? item.artifact_id ?? item.artifactId ?? identityObj?.surface_id ?? (entry.seq != null ? `art-seq-${entry.seq}-${idx}` : `art-${idx}`)),
+                title: String(item.title ?? item.name ?? item.filename ?? item.path ?? entry.title ?? entry.name ?? entry.path ?? item.summary ?? `Artifact ${idx + 1}`),
+                kind: String(entry.kind ?? item.kind ?? item.type ?? 'file'),
+                path: firstString(item.path, entry.path),
+                mimeType: firstString(item.mimeType, item.mime_type, entry.mimeType, entry.mime_type),
+                size: firstNum(item.size, item.byte_count, item.size_bytes, entry.size),
+                content: firstString(item.content, item.text, entry.content),
+                preview: firstString(item.preview, item.summary, entry.preview, entry.summary),
+                createdAt: firstString(item.createdAt, item.created_at, entry.createdAt, entry.created_at) ??
+                    (createdMs !== undefined ? new Date(createdMs).toLocaleString() : undefined),
+                messageId: firstString(item.messageId, item.message_id, entry.messageId, entry.message_id),
+            };
+        });
     }, []);
 }
 
@@ -1818,24 +1743,21 @@ export async function searchV2ConversationRecall(
     const trimmed = query.trim();
     if (!trimmed) return [];
     const res = await postJson<Obj>(`${conversationUrl(conversationId)}/recall`, { query: trimmed }, signal);
-    const raw = pickArr(res, 'hits', 'matches', 'events', 'results') ?? [];
-    return raw
-        .map(asObj)
-        .filter((item): item is Obj => item !== null)
-        .map((item, idx) => {
-            const payload = pickObj(item, 'payload') ?? item;
-            const seq = pickNum(item, 'seq');
-            const createdMs = pickNum(item, 'createdAtMs', 'created_at_ms');
-            return {
-                messageId: String(item.messageId ?? item.message_id ?? item.id ?? (seq != null ? `msg-${seq}` : `hit-${idx}`)),
-                seq,
-                ordinal: pickNum(item, 'message_ordinal') ?? (seq !== undefined ? seq : idx + 1),
-                role: String(item.role ?? payload.role ?? item.kind ?? 'message'),
-                snippet: String(item.snippet ?? item.text ?? payload.text ?? payload.content ?? payload.summary ?? ''),
-                timestamp: pickStr(item, 'createdAt', 'created_at') ?? (createdMs !== undefined ? new Date(createdMs).toLocaleString() : undefined),
-            };
-        })
-        .filter(h => h.snippet);
+    return mapObjList(pickArr(res, 'hits', 'matches', 'events', 'results'), (item, idx) => {
+        const payload = pickObj(item, 'payload') ?? item;
+        const snippet = String(item.snippet ?? item.text ?? payload.text ?? payload.content ?? payload.summary ?? '');
+        if (!snippet) return null;
+        const seq = pickNum(item, 'seq');
+        const createdMs = pickNum(item, 'createdAtMs', 'created_at_ms');
+        return {
+            messageId: String(item.messageId ?? item.message_id ?? item.id ?? (seq != null ? `msg-${seq}` : `hit-${idx}`)),
+            seq,
+            ordinal: pickNum(item, 'message_ordinal') ?? seq ?? idx + 1,
+            role: String(item.role ?? payload.role ?? item.kind ?? 'message'),
+            snippet,
+            timestamp: pickStr(item, 'createdAt', 'created_at') ?? (createdMs !== undefined ? new Date(createdMs).toLocaleString() : undefined),
+        };
+    });
 }
 
 export async function searchV2Documents(query: string, signal?: AbortSignal): Promise<V2DocumentSearchHit[]> {
@@ -1995,16 +1917,12 @@ export async function subscribeV2ConversationTasks(
     signal: AbortSignal,
 ): Promise<void> {
     // Supplying afterCursor selects Core's full task_list_v1 projection on every update.
-    const response = await apiResponse(`${conversationUrl(conversationId)}/tasks/events?afterCursor=${afterCursor}`, {
+    const response = await openCheckedResponse(`${conversationUrl(conversationId)}/tasks/events?afterCursor=${afterCursor}`, {
         method: 'GET',
         signal,
         headers: { Accept: 'text/event-stream, application/json' },
-    });
-    if (!response.ok) {
-        if (response.status === 404) return;
-        const body = await response.json().catch(() => ({} as Record<string, unknown>));
-        throw apiErrorFromPayload(response.status, body);
-    }
+    }, true);
+    if (!response) return;
 
     function applyProjection(event: Record<string, unknown>) {
         const owner = event.conversationId ?? event.conversation_id;
@@ -2123,29 +2041,10 @@ function parseTurnObservation(raw: unknown): V2TurnObservation {
     const toolCalls = parseV2ToolCalls(o.toolCalls ?? o.tool_calls, 'obs-tool');
     const rawPerm = ['pendingPermission', 'pending_permission', 'pendingPermissions', 'pending_permissions', 'permissions']
         .map(k => firstRecord(o[k])).find(Boolean) ?? null;
-    const permId = rawPerm ? pickNonBlank(rawPerm, 'requestId', 'request_id', 'id') : undefined;
-    const pendingPermission: V2PermissionPrompt | null = rawPerm && permId
-        ? {
-              requestId: permId,
-              tool: String(rawPerm.tool ?? rawPerm.tool_name ?? rawPerm.name ?? 'tool'),
-              reason: pickStr(rawPerm, 'reason', 'message') ?? '',
-              arguments: rawPerm.arguments ?? rawPerm.args,
-              riskLevel: rawPerm.risk_level === 'high' ? 'high' : rawPerm.risk_level === 'normal' ? 'normal' : undefined,
-              allowSessionGrant: pickBool(rawPerm, 'allow_session_grant', 'allowSessionGrant'),
-              targetPreview: pickStr(rawPerm, 'target_preview'),
-              suggestedPrefix: parseSuggestedPrefix(rawPerm.suggested_prefix ?? rawPerm.suggestedPrefix),
-          }
-        : null;
+    const pendingPermission = rawPerm ? parsePermissionPrompt(rawPerm) : null;
     const rawQ = ['pendingQuestion', 'pending_question', 'pendingQuestions', 'pending_questions', 'questions']
         .map(k => firstRecord(o[k])).find(Boolean) ?? null;
-    const qId = rawQ ? pickNonBlank(rawQ, 'requestId', 'request_id', 'id') : undefined;
-    const pendingQuestion: V2UserQuestion | null = rawQ && qId
-        ? {
-              requestId: qId,
-              question: String(rawQ.question ?? rawQ.prompt ?? rawQ.text ?? ''),
-              options: Array.isArray(rawQ.options) ? rawQ.options.map(String) : [],
-          }
-        : null;
+    const pendingQuestion = rawQ ? parseUserQuestion(rawQ) : null;
     const needsResponse = o.needsResponse === true || o.needs_response === true || Boolean(pendingPermission) || Boolean(pendingQuestion);
     const active = o.active === true || o.running === true || o.in_progress === true || o.inProgress === true ||
         needsResponse || ACTIVE_OBSERVE_STATUSES.has(status);
@@ -2208,16 +2107,12 @@ export async function streamV2ConversationObserve(
     callbacks: V2StreamCallbacks & { onSnapshot?: (obs: V2TurnObservation) => void },
     signal?: AbortSignal,
 ): Promise<void> {
-    const response = await apiResponse(`${conversationUrl(conversationId)}/observe`, {
+    const response = await openCheckedResponse(`${conversationUrl(conversationId)}/observe`, {
         method: 'GET',
         signal,
         headers: { Accept: 'text/event-stream, application/json' },
-    });
-    if (!response.ok) {
-        if (response.status === 404) return;
-        const body = await response.json().catch(() => ({} as Record<string, unknown>));
-        throw apiErrorFromPayload(response.status, body);
-    }
+    }, true);
+    if (!response) return;
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
         // Polling fallback when /observe returns JSON snapshots instead of SSE
@@ -2246,15 +2141,12 @@ export async function getV2BrowserState(signal?: AbortSignal): Promise<V2Browser
             managedConnected: Boolean(res.managed_connected ?? res.managedConnected ?? res.running ?? false),
             nativeConnected: Boolean(res.native_connected ?? res.nativeConnected ?? res.connected ?? false),
             previewUrl: pickStr(res, 'preview_url', 'previewUrl'),
-            pages: (pickArr(res, 'pages', 'tabs') ?? [])
-                .map(asObj)
-                .filter((p): p is Obj => p !== null)
-                .map((p, idx) => ({
-                    id: String(p.id ?? p.page_id ?? `page-${idx}`),
-                    title: String(p.title ?? p.url ?? 'Page'),
-                    url: String(p.url ?? ''),
-                    active: p.active === true,
-                })),
+            pages: mapObjList(pickArr(res, 'pages', 'tabs'), (p, idx) => ({
+                id: String(p.id ?? p.page_id ?? `page-${idx}`),
+                title: String(p.title ?? p.url ?? 'Page'),
+                url: String(p.url ?? ''),
+                active: p.active === true,
+            })),
         };
     } catch {
         return { managedAvailable: false, managedConnected: false, nativeConnected: false, pages: [] };
@@ -2358,28 +2250,15 @@ export function extractPendingInteractionsFromSnapshot(
 ): { permissions: V2PermissionPrompt[]; questions: V2UserQuestion[] } {
     const permissions: V2PermissionPrompt[] = [];
     const questions: V2UserQuestion[] = [];
-    if (!snapshot || !Array.isArray(snapshot.pending_interactions)) {
-        return { permissions, questions };
-    }
-    for (const item of snapshot.pending_interactions) {
-        if (!item || typeof item !== 'object' || !item.request_id) continue;
+    for (const item of snapshot?.pending_interactions ?? []) {
+        const o = asObj(item);
+        if (!o || !item?.request_id) continue;
         if (item.kind === 'approval') {
-            permissions.push({
-                requestId: item.request_id,
-                tool: item.tool_name ?? 'tool',
-                reason: item.reason ?? '',
-                arguments: item.arguments ?? {},
-                riskLevel: item.risk_level === 'high' ? 'high' : item.risk_level === 'normal' ? 'normal' : undefined,
-                allowSessionGrant: typeof item.allow_session_grant === 'boolean' ? item.allow_session_grant : undefined,
-                targetPreview: typeof item.target_preview === 'string' && item.target_preview.trim() ? item.target_preview : undefined,
-                suggestedPrefix: parseSuggestedPrefix(item.suggested_prefix),
-            });
+            const p = parsePermissionPrompt({ ...o, arguments: o.arguments ?? {} });
+            if (p) permissions.push(p);
         } else if (item.kind === 'user_question') {
-            questions.push({
-                requestId: item.request_id,
-                question: item.question ?? '',
-                options: Array.isArray(item.options) ? item.options.map(String) : [],
-            });
+            const q = parseUserQuestion(o);
+            if (q) questions.push(q);
         }
     }
     return { permissions, questions };
@@ -2487,29 +2366,25 @@ export function parseRuntimeSnapshot(fallbackConversationId: string, raw: Obj): 
         rawPhase === 'running' || rawPhase === 'waiting_interaction' || rawPhase === 'cancelling' || rawPhase === 'failed'
             ? rawPhase
             : 'idle';
-    const pending_interactions: V2RuntimePendingInteraction[] = [];
-    for (const item of pickArr(raw, 'pending_interactions') ?? []) {
-        const o = asObj(item);
-        const request_id = o ? String(o.request_id ?? '').trim() : '';
-        if (!o || !request_id) continue;
-        if (o.kind === 'approval' || o.kind === 'user_question' || o.kind === 'device_tool') {
-            pending_interactions.push({
-                kind: o.kind,
-                request_id,
-                conversation_id: String(o.conversation_id ?? fallbackConversationId),
-                tool_name: pickStr(o, 'tool_name'),
-                reason: pickStr(o, 'reason'),
-                risk_level: o.risk_level === 'high' ? 'high' : o.risk_level === 'normal' ? 'normal' : undefined,
-                allow_session_grant: pickBool(o, 'allow_session_grant'),
-                target_preview: pickNonBlank(o, 'target_preview'),
-                suggested_prefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix),
-                arguments: o.arguments,
-                question: pickStr(o, 'question'),
-                options: Array.isArray(o.options) ? o.options.map(String) : undefined,
-                expires_at_ms: pickNum(o, 'expires_at_ms'),
-            });
-        }
-    }
+    const pending_interactions = mapObjList<V2RuntimePendingInteraction>(pickArr(raw, 'pending_interactions'), o => {
+        const request_id = String(o.request_id ?? '').trim();
+        if (!request_id || (o.kind !== 'approval' && o.kind !== 'user_question' && o.kind !== 'device_tool')) return null;
+        return {
+            kind: o.kind,
+            request_id,
+            conversation_id: String(o.conversation_id ?? fallbackConversationId),
+            tool_name: pickStr(o, 'tool_name'),
+            reason: pickStr(o, 'reason'),
+            risk_level: parseRiskLevel(o.risk_level),
+            allow_session_grant: pickBool(o, 'allow_session_grant'),
+            target_preview: pickNonBlank(o, 'target_preview'),
+            suggested_prefix: parseSuggestedPrefix(o.suggested_prefix ?? o.suggestedPrefix),
+            arguments: o.arguments,
+            question: pickStr(o, 'question'),
+            options: Array.isArray(o.options) ? o.options.map(String) : undefined,
+            expires_at_ms: pickNum(o, 'expires_at_ms'),
+        };
+    });
     const lt = pickObj(raw, 'live_turn');
     const live_turn: V2LiveTurnSnapshot | null = lt
         ? (() => {

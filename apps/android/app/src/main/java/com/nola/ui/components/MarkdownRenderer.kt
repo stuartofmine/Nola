@@ -9,47 +9,33 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.TextView
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.WrapText
-import androidx.compose.material3.IconToggleButton
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.ui.platform.testTag
-import com.nola.ui.screen.chat.MessageCopyAction
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,50 +45,42 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import com.nola.data.local.CorePresentationPolicy
-import com.nola.ui.screen.chat.isExternalAnswerSource
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import com.nola.R
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import io.noties.markwon.Markwon
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.nola.R
+import com.nola.agent.trace.StreamingMarkdownProjectionCache
+import com.nola.data.local.CorePresentationPolicy
+import com.nola.ui.screen.chat.MessageCopyAction
+import com.nola.ui.screen.chat.isExternalAnswerSource
 import io.noties.markwon.AbstractMarkwonPlugin
+import io.noties.markwon.Markwon
 import io.noties.markwon.SoftBreakAddsNewLinePlugin
 import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.ext.latex.JLatexAsyncDrawableSpan
@@ -111,13 +89,10 @@ import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 import io.noties.markwon.ext.tables.TableTheme
 import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import com.nola.agent.trace.StreamingMarkdownProjectionCache
 
 /**
  * Renders markdown text using Compose. Supports:
@@ -325,6 +300,99 @@ private fun splitMermaidSegments(markdown: String): List<MarkdownSegment> {
     return segments.ifEmpty { listOf(MarkdownSegment.Markdown(markdown)) }
 }
 
+@Composable
+private fun DiagramToolbarChip(
+    label: String,
+    onClick: () -> Unit,
+    style: TextStyle,
+    color: Color,
+    horizontalPadding: Dp = 8.dp,
+    verticalPadding: Dp = 4.dp,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+    ) {
+        Text(label, style = style, color = color)
+    }
+}
+
+@Composable
+private fun MermaidToolbar(
+    zoom: Float,
+    maxZoom: Float,
+    onZoomChange: (Float) -> Unit,
+    copied: Boolean,
+    copyLabel: String,
+    copiedLabel: String,
+    onCopy: () -> Unit,
+    endIcon: String,
+    onEndClick: () -> Unit,
+    modal: Boolean,
+) {
+    val contentColor = if (modal) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    val iconStyle = if (modal) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelMedium
+    val labelStyle = if (modal) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
+    val hPad = if (modal) 10.dp else 8.dp
+    val vPad = if (modal) 6.dp else 4.dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (modal) 0.6f else 0.45f))
+            .padding(horizontal = if (modal) 14.dp else 10.dp, vertical = if (modal) 10.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("Mermaid", style = if (modal) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelSmall, color = contentColor)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (modal) 8.dp else 4.dp),
+        ) {
+            DiagramToolbarChip("−", { onZoomChange((zoom - 0.2f).coerceAtLeast(0.6f)) }, iconStyle, contentColor, hPad, vPad)
+            DiagramToolbarChip("${(zoom * 100).toInt()}%", { onZoomChange(1.0f) }, labelStyle, contentColor, if (modal) 8.dp else 6.dp, vPad)
+            DiagramToolbarChip("+", { onZoomChange((zoom + 0.2f).coerceAtMost(maxZoom)) }, iconStyle, contentColor, hPad, vPad)
+            DiagramToolbarChip(
+                if (copied) copiedLabel else copyLabel,
+                onCopy,
+                labelStyle,
+                if (copied) MaterialTheme.colorScheme.primary else contentColor,
+                hPad,
+                vPad,
+            )
+            DiagramToolbarChip(endIcon, onEndClick, iconStyle, contentColor, hPad, vPad)
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Suppress("DEPRECATION")
+private fun createSandboxedDiagramWebView(
+    context: Context,
+    javaScriptEnabled: Boolean,
+    builtInZoomControls: Boolean,
+    useWideViewPort: Boolean,
+    configure: WebView.() -> Unit = {},
+): WebView = WebView(context).apply {
+    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+    webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean = true
+        @Deprecated("Deprecated in Java")
+        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+    }
+    settings.javaScriptEnabled = javaScriptEnabled
+    settings.domStorageEnabled = false
+    settings.allowFileAccess = false
+    settings.allowContentAccess = false
+    settings.allowFileAccessFromFileURLs = false
+    settings.allowUniversalAccessFromFileURLs = false
+    settings.useWideViewPort = useWideViewPort
+    settings.builtInZoomControls = builtInZoomControls
+    settings.displayZoomControls = false
+    configure()
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
 @Composable
@@ -345,9 +413,13 @@ private fun MermaidDiagramView(
         var copied by remember { mutableStateOf(false) }
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
         val clipboard = LocalClipboardManager.current
-        val copyLabel = stringResource(com.nola.R.string.chat_message_action_copy)
-        val copiedLabel = stringResource(com.nola.R.string.chat_message_copied)
+        val copyLabel = stringResource(R.string.chat_message_action_copy)
+        val copiedLabel = stringResource(R.string.chat_message_copied)
         val shape = RoundedCornerShape(NolaRadius.md)
+        val copySource = {
+            clipboard.setText(AnnotatedString(source))
+            copied = true
+        }
 
         LaunchedEffect(copied) {
             if (copied) {
@@ -355,7 +427,6 @@ private fun MermaidDiagramView(
                 copied = false
             }
         }
-
         LaunchedEffect(zoom) {
             webViewRef?.evaluateJavascript("window.__setZoom && window.__setZoom($zoom);", null)
         }
@@ -367,102 +438,20 @@ private fun MermaidDiagramView(
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.035f))
                 .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f), shape)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Mermaid",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { zoom = (zoom - 0.2f).coerceAtLeast(0.6f) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("−", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { zoom = 1.0f }
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                    ) {
-                        Text("${(zoom * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { zoom = (zoom + 0.2f).coerceAtMost(2.4f) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("+", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(source))
-                                copied = true
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            if (copied) copiedLabel else copyLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { isExpanded = true }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("⤢", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
+            MermaidToolbar(
+                zoom = zoom, maxZoom = 2.4f, onZoomChange = { zoom = it },
+                copied = copied, copyLabel = copyLabel, copiedLabel = copiedLabel, onCopy = copySource,
+                endIcon = "⤢", onEndClick = { isExpanded = true }, modal = false,
+            )
             AndroidView(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(diagramHeight)
-                    .heightIn(min = 200.dp, max = 560.dp),
+                modifier = Modifier.fillMaxWidth().height(diagramHeight).heightIn(min = 200.dp, max = 560.dp),
                 factory = { context ->
-                    WebView(context).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: android.webkit.WebResourceRequest?
-                            ): Boolean = true
-
-                            @Deprecated("Deprecated in Java")
-                            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
-                        }
+                    createSandboxedDiagramWebView(context, javaScriptEnabled = true, builtInZoomControls = false, useWideViewPort = true) {
                         isVerticalScrollBarEnabled = true
                         isHorizontalScrollBarEnabled = true
                         overScrollMode = WebView.OVER_SCROLL_NEVER
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = false
                         settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.allowFileAccessFromFileURLs = false
-                        settings.allowUniversalAccessFromFileURLs = false
                         settings.loadWithOverviewMode = false
-                        settings.useWideViewPort = true
                         addJavascriptInterface(MermaidHeightBridge { heightDp ->
                             val boundedDp = heightDp.coerceIn(200, 560)
                             if (lastHeightDp == 0 || abs(boundedDp - lastHeightDp) >= 4) {
@@ -486,121 +475,34 @@ private fun MermaidDiagramView(
                     webView.loadDataWithBaseURL(
                         "file:///android_asset/vendor/mermaid/",
                         mermaidHtml(source, mermaidTheme, textColor, interactiveViewport = false),
-                        "text/html",
-                        "UTF-8",
-                        null
+                        "text/html", "UTF-8", null,
                     )
                 }
             )
         }
 
         if (isExpanded) {
-            Dialog(
-                onDismissRequest = { isExpanded = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
-            ) {
+            Dialog(onDismissRequest = { isExpanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
                 var modalZoom by remember { mutableStateOf(1.0f) }
                 var modalWebView by remember { mutableStateOf<WebView?>(null) }
                 LaunchedEffect(modalZoom) {
                     modalWebView?.evaluateJavascript("window.__setZoom && window.__setZoom($modalZoom);", null)
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surface)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("Mermaid", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { modalZoom = (modalZoom - 0.2f).coerceAtLeast(0.6f) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("−", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { modalZoom = 1.0f }
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                Text("${(modalZoom * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { modalZoom = (modalZoom + 0.2f).coerceAtMost(2.6f) }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("+", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(source))
-                                        copied = true
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    if (copied) copiedLabel else copyLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { isExpanded = false }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("✕", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
+                Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                    MermaidToolbar(
+                        zoom = modalZoom, maxZoom = 2.6f, onZoomChange = { modalZoom = it },
+                        copied = copied, copyLabel = copyLabel, copiedLabel = copiedLabel, onCopy = copySource,
+                        endIcon = "✕", onEndClick = { isExpanded = false }, modal = true,
+                    )
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { context ->
-                            WebView(context).apply {
-                                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: android.webkit.WebResourceRequest?
-                                    ): Boolean = true
-
-                                    @Deprecated("Deprecated in Java")
-                                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
-                                }
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.allowFileAccessFromFileURLs = false
-                                settings.allowUniversalAccessFromFileURLs = false
-                                settings.useWideViewPort = true
-                                settings.builtInZoomControls = true
-                                settings.displayZoomControls = false
+                            createSandboxedDiagramWebView(context, javaScriptEnabled = true, builtInZoomControls = true, useWideViewPort = true) {
                                 modalWebView = this
                                 loadDataWithBaseURL(
                                     "file:///android_asset/vendor/mermaid/",
                                     mermaidHtml(source, mermaidTheme, textColor, interactiveViewport = true),
-                                    "text/html",
-                                    "UTF-8",
-                                    null
+                                    "text/html", "UTF-8", null,
                                 )
                             }
                         },
@@ -863,44 +765,17 @@ private fun SafeSvgDiagramView(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { backdropOverride = !dark }
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = if (dark) "☀" else "☾",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            DiagramToolbarChip(
+                label = if (dark) "☀" else "☾",
+                onClick = { backdropOverride = !dark },
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         AndroidView(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(boundedHeight),
+            modifier = Modifier.fillMaxWidth().height(boundedHeight),
             factory = { context ->
-                WebView(context).apply {
-                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: android.webkit.WebResourceRequest?
-                        ): Boolean = true
-
-                        @Deprecated("Deprecated in Java")
-                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
-                    }
-                    settings.javaScriptEnabled = false
-                    settings.domStorageEnabled = false
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.allowFileAccessFromFileURLs = false
-                    settings.allowUniversalAccessFromFileURLs = false
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                }
+                createSandboxedDiagramWebView(context, javaScriptEnabled = false, builtInZoomControls = true, useWideViewPort = false)
             },
             onRelease = { webView ->
                 webView.stopLoading()
@@ -1047,21 +922,14 @@ private object MarkwonCache {
                 override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
                         val viewContext = view.context
-                        if (!isSafeHttpLinkDestination(link)) {
-                            android.widget.Toast.makeText(
-                                viewContext,
-                                viewContext.getString(R.string.common_open_link_failed),
-                                android.widget.Toast.LENGTH_SHORT,
-                            ).show()
-                            return@linkResolver
-                        }
-                        runCatching {
+                        val opened = isSafeHttpLinkDestination(link) && runCatching {
                             val intent = android.content.Intent(
                                 android.content.Intent.ACTION_VIEW,
                                 android.net.Uri.parse(link),
                             ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                             viewContext.startActivity(intent)
-                        }.onFailure {
+                        }.isSuccess
+                        if (!opened) {
                             android.widget.Toast.makeText(
                                 viewContext,
                                 viewContext.getString(R.string.common_open_link_failed),

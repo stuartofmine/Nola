@@ -164,20 +164,11 @@ fun ConversationListScreen(
                 )
             },
             confirmButton = {
-                androidx.compose.material3.Button(
-                    onClick = {
-                        onRenameConversation(targetId, renameDraft)
-                        renameTargetId = null
-                    },
+                com.nola.ui.components.NolaActionButton(
+                    onClick = { onRenameConversation(targetId, renameDraft); renameTargetId = null },
                     enabled = renameEnabled,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = renameEnabled),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.common_save))
-                }
+                ) { Text(stringResource(R.string.common_save)) }
             },
             dismissButton = {
                 TextButton(onClick = { renameTargetId = null }) {
@@ -204,19 +195,11 @@ fun ConversationListScreen(
                 )
             },
             confirmButton = {
-                androidx.compose.material3.Button(
-                    onClick = {
-                        onDeleteConversation(target.id)
-                        deleteTargetId = null
-                    },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                com.nola.ui.components.NolaActionButton(
+                    onClick = { onDeleteConversation(target.id); deleteTargetId = null },
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.common_delete))
-                }
+                ) { Text(stringResource(R.string.common_delete)) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTargetId = null }) {

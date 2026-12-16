@@ -1244,24 +1244,3 @@ struct MacComposerView: View {
         }
     }
 }
-
-/// A recognition session owns only its appended range. User edits revoke that
-/// ownership rather than being overwritten by a later partial recognition.
-nonisolated struct MacDictationDraft {
-    private let original: String
-    private let conversationID: String
-    private(set) var lastApplied: String
-
-    init(draft: String = "", conversationID: String = "") {
-        self.conversationID = conversationID
-        original = draft
-        lastApplied = draft
-    }
-
-    mutating func applying(_ transcript: String, currentDraft: String, conversationID: String = "") -> String? {
-        guard self.conversationID == conversationID, currentDraft == lastApplied else { return nil }
-        let separator = original.isEmpty || original.last?.isWhitespace == true ? "" : " "
-        lastApplied = original + separator + transcript
-        return lastApplied
-    }
-}

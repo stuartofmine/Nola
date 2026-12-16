@@ -1588,12 +1588,19 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
     private func journalRequest<Result: Decodable & Sendable>(
         _ input: MacAssistantJournalReadRequest, configuration: MacRemoteHostConfiguration
     ) async throws -> Result {
+        try await authenticatedReadEncodable(input, path: "chat/conversations", configuration: configuration)
+    }
+
+    private func authenticatedReadEncodable<Input: Encodable, Result: Decodable & Sendable>(
+        _ input: Input, path: String, configuration: MacRemoteHostConfiguration,
+        responseByteLimit: Int = 512 * 1024, requestByteLimit: Int = 64 * 1024, expertRoomEnvelope: Bool = false
+    ) async throws -> Result {
         let inputData = try JSONEncoder().encode(input)
-        guard inputData.count <= 64 * 1024,
+        guard inputData.count <= requestByteLimit,
               let payload = try JSONSerialization.jsonObject(with: inputData) as? [String: Any] else {
             throw MacRemoteHostError.invalidResponse
         }
-        return try await authenticatedRead(payload, path: "chat/conversations", configuration: configuration)
+        return try await authenticatedRead(payload, path: path, configuration: configuration, responseByteLimit: responseByteLimit, requestByteLimit: requestByteLimit, expertRoomEnvelope: expertRoomEnvelope)
     }
 
     private func authenticatedGetRead<Result: Decodable & Sendable>(
@@ -1666,83 +1673,70 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
 
     func expertRooms(command: MacCanonicalJSONValue, target: MacRemoteSubmissionTarget) async throws -> AppleExpertRoomHostResponse<MacCanonicalJSONValue> {
         guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-        var body: [String: Any] = ["expected_host_id": host,
-            "command": try JSONSerialization.jsonObject(with: JSONEncoder().encode(command))]
-        body["expected_source_store_epoch"] = target.expectedSourceStoreEpoch
-        let value: AppleExpertRoomHostResponse<MacCanonicalJSONValue> = try await authenticatedRead(body,
+        let value: AppleExpertRoomHostResponse<MacCanonicalJSONValue> = try await authenticatedReadEncodable(
+            ApplePairedUIRequests.ExpertRooms(expected_host_id: host, expected_source_store_epoch: target.expectedSourceStoreEpoch, command: command),
             path: "agent-rooms", configuration: target.configuration, expertRoomEnvelope: true)
         try value.validate(hostID: host, expectedEpoch: target.expectedSourceStoreEpoch)
         return value
     }
 
     func queuedUIInput(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> MacUIQueueState {
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-        guard let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
-        let state: MacUIQueueState = try await authenticatedRead(["expected_host_id": host, "expected_source_store_epoch": epoch, "conversation_id": conversationID,
-            "client_id": target.clientID], path: "chat/conversations/\(conversationID)/events", configuration: target.configuration)
+        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        let state: MacUIQueueState = try await authenticatedReadEncodable(
+            ApplePairedUIRequests.QueueHead(expected_host_id: host, expected_source_store_epoch: epoch, conversation_id: conversationID, client_id: target.clientID),
+            path: "chat/conversations/\(conversationID)/events", configuration: target.configuration)
         try state.validate(hostID: host, clientID: target.clientID, conversationID: conversationID)
         return state
     }
 
     func cancelQueuedUIInput(conversationID: String, commandID: String, requestDigest: String, target: MacRemoteSubmissionTarget) async throws {
-        nonisolated struct Result: Decodable, Sendable { let cancelled: Bool; let command_id: String }
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-        guard let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
-        let result: Result = try await authenticatedRead(["expected_host_id": host, "expected_source_store_epoch": epoch, "conversation_id": conversationID,
-            "client_id": target.clientID, "command_id": commandID, "request_digest": requestDigest],
+        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        let result: AppleCancelQueuedUIResult = try await authenticatedReadEncodable(
+            ApplePairedUIRequests.CancelQueue(expected_host_id: host, expected_source_store_epoch: epoch, conversation_id: conversationID, client_id: target.clientID, command_id: commandID, request_digest: requestDigest),
             path: "chat/conversations/\(conversationID)/cancel", configuration: target.configuration)
         guard result.cancelled, result.command_id == commandID else { throw MacRemoteHostError.invalidResponse }
     }
 
     func listUISurfaces(conversationID: String, target: MacRemoteSubmissionTarget) async throws -> [AppleUISnapshot<MacCanonicalJSONValue>] {
-        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-        guard let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
-        let snapshots: [AppleUISnapshot<MacCanonicalJSONValue>] = try await authenticatedRead(
-            ["expected_host_id": host, "expected_source_store_epoch": epoch, "conversation_id": conversationID], path: "chat/conversations/\(conversationID)/ui-surfaces",
-            configuration: target.configuration, responseByteLimit: 16 * 1024 * 1024)
+        guard let host = target.configuration.expectedHostID, let epoch = target.expectedSourceStoreEpoch, !epoch.isEmpty else { throw MacRemoteHostError.invalidResponse }
+        let snapshots: [AppleUISnapshot<MacCanonicalJSONValue>] = try await authenticatedReadEncodable(
+            ApplePairedUIRequests.ListSurfaces(expected_host_id: host, expected_source_store_epoch: epoch, conversation_id: conversationID),
+            path: "chat/conversations/\(conversationID)/ui-surfaces", configuration: target.configuration, responseByteLimit: 16 * 1024 * 1024)
         guard snapshots.count <= 8, snapshots.allSatisfy({ $0.identity.owner.conversation_id == conversationID && $0.identity.owner.authority_id == epoch }) else { throw MacRemoteHostError.invalidResponse }
         return snapshots
     }
 
     func previewUISurface(_ input: AppleUIPreviewInput<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue> {
-        guard let host = target.configuration.expectedHostID,
-              var payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any] else { throw MacRemoteHostError.invalidResponse }
-        payload["expected_host_id"] = host
-        return try await authenticatedRead(payload, path: "chat/conversations/\(input.identity.owner.conversation_id)/ui-surface-preview",
-            configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
+        guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
+        return try await authenticatedReadEncodable(
+            ApplePairedUIRequests.PreviewSurface(expected_host_id: host, identity: input.identity, expected_surface_revision: input.expected_surface_revision, edits: input.edits, draft_generation: input.draft_generation),
+            path: "chat/conversations/\(input.identity.owner.conversation_id)/ui-surface-preview", configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
     }
 
     func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?, target: MacRemoteSubmissionTarget) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> {
         guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-        let owner = try JSONSerialization.jsonObject(with: JSONEncoder().encode(identity))
-        return try await authenticatedRead(["expected_host_id": host, "identity": owner,
-            "base_revision": baseRevision.map { NSNumber(value: $0) as Any } ?? NSNull()],
+        return try await authenticatedReadEncodable(
+            ApplePairedUIRequests.SurfaceChanges(expected_host_id: host, identity: identity, base_revision: baseRevision),
             path: "chat/conversations/\(identity.owner.conversation_id)/ui-surface-changes", configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
     }
 
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference, target: MacRemoteSubmissionTarget) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? {
         guard let host = target.configuration.expectedHostID else { throw MacRemoteHostError.invalidResponse }
-        let identity = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reference.identity))
-        let snapshot: AppleUISnapshot<MacCanonicalJSONValue>? = try await authenticatedRead(
-            ["expected_host_id": host, "identity": identity, "revision": reference.revision], path: "chat/conversations/\(reference.identity.owner.conversation_id)/ui-surface-revision",
-            configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
+        let snapshot: AppleUISnapshot<MacCanonicalJSONValue>? = try await authenticatedReadEncodable(
+            ApplePairedUIRequests.SurfaceRevision(expected_host_id: host, identity: reference.identity, revision: reference.revision),
+            path: "chat/conversations/\(reference.identity.owner.conversation_id)/ui-surface-revision", configuration: target.configuration, responseByteLimit: 2 * 1024 * 1024)
         guard snapshot == nil || (snapshot?.identity == reference.identity && snapshot?.revision == reference.revision
             && (snapshot?.phase == .readOnly || snapshot?.phase == .deleted)) else { throw MacRemoteHostError.invalidResponse }
         return snapshot
     }
 
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>, target: MacRemoteSubmissionTarget) async -> AppleUISubmissionOutcome<MacCanonicalJSONValue> {
-        struct Response: Decodable, Sendable {
-            let status: String
-            let receipt: AppleUIInteractionReceipt<MacCanonicalJSONValue>?
-            let message: String?
-        }
         guard let host = target.configuration.expectedHostID else {
             return .rejected(NSLocalizedString("Please reconnect to the conversation's Host.", comment: "Missing host ID when submitting UI interaction"))
         }
         do {
-            let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input))
-            let response: Response = try await authenticatedRead(["expected_host_id": host, "client_id": target.clientID, "input": object],
+            let response: AppleUISubmissionWireResponse<MacCanonicalJSONValue> = try await authenticatedReadEncodable(
+                ApplePairedUIRequests.SubmitInteraction(expected_host_id: host, client_id: target.clientID, input: input),
                 path: "chat/conversations/\(input.interaction.identity.owner.conversation_id)/ui-interactions", configuration: target.configuration,
                 responseByteLimit: 2 * 1024 * 1024, requestByteLimit: 128 * 1024)
             return AppleRemoteHostAPI.evaluateUISubmissionResponse(
@@ -2849,22 +2843,8 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
               !expectedConversationID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw MacRemoteHostError.invalidResponse
         }
-        let raw = frame.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return nil }
-        if raw == "[DONE]" {
-            // Transport termination is not an Agent event. The terminal Core Trace
-            // must arrive before this marker.
+        guard var object = try await mapClientError({ try AppleSSEFrameParser.decodeJSONFrame(frame, token: configuration.token) }) else {
             return nil
-        }
-        guard let data = raw.data(using: .utf8),
-              let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MacRemoteHostError.invalidResponse
-        }
-        var object: [String: Any]
-        if parsed["type"] as? String == "encrypted" {
-            object = try decrypt(parsed, token: configuration.token)
-        } else {
-            object = parsed
         }
         if object["type"] as? String == "submission_receipt" {
             guard let rawReceipt = object["receipt"], JSONSerialization.isValidJSONObject(rawReceipt) else {
@@ -3003,8 +2983,7 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
               let toolCatalogEvidence = MacRemotePermissionToolEvidence.decode(object["tool_catalog_evidence"], toolName: toolName) else {
             return nil
         }
-        let text = object["safe_review_text"] as? String ?? ""
-        let review = text.utf8.count <= 32_768 ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let review = AppleRemoteHostHTTP.safeReviewText(from: object)
         let rawArgs = object["args"] as? [String: Any]
         let arguments = rawArgs.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
         let rawPrefix = (object["suggested_prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3038,19 +3017,6 @@ actor MacRemoteHostService: MacRemoteAgentRunning {
 
     private func mobileURL(baseURL: URL, path: String) -> URL {
         AppleRemoteHostURL.mobileBridgeURL(baseURL: baseURL, path: path)
-    }
-
-    private func encrypt(_ payload: [String: Any], token: String) throws -> [String: Any] {
-        try AppleMobileBridgeCrypto.encryptJSON(payload, token: token)
-    }
-
-    private func decrypt(_ envelope: [String: Any], token: String) throws -> [String: Any] {
-        do { return try AppleMobileBridgeCrypto.decryptJSON(envelope, token: token) }
-        catch { throw MacRemoteHostError.invalidEnvelope }
-    }
-
-    private func applyAuthentication(to request: inout URLRequest, token: String) {
-        AppleMobileBridgeCrypto.applyAuthentication(to: &request, token: token, clientName: "nola-macos")
     }
 
     private func decodeV2Event(

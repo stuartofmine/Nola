@@ -96,33 +96,13 @@ extension IOSApplicationRuntimeError: LocalizedError {
 }
 
 typealias IOSCanonicalDataSourceKind = AppleCanonicalDataSourceKind
-
 typealias IOSCanonicalDataSourceLocationKind = AppleCanonicalDataSourceLocationKind
-
 typealias IOSCanonicalDataSourceConfiguration = AppleCanonicalDataSourceConfiguration
-
-typealias IOSCanonicalDataSourceAuthorizationState = AppleCanonicalDataSourceAuthorizationState
-
 typealias IOSCanonicalDataSourceAuthorization = AppleCanonicalDataSourceAuthorization
-
 typealias IOSCanonicalDataSourceFreshnessPolicy = AppleCanonicalDataSourceFreshnessPolicy
-
-typealias IOSCanonicalDataSourceLifecycle = AppleCanonicalDataSourceLifecycle
-
-typealias IOSCanonicalDataSourceReadStatus = AppleCanonicalDataSourceReadStatus
-
 typealias IOSCanonicalDataSourceContentReference = AppleCanonicalDataSourceContentReference
-
-typealias IOSCanonicalDataSourceReadState = AppleCanonicalDataSourceReadState
-
-typealias IOSCanonicalDataSourceValidationStatus = AppleCanonicalDataSourceValidationStatus
-
-typealias IOSCanonicalDataSourceValidation = AppleCanonicalDataSourceValidation
-
 typealias IOSCanonicalDataSource = AppleCanonicalDataSource
-
 typealias IOSCanonicalDataSourceDraft = AppleCanonicalDataSourceDraft
-
 typealias IOSCanonicalDataSourceConfigurationUpdate = AppleCanonicalDataSourceConfigurationUpdate
 
 nonisolated struct IOSCanonicalDataSourceSubmission {
@@ -132,16 +112,7 @@ nonisolated struct IOSCanonicalDataSourceSubmission {
 }
 
 typealias IOSCanonicalProductSetting = AppleCanonicalProductSetting
-
 typealias IOSCanonicalModelProfile = AppleCanonicalModelProfile
-
-typealias IOSCanonicalSyncChange = AppleCanonicalPendingSyncChange
-
-typealias IOSCanonicalSyncCursor = AppleCanonicalSyncCursor
-
-typealias IOSCanonicalRemoteSyncChange = AppleCanonicalRemoteSyncChange
-
-typealias IOSCanonicalRemoteSyncPageResult = AppleCanonicalRemoteSyncPageResult
 
 nonisolated struct IOSCanonicalAutomationDefinition: Codable, Equatable {
     let id: String
@@ -223,74 +194,31 @@ nonisolated struct IOSCanonicalMemoryProvenance: Codable, Equatable {
 }
 
 nonisolated struct IOSCanonicalSemanticMemoryRecord: Codable, Equatable {
-    let id: String
-    let owner: CoreMemoryOwner
-    let namespace: IOSCanonicalMemoryNamespace
-    let scope: String
-    let kind: String
-    let content: String
-    let summary: String?
-    let tags: [String]
-    let confidence: Double
-    let importance: Double
-    let sensitivity: String?
-    let retention: IOSCanonicalMemoryRetention
-    let supersedes: [String]
-    let provenance: IOSCanonicalMemoryProvenance
+    let id: String; let owner: CoreMemoryOwner; let namespace: IOSCanonicalMemoryNamespace
+    let scope, kind, content: String; let summary: String?; let tags: [String]
+    let confidence, importance: Double; let sensitivity: String?
+    let retention: IOSCanonicalMemoryRetention; let supersedes: [String]; let provenance: IOSCanonicalMemoryProvenance
 
-    enum CodingKeys: String, CodingKey {
-        case id, owner, namespace, scope, kind, content, summary, tags
-        case confidence, importance, sensitivity, retention, supersedes, provenance
-    }
-
-    init(
-        id: String,
-        owner: CoreMemoryOwner,
-        namespace: IOSCanonicalMemoryNamespace,
-        scope: String,
-        kind: String,
-        content: String,
-        summary: String?,
-        tags: [String],
-        confidence: Double,
-        importance: Double,
-        sensitivity: String?,
-        retention: IOSCanonicalMemoryRetention,
-        supersedes: [String],
-        provenance: IOSCanonicalMemoryProvenance
-    ) {
-        self.id = id
-        self.owner = owner
-        self.namespace = namespace
-        self.scope = scope
-        self.kind = kind
-        self.content = content
-        self.summary = summary
-        self.tags = tags
-        self.confidence = confidence
-        self.importance = importance
-        self.sensitivity = sensitivity
-        self.retention = retention
-        self.supersedes = supersedes
-        self.provenance = provenance
+    init(id: String, owner: CoreMemoryOwner, namespace: IOSCanonicalMemoryNamespace, scope: String, kind: String, content: String, summary: String?, tags: [String], confidence: Double, importance: Double, sensitivity: String?, retention: IOSCanonicalMemoryRetention, supersedes: [String], provenance: IOSCanonicalMemoryProvenance) {
+        self.id = id; self.owner = owner; self.namespace = namespace; self.scope = scope; self.kind = kind
+        self.content = content; self.summary = summary; self.tags = tags; self.confidence = confidence
+        self.importance = importance; self.sensitivity = sensitivity; self.retention = retention
+        self.supersedes = supersedes; self.provenance = provenance
     }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decode(String.self, forKey: .id)
-        self.owner = try container.decode(CoreMemoryOwner.self, forKey: .owner)
-        self.namespace = try container.decode(IOSCanonicalMemoryNamespace.self, forKey: .namespace)
-        self.scope = try container.decode(String.self, forKey: .scope)
-        self.kind = try container.decode(String.self, forKey: .kind)
-        self.content = try container.decode(String.self, forKey: .content)
-        self.summary = try container.decodeIfPresent(String.self, forKey: .summary)
-        self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
-        self.confidence = try container.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
-        self.importance = try container.decodeIfPresent(Double.self, forKey: .importance) ?? 0.5
-        self.sensitivity = try container.decodeIfPresent(String.self, forKey: .sensitivity)
-        self.retention = try container.decode(IOSCanonicalMemoryRetention.self, forKey: .retention)
-        self.supersedes = try container.decodeIfPresent([String].self, forKey: .supersedes) ?? []
-        self.provenance = try container.decode(IOSCanonicalMemoryProvenance.self, forKey: .provenance)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id); owner = try c.decode(CoreMemoryOwner.self, forKey: .owner)
+        namespace = try c.decode(IOSCanonicalMemoryNamespace.self, forKey: .namespace)
+        scope = try c.decode(String.self, forKey: .scope); kind = try c.decode(String.self, forKey: .kind)
+        content = try c.decode(String.self, forKey: .content); summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1.0
+        importance = try c.decodeIfPresent(Double.self, forKey: .importance) ?? 0.5
+        sensitivity = try c.decodeIfPresent(String.self, forKey: .sensitivity)
+        retention = try c.decode(IOSCanonicalMemoryRetention.self, forKey: .retention)
+        supersedes = try c.decodeIfPresent([String].self, forKey: .supersedes) ?? []
+        provenance = try c.decode(IOSCanonicalMemoryProvenance.self, forKey: .provenance)
     }
 }
 
@@ -342,53 +270,6 @@ nonisolated extension AppleConfigurationCommitResult {
 }
 
 typealias IOSCanonicalConversationSummary = AppleCanonicalConversationSummary
-
-private nonisolated struct IOSCanonicalCreateConversationInput: Encodable {
-    let id: String
-    let title: String
-    let settingsJSON: String?
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case id, title
-        case settingsJSON = "settings_json"
-        case createdAtMs = "created_at_ms"
-        case updatedAtMs = "updated_at_ms"
-    }
-}
-
-private nonisolated struct IOSCanonicalImportConversationTranscriptInput: Encodable {
-    let importID: String
-    let source: String
-    let conversationID: String
-    let expectedMessageCount: Int
-    let messages: [IOSCanonicalConversationMessage]
-    let importedAtMs: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case source, messages
-        case importID = "import_id"
-        case conversationID = "conversation_id"
-        case expectedMessageCount = "expected_message_count"
-        case importedAtMs = "imported_at_ms"
-    }
-}
-
-private nonisolated struct IOSCanonicalCreateConversationResult: Decodable {
-    let created: Bool
-}
-
-private nonisolated struct IOSCanonicalMessageWriteResult: Decodable {
-    let appendedMessageCount: Int
-    let messageCount: Int
-    let conversationRevision: Int64
-    enum CodingKeys: String, CodingKey {
-        case appendedMessageCount = "appended_message_count"
-        case messageCount = "message_count"
-        case conversationRevision = "conversation_revision"
-    }
-}
 
 nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, @unchecked Sendable {
     static let expectedABI: UInt32 = 1
@@ -1186,92 +1067,48 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func recallProfileMemories(query: String, limit: Int) throws -> [IOSCanonicalMemoryRecord] {
-        struct Binding: Encodable {
-            let profile_id = "local"
-        }
-        struct Query: Encodable {
-            let binding = Binding()
-            let namespace: IOSCanonicalMemoryNamespace
-            let scope = "global"
-            let query: String
-            let kind: String? = nil
-            let now_iso: String
-            let limit: Int
-        }
+        let nowISO = ISO8601DateFormatter().string(from: Date())
         let namespaces = [IOSCanonicalMemoryNamespace(kind: "personal", name: nil)] +
             [ChatMemoryNamespace.longTerm, .userPreferences].map { IOSCanonicalMemoryNamespace(kind: "custom", name: $0.rawValue) }
         return try namespaces.flatMap { namespace in
-            let input = Query(namespace: namespace, query: query, now_iso: ISO8601DateFormatter().string(from: Date()), limit: limit)
-            let records: [IOSCanonicalMemoryRecord] = try executeList(
-                AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: input)),
-                wrapperKeys: ["memories", "items", "records"]
-            )
+            let input = AppleDynamicRPCCommand(["binding": AppleDynamicRPCCommand(["profile_id": "local"]), "namespace": namespace, "scope": "global", "query": query, "now_iso": nowISO, "limit": limit])
+            let records: [IOSCanonicalMemoryRecord] = try executeList(AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: input)), wrapperKeys: ["memories", "items", "records"])
             return records
         }
     }
 
     func upsertMemory(_ input: IOSCanonicalMemoryCandidate) throws -> IOSCanonicalMemoryRecord {
-        try executeMutation(AppleDomainEnvelope.memory(MemoryCommitCommand(
-            type: "commit", input: input, intent: "explicit_user"
-        )))
+        try executeMutation(AppleDomainEnvelope.memory(AppleDynamicRPCCommand(type: "commit", ["input": input, "intent": "explicit_user"])))
     }
 
     func listMemories(limit: Int = Int.max) throws -> [IOSCanonicalMemoryRecord] {
-        try executeList(
-            AppleDomainEnvelope.memory(AppleLimitCommand(type: "list", limit: limit)),
-            wrapperKeys: ["memories", "items", "records"]
-        )
+        try executeList(AppleDomainEnvelope.memory(AppleLimitCommand(type: "list", limit: limit)), wrapperKeys: ["memories", "items", "records"])
     }
 
-    func replaceMemories(expected: [IOSCanonicalMemoryRecord], candidates: [IOSCanonicalMemoryCandidate],
-                         deletedAtMs: Int64) throws -> [IOSCanonicalMemoryRecord] {
-        struct Replacement: Encodable {
-            let type = "replace"
-            let intent = "explicit_user"
-            let expected: [IOSCanonicalMemoryRecord]
-            let candidates: [IOSCanonicalMemoryCandidate]
-            let deletedAtMs: Int64
-            enum CodingKeys: String, CodingKey {
-                case type, intent, expected, candidates
-                case deletedAtMs = "deleted_at_ms"
-            }
-        }
-        return try executeMutation(AppleDomainEnvelope.memory(Replacement(
-            expected: expected, candidates: candidates, deletedAtMs: deletedAtMs
-        )))
+    func replaceMemories(expected: [IOSCanonicalMemoryRecord], candidates: [IOSCanonicalMemoryCandidate], deletedAtMs: Int64) throws -> [IOSCanonicalMemoryRecord] {
+        try executeMutation(AppleDomainEnvelope.memory(AppleDynamicRPCCommand(type: "replace", [
+            "intent": "explicit_user", "expected": expected, "candidates": candidates, "deleted_at_ms": deletedAtMs
+        ])))
     }
 
-    func upsertAutomationDefinition(
-        _ input: IOSCanonicalAutomationDefinition
-    ) throws -> IOSCanonicalAutomationDefinition {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "definition", command: AppleInputCommand(type: "upsert", input: input)
-        )))
+    func upsertAutomationDefinition(_ input: IOSCanonicalAutomationDefinition) throws -> IOSCanonicalAutomationDefinition {
+        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleInputCommand(type: "upsert", input: input))))
     }
 
     func listAutomationDefinitions() throws -> [IOSCanonicalAutomationDefinition] {
-        try executeList(
-            AutomationCommandEnvelope(command: AutomationObjectCommand(
-                type: "definition", command: AppleTypedCommand(type: "list")
-            )),
-            wrapperKeys: ["automations", "definitions", "items", "records"]
-        )
+        try executeList(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
+                        wrapperKeys: ["automations", "definitions", "items", "records"])
     }
 
     @discardableResult
     func deleteAutomationDefinition(id: String, deletedAtMs: Int64) throws -> Bool {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "definition",
-            command: AppleDeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs)
-        )))
+        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleDeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs))))
     }
 
     func retryAutomationRun(id: String, leaseToken: String, nextRetryAtMs: Int64, errorJSON: String, updatedAtMs: Int64) throws -> Bool {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "run", command: AutomationRetryCommand(
-            type: "retry", id: id, leaseToken: leaseToken,
-            nextRetryAtMs: nextRetryAtMs, errorJSON: errorJSON, updatedAtMs: updatedAtMs
-        ))))
+        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "run", command: AppleDynamicRPCCommand(type: "retry", [
+            "id": id, "lease_token": leaseToken, "next_retry_at_ms": nextRetryAtMs, "error_json": errorJSON, "updated_at_ms": updatedAtMs
+        ]))))
     }
 
     func upsertSkill(_ input: AppleCanonicalSkill) throws -> AppleCanonicalSkill {
@@ -1325,64 +1162,31 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         )))
     }
 
-    func createConversation(
-        id: String,
-        title: String,
-        settingsJSON: String?,
-        createdAtMs: Int64,
-        updatedAtMs: Int64
-    ) throws {
-        let receipt: IOSCanonicalCreateConversationResult = try execute(AppleInputCommand(
+    func createConversation(id: String, title: String, settingsJSON: String?, createdAtMs: Int64, updatedAtMs: Int64) throws {
+        struct Receipt: Decodable { let created: Bool }
+        let receipt: Receipt = try execute(AppleInputCommand(
             type: "create_conversation",
-            input: IOSCanonicalCreateConversationInput(
-                id: id,
-                title: title,
-                settingsJSON: settingsJSON,
-                createdAtMs: createdAtMs,
-                updatedAtMs: updatedAtMs
-            )
+            input: AppleDynamicRPCCommand(["id": id, "title": title, "settings_json": settingsJSON, "created_at_ms": createdAtMs, "updated_at_ms": updatedAtMs])
         ))
-        // This adapter creates a new owner; an existing ID is not successful
-        // initialization of the caller's configuration. Core leaves it intact.
+        // This adapter creates a new owner; an existing ID is not successful initialization of the caller's configuration. Core leaves it intact.
         guard receipt.created else {
             throw IOSApplicationRuntimeError.rejected("Conversation already exists; its configuration was not changed.")
         }
     }
 
-    func importConversationTranscript(
-        importID: String,
-        source: String,
-        conversationID: String,
-        expectedMessageCount: Int,
-        messages: [IOSCanonicalConversationMessage],
-        importedAtMs: Int64
-    ) throws {
-        let _: IOSCanonicalMessageWriteResult = try execute(AppleInputCommand(
+    func importConversationTranscript(importID: String, source: String, conversationID: String, expectedMessageCount: Int, messages: [IOSCanonicalConversationMessage], importedAtMs: Int64) throws {
+        let _: AgentCoreJSONValue = try execute(AppleInputCommand(
             type: "import_conversation_transcript",
-            input: IOSCanonicalImportConversationTranscriptInput(
-                importID: importID,
-                source: source,
-                conversationID: conversationID,
-                expectedMessageCount: expectedMessageCount,
-                messages: messages,
-                importedAtMs: importedAtMs
-            )
+            input: AppleDynamicRPCCommand(["import_id": importID, "source": source, "conversation_id": conversationID, "expected_message_count": expectedMessageCount, "messages": messages, "imported_at_ms": importedAtMs])
         ))
     }
 
     func loadConversationHeader(id: String, includeSourceOverrides: Bool = false) throws -> IOSCanonicalConversation? {
-        struct Header: Encodable {
-            let type = "load_conversation"
-            let header_only = true
-            let conversation_id: String
-            let include_source_overrides: Bool
-        }
-        return try executeOptional(Header(conversation_id: id, include_source_overrides: includeSourceOverrides))
+        try executeOptional(AppleDynamicRPCCommand(type: "load_conversation", ["header_only": true, "conversation_id": id, "include_source_overrides": includeSourceOverrides]))
     }
 
     func loadConversationTail(id: String) throws -> IOSCanonicalConversation? {
-        try executeOptional(ConversationProjectionWindowCommand(type: "load_conversation",
-            conversationID: id, beforeOrdinal: nil, limit: 1, contentByteLimit: nil))
+        try executeOptional(AppleDynamicRPCCommand(type: "load_conversation", ["conversation_id": id, "limit": 1, "window_only": true]))
     }
 
     func loadConversation(id: String) throws -> IOSCanonicalConversation? {
@@ -1393,19 +1197,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try execute(AppleConversationIDCommand(type: "load_conversation_projection_v1", conversationID: id))
     }
 
-    func loadConversationProjectionWindowV1(
-        id: String,
-        beforeOrdinal: Int64?,
-        limit: Int,
-        contentByteLimit: Int
-    ) throws -> IOSConversationProjectionWindowV1 {
-        try execute(ConversationProjectionWindowCommand(
-            type: "load_conversation_projection_window_v1",
-            conversationID: id,
-            beforeOrdinal: beforeOrdinal,
-            limit: limit,
-            contentByteLimit: contentByteLimit
-        ))
+    func loadConversationProjectionWindowV1(id: String, beforeOrdinal: Int64?, limit: Int, contentByteLimit: Int) throws -> IOSConversationProjectionWindowV1 {
+        try execute(AppleDynamicRPCCommand(type: "load_conversation_projection_window_v1", [
+            "conversation_id": id, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true
+        ]))
     }
 
     func listConversations() throws -> [IOSCanonicalConversationSummary] {
@@ -1417,21 +1212,11 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     private func listConversationDirectory(commandType: String) throws -> [IOSCanonicalConversationSummary] {
-        struct Query: Encodable {
-            let project_root: String? = nil
-            let directory_only = true
-            let non_empty = false
-            let limit = 1024
-            let offset: Int
-        }
-        struct Command: Encodable {
-            let type: String
-            let query: Query
-        }
         var result: [IOSCanonicalConversationSummary] = []
         while true {
+            let query = AppleDynamicRPCCommand(["directory_only": true, "non_empty": false, "limit": 1024, "offset": result.count])
             let page: [IOSCanonicalConversationSummary] = try executeList(
-                Command(type: commandType, query: Query(offset: result.count)),
+                AppleDynamicRPCCommand(type: commandType, ["query": query]),
                 wrapperKeys: ["conversations", "sessions", "items", "records"]
             )
             result.append(contentsOf: page)
@@ -1441,74 +1226,46 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
 
     func refreshFirstMessageTitle(id: String) throws -> String? {
         struct Updated: Decodable { let title: String }
-        let result: Updated? = try executeOptional(RenameConversationCommand(type: "rename_conversation",
-            conversationID: id, title: nil, titleSource: "first_message", updatedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)))
+        let result: Updated? = try executeOptional(AppleDynamicRPCCommand(type: "rename_conversation", [
+            "conversation_id": id, "title_source": "first_message", "updated_at_ms": Int64(Date().timeIntervalSince1970 * 1_000)
+        ]))
         return result?.title
     }
 
     func renameConversation(id: String, title: String, updatedAtMs: Int64) throws {
-        let command = RenameConversationCommand(type: "rename_conversation", conversationID: id,
-            title: title, titleSource: "user", updatedAtMs: updatedAtMs)
-        guard try executeBoolMutation(command) else { throw IOSApplicationRuntimeError.invalidResponse }
+        guard try executeBoolMutation(AppleDynamicRPCCommand(type: "rename_conversation", [
+            "conversation_id": id, "title": title, "title_source": "user", "updated_at_ms": updatedAtMs
+        ])) else { throw IOSApplicationRuntimeError.invalidResponse }
     }
 
     func prepareContextMaintenance(source: IOSContextCompactionSource, input: AgentCoreContextPrepareInput) throws -> IOSContextMaintenancePlan {
-        struct Prepare: Encodable { let type = "prepare_maintenance"; let source: IOSContextCompactionSource; let input: AgentCoreContextPrepareInput }
-        struct Command: Encodable { let type = "context"; let command: Prepare }
-        return try execute(Command(command: Prepare(source: source, input: input)))
+        try execute(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "prepare_maintenance", ["source": source, "input": input])))
     }
 
-    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource,
-                                  currentInput: AgentCoreContextPrepareInput, summary: String) throws {
-        struct Input: Encodable {
-            let source: IOSContextCompactionSource; let validated_source: IOSContextCompactionSource
-            let original_input: AgentCoreContextPrepareInput; let current_input: AgentCoreContextPrepareInput
-            let summary: String; let committed_at_ms: Int64
-        }
-        struct Commit: Encodable { let type = "commit_maintenance"; let input: Input }
-        struct Command: Encodable { let type = "context"; let command: Commit }
-        let output: AgentCoreContextPrepareResponse = try execute(Command(command: Commit(input: Input(
-            source: plan.source, validated_source: validatedSource, original_input: plan.input,
-            current_input: currentInput, summary: summary, committed_at_ms: Int64(Date().timeIntervalSince1970 * 1000)))))
+    func commitContextMaintenance(plan: IOSContextMaintenancePlan, validatedSource: IOSContextCompactionSource, currentInput: AgentCoreContextPrepareInput, summary: String) throws {
+        let input = AppleDynamicRPCCommand([
+            "source": plan.source, "validated_source": validatedSource, "original_input": plan.input,
+            "current_input": currentInput, "summary": summary, "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1000)
+        ])
+        let output: AgentCoreContextPrepareResponse = try execute(AppleDomainEnvelope.context(AppleInputCommand(type: "commit_maintenance", input: input)))
         if output.action == "cannot_fit" { throw ContextOutboundPreparationError.cannotFit }
         guard output.action == "ready" else { throw ContextOutboundPreparationError.invalidCoreAction(output.action) }
     }
 
     func prepareContextCompaction(conversationID: String) throws -> IOSContextCompactionSource {
-        struct Command: Encodable {
-            let type = "context"
-            let command: Prepare
-        }
-        struct Prepare: Encodable {
-            let type = "prepare_compaction"
-            let conversation_id: String
-        }
-        return try execute(Command(command: Prepare(conversation_id: conversationID)))
+        try execute(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "prepare_compaction", ["conversation_id": conversationID])))
     }
 
     func replaceContextSummary(source: IOSContextCompactionSource, summary: String) throws {
-        struct Replace: Encodable {
-            let type = "replace_summary"
-            let source: IOSContextCompactionSource
-            let summary: String
-            let committed_at_ms: Int64
-        }
-        struct Command: Encodable { let type = "context"; let command: Replace }
-        let _: Bool = try execute(Command(command: Replace(source: source, summary: summary,
-            committed_at_ms: Int64(Date().timeIntervalSince1970 * 1000))))
+        let _: Bool = try execute(AppleDomainEnvelope.context(AppleDynamicRPCCommand(type: "replace_summary", [
+            "source": source, "summary": summary, "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1000)
+        ])))
     }
 
-
-    func patchConversationConfiguration(id: String, expectedRevision: Int64, patchJSON: String,
-                                       updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
-        struct Input: Encodable {
-            let conversation_id: String
-            let expected_revision: Int64
-            let patch_json: String
-            let updated_at_ms: Int64
-        }
-        return try execute(AppleInputCommand(type: "patch_conversation_configuration", input: Input(
-            conversation_id: id, expected_revision: expectedRevision, patch_json: patchJSON, updated_at_ms: updatedAtMs)))
+    func patchConversationConfiguration(id: String, expectedRevision: Int64, patchJSON: String, updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
+        try execute(AppleInputCommand(type: "patch_conversation_configuration", input: AppleDynamicRPCCommand([
+            "conversation_id": id, "expected_revision": expectedRevision, "patch_json": patchJSON, "updated_at_ms": updatedAtMs
+        ])))
     }
 
     @discardableResult
@@ -1518,22 +1275,10 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
 
     /// Internal typed adapters build the command; UI and feature services do
     /// not receive access to Store primitives through this method.
-    func readHistoricalPart(
-        owner: IOSHistoricalPartRequest.Owner, revision: Int64
-    ) throws -> IOSConversationProjectionV1.HistoricalProjection? {
-        try executeOptional(IOSHistoricalPartQuery(owner: owner, expectedConversationRevision: revision))
-    }
-
-    private struct IOSHistoricalPartQuery: Encodable {
-        let type = "read_historical_part"
-        let owner: IOSHistoricalPartRequest.Owner
-        let expectedConversationRevision: Int64
-        let maximumOutputBytes = 32768
-        enum CodingKeys: String, CodingKey {
-            case type, owner
-            case expectedConversationRevision = "expected_conversation_revision"
-            case maximumOutputBytes = "maximum_output_bytes"
-        }
+    func readHistoricalPart(owner: IOSHistoricalPartRequest.Owner, revision: Int64) throws -> IOSConversationProjectionV1.HistoricalProjection? {
+        try executeOptional(AppleDynamicRPCCommand(type: "read_historical_part", [
+            "owner": owner, "expected_conversation_revision": revision, "maximum_output_bytes": 32768
+        ]))
     }
 
     func readHistoricalOriginal(_ query: IOSHistoricalOriginalQuery) throws -> IOSHistoricalOriginalPage {
@@ -1669,42 +1414,19 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
     }
 
     func conversationRuntimeSnapshot(conversationID: String) throws -> AppleConversationRuntimeSnapshot {
-        struct SnapshotCommand: Encodable {
-            let type = "conversation_runtime_snapshot"
-            let conversation_id: String
-        }
-        return try execute(SnapshotCommand(conversation_id: conversationID))
+        try execute(AppleDynamicRPCCommand(type: "conversation_runtime_snapshot", ["conversation_id": conversationID]))
     }
 
-    func patchConversationControlState(
-        conversationID: String,
-        patch: AppleConversationControlPatch
-    ) throws -> AppleConversationRuntimeSnapshot {
-        struct PatchCommand: Encodable {
-            let type = "conversation_control_patch"
-            let conversation_id: String
-            let patch: AppleConversationControlPatch
-        }
-        return try execute(PatchCommand(conversation_id: conversationID, patch: patch))
+    func patchConversationControlState(conversationID: String, patch: AppleConversationControlPatch) throws -> AppleConversationRuntimeSnapshot {
+        try execute(AppleDynamicRPCCommand(type: "conversation_control_patch", ["conversation_id": conversationID, "patch": patch]))
     }
 
     func chatgptPlanStatus() throws -> IOSChatGPTPlanStatus {
-        struct StatusCommand: Encodable {
-            let type = "chatgpt_plan_status"
-        }
-        return try execute(StatusCommand())
+        try execute(AppleTypedCommand(type: "chatgpt_plan_status"))
     }
 
     func chatgptPlanAction(_ action: String, attemptId: String? = nil) throws -> IOSChatGPTPlanStatus {
-        struct ActionBody: Encodable {
-            let attemptId: String?
-        }
-        struct ActionCommand: Encodable {
-            let type = "chatgpt_plan_action"
-            let action: String
-            let body: ActionBody
-        }
-        return try execute(ActionCommand(action: action, body: ActionBody(attemptId: attemptId)))
+        try execute(AppleDynamicRPCCommand(type: "chatgpt_plan_action", ["action": action, "body": AppleDynamicRPCCommand(["attemptId": attemptId])]))
     }
 
     func executeCommand<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result {
@@ -1757,48 +1479,6 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         return try JSONDecoder().decode(Result.self, from: JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]))
     }
 
-    nonisolated private struct MemoryCommitCommand<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-        let intent: String
-    }
-    nonisolated private struct AutomationRetryCommand: Encodable {
-        let type: String; let id: String; let leaseToken: String; let nextRetryAtMs: Int64
-        let errorJSON: String; let updatedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, id; case leaseToken = "lease_token"
-            case nextRetryAtMs = "next_retry_at_ms"; case errorJSON = "error_json"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-    nonisolated private struct ConversationProjectionWindowCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let beforeOrdinal: Int64?
-        let limit: Int
-        let contentByteLimit: Int?
-        let windowOnly = true
-        enum CodingKeys: String, CodingKey {
-            case type, limit
-            case conversationID = "conversation_id"
-            case beforeOrdinal = "before_ordinal"
-            case contentByteLimit = "content_byte_limit"
-            case windowOnly = "window_only"
-        }
-    }
-    nonisolated private struct RenameConversationCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let title: String?
-        let titleSource: String
-        let updatedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, title
-            case titleSource = "title_source"
-            case conversationID = "conversation_id"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
     nonisolated private struct Envelope<Result: Decodable>: Decodable {
         let ok: Bool
         let result: Result?
@@ -2205,41 +1885,15 @@ nonisolated enum IOSCanonicalDataSourceReadResult: Encodable {
 
 extension IOSApplicationRuntime {
     func requestDataSourceRefresh(id: String, expectedRevision: Int64, reason: String, requestedAtMs: Int64) throws -> IOSCanonicalDataSource {
-        try execute(AppleDomainEnvelope.dataSource(RequestSourceRefresh(
-            id: id, expectedRevision: expectedRevision, reason: reason, requestedAtMs: requestedAtMs
-        )))
+        try execute(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "request_refresh", [
+            "id": id, "expected_revision": expectedRevision, "reason": reason, "requested_at_ms": requestedAtMs
+        ])))
     }
 
     func recordDataSourceRead(id: String, readToken: String, result: IOSCanonicalDataSourceReadResult, recordedAtMs: Int64) throws -> IOSCanonicalDataSource {
-        try execute(AppleDomainEnvelope.dataSource(RecordSourceRead(
-            id: id, readToken: readToken, result: result, recordedAtMs: recordedAtMs
-        )))
-    }
-
-    nonisolated private struct RequestSourceRefresh: Encodable {
-        let type = "request_refresh"
-        let id: String
-        let expectedRevision: Int64
-        let reason: String
-        let requestedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, id, reason
-            case expectedRevision = "expected_revision"
-            case requestedAtMs = "requested_at_ms"
-        }
-    }
-
-    nonisolated private struct RecordSourceRead: Encodable {
-        let type = "record_read"
-        let id: String
-        let readToken: String
-        let result: IOSCanonicalDataSourceReadResult
-        let recordedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, id, result
-            case readToken = "read_token"
-            case recordedAtMs = "recorded_at_ms"
-        }
+        try execute(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "record_read", [
+            "id": id, "read_token": readToken, "result": result, "recorded_at_ms": recordedAtMs
+        ])))
     }
 }
 
@@ -2284,51 +1938,22 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
 
 extension IOSApplicationRuntime {
     nonisolated func resolveDataSources(conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true) throws -> [IOSCanonicalDataSourceContextSelection] {
-        try execute(AppleDomainEnvelope.dataSource(ResolveSources(conversationID: conversationID, nowMs: nowMs, disclosesToCloud: disclosesToCloud)))
+        try execute(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "resolve_for_conversation", [
+            "conversation_id": conversationID, "now_ms": nowMs, "discloses_to_cloud": disclosesToCloud
+        ])))
     }
 
     @discardableResult
     nonisolated func setDataSourceOverride(conversationID: String, sourceID: String, value: IOSCanonicalDataSourceOverride, updatedAtMs: Int64) throws -> Bool {
-        try execute(AppleDomainEnvelope.dataSource(SetSourceOverride(conversationID: conversationID, sourceID: sourceID, value: value, updatedAtMs: updatedAtMs)))
+        try execute(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "set_conversation_override", [
+            "conversation_id": conversationID, "source_id": sourceID, "value": value, "updated_at_ms": updatedAtMs
+        ])))
     }
 
     nonisolated func dataSourceOverride(conversationID: String, sourceID: String) throws -> IOSCanonicalDataSourceOverride {
-        try execute(AppleDomainEnvelope.dataSource(GetSourceOverride(conversationID: conversationID, sourceID: sourceID)))
-    }
-
-    nonisolated private struct ResolveSources: Encodable {
-        let type = "resolve_for_conversation"
-        let conversationID: String
-        let nowMs: Int64
-        let disclosesToCloud: Bool
-        enum CodingKeys: String, CodingKey {
-            case type
-            case conversationID = "conversation_id"
-            case nowMs = "now_ms", disclosesToCloud = "discloses_to_cloud"
-        }
-    }
-    nonisolated private struct SetSourceOverride: Encodable {
-        let type = "set_conversation_override"
-        let conversationID: String
-        let sourceID: String
-        let value: IOSCanonicalDataSourceOverride
-        let updatedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, value
-            case conversationID = "conversation_id"
-            case sourceID = "source_id"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-    nonisolated private struct GetSourceOverride: Encodable {
-        let type = "get_conversation_override"
-        let conversationID: String
-        let sourceID: String
-        enum CodingKeys: String, CodingKey {
-            case type
-            case conversationID = "conversation_id"
-            case sourceID = "source_id"
-        }
+        try execute(AppleDomainEnvelope.dataSource(AppleDynamicRPCCommand(type: "get_conversation_override", [
+            "conversation_id": conversationID, "source_id": sourceID
+        ])))
     }
 }
 

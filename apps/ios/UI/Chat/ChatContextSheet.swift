@@ -607,29 +607,7 @@ struct ChatContextSheet: View {
                                     .foregroundColor(.secondary)
                             }
 
-                            Button {
-                                runCompact()
-                            } label: {
-                                HStack(spacing: 8) {
-                                    if isCompacting {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    } else {
-                                        Image(systemName: "rectangle.compress.vertical")
-                                            .font(.subheadline.weight(.medium))
-                                    }
-                                    Text(
-                                        isCompacting
-                                            ? String(localized: "chat.context.compact.running", defaultValue: "Compacting…")
-                                            : String(localized: "chat.context.compact.now", defaultValue: "Compact Context Now")
-                                    )
-                                }
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
-                            .disabled(isSavingMemoryProfile || isCompacting)
-                            .accessibilityIdentifier("chat.context.compact.now")
+                            compactContextButton(identifier: "chat.context.compact.now")
 
                             if let errorMessage, !errorMessage.isEmpty {
                                 Text(errorMessage)
@@ -727,86 +705,32 @@ struct ChatContextSheet: View {
 
             if displayMode == .context {
                 if selectedContextPane == .overview {
-                    Section {
-                        TextEditor(text: $sessionMemory)
-                            .frame(minHeight: 140)
-                            .font(.body)
-                            .scrollContentBackground(.hidden)
-                            .background(DesignTokens.cardBackgroundColor)
-                            .accessibilityIdentifier("chat-context-session-memory")
-                    } header: {
-                        Text(String(localized: "chat.context.session.header"))
-                    } footer: {
-                        Text(String(localized: "chat.context.session.footer"))
-                    }
+                    textEditorSection(text: $sessionMemory, minHeight: 140,
+                                      header: String(localized: "chat.context.session.header"),
+                                      footer: String(localized: "chat.context.session.footer"),
+                                      identifier: "chat-context-session-memory")
                 }
 
                 if selectedContextPane == .knowledge {
-                    Section {
-                        TextEditor(text: $knowledgePoints)
-                            .frame(minHeight: 140)
-                            .font(.body)
-                            .scrollContentBackground(.hidden)
-                            .background(DesignTokens.cardBackgroundColor)
-                            .accessibilityIdentifier("chat-context-knowledge")
-                    } header: {
-                        HStack {
-                            Text(String(localized: "chat.context.knowledge.header"))
-                            Spacer()
-                        }
-                    } footer: {
-                        Text(String(localized: "chat.context.knowledge.draft_footer"))
-                    }
+                    textEditorSection(text: $knowledgePoints, minHeight: 140,
+                                      header: String(localized: "chat.context.knowledge.header"),
+                                      footer: String(localized: "chat.context.knowledge.draft_footer"),
+                                      identifier: "chat-context-knowledge")
+                    textEditorSection(text: $conversationWiki, minHeight: 170,
+                                      header: String(localized: "chat.context.wiki.header"),
+                                      footer: String(localized: "chat.context.wiki.footer"),
+                                      identifier: "chat-context-wiki")
+                    textEditorSection(text: $longTermMemory, minHeight: 130,
+                                      header: String(localized: "chat.context.long_term.header"),
+                                      footer: String(localized: "chat.context.long_term.footer"))
+                    textEditorSection(text: $userPreferences, minHeight: 130,
+                                      header: String(localized: "chat.context.preferences.header"),
+                                      footer: String(localized: "chat.context.preferences.footer"))
 
                     Section {
-                        TextEditor(text: $conversationWiki)
-                            .frame(minHeight: 170)
-                            .font(.body)
-                            .scrollContentBackground(.hidden)
-                            .background(DesignTokens.cardBackgroundColor)
-                            .accessibilityIdentifier("chat-context-wiki")
-                    } header: {
-                        Text(String(localized: "chat.context.wiki.header"))
-                    } footer: {
-                        Text(String(localized: "chat.context.wiki.footer"))
-                    }
-
-                    Section {
-                        TextEditor(text: $longTermMemory)
-                            .frame(minHeight: 130)
-                            .font(.body)
-                            .scrollContentBackground(.hidden)
-                            .background(DesignTokens.cardBackgroundColor)
-                    } header: {
-                        Text(String(localized: "chat.context.long_term.header"))
-                    } footer: {
-                        Text(String(localized: "chat.context.long_term.footer"))
-                    }
-
-                    Section {
-                        TextEditor(text: $userPreferences)
-                            .frame(minHeight: 130)
-                            .font(.body)
-                            .scrollContentBackground(.hidden)
-                            .background(DesignTokens.cardBackgroundColor)
-                    } header: {
-                        Text(String(localized: "chat.context.preferences.header"))
-                    } footer: {
-                        Text(String(localized: "chat.context.preferences.footer"))
-                    }
-
-                    Section {
-                        Button {
-                            saveChanges(dismissAfterSaving: false)
-                        } label: {
+                        Button { saveChanges(dismissAfterSaving: false) } label: {
                             HStack(spacing: 8) {
-                                ZStack {
-                                    if isSavingMemoryProfile {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    }
-                                }
-                                .frame(width: 20, height: 20)
+                                ZStack { if isSavingMemoryProfile { ProgressView().controlSize(.small) } }.frame(width: 20, height: 20)
                                 Text(String(localized: "chat.context.memory.save"))
                             }
                             .font(.subheadline.weight(.semibold))
@@ -820,43 +744,14 @@ struct ChatContextSheet: View {
                 if selectedContextPane == .overview {
                     Section {
                         if let errorMessage, !errorMessage.isEmpty {
-                            Text(errorMessage)
-                                .font(.footnote)
-                                .foregroundColor(.red)
+                            Text(errorMessage).font(.footnote).foregroundColor(.red)
                                 .accessibilityIdentifier("chat.context.maintenance.error")
                         }
                         if let noticeMessage, !noticeMessage.isEmpty {
-                            Text(noticeMessage)
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
+                            Text(noticeMessage).font(.footnote).foregroundColor(.secondary)
                                 .accessibilityIdentifier("chat.context.maintenance.notice")
                         }
-                        Button {
-                            runCompact()
-                        } label: {
-                            HStack(spacing: 8) {
-                                ZStack {
-                                    if isCompacting {
-                                        ProgressView()
-                                            .controlSize(.small)
-                                    } else {
-                                        Image(systemName: "rectangle.compress.vertical")
-                                            .font(.subheadline.weight(.medium))
-                                    }
-                                }
-                                .frame(width: 20, height: 20)
-                                Text(
-                                    isCompacting
-                                        ? String(localized: "chat.context.compact.running", defaultValue: "Compacting…")
-                                        : String(localized: "chat.context.compact.now", defaultValue: "Compact Context Now")
-                                )
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
-                        .disabled(isSavingMemoryProfile || isCompacting)
-                        .accessibilityIdentifier("chat.context.compact.run")
+                        compactContextButton(identifier: "chat.context.compact.run")
 
                         Button(String(localized: "chat.context.reload")) {
                             guard !isReloading else { return }
@@ -1252,21 +1147,53 @@ struct ChatContextSheet: View {
         }
     }
 
-    @ViewBuilder
+    private func textEditorSection(
+        text: Binding<String>,
+        minHeight: CGFloat,
+        header: String,
+        footer: String,
+        identifier: String? = nil
+    ) -> some View {
+        Section {
+            TextEditor(text: text)
+                .frame(minHeight: minHeight)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .background(DesignTokens.cardBackgroundColor)
+                .accessibilityIdentifier(identifier ?? "")
+        } header: {
+            Text(header)
+        } footer: {
+            Text(footer)
+        }
+    }
+
+    private func compactContextButton(identifier: String) -> some View {
+        Button { runCompact() } label: {
+            HStack(spacing: 8) {
+                if isCompacting { ProgressView().controlSize(.small) }
+                else { Image(systemName: "rectangle.compress.vertical").font(.subheadline.weight(.medium)) }
+                Text(isCompacting
+                     ? String(localized: "chat.context.compact.running", defaultValue: "Compacting…")
+                     : String(localized: "chat.context.compact.now", defaultValue: "Compact Context Now"))
+            }
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
+        .disabled(isSavingMemoryProfile || isCompacting)
+        .accessibilityIdentifier(identifier)
+    }
+
     private func contextStructureRingCard(ring: IOSContextRingModel, hasCommittedTotals: Bool) -> some View {
         HStack(alignment: .center, spacing: 16) {
             ZStack {
-                Circle()
-                    .stroke(Color.secondary.opacity(0.14), lineWidth: 12)
+                Circle().stroke(Color.secondary.opacity(0.14), lineWidth: 12)
                 ForEach(ring.segments) { segment in
-                    let span = segment.endFraction - segment.startFraction
-                    if span > 0.002 {
+                    if segment.endFraction - segment.startFraction > 0.002 {
                         Circle()
                             .trim(from: segment.startFraction, to: segment.endFraction)
-                            .stroke(
-                                ringSegmentColor(segment.kind),
-                                style: StrokeStyle(lineWidth: 12, lineCap: .round)
-                            )
+                            .stroke(ringSegmentColor(segment.kind), style: StrokeStyle(lineWidth: 12, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                     }
                 }
@@ -1275,10 +1202,7 @@ struct ChatContextSheet: View {
                         .font(.title3.weight(.bold).monospacedDigit())
                         .foregroundStyle(ring.percentage >= 80 ? DesignTokens.warningColor : DesignTokens.contentColor)
                     Text("\(IOSContextRingModel.compactTokens(ring.totalTokens)) / \(IOSContextRingModel.compactTokens(ring.tokenLimit))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .padding(.horizontal, 8)
             }
@@ -1287,37 +1211,22 @@ struct ChatContextSheet: View {
             .accessibilityIdentifier("chat.context.ring")
 
             VStack(alignment: .leading, spacing: 8) {
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), alignment: .leading),
-                        GridItem(.flexible(), alignment: .leading),
-                    ],
-                    alignment: .leading,
-                    spacing: 8
-                ) {
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 8) {
                     ForEach(ring.segments) { segment in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Circle()
-                                .fill(ringSegmentColor(segment.kind))
-                                .frame(width: 8, height: 8)
+                            Circle().fill(ringSegmentColor(segment.kind)).frame(width: 8, height: 8)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(NSLocalizedString(segment.kind.titleKey, value: segment.kind.defaultTitle, comment: "Context ring legend segment"))
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                                 Text(IOSContextRingModel.compactTokens(segment.tokens))
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                    .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.primary).lineLimit(1)
                             }
                         }
                     }
                 }
-
                 if !hasCommittedTotals {
                     Label(String(localized: "chat.context.metric.occupancy_unknown"), systemImage: "info.circle")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1326,58 +1235,38 @@ struct ChatContextSheet: View {
     }
 
     @ViewBuilder
-    private func promptCacheHitRateCard(
-        _ cache: IOSPromptCacheRatePresentation,
-        promptCacheStatus: String?
-    ) -> some View {
+    private func promptCacheHitRateCard(_ cache: IOSPromptCacheRatePresentation, promptCacheStatus: String?) -> some View {
         let tint = cacheTierTint(cache.tier)
         HStack(spacing: 12) {
             Image(systemName: cache.tier == .empty ? "bolt.slash" : "bolt.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tint)
+                .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
                 .frame(width: 32, height: 32)
                 .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
             VStack(alignment: .leading, spacing: 2) {
                 Text(NSLocalizedString("chat.context.cache.card_title", value: "Prompt Cache Hit Rate", comment: "Prompt cache hit rate card title"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(.caption.weight(.semibold)).foregroundStyle(.primary)
                 if cache.hitRatePercent != nil {
                     if let cached = cache.cachedInputTokens, let total = cache.totalInputTokens {
-                        Text(String(
-                            format: NSLocalizedString("chat.context.cache.hit_ratio_format", value: "Hit %@ / Input %@", comment: "Prompt cache hit over input tokens"),
-                            IOSContextRingModel.compactTokens(cached),
-                            IOSContextRingModel.compactTokens(total)
-                        ))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        Text(String(format: NSLocalizedString("chat.context.cache.hit_ratio_format", value: "Hit %@ / Input %@", comment: "Prompt cache hit over input tokens"),
+                                    IOSContextRingModel.compactTokens(cached), IOSContextRingModel.compactTokens(total)))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     } else if let status = promptCacheStatus {
-                        Text(promptCacheStatusLabel(status))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        Text(promptCacheStatusLabel(status)).font(.caption2).foregroundStyle(.secondary)
                     }
                 } else {
                     Text(NSLocalizedString("chat.context.cache.no_data", value: "No cache data yet", comment: "No prompt cache data yet"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-
             Spacer(minLength: 8)
-
             Text(cache.formattedRate)
-                .font(.subheadline.weight(.bold).monospacedDigit())
-                .foregroundStyle(tint)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
+                .font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(tint)
+                .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(tint.opacity(0.12), in: Capsule())
         }
         .padding(12)
         .background(tint.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(tint.opacity(0.22), lineWidth: 0.75)
-        )
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(tint.opacity(0.22), lineWidth: 0.75))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chat.context.cache_hit_card")
     }
@@ -1555,227 +1444,148 @@ struct ChatContextSheet: View {
         )
     }
 
-    private func localSkillCard(
-        item: Binding<UserUploadedContextItem>,
-        skillID: UUID,
-        items: Binding<[UserUploadedContextItem]>,
-        category: SkillVisualCategory
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                skillCategoryIcon(category)
-                Spacer(minLength: 8)
-                Toggle("", isOn: item.enabled)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .accessibilityLabel(String(localized: "chat.context.toggle.enabled"))
-            }
-
-            NavigationLink {
-                LocalSkillDetailContainer(exists: items.wrappedValue.contains { $0.id == skillID }) {
-                    localSkillDetail(item: item, category: category)
-                }
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(skillDisplayName(item.wrappedValue))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                    Text(skillSummary(item.wrappedValue))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
-                    HStack(spacing: 4) {
-                        Text(String(localized: "chat.context.skills.local"))
-                        Spacer(minLength: 4)
-                    }
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.tertiary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(NolaActionButtonStyle())
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-        .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .accessibilityElement(children: .contain)
+    private func skillCardSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
     }
 
-    private func hostSkillCard(
-        item: UserUploadedContextItem,
-        category: SkillVisualCategory
-    ) -> some View {
-        NavigationLink {
-            hostSkillDetail(item: item, category: category)
-        } label: {
+    private func localSkillCard(item: Binding<UserUploadedContextItem>, skillID: UUID, items: Binding<[UserUploadedContextItem]>, category: SkillVisualCategory) -> some View {
+        skillCardSurface {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top) {
                     skillCategoryIcon(category)
                     Spacer(minLength: 8)
-                    Image(systemName: item.enabled ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(item.enabled ? DesignTokens.successColor : Color.secondary)
+                    Toggle("", isOn: item.enabled).labelsHidden().controlSize(.small)
+                        .accessibilityLabel(String(localized: "chat.context.toggle.enabled"))
                 }
-                Text(skillDisplayName(item))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                Text(skillSummary(item))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                HStack(spacing: 4) {
-                    Text(String(localized: "chat.context.skills.host"))
-                    Spacer(minLength: 4)
+                NavigationLink {
+                    LocalSkillDetailContainer(exists: items.wrappedValue.contains { $0.id == skillID }) {
+                        localSkillDetail(item: item, category: category)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(skillDisplayName(item.wrappedValue)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                        Text(skillSummary(item.wrappedValue)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                        HStack(spacing: 4) { Text(String(localized: "chat.context.skills.local")); Spacer(minLength: 4) }
+                            .font(.caption2.weight(.medium)).foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.tertiary)
+                .buttonStyle(NolaActionButtonStyle())
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-            .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            )
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func hostSkillCard(item: UserUploadedContextItem, category: SkillVisualCategory) -> some View {
+        NavigationLink { hostSkillDetail(item: item, category: category) } label: {
+            skillCardSurface {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top) {
+                        skillCategoryIcon(category)
+                        Spacer(minLength: 8)
+                        Image(systemName: item.enabled ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(item.enabled ? DesignTokens.successColor : Color.secondary)
+                    }
+                    Text(skillDisplayName(item)).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
+                    Text(skillSummary(item)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    HStack(spacing: 4) { Text(String(localized: "chat.context.skills.host")); Spacer(minLength: 4) }
+                        .font(.caption2.weight(.medium)).foregroundStyle(.tertiary)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(NolaActionButtonStyle())
     }
 
-    private func localSkillDetail(
-        item: Binding<UserUploadedContextItem>,
-        category: SkillVisualCategory
-    ) -> some View {
+    private func localSkillDetail(item: Binding<UserUploadedContextItem>, category: SkillVisualCategory) -> some View {
         Form {
             Group {
-            Section {
-                HStack(spacing: 12) {
-                    skillCategoryIcon(category)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(skillCategoryTitle(category))
-                            .font(.subheadline.weight(.semibold))
-                        Text(String(localized: "chat.context.skills.local_editable"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                Section {
+                    HStack(spacing: 12) {
+                        skillCategoryIcon(category)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(skillCategoryTitle(category)).font(.subheadline.weight(.semibold))
+                            Text(String(localized: "chat.context.skills.local_editable")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Toggle(String(localized: "chat.context.toggle.enabled"), isOn: item.enabled).labelsHidden()
                     }
-                    Spacer()
-                    Toggle(String(localized: "chat.context.toggle.enabled"), isOn: item.enabled)
-                        .labelsHidden()
+                }
+                Section(String(localized: "chat.context.skills.identity")) {
+                    GitHubSkillSourceLink(reference: item.wrappedValue.packageReference)
+                    TextField(String(localized: "chat.context.skills.name"), text: item.name)
+                    TextField(String(localized: "chat.context.skills.description"), text: item.description, axis: .vertical).lineLimit(2...5)
+                }
+                Section {
+                    TextEditor(text: item.content)
+                        .frame(minHeight: 260).font(.system(.caption, design: .monospaced))
+                        .scrollContentBackground(.hidden).background(DesignTokens.cardBackgroundColor)
+                } header: {
+                    HStack {
+                        Text(String(localized: "chat.context.skills.instructions"))
+                        Spacer()
+                        Text("\(item.wrappedValue.content.count) \(String(localized: "chat.context.unit.characters"))").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Button { onUseSkill(skillInvocation(for: item.wrappedValue)) } label: {
+                        Label(String(localized: "chat.context.skills.use"), systemImage: "arrow.turn.down.left")
+                    }
+                    Button {
+                        UIPasteboard.general.string = skillInvocation(for: item.wrappedValue)
+                        noticeMessage = String(localized: "chat.context.skills.copied")
+                    } label: { Label(String(localized: "chat.context.copy"), systemImage: "doc.on.doc") }
+                    Button(role: .destructive) { pendingSkillDeletionID = item.wrappedValue.id } label: {
+                        Label(String(localized: "chat.context.delete"), systemImage: "trash")
+                    }
                 }
             }
-            Section {
-                GitHubSkillSourceLink(reference: item.wrappedValue.packageReference)
-                TextField(String(localized: "chat.context.skills.name"), text: item.name)
-                TextField(String(localized: "chat.context.skills.description"), text: item.description, axis: .vertical)
-                    .lineLimit(2...5)
-            } header: {
-                Text(String(localized: "chat.context.skills.identity"))
-            }
-            Section {
-                TextEditor(text: item.content)
-                    .frame(minHeight: 260)
-                    .font(.system(.caption, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    .background(DesignTokens.cardBackgroundColor)
-            } header: {
-                HStack {
-                    Text(String(localized: "chat.context.skills.instructions"))
-                    Spacer()
-                    Text("\(item.wrappedValue.content.count) \(String(localized: "chat.context.unit.characters"))")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                Button {
-                    onUseSkill(skillInvocation(for: item.wrappedValue))
-                } label: {
-                    Label(String(localized: "chat.context.skills.use"), systemImage: "arrow.turn.down.left")
-                }
-                Button {
-                    let invocation = skillInvocation(for: item.wrappedValue)
-                    UIPasteboard.general.string = invocation
-                    noticeMessage = String(localized: "chat.context.skills.copied")
-                } label: {
-                    Label(String(localized: "chat.context.copy"), systemImage: "doc.on.doc")
-                }
-                Button(role: .destructive) {
-                    pendingSkillDeletionID = item.wrappedValue.id
-                } label: {
-                    Label(String(localized: "chat.context.delete"), systemImage: "trash")
-                }
-            }
-            }
-            .listRowBackground(DesignTokens.surfaceColor)
-            .listRowSeparatorTint(DesignTokens.borderColor)
+            .listRowBackground(DesignTokens.surfaceColor).listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
         .navigationTitle(skillDisplayName(item.wrappedValue))
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             String(localized: "chat.context.skills.delete_title"),
-            isPresented: Binding(
-                get: { pendingSkillDeletionID == item.wrappedValue.id },
-                set: { if !$0 && pendingSkillDeletionID == item.wrappedValue.id { pendingSkillDeletionID = nil } }
-            ),
+            isPresented: Binding(get: { pendingSkillDeletionID == item.wrappedValue.id },
+                                 set: { if !$0 && pendingSkillDeletionID == item.wrappedValue.id { pendingSkillDeletionID = nil } }),
             titleVisibility: .visible
         ) {
-            Button(String(localized: "chat.context.delete"), role: .destructive) {
-                deletePendingSkill()
-            }
-            Button(L10n.cancel, role: .cancel) {
-                pendingSkillDeletionID = nil
-            }
-        } message: {
-            Text(String(localized: "chat.context.skills.delete_message"))
-        }
+            Button(String(localized: "chat.context.delete"), role: .destructive) { deletePendingSkill() }
+            Button(L10n.cancel, role: .cancel) { pendingSkillDeletionID = nil }
+        } message: { Text(String(localized: "chat.context.skills.delete_message")) }
     }
 
-    private func hostSkillDetail(
-        item: UserUploadedContextItem,
-        category: SkillVisualCategory
-    ) -> some View {
+    private func hostSkillDetail(item: UserUploadedContextItem, category: SkillVisualCategory) -> some View {
         List {
             Group {
-            Section {
-                HStack(spacing: 12) {
-                    skillCategoryIcon(category)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(skillDisplayName(item))
-                            .font(.headline)
-                        Text(String(localized: "chat.context.skills.host_managed"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                Section {
+                    HStack(spacing: 12) {
+                        skillCategoryIcon(category)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(skillDisplayName(item)).font(.headline)
+                            Text(String(localized: "chat.context.skills.host_managed")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    GitHubSkillSourceLink(reference: item.packageReference)
+                }
+                if !item.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section(String(localized: "chat.context.skills.purpose")) { Text(item.description) }
+                }
+                Section(String(localized: "chat.context.skills.instructions")) {
+                    Text(item.content).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                }
+                Section {
+                    Button { onUseSkill(skillInvocation(for: item)) } label: {
+                        Label(String(localized: "chat.context.skills.use"), systemImage: "arrow.turn.down.left")
                     }
                 }
-                GitHubSkillSourceLink(reference: item.packageReference)
             }
-            if !item.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Section(String(localized: "chat.context.skills.purpose")) {
-                    Text(item.description)
-                }
-            }
-            Section(String(localized: "chat.context.skills.instructions")) {
-                Text(item.content)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-            }
-            Section {
-                Button {
-                    onUseSkill(skillInvocation(for: item))
-                } label: {
-                    Label(String(localized: "chat.context.skills.use"), systemImage: "arrow.turn.down.left")
-                }
-            }
-            }
-            .listRowBackground(DesignTokens.surfaceColor)
-            .listRowSeparatorTint(DesignTokens.borderColor)
+            .listRowBackground(DesignTokens.surfaceColor).listRowSeparatorTint(DesignTokens.borderColor)
         }
         .nolaGroupedSurface()
         .navigationTitle(skillDisplayName(item))
@@ -1794,52 +1604,29 @@ struct ChatContextSheet: View {
         return .custom
     }
 
-    private func skillCategoryTitle(_ category: SkillVisualCategory) -> String {
+    private func skillCategoryMeta(_ category: SkillVisualCategory) -> (title: String, symbol: String, tint: Color) {
         switch category {
-        case .documents: return String(localized: "chat.context.skills.category.documents")
-        case .data: return String(localized: "chat.context.skills.category.data")
-        case .design: return String(localized: "chat.context.skills.category.design")
-        case .communication: return String(localized: "chat.context.skills.category.communication")
-        case .automation: return String(localized: "chat.context.skills.category.automation")
-        case .research: return String(localized: "chat.context.skills.category.research")
-        case .workspace: return String(localized: "chat.context.skills.category.workspace")
-        case .custom: return String(localized: "chat.context.skills.category.custom")
+        case .documents: (String(localized: "chat.context.skills.category.documents"), "doc.text.fill", .blue)
+        case .data: (String(localized: "chat.context.skills.category.data"), "chart.xyaxis.line", .green)
+        case .design: (String(localized: "chat.context.skills.category.design"), "paintpalette.fill", .pink)
+        case .communication: (String(localized: "chat.context.skills.category.communication"), "bubble.left.and.bubble.right.fill", .cyan)
+        case .automation: (String(localized: "chat.context.skills.category.automation"), "clock.arrow.trianglehead.counterclockwise.rotate.90", .orange)
+        case .research: (String(localized: "chat.context.skills.category.research"), "sparkle.magnifyingglass", .indigo)
+        case .workspace: (String(localized: "chat.context.skills.category.workspace"), "folder.fill", .teal)
+        case .custom: (String(localized: "chat.context.skills.category.custom"), "shippingbox.fill", .secondary)
         }
     }
 
-    private func skillCategorySymbol(_ category: SkillVisualCategory) -> String {
-        switch category {
-        case .documents: return "doc.text.fill"
-        case .data: return "chart.xyaxis.line"
-        case .design: return "paintpalette.fill"
-        case .communication: return "bubble.left.and.bubble.right.fill"
-        case .automation: return "clock.arrow.trianglehead.counterclockwise.rotate.90"
-        case .research: return "sparkle.magnifyingglass"
-        case .workspace: return "folder.fill"
-        case .custom: return "shippingbox.fill"
-        }
-    }
-
-    private func skillCategoryTint(_ category: SkillVisualCategory) -> Color {
-        switch category {
-        case .documents: return .blue
-        case .data: return .green
-        case .design: return .pink
-        case .communication: return .cyan
-        case .automation: return .orange
-        case .research: return .indigo
-        case .workspace: return .teal
-        case .custom: return .secondary
-        }
-    }
+    private func skillCategoryTitle(_ category: SkillVisualCategory) -> String { skillCategoryMeta(category).title }
+    private func skillCategorySymbol(_ category: SkillVisualCategory) -> String { skillCategoryMeta(category).symbol }
 
     private func skillCategoryIcon(_ category: SkillVisualCategory) -> some View {
-        let tint = skillCategoryTint(category)
-        return Image(systemName: skillCategorySymbol(category))
+        let meta = skillCategoryMeta(category)
+        return Image(systemName: meta.symbol)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(tint)
+            .foregroundStyle(meta.tint)
             .frame(width: 36, height: 36)
-            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(meta.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func skillDisplayName(_ item: UserUploadedContextItem) -> String {
@@ -2129,35 +1916,18 @@ struct ChatContextSheet: View {
 
         Section {
             VStack(alignment: .leading, spacing: 10) {
-                // Current Focus Spotlight
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Circle()
-                            .fill(activeTask?.isActive == true ? DesignTokens.actionColor : Color.secondary.opacity(0.45))
-                            .frame(width: 7, height: 7)
-                        Text(focusEyebrow)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Circle().fill(activeTask?.isActive == true ? DesignTokens.actionColor : Color.secondary.opacity(0.45)).frame(width: 7, height: 7)
+                        Text(focusEyebrow).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
                         if let expert = activeTask?.expertName, !expert.isEmpty {
-                            Text("@\(expert)")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(DesignTokens.contentColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(DesignTokens.rowFillColor, in: Capsule())
+                            Text("@\(expert)").font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                                .padding(.horizontal, 7).padding(.vertical, 2).background(DesignTokens.rowFillColor, in: Capsule())
                         }
                     }
-                    Text(focusTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                    if let focusDetail {
-                        Text(focusDetail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
+                    Text(focusTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(3)
+                    if let focusDetail { Text(focusDetail).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                     if !planTodos.isEmpty {
                         let ratio = CGFloat(doneTodos) / CGFloat(max(1, planTodos.count))
                         HStack(spacing: 8) {
@@ -2168,49 +1938,35 @@ struct ChatContextSheet: View {
                                 }
                             }
                             .frame(height: 4)
-                            Text("\(doneTodos)/\(planTodos.count)")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            Text("\(doneTodos)/\(planTodos.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .strokeBorder(activeTask?.isActive == true ? DesignTokens.actionColor.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1)
-                )
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
+                    .strokeBorder(activeTask?.isActive == true ? DesignTokens.actionColor.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1))
                 .accessibilityIdentifier("ios-inspector-focus-card")
 
-                // Main Session ↔ Subagent Delegation Tree
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 10) {
-                        Text(verbatim: "n")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
+                        Text(verbatim: "n").font(.caption.weight(.bold)).foregroundStyle(DesignTokens.choiceSelectedForegroundColor)
                             .frame(width: 26, height: 26)
                             .background(DesignTokens.choiceSelectedFillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1)
-                            )
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DesignTokens.choiceSelectedBorderColor, lineWidth: 1))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(NSLocalizedString("inspector.main_session", value: "Main Session · Nola", comment: "Main session node"))
-                                .font(.caption.weight(.semibold))
+                            Text(NSLocalizedString("inspector.main_session", value: "Main Session · Nola", comment: "Main session node")).font(.caption.weight(.semibold))
                             Text(runningTasks.isEmpty
                                  ? NSLocalizedString("inspector.main_session.ready", value: "Coordinator ready · Can delegate directly to configured experts", comment: "Main session ready")
                                  : String(format: NSLocalizedString("inspector.main_session.coordinating", value: "Coordinating %d subtasks", comment: "Coordinating subagents"), runningTasks.count))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if !delegatedTasks.isEmpty {
                             Text(runningTasks.isEmpty ? "\(delegatedTasks.count)" : "\(runningTasks.count) / \(delegatedTasks.count)")
                                 .font(.caption2.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(runningTasks.isEmpty ? Color.secondary : DesignTokens.actionColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
                                 .background(DesignTokens.rowFillColor, in: Capsule())
                         }
                     }
@@ -2223,64 +1979,37 @@ struct ChatContextSheet: View {
                             ForEach(delegatedTasks) { task in
                                 let isFocused = activeTask?.id == task.id
                                 HStack(alignment: .center, spacing: 8) {
-                                    Rectangle()
-                                        .fill(DesignTokens.borderColor)
-                                        .frame(width: 10, height: 1.5)
-                                    Button {
-                                        selectedFocusTaskID = task.id
-                                    } label: {
+                                    Rectangle().fill(DesignTokens.borderColor).frame(width: 10, height: 1.5)
+                                    Button { selectedFocusTaskID = task.id } label: {
                                         VStack(alignment: .leading, spacing: 3) {
                                             HStack(spacing: 6) {
-                                                Text(task.title)
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(.primary)
-                                                    .lineLimit(1)
+                                                Text(task.title).font(.caption.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                                 Spacer(minLength: 4)
-                                                Text(task.localizedStateLabel)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
+                                                Text(task.localizedStateLabel).font(.caption2).foregroundStyle(task.isActive ? DesignTokens.actionColor : .secondary)
                                             }
                                             if let expert = task.expertName, !expert.isEmpty {
                                                 Text(String(format: NSLocalizedString("inspector.subagent.delegated_from_main", value: "@%@ · Delegated from main session", comment: "Subagent delegated from main session"), expert))
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
+                                                    .font(.caption2).foregroundStyle(.secondary)
                                             }
                                             if let step = task.currentStep, !step.isEmpty, step != task.title {
-                                                Text(step)
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                                    .lineLimit(2)
+                                                Text(step).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                             }
                                             if task.isActive, let rawProgress = task.progress {
-                                                let clamped = min(max(rawProgress, 0.0), 1.0)
-                                                ProgressView(value: clamped)
-                                                    .progressViewStyle(.linear)
-                                                    .tint(DesignTokens.actionColor)
+                                                ProgressView(value: min(max(rawProgress, 0.0), 1.0)).progressViewStyle(.linear).tint(DesignTokens.actionColor)
                                             }
                                         }
-                                        .padding(9)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
                                         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
-                                                .stroke(
-                                                    isFocused ? DesignTokens.actionColor.opacity(0.55) : DesignTokens.borderColor,
-                                                    lineWidth: isFocused ? 1.25 : 0.75
-                                                )
-                                        )
+                                        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_sm, style: .continuous)
+                                            .stroke(isFocused ? DesignTokens.actionColor.opacity(0.55) : DesignTokens.borderColor, lineWidth: isFocused ? 1.25 : 0.75))
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .padding(.leading, 12)
-                        .padding(.top, 6)
+                        .padding(.leading, 12).padding(.top, 6)
                         .overlay(alignment: .leading) {
-                            Rectangle()
-                                .fill(DesignTokens.borderColor)
-                                .frame(width: 1.5)
-                                .padding(.leading, 12)
-                                .padding(.vertical, 4)
+                            Rectangle().fill(DesignTokens.borderColor).frame(width: 1.5).padding(.leading, 12).padding(.vertical, 4)
                         }
                     }
                 }

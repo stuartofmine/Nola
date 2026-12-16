@@ -11,15 +11,14 @@ import com.nola.ui.components.DiscardChangesDialog
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,7 +33,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -53,7 +51,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,14 +59,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -85,7 +81,6 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
@@ -93,21 +88,24 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nola.R
 import com.nola.domain.model.McpServerConfig
 import com.nola.domain.model.UploadedContent
+import com.nola.ui.components.NolaActionButton
+import com.nola.ui.components.NolaAlertDialog
+import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaCompactEmptyState
 import com.nola.ui.components.NolaEmptyState
+import com.nola.ui.components.NolaModalBottomSheet
 import com.nola.ui.components.NolaMotion
 import com.nola.ui.components.NolaSwitch
+import com.nola.ui.components.rememberGuardedEditorSheetState
 import java.net.URI
 
 private data class IntelligenceEditor(
@@ -504,17 +502,11 @@ fun IntelligenceScreen(
                 Text(stringResource(if (unchanged) R.string.ui_delete_entry_message else R.string.ui_entry_changed))
             } },
             confirmButton = {
-                Button(
+                com.nola.ui.components.NolaActionButton(
                     enabled = unchanged,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
-                    onClick = {
-                        if (index != null) viewModel.deleteEntry(target.kind, index, target.initialValue)
-                        pendingEntryDeletion = null
-                    },
+                    onClick = { if (index != null) viewModel.deleteEntry(target.kind, index, target.initialValue); pendingEntryDeletion = null },
                 ) { Text(stringResource(R.string.common_delete)) }
             },
             dismissButton = { TextButton(onClick = { pendingEntryDeletion = null }) { Text(stringResource(R.string.common_cancel)) } },
@@ -592,20 +584,10 @@ fun IntelligenceScreen(
         com.nola.ui.components.NolaAlertDialog(
             onDismissRequest = { pendingDeletion = null },
             title = { Text(stringResource(R.string.common_delete)) },
-            text = {
-                Text(
-                    when (target) {
-                        is CapabilityDeletion.Skill -> target.skill.name
-                        is CapabilityDeletion.Mcp -> target.name
-                    }
-                )
-            },
+            text = { Text(when (target) { is CapabilityDeletion.Skill -> target.skill.name; is CapabilityDeletion.Mcp -> target.name }) },
             confirmButton = {
-                Button(
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                com.nola.ui.components.NolaActionButton(
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         when (target) {
@@ -616,9 +598,7 @@ fun IntelligenceScreen(
                     },
                 ) { Text(stringResource(R.string.common_delete)) }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDeletion = null }) { Text(stringResource(R.string.common_cancel)) }
-            }
+            dismissButton = { TextButton(onClick = { pendingDeletion = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
@@ -1183,193 +1163,113 @@ private fun skillGalleryPreview(content: String): String = content
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMessage: String?, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
-    val editorKey = editor.skill.resourceId ?: editor.index?.toString() ?: editor.skill.name
-    var name by rememberSaveable(editorKey) { mutableStateOf(editor.skill.name) }
-    var description by rememberSaveable(editorKey) { mutableStateOf(editor.skill.description) }
-    var content by rememberSaveable(editorKey) { mutableStateOf(editor.skill.content) }
+private fun GuardedLibraryEditorSheet(
+    editorKey: String,
+    title: String,
+    isEditable: Boolean,
+    isSaving: Boolean,
+    dirty: Boolean,
+    canSave: Boolean,
+    fullHeight: Boolean,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+    fields: @Composable ColumnScope.() -> Unit,
+) {
     var discard by rememberSaveable(editorKey) { mutableStateOf(false) }
-    val dirty = editor.isEditable && (name != editor.skill.name || description != editor.skill.description || content != editor.skill.content)
-    val requestDismiss = {
-        if (!isSaving) {
-            if (dirty) discard = true
-            else onDismiss()
-        }
-    }
+    val requestDismiss = { if (!isSaving) { if (dirty) discard = true else onDismiss() } }
     if (discard) DiscardChangesDialog(onDiscard = onDismiss, onKeepEditing = { discard = false })
-    val sheetState = com.nola.ui.components.rememberGuardedEditorSheetState(isSaving, dirty) { discard = true }
-    ModalBottomSheet(
-        modifier = Modifier.dismissImeOnBlankTap(),
-        onDismissRequest = requestDismiss,
-        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
-        sheetState = sheetState,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.9f)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
-        ) {
-            Text(
-                when {
-                    !editor.isEditable -> stringResource(R.string.intelligence_view)
-                    editor.index == null -> stringResource(R.string.chat_new_skill)
-                    else -> stringResource(R.string.intelligence_edit)
-                },
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(bottom = 12.dp),
-            )
-            Column(
-                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (isSaving) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (errorMessage != null) Text(
-                    errorMessage.ifBlank { stringResource(R.string.intelligence_editor_save_failed) },
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                GithubSkillSourceLink(editor.skill)
-                OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth().testTag("skill.editor.name"), label = { Text(stringResource(R.string.chat_skill_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
-                OutlinedTextField(description, { description = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.chat_skill_description)) }, maxLines = 3, enabled = editor.isEditable && !isSaving)
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    modifier = Modifier.fillMaxWidth().testTag("skill.editor.content"),
-                    label = { Text(stringResource(R.string.chat_skill_content)) },
-                    supportingText = { Text(stringResource(R.string.intelligence_skill_characters, content.length)) },
-                    minLines = 6,
-                    maxLines = 14,
-                    enabled = editor.isEditable && !isSaving,
-                )
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = requestDismiss, enabled = !isSaving) {
-                    Text(stringResource(if (editor.isEditable) R.string.common_cancel else R.string.common_ok))
-                }
-                if (editor.isEditable) {
-                    val saveSkillEnabled = !isSaving && name.isNotBlank() && content.isNotBlank()
-                    Button(
-                        onClick = { onSave(name, description, content) },
-                        enabled = saveSkillEnabled,
-                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                        border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveSkillEnabled),
-                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
+    val sheetState = rememberGuardedEditorSheetState(isSaving, dirty) { discard = true }
+    NolaModalBottomSheet(onDismissRequest = requestDismiss, sheetState = sheetState) {
+        val actions: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth().padding(vertical = if (fullHeight) 12.dp else 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = requestDismiss, enabled = !isSaving) { Text(stringResource(if (isEditable) R.string.common_cancel else R.string.common_ok)) }
+                if (isEditable) {
+                    NolaActionButton(onClick = onSave, enabled = !isSaving && canSave, modifier = Modifier.heightIn(min = 44.dp)) {
                         Text(stringResource(R.string.common_save))
                     }
                 }
+            }
+        }
+        if (fullHeight) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 12.dp))
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp), content = fields)
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                actions()
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                fields()
+                actions()
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SkillEditorDialog(editor: SkillEditor, isSaving: Boolean, errorMessage: String?, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
+    val editorKey = editor.skill.resourceId ?: editor.index?.toString() ?: editor.skill.name
+    var name by rememberSaveable(editorKey) { mutableStateOf(editor.skill.name) }
+    var description by rememberSaveable(editorKey) { mutableStateOf(editor.skill.description) }
+    var content by rememberSaveable(editorKey) { mutableStateOf(editor.skill.content) }
+    GuardedLibraryEditorSheet(
+        editorKey = editorKey,
+        title = stringResource(when { !editor.isEditable -> R.string.intelligence_view; editor.index == null -> R.string.chat_new_skill; else -> R.string.intelligence_edit }),
+        isEditable = editor.isEditable, isSaving = isSaving,
+        dirty = editor.isEditable && (name != editor.skill.name || description != editor.skill.description || content != editor.skill.content),
+        canSave = name.isNotBlank() && content.isNotBlank(), fullHeight = true,
+        onDismiss = onDismiss, onSave = { onSave(name, description, content) },
+    ) {
+        if (isSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (errorMessage != null) Text(errorMessage.ifBlank { stringResource(R.string.intelligence_editor_save_failed) }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        GithubSkillSourceLink(editor.skill)
+        OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth().testTag("skill.editor.name"), label = { Text(stringResource(R.string.chat_skill_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
+        OutlinedTextField(description, { description = it }, modifier = Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.chat_skill_description)) }, maxLines = 3, enabled = editor.isEditable && !isSaving)
+        OutlinedTextField(
+            value = content, onValueChange = { content = it }, modifier = Modifier.fillMaxWidth().testTag("skill.editor.content"),
+            label = { Text(stringResource(R.string.chat_skill_content)) },
+            supportingText = { Text(stringResource(R.string.intelligence_skill_characters, content.length)) },
+            minLines = 6, maxLines = 14, enabled = editor.isEditable && !isSaving,
+        )
+    }
+}
+
 @Composable
 internal fun McpEditorDialog(
-    editor: McpEditor,
-    revisionChanged: Boolean,
-    isSaving: Boolean,
-    errorMessage: String?,
-    onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit
+    editor: McpEditor, revisionChanged: Boolean, isSaving: Boolean, errorMessage: String?,
+    onDismiss: () -> Unit, onSave: (String, String) -> Unit,
 ) {
     val editorKey = editor.server.resourceId ?: editor.index?.toString() ?: editor.server.serverId
     var name by rememberSaveable(editorKey) { mutableStateOf(editor.server.name) }
     var url by rememberSaveable(editorKey) { mutableStateOf(editor.server.url) }
-    var discard by rememberSaveable(editorKey) { mutableStateOf(false) }
-    val dirty = editor.isEditable && (name != editor.server.name || url != editor.server.url)
-    val requestDismiss = {
-        if (!isSaving) {
-            if (dirty) discard = true
-            else onDismiss()
-        }
-    }
-    if (discard) DiscardChangesDialog(onDiscard = onDismiss, onKeepEditing = { discard = false })
     val normalizedUrl = url.trim()
     val isValidUrl = remember(normalizedUrl) {
         val parsed = runCatching { URI(normalizedUrl) }.getOrNull()
         parsed != null && parsed.scheme?.lowercase() in setOf("http", "https") && !parsed.host.isNullOrBlank()
     }
-    val sheetState = com.nola.ui.components.rememberGuardedEditorSheetState(isSaving, dirty) { discard = true }
-    ModalBottomSheet(
-        modifier = Modifier.dismissImeOnBlankTap(),
-        onDismissRequest = requestDismiss,
-        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
-        sheetState = sheetState,
+    GuardedLibraryEditorSheet(
+        editorKey = editorKey,
+        title = stringResource(when { !editor.isEditable -> R.string.intelligence_view; editor.index == null -> R.string.chat_new_mcp_server; else -> R.string.intelligence_edit }),
+        isEditable = editor.isEditable, isSaving = isSaving,
+        dirty = editor.isEditable && (name != editor.server.name || url != editor.server.url),
+        canSave = !revisionChanged && name.isNotBlank() && isValidUrl, fullHeight = false,
+        onDismiss = onDismiss, onSave = { onSave(name, normalizedUrl) },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                when {
-                    !editor.isEditable -> stringResource(R.string.intelligence_view)
-                    editor.index == null -> stringResource(R.string.chat_new_mcp_server)
-                    else -> stringResource(R.string.intelligence_edit)
-                },
-                style = MaterialTheme.typography.titleLarge,
-            )
-            OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth().testTag("mcp.editor.name"), label = { Text(stringResource(R.string.scheduled_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                modifier = Modifier.fillMaxWidth().testTag("mcp.editor.endpoint"),
-                label = { Text(stringResource(R.string.chat_endpoint_url)) },
-                placeholder = { Text(stringResource(R.string.chat_mcp_endpoint_placeholder)) },
-                supportingText = {
-                    if (url.isNotBlank() && !isValidUrl) {
-                        Text(stringResource(R.string.chat_mcp_endpoint_invalid))
-                    }
-                },
-                isError = url.isNotBlank() && !isValidUrl,
-                singleLine = true,
-                enabled = editor.isEditable && !isSaving,
-            )
-            if (isSaving) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            val feedback = if (revisionChanged) stringResource(R.string.ui_edit_review_version) else errorMessage
-            feedback?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = requestDismiss, enabled = !isSaving) {
-                    Text(stringResource(if (editor.isEditable) R.string.common_cancel else R.string.common_ok))
-                }
-                if (editor.isEditable) {
-                    val saveMcpEnabled = !isSaving && !revisionChanged && name.isNotBlank() && isValidUrl
-                    Button(
-                        onClick = { onSave(name, normalizedUrl) },
-                        enabled = saveMcpEnabled,
-                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                        border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveMcpEnabled),
-                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                        modifier = Modifier.heightIn(min = 44.dp),
-                    ) {
-                        Text(stringResource(R.string.common_save))
-                    }
-                }
-            }
+        OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth().testTag("mcp.editor.name"), label = { Text(stringResource(R.string.scheduled_name)) }, singleLine = true, enabled = editor.isEditable && !isSaving)
+        OutlinedTextField(
+            value = url, onValueChange = { url = it }, modifier = Modifier.fillMaxWidth().testTag("mcp.editor.endpoint"),
+            label = { Text(stringResource(R.string.chat_endpoint_url)) },
+            placeholder = { Text(stringResource(R.string.chat_mcp_endpoint_placeholder)) },
+            supportingText = { if (url.isNotBlank() && !isValidUrl) Text(stringResource(R.string.chat_mcp_endpoint_invalid)) },
+            isError = url.isNotBlank() && !isValidUrl, singleLine = true, enabled = editor.isEditable && !isSaving,
+        )
+        if (isSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        (if (revisionChanged) stringResource(R.string.ui_edit_review_version) else errorMessage)?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -1451,18 +1351,11 @@ private fun IntelligenceEditorDialog(
             TextButton(onClick = requestDismiss, enabled = !isSaving) { Text(stringResource(R.string.common_cancel)) }
         },
         confirmButton = {
-            val saveEntryEnabled = !isSaving && value.isNotBlank()
-            Button(
+            com.nola.ui.components.NolaActionButton(
                 onClick = { onSave(value) },
-                enabled = saveEntryEnabled,
-                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveEntryEnabled),
-                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                enabled = !isSaving && value.isNotBlank(),
                 modifier = Modifier.heightIn(min = 44.dp),
-            ) {
-                Text(stringResource(R.string.intelligence_save))
-            }
+            ) { Text(stringResource(R.string.intelligence_save)) }
         }
     )
 }
@@ -1480,263 +1373,88 @@ internal fun GitHubSkillInstallSheet(
     var directSkillPath by rememberSaveable { mutableStateOf("") }
     val busy = state.isSearching || state.isInstalling
 
-    ModalBottomSheet(
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        modifier = Modifier.dismissImeOnBlankTap(),
-        onDismissRequest = { if (!state.isInstalling) onDismiss() },
-        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.9f)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.skill_github_sheet_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = stringResource(R.string.skill_github_sheet_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp),
-            )
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                state.errorMessage?.takeIf { it.isNotBlank() }?.let { message ->
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
-                        modifier = Modifier.fillMaxWidth().testTag("skill.github.error"),
-                    ) {
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(14.dp),
-                        )
+    com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = { if (!state.isInstalling) onDismiss() }) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
+            Text(stringResource(R.string.skill_github_sheet_title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.skill_github_sheet_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                @Composable
+                fun statusBanner(message: String, container: Color, border: Color, contentColor: Color, tag: String) {
+                    Surface(shape = RoundedCornerShape(20.dp), color = container, border = BorderStroke(1.dp, border), modifier = Modifier.fillMaxWidth().testTag(tag)) {
+                        Text(message, color = contentColor, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(14.dp))
                     }
                 }
-
-                state.installedMessage?.takeIf { it.isNotBlank() }?.let { message ->
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, com.nola.ui.components.NolaColors.glassBorder),
-                        modifier = Modifier.fillMaxWidth().testTag("skill.github.success"),
-                    ) {
-                        Text(
-                            text = message,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(14.dp),
-                        )
-                    }
+                state.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                    statusBanner(it, MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f), MaterialTheme.colorScheme.error.copy(alpha = 0.28f), MaterialTheme.colorScheme.onErrorContainer, "skill.github.error")
                 }
-
-                Text(
-                    text = stringResource(R.string.skill_github_search_section),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                state.installedMessage?.takeIf { it.isNotBlank() }?.let {
+                    statusBanner(it, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f), com.nola.ui.components.NolaColors.glassBorder, MaterialTheme.colorScheme.onPrimaryContainer, "skill.github.success")
+                }
+                Text(stringResource(R.string.skill_github_search_section), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
+                        value = searchQuery, onValueChange = { searchQuery = it },
                         modifier = Modifier.weight(1f).testTag("skill.github.search.input"),
                         shape = RoundedCornerShape(999.dp),
                         placeholder = { Text(stringResource(R.string.skill_github_search_placeholder)) },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        enabled = !state.isSearching,
+                        singleLine = true, enabled = !state.isSearching,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (searchQuery.isNotBlank() && !state.isSearching) {
-                                    onSearch(searchQuery)
-                                }
-                            }
-                        ),
+                        keyboardActions = KeyboardActions(onSearch = { if (searchQuery.isNotBlank() && !state.isSearching) onSearch(searchQuery) }),
                     )
-                    Button(
+                    com.nola.ui.components.NolaActionButton(
                         onClick = { onSearch(searchQuery) },
                         enabled = !state.isSearching && searchQuery.isNotBlank(),
-                        shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                        colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                        border = com.nola.ui.components.nolaPrimaryButtonBorder(
-                            enabled = !state.isSearching && searchQuery.isNotBlank(),
-                        ),
-                        elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("skill.github.search.submit"),
-                    ) {
-                        Text(stringResource(R.string.skill_github_search_action))
-                    }
+                    ) { Text(stringResource(R.string.skill_github_search_action)) }
                 }
-
-                if (state.isSearching) {
-                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-
+                if (state.isSearching) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (state.results.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.results.forEach { item ->
                             val isThisInstalling = state.isInstalling && state.installingSource == item.repo
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Text(
-                                                text = item.repo,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false),
-                                            )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Star,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(14.dp),
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                )
-                                                Text(
-                                                    text = item.stars.toString(),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
+                            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(item.repo, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Icon(Icons.Filled.Star, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                                Text(item.stars.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                         }
-                                        item.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                                            Text(
-                                                text = desc,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                        item.description?.takeIf { it.isNotBlank() }?.let {
+                                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
-                                    OutlinedButton(
-                                        onClick = { onInstall(item.repo, null) },
-                                        enabled = !state.isInstalling,
-                                        shape = CircleShape,
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                    ) {
-                                        if (isThisInstalling) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                            )
-                                        } else {
-                                            Text(stringResource(R.string.skill_github_install_action))
-                                        }
+                                    OutlinedButton(onClick = { onInstall(item.repo, null) }, enabled = !state.isInstalling, shape = CircleShape, modifier = Modifier.heightIn(min = 40.dp)) {
+                                        if (isThisInstalling) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        else Text(stringResource(R.string.skill_github_install_action))
                                     }
                                 }
                             }
                         }
                     }
                 } else if (state.hasSearched && !state.isSearching) {
-                    Text(
-                        text = stringResource(R.string.skill_github_search_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(stringResource(R.string.skill_github_search_empty), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
-
-                Text(
-                    text = stringResource(R.string.skill_github_direct_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                OutlinedTextField(
-                    value = directSource,
-                    onValueChange = { directSource = it },
-                    modifier = Modifier.fillMaxWidth().testTag("skill.github.direct.source"),
-                    label = { Text(stringResource(R.string.skill_github_source_label)) },
-                    placeholder = { Text(stringResource(R.string.skill_github_source_placeholder)) },
-                    singleLine = true,
-                    enabled = !state.isInstalling,
-                )
-                OutlinedTextField(
-                    value = directSkillPath,
-                    onValueChange = { directSkillPath = it },
-                    modifier = Modifier.fillMaxWidth().testTag("skill.github.direct.path"),
-                    label = { Text(stringResource(R.string.skill_github_path_label)) },
-                    placeholder = { Text(stringResource(R.string.skill_github_path_placeholder)) },
-                    singleLine = true,
-                    enabled = !state.isInstalling,
-                )
-                val directInstallEnabled = !state.isInstalling && directSource.isNotBlank()
-                Button(
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 4.dp))
+                Text(stringResource(R.string.skill_github_direct_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(directSource, { directSource = it }, modifier = Modifier.fillMaxWidth().testTag("skill.github.direct.source"), label = { Text(stringResource(R.string.skill_github_source_label)) }, placeholder = { Text(stringResource(R.string.skill_github_source_placeholder)) }, singleLine = true, enabled = !state.isInstalling)
+                OutlinedTextField(directSkillPath, { directSkillPath = it }, modifier = Modifier.fillMaxWidth().testTag("skill.github.direct.path"), label = { Text(stringResource(R.string.skill_github_path_label)) }, placeholder = { Text(stringResource(R.string.skill_github_path_placeholder)) }, singleLine = true, enabled = !state.isInstalling)
+                com.nola.ui.components.NolaActionButton(
                     onClick = { onInstall(directSource, directSkillPath.takeIf { it.isNotBlank() }) },
-                    enabled = directInstallEnabled,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = directInstallEnabled),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    enabled = !state.isInstalling && directSource.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("skill.github.direct.install"),
                 ) {
-                    if (state.isInstalling && state.installingSource == directSource.trim()) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Text(stringResource(R.string.skill_github_install_action))
-                    }
+                    if (state.isInstalling && state.installingSource == directSource.trim()) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text(stringResource(R.string.skill_github_install_action))
                 }
                 Spacer(Modifier.size(8.dp))
             }
-
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onDismiss, enabled = !busy) {
-                    Text(stringResource(R.string.common_close))
-                }
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss, enabled = !busy) { Text(stringResource(R.string.common_close)) }
             }
         }
     }

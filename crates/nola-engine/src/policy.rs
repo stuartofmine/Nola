@@ -296,6 +296,78 @@ fn inspect_shell_for_sensitive(cmd: &str, depth: usize) -> Option<&'static str> 
 const MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH: usize = 8;
 const MAX_READONLY_SHELL_DEPTH: usize = 4;
 
+fn skip_leading_shell_keywords(tokens: &[String]) -> usize {
+    let mut idx = 0usize;
+    while let Some(tok) = tokens.get(idx) {
+        if matches!(tok.as_str(), "then" | "do" | "else" | "!" | "{" | "time") || is_env_assignment(tok) {
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if tokens.get(idx).map(String::as_str) == Some("if")
+        && tokens.get(idx + 1).is_some_and(|next| !matches!(next.as_str(), "then" | "fi" | "else" | "elif"))
+    {
+        idx += 1;
+    }
+    idx
+}
+
+fn skip_sudo_flags(args: &[String]) -> &[String] {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == "--" { i += 1; break; }
+        if matches!(a.as_str(), "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T") { i += 2; }
+        else if a.starts_with('-') { i += 1; }
+        else { break; }
+    }
+    &args[i.min(args.len())..]
+}
+
+fn skip_env_flags(args: &[String]) -> &[String] {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == "--" { i += 1; break; }
+        if matches!(a.as_str(), "-i" | "--ignore-environment" | "-0" | "--null") || is_env_assignment(a) { i += 1; }
+        else if matches!(a.as_str(), "-u" | "--unset" | "-C" | "--chdir") { i += 2; }
+        else { break; }
+    }
+    &args[i.min(args.len())..]
+}
+
+fn git_subcommand_index(args: &[String]) -> usize {
+    let mut i = 0usize;
+    while let Some(a) = args.get(i).map(String::as_str).filter(|a| a.starts_with('-')) {
+        i += if matches!(a, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") { 2 } else { 1 };
+    }
+    i
+}
+
+fn inspect_shell_script<T>(
+    script: &str,
+    depth: usize,
+    on_depth_exceeded: impl Fn() -> Option<T> + Copy,
+    inspect_argv: &impl Fn(&[String], usize) -> Option<T>,
+) -> Option<T> {
+    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
+        return on_depth_exceeded();
+    }
+    for sub in ShellLexer::extract_command_substitutions(script) {
+        if let Some(hit) = inspect_shell_script(&sub, depth + 1, on_depth_exceeded, inspect_argv) {
+            return Some(hit);
+        }
+    }
+    for stmt in ShellLexer::split_statements(script) {
+        let tokens = ShellLexer::tokenize(&stmt, ShellTokenMode::WordsSkipRedirects).unwrap_or_default();
+        if !tokens.is_empty() {
+            if let Some(hit) = inspect_argv(&tokens, depth) {
+                return Some(hit);
+            }
+        }
+    }
+    None
+}
+
 /// Returns a concise reason if `cmd` invokes a dangerous destructive command (such as forced `rm`,
 /// even when wrapped in `sudo`, `env`, `trap`, `bash -c`/`-lc`, pipelines, conditionals, loops, or
 /// command substitutions). Fail-closed when wrapper nesting exceeds 8 levels.
@@ -304,146 +376,49 @@ pub fn dangerous_shell_command_reason(cmd: &str) -> Option<&'static str> {
 }
 
 fn dangerous_shell_script_reason(script: &str, depth: usize) -> Option<&'static str> {
-    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
-        return Some("wrapper_depth_exceeded");
-    }
-    // Check command substitutions (`$(...)` and backticks) outside single quotes first.
-    for sub in ShellLexer::extract_command_substitutions(script) {
-        if let Some(reason) = dangerous_shell_script_reason(&sub, depth + 1) {
-            return Some(reason);
-        }
-    }
-    for stmt in ShellLexer::split_statements(script) {
-        let tokens = ShellLexer::tokenize(&stmt, ShellTokenMode::WordsSkipRedirects)
-            .unwrap_or_default();
-        if !tokens.is_empty() {
-            if let Some(reason) = dangerous_argv_reason(&tokens, depth) {
-                return Some(reason);
-            }
-        }
-    }
-    None
+    inspect_shell_script(script, depth, || Some("wrapper_depth_exceeded"), &dangerous_argv_reason)
 }
 
 fn dangerous_argv_reason(tokens: &[String], depth: usize) -> Option<&'static str> {
     if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
         return Some("wrapper_depth_exceeded");
     }
-    // Strip leading shell control-flow keywords (`then`, `do`, `else`, `!`, `{`, `time`)
-    // and inline `VAR=VAL` assignments (e.g. `HOME=/tmp rm -rf ...`).
-    let mut idx = 0usize;
-    while let Some(tok) = tokens.get(idx) {
-        if matches!(tok.as_str(), "then" | "do" | "else" | "!" | "{" | "time")
-            || is_env_assignment(tok)
-        {
-            idx += 1;
-        } else {
-            break;
-        }
-    }
-    // Skip `if` only when the next token is a real condition command (not bare `then`/`fi`/`else`/`elif`).
-    if tokens.get(idx).map(String::as_str) == Some("if")
-        && tokens
-            .get(idx + 1)
-            .is_some_and(|next| !matches!(next.as_str(), "then" | "fi" | "else" | "elif"))
-    {
-        idx += 1;
-    }
+    let idx = skip_leading_shell_keywords(tokens);
     let (raw_cmd, args) = tokens.get(idx..)?.split_first()?;
-    let cmd_base = raw_cmd.rsplit('/').next().unwrap_or(raw_cmd);
-
-    match cmd_base {
+    match raw_cmd.rsplit('/').next().unwrap_or(raw_cmd) {
         "rm" if rm_args_include_force_option(args) => Some("forced_rm"),
         "git" => git_args_dangerous_reason(args),
-        "sudo" => {
-            let mut i = 0;
-            while let Some(a) = args.get(i) {
-                if a == "--" {
-                    i += 1;
-                    break;
-                }
-                if matches!(a.as_str(), "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T") {
-                    i += 2;
-                } else if a.starts_with('-') {
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            dangerous_argv_reason(&args[i..], depth + 1)
-        }
-        "env" => {
-            let mut i = 0;
-            while let Some(a) = args.get(i) {
-                if a == "--" {
-                    i += 1;
-                    break;
-                }
-                if matches!(a.as_str(), "-i" | "--ignore-environment" | "-0" | "--null")
-                    || is_env_assignment(a)
-                {
-                    i += 1;
-                } else if matches!(a.as_str(), "-u" | "--unset" | "-C" | "--chdir") {
-                    i += 2;
-                } else {
-                    break;
-                }
-            }
-            dangerous_argv_reason(&args[i..], depth + 1)
-        }
+        "sudo" => dangerous_argv_reason(skip_sudo_flags(args), depth + 1),
+        "env" => dangerous_argv_reason(skip_env_flags(args), depth + 1),
         "trap" => {
             let i = usize::from(args.first().is_some_and(|a| a == "--"));
-            let action = args.get(i).filter(|a| !a.starts_with('-'))?;
-            dangerous_shell_script_reason(action, depth + 1)
+            dangerous_shell_script_reason(args.get(i).filter(|a| !a.starts_with('-'))?, depth + 1)
         }
-        "bash" | "sh" | "zsh" => {
-            dangerous_shell_script_reason(extract_shell_c_script(args)?, depth + 1)
-        }
+        "bash" | "sh" | "zsh" => dangerous_shell_script_reason(extract_shell_c_script(args)?, depth + 1),
         _ => None,
     }
 }
 
 fn is_env_assignment(tok: &str) -> bool {
     tok.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty()
-            && !name.starts_with('-')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        !name.is_empty() && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
 }
 
 fn rm_args_include_force_option(args: &[String]) -> bool {
-    args.iter()
-        .take_while(|arg| arg.as_str() != "--")
-        .any(|arg| arg == "--force" || has_short_flag(arg, 'f'))
+    args.iter().take_while(|a| a.as_str() != "--").any(|a| a == "--force" || has_short_flag(a, 'f'))
 }
 
 fn git_args_dangerous_reason(args: &[String]) -> Option<&'static str> {
-    let mut i = 0usize;
-    while let Some(a) = args.get(i).map(String::as_str).filter(|a| a.starts_with('-')) {
-        i += if matches!(
-            a,
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
-        ) {
-            2
-        } else {
-            1
-        };
-    }
+    let i = git_subcommand_index(args);
     let subcmd = args.get(i)?.as_str();
     let mut pre_dash = args[i + 1..].iter().take_while(|a| a.as_str() != "--");
     match subcmd {
         "push" => pre_dash
-            .any(|a| {
-                a == "--force"
-                    || has_flag_or_eq(a, "--force-with-lease")
-                    || a == "--force-if-includes"
-                    || has_short_flag(a, 'f')
-            })
+            .any(|a| a == "--force" || has_flag_or_eq(a, "--force-with-lease") || a == "--force-if-includes" || has_short_flag(a, 'f'))
             .then_some("git_force_push"),
         "reset" => pre_dash.any(|a| a == "--hard").then_some("git_hard_reset"),
-        "clean" => pre_dash
-            .any(|a| a == "--force" || has_short_flag(a, 'f'))
-            .then_some("git_force_clean"),
+        "clean" => pre_dash.any(|a| a == "--force" || has_short_flag(a, 'f')).then_some("git_force_clean"),
         _ => None,
     }
 }
@@ -455,102 +430,18 @@ pub fn bash_command_invokes_git_push(cmd: &str) -> bool {
 }
 
 fn shell_script_invokes_git_push(script: &str, depth: usize) -> bool {
-    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
-        return false;
-    }
-    for sub in ShellLexer::extract_command_substitutions(script) {
-        if shell_script_invokes_git_push(&sub, depth + 1) {
-            return true;
-        }
-    }
-    for stmt in ShellLexer::split_statements(script) {
-        let tokens = ShellLexer::tokenize(&stmt, ShellTokenMode::WordsSkipRedirects)
-            .unwrap_or_default();
-        if !tokens.is_empty() && argv_invokes_git_push(&tokens, depth) {
-            return true;
-        }
-    }
-    false
+    inspect_shell_script(script, depth, || None, &|t, d| argv_invokes_git_push(t, d).then_some(())).is_some()
 }
 
 fn argv_invokes_git_push(tokens: &[String], depth: usize) -> bool {
-    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH {
-        return false;
-    }
-    let mut idx = 0usize;
-    while let Some(tok) = tokens.get(idx) {
-        if matches!(tok.as_str(), "then" | "do" | "else" | "!" | "{" | "time")
-            || is_env_assignment(tok)
-        {
-            idx += 1;
-        } else {
-            break;
-        }
-    }
-    if tokens.get(idx).map(String::as_str) == Some("if")
-        && tokens
-            .get(idx + 1)
-            .is_some_and(|next| !matches!(next.as_str(), "then" | "fi" | "else" | "elif"))
-    {
-        idx += 1;
-    }
-    let Some((raw_cmd, args)) = tokens.get(idx..).and_then(|s| s.split_first()) else {
-        return false;
-    };
-    let cmd_base = raw_cmd.rsplit('/').next().unwrap_or(raw_cmd);
-    match cmd_base {
-        "git" => {
-            let mut i = 0usize;
-            while let Some(a) = args.get(i).map(String::as_str).filter(|a| a.starts_with('-')) {
-                i += if matches!(
-                    a,
-                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
-                ) {
-                    2
-                } else {
-                    1
-                };
-            }
-            args.get(i).map(String::as_str) == Some("push")
-        }
-        "sudo" => {
-            let mut i = 0;
-            while let Some(a) = args.get(i) {
-                if a == "--" {
-                    i += 1;
-                    break;
-                }
-                if matches!(a.as_str(), "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T") {
-                    i += 2;
-                } else if a.starts_with('-') {
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            argv_invokes_git_push(&args[i..], depth + 1)
-        }
-        "env" => {
-            let mut i = 0;
-            while let Some(a) = args.get(i) {
-                if a == "--" {
-                    i += 1;
-                    break;
-                }
-                if matches!(a.as_str(), "-i" | "--ignore-environment" | "-0" | "--null")
-                    || is_env_assignment(a)
-                {
-                    i += 1;
-                } else if matches!(a.as_str(), "-u" | "--unset" | "-C" | "--chdir") {
-                    i += 2;
-                } else {
-                    break;
-                }
-            }
-            argv_invokes_git_push(&args[i..], depth + 1)
-        }
-        "bash" | "sh" | "zsh" => extract_shell_c_script(args)
-            .is_some_and(|inner| shell_script_invokes_git_push(inner, depth + 1)),
+    if depth > MAX_DANGEROUS_COMMAND_WRAPPER_DEPTH { return false; }
+    let idx = skip_leading_shell_keywords(tokens);
+    let Some((raw_cmd, args)) = tokens.get(idx..).and_then(|s| s.split_first()) else { return false };
+    match raw_cmd.rsplit('/').next().unwrap_or(raw_cmd) {
+        "git" => args.get(git_subcommand_index(args)).map(String::as_str) == Some("push"),
+        "sudo" => argv_invokes_git_push(skip_sudo_flags(args), depth + 1),
+        "env" => argv_invokes_git_push(skip_env_flags(args), depth + 1),
+        "bash" | "sh" | "zsh" => extract_shell_c_script(args).is_some_and(|inner| shell_script_invokes_git_push(inner, depth + 1)),
         _ => false,
     }
 }
@@ -2430,6 +2321,14 @@ impl Default for EffectivePolicy {
     }
 }
 
+fn rule_beats(candidate: &PermissionRule, prev: &PermissionRule) -> bool {
+    candidate.scope > prev.scope
+        || (candidate.scope == prev.scope && action_strictness(candidate.action) > action_strictness(prev.action))
+}
+
+const WRITE_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "source", "destination", "target", "worktree_path"];
+const ALL_PATH_KEYS: &[&str] = &["path", "file_path", "target_path", "source", "destination", "target", "cwd", "worktree_path"];
+
 impl EffectivePolicy {
     pub fn load(
         workspace_root: &Path,
@@ -2531,92 +2430,42 @@ impl EffectivePolicy {
     /// Hydrate user-level persisted permission rules from SQLite KV (`agent_settings.bash_prefixes`
     /// and `permission_rules`) into this policy at `RuleScope::User`.
     pub fn apply_stored_user_rules(&mut self, store: &Store) {
-        if let Ok(Some(settings)) = store.get_kv("agent_settings") {
-            if let Some(arr) = settings.get("bash_prefixes").and_then(Value::as_array) {
-                for item in arr {
-                    let Some(prefix) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    if prefix.contains('\n')
-                        || prefix.contains('\r')
-                        || prefix.contains(';')
-                        || prefix.contains('|')
-                        || prefix.contains('&')
-                        || prefix.contains('>')
-                        || prefix.contains('<')
-                        || prefix.contains('`')
-                        || prefix.contains("$(")
-                        || bash_command_sensitive_reason(prefix).is_some()
-                        || dangerous_shell_command_reason(prefix).is_some()
-                    {
-                        continue;
-                    }
-                    let rule = PermissionRule {
-                        scope: RuleScope::User,
-                        action: PermissionAction::Allow,
-                        tool_pattern: "bash".to_string(),
-                        resource_pattern: Some(format!("bash_prefix:{prefix}")),
-                    };
-                    if !self.rules.contains(&rule) {
-                        self.rules.push(rule);
-                    }
+        if let Some(arr) = store.get_kv("agent_settings").ok().flatten().and_then(|s| s.get("bash_prefixes").and_then(Value::as_array).cloned()) {
+            for item in arr {
+                let Some(prefix) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+                if prefix.contains(['\n', '\r', ';', '|', '&', '>', '<', '`'])
+                    || prefix.contains("$(")
+                    || bash_command_sensitive_reason(prefix).is_some()
+                    || dangerous_shell_command_reason(prefix).is_some()
+                {
+                    continue;
                 }
+                let rule = PermissionRule {
+                    scope: RuleScope::User, action: PermissionAction::Allow,
+                    tool_pattern: "bash".into(), resource_pattern: Some(format!("bash_prefix:{prefix}")),
+                };
+                if !self.rules.contains(&rule) { self.rules.push(rule); }
             }
         }
-        if let Ok(Some(raw_rules)) = store.get_kv("permission_rules") {
-            let items = raw_rules
-                .as_array()
-                .or_else(|| raw_rules.get("rules").and_then(Value::as_array));
-            if let Some(arr) = items {
-                for item in arr {
-                    if item.get("enabled").and_then(Value::as_bool) == Some(false) {
-                        continue;
-                    }
-                    let Some(tool_pat) = item
-                        .get("tool_pattern")
-                        .or_else(|| item.get("tool"))
-                        .or_else(|| item.get("tool_name"))
-                        .or_else(|| item.get("capability_pattern"))
-                        .or_else(|| item.get("capability_id"))
-                        .or_else(|| item.get("matcher"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let action_raw = item
-                        .get("action")
-                        .or_else(|| item.get("decision"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("allow")
-                        .trim()
-                        .to_ascii_lowercase();
-                    let action = match action_raw.as_str() {
-                        "allow" | "allow_once" | "allow_session" | "allow_conversation"
-                        | "allow_always" | "approve" | "approved" => PermissionAction::Allow,
-                        "ask" | "prompt" | "confirm" => PermissionAction::Ask,
-                        "deny" | "block" | "reject" | "rejected" => PermissionAction::Deny,
-                        _ => continue,
-                    };
-                    let resource_pattern = item
-                        .get("resource_pattern")
-                        .or_else(|| item.get("resource"))
-                        .or_else(|| item.get("pattern"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty() && *s != "*")
-                        .map(ToString::to_string);
-                    let rule = PermissionRule {
-                        scope: RuleScope::User,
-                        action,
-                        tool_pattern: tool_pat.to_string(),
-                        resource_pattern,
-                    };
-                    if !self.rules.contains(&rule) {
-                        self.rules.push(rule);
-                    }
-                }
+        if let Some(raw_rules) = store.get_kv("permission_rules").ok().flatten() {
+            let items = raw_rules.as_array().or_else(|| raw_rules.get("rules").and_then(Value::as_array));
+            for item in items.into_iter().flatten() {
+                if item.get("enabled").and_then(Value::as_bool) == Some(false) { continue; }
+                let Some(tool_pat) = ["tool_pattern", "tool", "tool_name", "capability_pattern", "capability_id", "matcher"]
+                    .iter().find_map(|k| arg_str(item, k))
+                else { continue };
+                let action_raw = ["action", "decision"].iter().find_map(|k| arg_str(item, k)).unwrap_or("allow").to_ascii_lowercase();
+                let action = match action_raw.as_str() {
+                    "allow" | "allow_once" | "allow_session" | "allow_conversation"
+                    | "allow_always" | "approve" | "approved" => PermissionAction::Allow,
+                    "ask" | "prompt" | "confirm" => PermissionAction::Ask,
+                    "deny" | "block" | "reject" | "rejected" => PermissionAction::Deny,
+                    _ => continue,
+                };
+                let resource_pattern = ["resource_pattern", "resource", "pattern"]
+                    .iter().find_map(|k| arg_str(item, k)).filter(|s| *s != "*").map(ToString::to_string);
+                let rule = PermissionRule { scope: RuleScope::User, action, tool_pattern: tool_pat.to_string(), resource_pattern };
+                if !self.rules.contains(&rule) { self.rules.push(rule); }
             }
         }
     }
@@ -2635,22 +2484,13 @@ impl EffectivePolicy {
                 let target_pat = sandbox_escalate_resource_pattern(workspace_root);
                 let mut matched: Option<&PermissionRule> = None;
                 for rule in &self.rules {
-                    if !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride) {
+                    if !matches!(rule.scope, RuleScope::User | RuleScope::CliOverride)
+                        || !tool_matches(&rule.tool_pattern, "bash", CapabilityDomain::Process)
+                        || rule.resource_pattern.as_deref() != Some(target_pat.as_str())
+                    {
                         continue;
                     }
-                    if !tool_matches(&rule.tool_pattern, "bash", CapabilityDomain::Process) {
-                        continue;
-                    }
-                    if rule.resource_pattern.as_deref() != Some(target_pat.as_str()) {
-                        continue;
-                    }
-                    if matched.is_none_or(|prev| {
-                        rule.scope > prev.scope
-                            || (rule.scope == prev.scope
-                                && action_strictness(rule.action) > action_strictness(prev.action))
-                    }) {
-                        matched = Some(rule);
-                    }
+                    if matched.is_none_or(|prev| rule_beats(rule, prev)) { matched = Some(rule); }
                 }
                 matched.is_some_and(|r| r.action == PermissionAction::Allow)
             }
@@ -2658,209 +2498,102 @@ impl EffectivePolicy {
     }
 
     /// Evaluate whether a tool call is Allowed, Ask, or Denied.
-    pub fn evaluate(
-        &self,
-        spec: &ToolSpec,
-        args: &Value,
-        workspace_root: &Path,
-    ) -> PermissionDecision {
+    pub fn evaluate(&self, spec: &ToolSpec, args: &Value, workspace_root: &Path) -> PermissionDecision {
         let tool_name = spec.schema.name.as_str();
         let domain = spec.domain;
-        let decide = |action: PermissionAction, reason: String| PermissionDecision {
-            action,
-            reason,
-            domain,
-        };
+        let decide = |action: PermissionAction, reason: String| PermissionDecision { action, reason, domain };
 
-        // Hard network policy check
         if domain == CapabilityDomain::Network && !self.network_allowed {
-            return decide(
-                PermissionAction::Deny,
-                "network policy forbids outbound network tools".into(),
-            );
+            return decide(PermissionAction::Deny, "network policy forbids outbound network tools".into());
         }
 
         let raw_action_lc = arg_action_lc(args);
-        let is_git_read_only = tool_name == "git"
-            && matches!(
-                raw_action_lc.as_str(),
-                "status" | "diff" | "log" | "show" | "blame" | "worktree_list"
-            );
-        let is_git_worktree_write = tool_name == "git"
-            && matches!(
-                raw_action_lc.as_str(),
-                "worktree_create" | "worktree_remove" | "worktree_integrate"
-            );
-        let is_safe_subagent_delegation =
-            matches!(tool_name, "spawn_agent" | "delegate_expert") && !arg_bool(args, "worktree");
+        let is_git_read_only = tool_name == "git" && matches!(raw_action_lc.as_str(), "status" | "diff" | "log" | "show" | "blame" | "worktree_list");
+        let is_git_worktree_write = tool_name == "git" && matches!(raw_action_lc.as_str(), "worktree_create" | "worktree_remove" | "worktree_integrate");
+        let is_safe_subagent_delegation = matches!(tool_name, "spawn_agent" | "delegate_expert") && !arg_bool(args, "worktree");
         let is_read_only_action = is_read_only_multi_action_tool(tool_name, args);
         let is_reversible_coordination = is_reversible_internal_action(tool_name, args);
-        let is_dry_run_preview =
-            matches!(tool_name, "write_file" | "edit_file") && arg_bool(args, "dry_run");
+        let is_dry_run_preview = matches!(tool_name, "write_file" | "edit_file") && arg_bool(args, "dry_run");
         let is_shell_tool = matches!(tool_name, "bash" | "pty_exec");
-        let shell_cmd = is_shell_tool
-            .then(|| args.get("command").and_then(Value::as_str))
-            .flatten();
+        let shell_cmd = is_shell_tool.then(|| args.get("command").and_then(Value::as_str)).flatten();
 
         let resources = extract_resources(tool_name, args, workspace_root);
         let file_paths = extract_file_paths(tool_name, args, workspace_root);
-        let sensitive_reason = file_paths
-            .iter()
-            .find_map(|p| is_sensitive_path_in_workspace(p, workspace_root, tool_name))
+        let sensitive_reason = file_paths.iter().find_map(|p| is_sensitive_path_in_workspace(p, workspace_root, tool_name))
             .or_else(|| shell_cmd.and_then(bash_command_sensitive_reason));
-        let cwd_within_workspace = arg_str(args, "cwd")
-            .is_none_or(|cwd| is_within_ws(workspace_root, cwd));
+        let cwd_within_workspace = arg_str(args, "cwd").is_none_or(|cwd| is_within_ws(workspace_root, cwd));
         let is_pty_exec_action = tool_name == "bash"
-            || (tool_name == "pty_exec"
-                && arg_str(args, "action").unwrap_or("exec").eq_ignore_ascii_case("exec"));
-        let require_escalated = is_shell_tool
-            && (arg_bool(args, "require_escalated") || arg_bool(args, "escalate"));
+            || (tool_name == "pty_exec" && arg_str(args, "action").unwrap_or("exec").eq_ignore_ascii_case("exec"));
+        let require_escalated = is_shell_tool && (arg_bool(args, "require_escalated") || arg_bool(args, "escalate"));
         let dangerous_shell_reason = shell_cmd.and_then(dangerous_shell_command_reason);
         let is_readonly_safe_shell = is_pty_exec_action
-            && !require_escalated
-            && sensitive_reason.is_none()
-            && dangerous_shell_reason.is_none()
-            && cwd_within_workspace
+            && !require_escalated && sensitive_reason.is_none() && dangerous_shell_reason.is_none() && cwd_within_workspace
             && shell_cmd.is_some_and(|cmd| is_readonly_safe_shell_command(cmd, workspace_root));
 
         let is_builtin_safe_tool = matches!(
             tool_name,
-            "code_exec"
-                | "propose_agent_plan"
-                | "update_agent_todos"
-                | "request_user_input"
-                | "render_ui_surface"
-                | "delete_ui_surface"
+            "code_exec" | "propose_agent_plan" | "update_agent_todos" | "request_user_input" | "render_ui_surface" | "delete_ui_surface"
         );
-        let is_plan_mode_allowed = spec.read_only
-            || is_git_read_only
-            || is_read_only_action
-            || is_dry_run_preview
-            || is_readonly_safe_shell
-            || is_safe_subagent_delegation
-            || is_builtin_safe_tool;
+        let is_plan_mode_allowed = spec.read_only || is_git_read_only || is_read_only_action
+            || is_dry_run_preview || is_readonly_safe_shell || is_safe_subagent_delegation || is_builtin_safe_tool;
         let external_send = is_external_send(spec, args);
 
-        // Plan Mode gate: blocks all mutating/write/exec tools until plan approval or disable.
         if self.plan_mode && (!is_plan_mode_allowed || external_send) {
-            return decide(
-                PermissionAction::Deny,
-                format!(
-                    "Plan Mode is active: mutating/execution tool '{tool_name}' is blocked until the plan is approved (approve_agent_plan) or Plan Mode is disabled"
-                ),
-            );
+            return decide(PermissionAction::Deny, format!("Plan Mode is active: mutating/execution tool '{tool_name}' is blocked until the plan is approved (approve_agent_plan) or Plan Mode is disabled"));
         }
 
-        let requires_write_boundary =
-            (domain == CapabilityDomain::FilesWrite && !is_read_only_action)
-                || is_git_worktree_write;
-        let write_paths = if requires_write_boundary {
-            extract_write_target_paths(tool_name, args, workspace_root)
-        } else {
-            Vec::new()
-        };
-        let protected_meta_reason = write_paths
-            .iter()
-            .find_map(|p| is_protected_workspace_meta_path(p, workspace_root));
+        let requires_write_boundary = (domain == CapabilityDomain::FilesWrite && !is_read_only_action) || is_git_worktree_write;
+        let write_paths = if requires_write_boundary { extract_write_target_paths(tool_name, args, workspace_root) } else { Vec::new() };
+        let protected_meta_reason = write_paths.iter().find_map(|p| is_protected_workspace_meta_path(p, workspace_root));
 
         if tool_name == "set_workspace" {
-            let raw = args
-                .get("path")
-                .or_else(|| args.get("workspace_root"))
-                .or_else(|| args.get("directory"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let raw = ["path", "workspace_root", "directory"].iter().find_map(|k| args.get(*k).and_then(Value::as_str)).unwrap_or("");
             return match nola_tools::resolve_and_validate_workspace_path(raw, workspace_root) {
                 Ok(target) => {
-                    let target_display = target.display().to_string();
+                    let td = target.display();
                     if path_within_workspace(workspace_root, &target) {
-                        decide(
-                            PermissionAction::Allow,
-                            format!(
-                                "target workspace '{target_display}' is already within the active workspace"
-                            ),
-                        )
+                        decide(PermissionAction::Allow, format!("target workspace '{td}' is already within the active workspace"))
                     } else if self.profile == PermissionProfile::AllowAll {
-                        decide(
-                            PermissionAction::Allow,
-                            format!("allow_all profile allows switching workspace to '{target_display}'"),
-                        )
+                        decide(PermissionAction::Allow, format!("allow_all profile allows switching workspace to '{td}'"))
                     } else {
-                        decide(
-                            PermissionAction::Ask,
-                            format!(
-                                "Switch active workspace to '{target_display}' (grants read/write access inside this directory)"
-                            ),
-                        )
+                        decide(PermissionAction::Ask, format!("Switch active workspace to '{td}' (grants read/write access inside this directory)"))
                     }
                 }
                 Err(err) => decide(PermissionAction::Deny, err),
             };
         }
 
-        // Explicit rules: highest scope wins; within same scope Deny > Ask > Allow!
         let rule_matches_resource = |rule: &PermissionRule, rp: &str, res: &str| -> bool {
             if rp.starts_with("sandbox_escalate:") {
-                // Handled exclusively by `allows_workspace_sandbox_escalation` so it never
-                // bypasses sensitive/dangerous guards or grants unrelated permissions.
                 false
             } else if let Some(prefix) = rp.strip_prefix("bash_prefix:") {
-                rule.action == PermissionAction::Allow
-                    && is_pty_exec_action
-                    && sensitive_reason.is_none()
-                    && cwd_within_workspace
-                    && bash_prefix_matches(prefix, res)
+                rule.action == PermissionAction::Allow && is_pty_exec_action && sensitive_reason.is_none()
+                    && cwd_within_workspace && bash_prefix_matches(prefix, res)
             } else {
                 glob_matches(rp, res)
             }
         };
         let mut matched: Option<&PermissionRule> = None;
         for rule in &self.rules {
-            if !tool_matches(&rule.tool_pattern, tool_name, domain) {
-                continue;
-            }
+            if !tool_matches(&rule.tool_pattern, tool_name, domain) { continue; }
             if let Some(rp) = &rule.resource_pattern {
                 let res_matches = match rule.action {
-                    PermissionAction::Allow => {
-                        !resources.is_empty()
-                            && resources.iter().all(|res| rule_matches_resource(rule, rp, res))
-                    }
-                    PermissionAction::Ask | PermissionAction::Deny => {
-                        resources.iter().any(|res| rule_matches_resource(rule, rp, res))
-                    }
+                    PermissionAction::Allow => !resources.is_empty() && resources.iter().all(|res| rule_matches_resource(rule, rp, res)),
+                    PermissionAction::Ask | PermissionAction::Deny => resources.iter().any(|res| rule_matches_resource(rule, rp, res)),
                 };
-                if !res_matches {
-                    continue;
-                }
+                if !res_matches { continue; }
             }
-            if matched.is_none_or(|prev| {
-                rule.scope > prev.scope
-                    || (rule.scope == prev.scope
-                        && action_strictness(rule.action) > action_strictness(prev.action))
-            }) {
-                matched = Some(rule);
-            }
+            if matched.is_none_or(|prev| rule_beats(rule, prev)) { matched = Some(rule); }
         }
-        // Multi-resource Allow coverage (e.g., per-path durable grants for `apply_patch` / `move_file`).
         let mut multi_resource_allow: Option<(RuleScope, &str)> = None;
         if resources.len() > 1 {
-            let mut min_scope: Option<RuleScope> = None;
-            let mut sample_pat = tool_name;
+            let (mut min_scope, mut sample_pat) = (None::<RuleScope>, tool_name);
             let covered_all = resources.iter().all(|res| {
-                let Some(r) = self
-                    .rules
-                    .iter()
-                    .filter(|r| {
-                        r.action == PermissionAction::Allow
-                            && tool_matches(&r.tool_pattern, tool_name, domain)
-                            && r.resource_pattern
-                                .as_deref()
-                                .is_none_or(|rp| rule_matches_resource(r, rp, res))
-                    })
-                    .max_by_key(|r| r.scope)
-                else {
-                    return false;
-                };
+                let Some(r) = self.rules.iter().filter(|r| {
+                    r.action == PermissionAction::Allow
+                        && tool_matches(&r.tool_pattern, tool_name, domain)
+                        && r.resource_pattern.as_deref().is_none_or(|rp| rule_matches_resource(r, rp, res))
+                }).max_by_key(|r| r.scope) else { return false };
                 sample_pat = r.tool_pattern.as_str();
                 min_scope = Some(min_scope.map_or(r.scope, |prev| prev.min(r.scope)));
                 true
@@ -2868,164 +2601,77 @@ impl EffectivePolicy {
             if covered_all {
                 if let Some(scope) = min_scope {
                     let dominated = matched.is_some_and(|prev| {
-                        prev.scope > scope
-                            || (prev.scope == scope
-                                && action_strictness(prev.action)
-                                    >= action_strictness(PermissionAction::Allow))
+                        prev.scope > scope || (prev.scope == scope && action_strictness(prev.action) >= action_strictness(PermissionAction::Allow))
                     });
-                    if !dominated {
-                        multi_resource_allow = Some((scope, sample_pat));
-                    }
+                    if !dominated { multi_resource_allow = Some((scope, sample_pat)); }
                 }
             }
         }
 
-        // Security invariant: enforce workspace boundary BEFORE Project/ProjectLocal Allow rules.
         if requires_write_boundary {
             if write_paths.is_empty() && tool_name != "workspace_checkpoint" {
-                return decide(
-                    PermissionAction::Deny,
-                    format!("unable to determine target path(s) for write tool '{tool_name}'"),
-                );
+                return decide(PermissionAction::Deny, format!("unable to determine target path(s) for write tool '{tool_name}'"));
             }
-            let explicit_deny = matched.is_some_and(|r| r.action == PermissionAction::Deny);
-            if !explicit_deny {
-                let explicit_user_override = matched.is_some_and(|r| {
-                    r.action == PermissionAction::Allow
-                        && matches!(r.scope, RuleScope::User | RuleScope::CliOverride)
-                }) || multi_resource_allow
-                    .is_some_and(|(s, _)| matches!(s, RuleScope::User | RuleScope::CliOverride));
+            if !matched.is_some_and(|r| r.action == PermissionAction::Deny) {
+                let explicit_user_override = matched.is_some_and(|r| r.action == PermissionAction::Allow && matches!(r.scope, RuleScope::User | RuleScope::CliOverride))
+                    || multi_resource_allow.is_some_and(|(s, _)| matches!(s, RuleScope::User | RuleScope::CliOverride));
                 if !explicit_user_override && self.profile != PermissionProfile::AllowAll {
-                    if let Some(target) = write_paths
-                        .iter()
-                        .find(|t| !path_within_workspace(workspace_root, t))
-                    {
-                        return decide(
-                            PermissionAction::Deny,
-                            format!("write target '{}' escapes workspace boundary", target.display()),
-                        );
+                    if let Some(target) = write_paths.iter().find(|t| !path_within_workspace(workspace_root, t)) {
+                        return decide(PermissionAction::Deny, format!("write target '{}' escapes workspace boundary", target.display()));
                     }
                 }
             }
         }
 
-        let has_high_risk_guard = sensitive_reason.is_some()
-            || protected_meta_reason.is_some()
-            || dangerous_shell_reason.is_some()
-            || require_escalated
-            || external_send;
+        let has_high_risk_guard = sensitive_reason.is_some() || protected_meta_reason.is_some()
+            || dangerous_shell_reason.is_some() || require_escalated || external_send;
         let is_project_allow_blocked = |scope: RuleScope, action: PermissionAction| {
-            action == PermissionAction::Allow
-                && !matches!(scope, RuleScope::User | RuleScope::CliOverride)
-                && self.profile != PermissionProfile::AllowAll
-                && has_high_risk_guard
+            action == PermissionAction::Allow && !matches!(scope, RuleScope::User | RuleScope::CliOverride)
+                && self.profile != PermissionProfile::AllowAll && has_high_risk_guard
         };
-
-        if let Some((scope, pat)) = multi_resource_allow {
-            if !is_project_allow_blocked(scope, PermissionAction::Allow) {
-                return decide(
-                    PermissionAction::Allow,
-                    format!("matched {:?} rule for '{}'", scope, pat),
-                );
-            }
+        if let Some((scope, pat)) = multi_resource_allow.filter(|(s, _)| !is_project_allow_blocked(*s, PermissionAction::Allow)) {
+            return decide(PermissionAction::Allow, format!("matched {:?} rule for '{}'", scope, pat));
         }
-        if let Some(rule) = matched {
-            if !is_project_allow_blocked(rule.scope, rule.action) {
-                return decide(
-                    rule.action,
-                    format!("matched {:?} rule for '{}'", rule.scope, rule.tool_pattern),
-                );
-            }
+        if let Some(rule) = matched.filter(|r| !is_project_allow_blocked(r.scope, r.action)) {
+            return decide(rule.action, format!("matched {:?} rule for '{}'", rule.scope, rule.tool_pattern));
         }
 
-        // High-risk guards (require approval unless AllowAll or User/CliOverride Allow above).
         if self.profile != PermissionProfile::AllowAll {
             if let Some(reason) = protected_meta_reason {
-                return decide(
-                    PermissionAction::Ask,
-                    format!("modifying protected workspace metadata '{reason}' requires approval"),
-                );
+                return decide(PermissionAction::Ask, format!("modifying protected workspace metadata '{reason}' requires approval"));
             }
             if let Some(reason) = sensitive_reason {
-                let kind = if spec.read_only
-                    || is_git_read_only
-                    || domain == CapabilityDomain::FilesRead
-                {
-                    "read"
-                } else {
-                    "access"
-                };
-                return decide(
-                    PermissionAction::Ask,
-                    format!("sensitive file {kind} requires confirmation: {reason}"),
-                );
+                let kind = if spec.read_only || is_git_read_only || domain == CapabilityDomain::FilesRead { "read" } else { "access" };
+                return decide(PermissionAction::Ask, format!("sensitive file {kind} requires confirmation: {reason}"));
             }
             if external_send {
-                return decide(
-                    PermissionAction::Ask,
-                    format!("outbound external send via '{tool_name}' requires confirmation"),
-                );
+                return decide(PermissionAction::Ask, format!("outbound external send via '{tool_name}' requires confirmation"));
             }
             if let Some(reason) = dangerous_shell_reason {
-                return decide(
-                    PermissionAction::Ask,
-                    format!("dangerous shell command ({reason}) requires approval"),
-                );
+                return decide(PermissionAction::Ask, format!("dangerous shell command ({reason}) requires approval"));
             }
             if require_escalated {
                 if cwd_within_workspace && self.allows_workspace_sandbox_escalation(workspace_root) {
-                    return decide(
-                        PermissionAction::Allow,
-                        "matched User rule for 'sandbox_escalate'".into(),
-                    );
+                    return decide(PermissionAction::Allow, "matched User rule for 'sandbox_escalate'".into());
                 }
-                return decide(
-                    PermissionAction::Ask,
-                    "command requested execution outside workspace sandbox".into(),
-                );
+                return decide(PermissionAction::Ask, "command requested execution outside workspace sandbox".into());
             }
         }
 
         if is_plan_mode_allowed || is_reversible_coordination {
-            return decide(
-                PermissionAction::Allow,
-                "read-only or reversible non-destructive tool allowed".into(),
-            );
+            return decide(PermissionAction::Allow, "read-only or reversible non-destructive tool allowed".into());
+        }
+        if self.profile != PermissionProfile::AllowAll && self.domain_ask_patterns.iter().any(|pat| tool_matches(pat, tool_name, domain)) {
+            return decide(PermissionAction::Ask, format!("domain policy requires approval for mutating call '{tool_name}'"));
         }
 
-        // Domain-level `Ask` policies (e.g. `domain_policies.shell = Ask` / `browser_desktop = Ask`
-        // / `mcp = Ask` / `files = Ask`) gate mutating calls without spamming read-only tools.
-        if self.profile != PermissionProfile::AllowAll
-            && self
-                .domain_ask_patterns
-                .iter()
-                .any(|pat| tool_matches(pat, tool_name, domain))
-        {
-            return decide(
-                PermissionAction::Ask,
-                format!("domain policy requires approval for mutating call '{tool_name}'"),
-            );
-        }
-
-        // Creating a brand-new non-sensitive file within the workspace is allowed under Cautious.
         let is_pure_new_file_write = match tool_name {
             "write_file" | "append_file" => true,
-            "apply_patch" => args
-                .get("patch")
-                .and_then(Value::as_str)
-                .is_some_and(is_apply_patch_pure_creation),
+            "apply_patch" => args.get("patch").and_then(Value::as_str).is_some_and(is_apply_patch_pure_creation),
             _ => false,
         };
-        if is_pure_new_file_write
-            && !write_paths.is_empty()
-            && write_paths.iter().all(|t| t.symlink_metadata().is_err())
-        {
-            return decide(
-                PermissionAction::Allow,
-                format!(
-                    "creating new non-sensitive file within workspace via {tool_name} allowed under cautious profile"
-                ),
-            );
+        if is_pure_new_file_write && !write_paths.is_empty() && write_paths.iter().all(|t| t.symlink_metadata().is_err()) {
+            return decide(PermissionAction::Allow, format!("creating new non-sensitive file within workspace via {tool_name} allowed under cautious profile"));
         }
 
         match self.profile {
@@ -3040,80 +2686,37 @@ impl EffectivePolicy {
             ),
             PermissionProfile::WorkspaceAuto => {
                 if tool_name == "delete_file" {
-                    return decide(
-                        PermissionAction::Ask,
-                        "workspace_auto profile requires approval for delete_file".into(),
-                    );
+                    return decide(PermissionAction::Ask, "workspace_auto profile requires approval for delete_file".into());
                 }
                 if tool_name == "computer" {
-                    return decide(
-                        PermissionAction::Ask,
-                        "workspace_auto profile requires approval for desktop control via computer".into(),
-                    );
+                    return decide(PermissionAction::Ask, "workspace_auto profile requires approval for desktop control via computer".into());
                 }
                 if is_shell_tool && !cwd_within_workspace {
-                    return decide(
-                        PermissionAction::Ask,
-                        format!("workspace_auto profile requires approval for {tool_name} outside workspace"),
-                    );
+                    return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for {tool_name} outside workspace"));
                 }
-                if domain == CapabilityDomain::Mcp
-                    || tool_name.starts_with("mcp__")
-                    || tool_name.starts_with("mcp_")
-                {
-                    return decide(
-                        PermissionAction::Ask,
-                        format!("workspace_auto profile requires approval for mutating MCP tool {tool_name}"),
-                    );
+                if domain == CapabilityDomain::Mcp || tool_name.starts_with("mcp__") || tool_name.starts_with("mcp_") {
+                    return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for mutating MCP tool {tool_name}"));
                 }
                 if domain == CapabilityDomain::Network {
-                    return decide(
-                        PermissionAction::Ask,
-                        format!("workspace_auto profile requires approval for network tool {tool_name}"),
-                    );
+                    return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for network tool {tool_name}"));
                 }
-                if matches!(
-                    tool_name,
-                    "write_file" | "edit_file" | "apply_patch" | "append_file" | "move_file"
-                        | "notebook" | "workspace_checkpoint"
-                ) {
-                    return decide(
-                        PermissionAction::Allow,
-                        format!("workspace_auto profile allows in-workspace edit via {tool_name}"),
-                    );
+                if matches!(tool_name, "write_file" | "edit_file" | "apply_patch" | "append_file" | "move_file" | "notebook" | "workspace_checkpoint") {
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows in-workspace edit via {tool_name}"));
                 }
                 if is_shell_tool {
                     if shell_cmd.is_some_and(bash_command_invokes_git_push) {
-                        return decide(
-                            PermissionAction::Ask,
-                            "workspace_auto profile requires approval for destructive git action 'push'".into(),
-                        );
+                        return decide(PermissionAction::Ask, "workspace_auto profile requires approval for destructive git action 'push'".into());
                     }
-                    return decide(
-                        PermissionAction::Allow,
-                        format!("workspace_auto profile allows sandboxed shell execution via {tool_name}"),
-                    );
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows sandboxed shell execution via {tool_name}"));
                 }
                 if tool_name == "git" {
                     let action = arg_action_lc(args);
-                    if arg_bool(args, "force")
-                        || arg_bool(args, "hard")
-                        || matches!(action.as_str(), "push" | "reset" | "clean")
-                    {
-                        return decide(
-                            PermissionAction::Ask,
-                            format!("workspace_auto profile requires approval for destructive git action '{action}'"),
-                        );
+                    if arg_bool(args, "force") || arg_bool(args, "hard") || matches!(action.as_str(), "push" | "reset" | "clean") {
+                        return decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for destructive git action '{action}'"));
                     }
-                    return decide(
-                        PermissionAction::Allow,
-                        format!("workspace_auto profile allows in-workspace git action '{action}'"),
-                    );
+                    return decide(PermissionAction::Allow, format!("workspace_auto profile allows in-workspace git action '{action}'"));
                 }
-                decide(
-                    PermissionAction::Ask,
-                    format!("workspace_auto profile requires approval for {tool_name}"),
-                )
+                decide(PermissionAction::Ask, format!("workspace_auto profile requires approval for {tool_name}"))
             }
         }
     }
@@ -3454,27 +3057,9 @@ fn iter_arg_paths<'a>(args: &'a Value, keys: &'a [&'a str]) -> Vec<(&'a str, &'a
 
 fn extract_write_target_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> Vec<PathBuf> {
     if tool_name == "apply_patch" {
-        return args
-            .get("patch")
-            .and_then(Value::as_str)
-            .map(|p| extract_patch_target_paths(p, workspace_root))
-            .unwrap_or_default();
+        return args.get("patch").and_then(Value::as_str).map(|p| extract_patch_target_paths(p, workspace_root)).unwrap_or_default();
     }
-    iter_arg_paths(
-        args,
-        &[
-            "path",
-            "file_path",
-            "target_path",
-            "source",
-            "destination",
-            "target",
-            "worktree_path",
-        ],
-    )
-        .into_iter()
-        .map(|(_, p)| resolve_canonical_path(workspace_root, p))
-        .collect()
+    iter_arg_paths(args, WRITE_PATH_KEYS).into_iter().map(|(_, p)| resolve_canonical_path(workspace_root, p)).collect()
 }
 
 fn extract_file_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> Vec<String> {
@@ -3485,15 +3070,12 @@ fn extract_file_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> V
     };
     if tool_name == "apply_patch" {
         if let Some(patch) = args.get("patch").and_then(Value::as_str) {
-            for cleaned in extract_patch_raw_paths(patch) {
-                push_pair(&mut out, &cleaned);
-            }
+            for cleaned in extract_patch_raw_paths(patch) { push_pair(&mut out, &cleaned); }
         }
     }
     if matches!(tool_name, "bash" | "pty_exec") {
         if let Some(cmd) = args.get("command").and_then(Value::as_str) {
-            for tok in ShellLexer::tokenize(cmd, ShellTokenMode::ResourcePaths).unwrap_or_default()
-            {
+            for tok in ShellLexer::tokenize(cmd, ShellTokenMode::ResourcePaths).unwrap_or_default() {
                 if !tok.starts_with('-') && !tok.contains("://") {
                     let p = Path::new(&tok);
                     let candidate = if p.is_absolute() { p.to_path_buf() } else { workspace_root.join(p) };
@@ -3504,85 +3086,35 @@ fn extract_file_paths(tool_name: &str, args: &Value, workspace_root: &Path) -> V
             }
         }
     }
-    if let Some(key) = match tool_name {
-        "glob" => Some("pattern"),
-        "grep" => Some("include"),
-        _ => None,
-    } {
-        if let Some(val) = arg_str(args, key) {
-            out.push(val.to_string());
-        }
+    if let Some(key) = match tool_name { "glob" => Some("pattern"), "grep" => Some("include"), _ => None } {
+        if let Some(val) = arg_str(args, key) { out.push(val.to_string()); }
     }
-    for (_, p) in iter_arg_paths(
-        args,
-        &[
-            "path",
-            "file_path",
-            "target_path",
-            "source",
-            "destination",
-            "target",
-            "cwd",
-            "worktree_path",
-        ],
-    ) {
-        push_pair(&mut out, p);
-    }
+    for (_, p) in iter_arg_paths(args, ALL_PATH_KEYS) { push_pair(&mut out, p); }
     out
 }
 
 fn extract_resources(tool_name: &str, args: &Value, workspace_root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let has_command = arg_str(args, "command").is_some();
-    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
-        out.push(cmd.trim().to_string());
-    }
+    if let Some(cmd) = args.get("command").and_then(Value::as_str) { out.push(cmd.trim().to_string()); }
     for key in ["url", "endpoint"] {
-        if let Some(u) = arg_str(args, key) {
-            out.push(u.to_string());
-        }
+        if let Some(u) = arg_str(args, key) { out.push(u.to_string()); }
     }
     if tool_name == "apply_patch" {
         if let Some(patch) = args.get("patch").and_then(Value::as_str) {
-            out.extend(
-                extract_patch_target_paths(patch, workspace_root)
-                    .into_iter()
-                    .map(|p| p.display().to_string()),
-            );
+            out.extend(extract_patch_target_paths(patch, workspace_root).into_iter().map(|p| p.display().to_string()));
         }
     }
-    for (key, p) in iter_arg_paths(
-        args,
-        &[
-            "path",
-            "file_path",
-            "target_path",
-            "source",
-            "destination",
-            "target",
-            "cwd",
-            "worktree_path",
-        ],
-    ) {
+    for (key, p) in iter_arg_paths(args, ALL_PATH_KEYS) {
         let resolved = resolve_canonical_path(workspace_root, p);
-        // For `bash`/`pty_exec`, an in-workspace `cwd` should not turn a single-command invocation
-        // into a 2-resource list that breaks `primary_resource_pattern` and `resources.iter().all(...)`.
-        if key == "cwd"
-            && matches!(tool_name, "bash" | "pty_exec")
-            && has_command
-            && path_within_workspace(workspace_root, &resolved)
-        {
+        if key == "cwd" && matches!(tool_name, "bash" | "pty_exec") && has_command && path_within_workspace(workspace_root, &resolved) {
             continue;
         }
         out.push(resolved.display().to_string());
     }
     if out.is_empty() {
         let fallback = approval_target_key_for_workspace(tool_name, args, workspace_root);
-        if !fallback.is_empty() && fallback != "*" {
-            out.push(fallback);
-        } else {
-            out.push(tool_name.to_string());
-        }
+        out.push(if !fallback.is_empty() && fallback != "*" { fallback } else { tool_name.to_string() });
     }
     out
 }

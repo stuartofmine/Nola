@@ -217,6 +217,11 @@ nonisolated enum AppleRemoteHostHTTP {
         return try JSONDecoder().decode(Result.self, from: JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]))
     }
 
+    static func safeReviewText(from object: [String: Any]) -> String {
+        guard let text = object["safe_review_text"] as? String, text.utf8.count <= 32_768 else { return "" }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func collectBoundedBytes<Bytes: AsyncSequence>(_ bytes: Bytes, limit: Int) async throws -> Data where Bytes.Element == UInt8 {
         var data = Data()
         for try await byte in bytes {
@@ -224,6 +229,99 @@ nonisolated enum AppleRemoteHostHTTP {
             data.append(byte)
         }
         return data
+    }
+}
+
+nonisolated enum AppleV2StreamEventPayload {
+    case sessionStarted(sessionID: String, model: String)
+    case streamReset
+    case textDelta(String)
+    case reasoningDelta(String)
+    case toolStarted(callID: String, name: String)
+    case toolFinished(callID: String, name: String, isError: Bool, summary: String)
+    case compacted(summary: String)
+    case uiSurface(snapshot: Any?)
+    case expertReply(expertName: String, content: String)
+    case permissionRequested(requestID: String, tool: String, reason: String, allowSessionGrant: Bool, arguments: Any?, preview: String, target: String, suggestedPrefix: String?)
+    case userQuestion(requestID: String, question: String, options: [String])
+    case turnCompleted(sessionID: String, finalText: String)
+
+    static func decode(_ object: [String: Any], defaultConversationID: String = "") -> Self? {
+        guard let type = object["type"] as? String else { return nil }
+        switch type {
+        case "session_started":
+            return .sessionStarted(sessionID: (object["session_id"] as? String) ?? defaultConversationID, model: (object["model"] as? String) ?? "")
+        case "stream_reset":
+            return .streamReset
+        case "text_delta":
+            return .textDelta((object["delta"] as? String) ?? "")
+        case "reasoning_delta":
+            return .reasoningDelta((object["delta"] as? String) ?? "")
+        case "tool_started":
+            return .toolStarted(callID: (object["call_id"] as? String) ?? "", name: (object["name"] as? String) ?? "tool")
+        case "tool_finished":
+            return .toolFinished(callID: (object["call_id"] as? String) ?? "", name: (object["name"] as? String) ?? "tool", isError: (object["is_error"] as? Bool) ?? false, summary: (object["summary"] as? String) ?? "")
+        case "compacted":
+            let explicit = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary: String
+            if let explicit, !explicit.isEmpty { summary = explicit }
+            else if let before = object["tokens_before"], let after = object["tokens_after"] { summary = "Context compacted (\(before) → \(after) tokens)" }
+            else if let after = object["tokens_after"] { summary = "Context compacted (\(after) tokens)" }
+            else { summary = "Context compacted" }
+            return .compacted(summary: summary)
+        case "ui_surface":
+            return .uiSurface(snapshot: object["snapshot"])
+        case "expert_reply", "room_reply":
+            let payload = (object["reply"] as? [String: Any]) ?? object
+            let rawName = ["expert_name", "expertName", "name"].compactMap { (payload[$0] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let content = (payload["content"] as? String) ?? (payload["text"] as? String) ?? (payload["reply"] as? String) ?? ""
+            return .expertReply(expertName: rawName.isEmpty ? "Expert" : rawName, content: content)
+        case "permission_requested":
+            let rawPrefix = (object["suggested_prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .permissionRequested(
+                requestID: (object["request_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+                tool: (object["tool"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "tool",
+                reason: (object["reason"] as? String) ?? "",
+                allowSessionGrant: object["allow_session_grant"] as? Bool == true,
+                arguments: object["arguments"],
+                preview: AppleRemoteHostHTTP.safeReviewText(from: object),
+                target: (object["target_preview"] as? String) ?? "",
+                suggestedPrefix: rawPrefix?.isEmpty == false ? rawPrefix : nil
+            )
+        case "user_question":
+            return .userQuestion(requestID: (object["request_id"] as? String) ?? "", question: (object["question"] as? String) ?? "", options: (object["options"] as? [String]) ?? [])
+        case "turn_completed" where object["protocol_version"] == nil:
+            return .turnCompleted(sessionID: (object["session_id"] as? String) ?? defaultConversationID, finalText: (object["final_text"] as? String) ?? "")
+        default:
+            return nil
+        }
+    }
+}
+
+nonisolated struct AppleUISubmissionWireResponse<JSONValue: JournalJSONValue>: Decodable, Sendable {
+    let status: String
+    let receipt: AppleUIInteractionReceipt<JSONValue>?
+    let message: String?
+}
+
+nonisolated struct AppleCancelQueuedUIResult: Decodable, Sendable {
+    let cancelled: Bool
+    let command_id: String
+}
+
+nonisolated enum ApplePairedUIRequests {
+    struct ExpertRooms<JSONValue: Encodable>: Encodable { let expected_host_id: String; let expected_source_store_epoch: String?; let command: JSONValue }
+    struct QueueHead: Encodable { let expected_host_id: String; let expected_source_store_epoch: String; let conversation_id: String; let client_id: String }
+    struct CancelQueue: Encodable { let expected_host_id: String; let expected_source_store_epoch: String; let conversation_id: String; let client_id: String; let command_id: String; let request_digest: String }
+    struct ListSurfaces: Encodable { let expected_host_id: String; let expected_source_store_epoch: String; let conversation_id: String }
+    struct PreviewSurface<JSONValue: JournalJSONValue>: Encodable {
+        let expected_host_id: String; let identity: AppleUISurfaceIdentity; let expected_surface_revision: UInt64
+        let edits: [AppleUIEdit<JSONValue>]; let draft_generation: UInt64
+    }
+    struct SurfaceChanges: Encodable { let expected_host_id: String; let identity: AppleUISurfaceIdentity; let base_revision: UInt64? }
+    struct SurfaceRevision: Encodable { let expected_host_id: String; let identity: AppleUISurfaceIdentity; let revision: UInt64 }
+    struct SubmitInteraction<JSONValue: JournalJSONValue>: Encodable {
+        let expected_host_id: String; let client_id: String; let input: AppleUISubmission<JSONValue>
     }
 }
 

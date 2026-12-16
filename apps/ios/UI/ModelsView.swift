@@ -1222,43 +1222,12 @@ struct WebHostConfigurationView: View {
                         .font(.headline)
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(isOnline ? DesignTokens.successColor : (isOffline ? Color.secondary : DesignTokens.warningColor))
-                            .frame(width: 7, height: 7)
-                        if isOnline {
-                            let onlineText = NSLocalizedString("model.host.status.online", value: "Online", comment: "Host online status")
-                            if let ms = profile.lastLatencyMs {
-                                Text("\(onlineText) · \(transport) · \(ms)ms")
-                                    .foregroundStyle(DesignTokens.successColor)
-                            } else {
-                                Text("\(onlineText) · \(transport)")
-                                    .foregroundStyle(DesignTokens.successColor)
-                            }
-                        } else if isOffline {
-                            let offlineText = NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status")
-                            Text("\(offlineText) · \(relativeTimeLabel(for: profile.lastConnectedAt))")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(transport)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.caption.weight(.medium))
+                    hostStatusRow(profile, isOnline: isOnline, isOffline: isOffline, transport: transport, dotSize: 7, includeRelativeWhenUnknown: false)
+                        .font(.caption.weight(.medium))
                 }
                 Spacer(minLength: 4)
                 Menu {
-                    Button {
-                        renameDraft = profile.displayName
-                        renameTarget = profile
-                    } label: {
-                        Label(NSLocalizedString("model.host.roster.rename", value: "Rename", comment: "Rename host"), systemImage: "pencil")
-                    }
-                    Button(role: .destructive) {
-                        removeTarget = profile
-                    } label: {
-                        Label(NSLocalizedString("model.host.roster.remove", value: "Remove", comment: "Remove host"), systemImage: "trash")
-                    }
+                    hostManageMenuItems(for: profile)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.body)
@@ -1271,73 +1240,27 @@ struct WebHostConfigurationView: View {
 
             Divider()
 
-            Button {
-                onOpenHostSheet?(.workspace)
-            } label: {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "folder")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(NSLocalizedString("model.host.workspace.title", value: "Workspace Directory", comment: "Host workspace directory label"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(wsDisplay)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    Spacer(minLength: 6)
-                    HStack(spacing: 2) {
-                        Text(NSLocalizedString("model.host.roster.switch", value: "Switch", comment: "Switch active host"))
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(onOpenHostSheet == nil)
-            .accessibilityIdentifier("model.host.active.switch_workspace")
+            hostActiveActionRow(
+                symbol: "folder",
+                title: NSLocalizedString("model.host.workspace.title", value: "Workspace Directory", comment: "Host workspace directory label"),
+                subtitle: wsDisplay,
+                truncationMode: .middle,
+                actionLabel: NSLocalizedString("model.host.roster.switch", value: "Switch", comment: "Switch active host"),
+                identifier: "model.host.active.switch_workspace",
+                tab: .workspace
+            )
 
             Divider()
 
-            Button {
-                onOpenHostSheet?(.models)
-            } label: {
-                HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(NSLocalizedString("chat.host_workspace.models_section", value: "Host Models", comment: "Host models section in workspace picker"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(hostModelSummary(for: profile))
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 6)
-                    HStack(spacing: 2) {
-                        Text(NSLocalizedString("model.host.card.view_models", value: "View", comment: "View host models action"))
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(onOpenHostSheet == nil)
-            .accessibilityIdentifier("model.host.active.view_models")
+            hostActiveActionRow(
+                symbol: "sparkles",
+                title: NSLocalizedString("chat.host_workspace.models_section", value: "Host Models", comment: "Host models section in workspace picker"),
+                subtitle: hostModelSummary(for: profile),
+                truncationMode: .tail,
+                actionLabel: NSLocalizedString("model.host.card.view_models", value: "View", comment: "View host models action"),
+                identifier: "model.host.active.view_models",
+                tab: .models
+            )
         }
         .padding(14)
         .background(
@@ -1349,6 +1272,64 @@ struct WebHostConfigurationView: View {
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
         .accessibilityIdentifier("model.host.active_card")
+    }
+
+    @ViewBuilder
+    private func hostStatusRow(_ profile: IOSPairedHostProfile, isOnline: Bool, isOffline: Bool, transport: String, dotSize: CGFloat, includeRelativeWhenUnknown: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(isOnline ? DesignTokens.successColor : (isOffline ? Color.secondary : (includeRelativeWhenUnknown ? Color.secondary.opacity(0.6) : DesignTokens.warningColor)))
+                .frame(width: dotSize, height: dotSize)
+            if isOnline {
+                let onlineText = NSLocalizedString("model.host.status.online", value: "Online", comment: "Host online status")
+                Text(profile.lastLatencyMs.map { "\(onlineText) · \(transport) · \($0)ms" } ?? "\(onlineText) · \(transport)")
+                    .foregroundStyle(DesignTokens.successColor)
+            } else if isOffline {
+                let offlineText = NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status")
+                Text("\(offlineText) · \(relativeTimeLabel(for: profile.lastConnectedAt))").foregroundStyle(.secondary)
+            } else {
+                Text(includeRelativeWhenUnknown ? "\(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))" : transport).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hostManageMenuItems(for profile: IOSPairedHostProfile) -> some View {
+        Button {
+            renameDraft = profile.displayName
+            renameTarget = profile
+        } label: {
+            Label(NSLocalizedString("model.host.roster.rename", value: "Rename", comment: "Rename host"), systemImage: "pencil")
+        }
+        Button(role: .destructive) {
+            removeTarget = profile
+        } label: {
+            Label(NSLocalizedString("model.host.roster.remove", value: "Remove", comment: "Remove host"), systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func hostActiveActionRow(symbol: String, title: String, subtitle: String, truncationMode: Text.TruncationMode, actionLabel: String, identifier: String, tab: IOSHostWorkspacePickerSheet.Tab) -> some View {
+        Button { onOpenHostSheet?(tab) } label: {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: symbol).font(.subheadline).foregroundStyle(.secondary).frame(width: 20)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.caption).foregroundStyle(.secondary)
+                    Text(subtitle).font(.subheadline).foregroundStyle(.primary).lineLimit(1).truncationMode(truncationMode)
+                }
+                Spacer(minLength: 6)
+                HStack(spacing: 2) {
+                    Text(actionLabel)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DesignTokens.primaryColor)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(onOpenHostSheet == nil)
+        .accessibilityIdentifier(identifier)
     }
 
     @ViewBuilder
@@ -1371,29 +1352,8 @@ struct WebHostConfigurationView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(isOnline ? DesignTokens.successColor : Color.secondary.opacity(0.6))
-                            .frame(width: 6, height: 6)
-                        if isOnline {
-                            let onlineText = NSLocalizedString("model.host.status.online", value: "Online", comment: "Host online status")
-                            if let ms = profile.lastLatencyMs {
-                                Text("\(onlineText) · \(transport) · \(ms)ms")
-                                    .foregroundStyle(DesignTokens.successColor)
-                            } else {
-                                Text("\(onlineText) · \(transport)")
-                                    .foregroundStyle(DesignTokens.successColor)
-                            }
-                        } else if isOffline {
-                            let offlineText = NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status")
-                            Text("\(offlineText) · \(relativeTimeLabel(for: profile.lastConnectedAt))")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("\(transport) · \(relativeTimeLabel(for: profile.lastConnectedAt))")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.caption)
+                    hostStatusRow(profile, isOnline: isOnline, isOffline: isOffline, transport: transport, dotSize: 6, includeRelativeWhenUnknown: true)
+                        .font(.caption)
                 }
                 Spacer(minLength: 4)
                 Button(actionTitle) {
@@ -1410,17 +1370,7 @@ struct WebHostConfigurationView: View {
                     } label: {
                         Label(actionTitle, systemImage: "arrow.left.arrow.right")
                     }
-                    Button {
-                        renameDraft = profile.displayName
-                        renameTarget = profile
-                    } label: {
-                        Label(NSLocalizedString("model.host.roster.rename", value: "Rename", comment: "Rename host"), systemImage: "pencil")
-                    }
-                    Button(role: .destructive) {
-                        removeTarget = profile
-                    } label: {
-                        Label(NSLocalizedString("model.host.roster.remove", value: "Remove", comment: "Remove host"), systemImage: "trash")
-                    }
+                    hostManageMenuItems(for: profile)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.body)
@@ -2542,26 +2492,33 @@ private struct IOSChatGPTAccountCard: View {
         }
     }
 
-    private func startSignIn() {
+    private func runPlanAction(_ action: String, cancelPoll: Bool = false, onSuccess: ((IOSChatGPTPlanStatus) async -> Void)? = nil) {
         isBusy = true
         errorMessage = nil
+        if cancelPoll { pollTask?.cancel() }
         let rt = runtime
         Task {
             do {
                 let next = try await Task.detached(priority: .userInitiated) {
-                    try rt.chatgptPlanAction("start")
+                    try rt.chatgptPlanAction(action)
                 }.value
                 status = next
                 isBusy = false
-                if let raw = next.authorizationUrl, let url = URL(string: raw),
-                   let scheme = url.scheme?.lowercased(), scheme == "https" {
-                    await UIApplication.shared.open(url)
-                }
-                beginPolling()
+                if let onSuccess { await onSuccess(next) }
             } catch {
                 isBusy = false
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func startSignIn() {
+        runPlanAction("start") { next in
+            if let raw = next.authorizationUrl, let url = URL(string: raw),
+               let scheme = url.scheme?.lowercased(), scheme == "https" {
+                await UIApplication.shared.open(url)
+            }
+            beginPolling()
         }
     }
 
@@ -2579,9 +2536,7 @@ private struct IOSChatGPTAccountCard: View {
                 guard let latest else { continue }
                 status = latest
                 if latest.state != "pending" {
-                    if let err = latest.error, !err.isEmpty {
-                        errorMessage = err
-                    }
+                    if let err = latest.error, !err.isEmpty { errorMessage = err }
                     return
                 }
             }
@@ -2600,42 +2555,8 @@ private struct IOSChatGPTAccountCard: View {
         }
     }
 
-    private func refreshModels() {
-        isBusy = true
-        errorMessage = nil
-        let rt = runtime
-        Task {
-            do {
-                let next = try await Task.detached(priority: .userInitiated) {
-                    try rt.chatgptPlanAction("refresh-models")
-                }.value
-                status = next
-                isBusy = false
-            } catch {
-                isBusy = false
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func signOut() {
-        isBusy = true
-        errorMessage = nil
-        pollTask?.cancel()
-        let rt = runtime
-        Task {
-            do {
-                let next = try await Task.detached(priority: .userInitiated) {
-                    try rt.chatgptPlanAction("disconnect")
-                }.value
-                status = next
-                isBusy = false
-            } catch {
-                isBusy = false
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
+    private func refreshModels() { runPlanAction("refresh-models") }
+    private func signOut() { runPlanAction("disconnect", cancelPoll: true) }
 }
 
 #Preview {

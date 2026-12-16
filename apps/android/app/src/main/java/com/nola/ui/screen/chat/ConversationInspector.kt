@@ -157,12 +157,9 @@ internal fun ConversationProgressPanel(
             title = { Text(stringResource(R.string.goal_cancel)) },
             text = { Text(stringResource(R.string.goal_cancel_explanation)) },
             confirmButton = {
-                Button(
+                com.nola.ui.components.NolaActionButton(
                     onClick = { cancelRequest = null; submit("cancel", observed) },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
                 ) { Text(stringResource(R.string.goal_cancel)) }
             },
@@ -248,18 +245,11 @@ internal fun ConversationProgressPanel(
                             enabled = !submitting,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        val startEnabled = !submitting && objective.isNotBlank()
-                        Button(
+                        com.nola.ui.components.NolaActionButton(
                             onClick = { submit("start") },
-                            enabled = startEnabled,
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = startEnabled),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            enabled = !submitting && objective.isNotBlank(),
                             modifier = Modifier.heightIn(min = 46.dp),
-                        ) {
-                            Text(stringResource(R.string.goal_start))
-                        }
+                        ) { Text(stringResource(R.string.goal_start)) }
                     } else {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (progress.goalControl?.canPause == true) TextButton(onClick = { submit("pause") }, enabled = !submitting) { Text(stringResource(R.string.goal_pause)) }

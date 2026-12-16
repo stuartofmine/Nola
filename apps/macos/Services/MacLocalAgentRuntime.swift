@@ -3004,98 +3004,44 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         clientID: String = "nola-macos",
         runID: String? = nil
     ) -> MacLocalAgentEvent? {
-        switch type {
-        case "session_started":
-            let sessionID = (object["session_id"] as? String) ?? conversationID
-            let model = (object["model"] as? String) ?? ""
-            return MacLocalAgentEvent(
-                kind: .status, title: "session_started", detail: sessionID,
-                v2Event: .sessionStarted(sessionID: sessionID, model: model)
-            )
-        case "stream_reset":
+        guard let payload = AppleV2StreamEventPayload.decode(object, defaultConversationID: conversationID) else { return nil }
+        switch payload {
+        case .sessionStarted(let sessionID, let model):
+            return MacLocalAgentEvent(kind: .status, title: "session_started", detail: sessionID, v2Event: .sessionStarted(sessionID: sessionID, model: model))
+        case .streamReset:
             return MacLocalAgentEvent(kind: .status, title: "stream_reset", v2Event: .streamReset)
-        case "text_delta":
-            let delta = (object["delta"] as? String) ?? ""
+        case .textDelta(let delta):
             return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_text_delta", v2Event: .textDelta(delta))
-        case "reasoning_delta":
-            let delta = (object["delta"] as? String) ?? ""
+        case .reasoningDelta(let delta):
             return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_reasoning_delta", v2Event: .reasoningDelta(delta))
-        case "tool_started":
-            let callID = (object["call_id"] as? String) ?? UUID().uuidString
-            let name = (object["name"] as? String) ?? "tool"
-            return MacLocalAgentEvent(
-                kind: .toolStarted, title: name, toolCallID: callID,
-                v2Event: .toolStarted(callID: callID, name: name)
-            )
-        case "tool_finished":
-            let callID = (object["call_id"] as? String) ?? UUID().uuidString
-            let name = (object["name"] as? String) ?? "tool"
-            let isError = (object["is_error"] as? Bool) ?? false
-            let summary = (object["summary"] as? String) ?? ""
-            return MacLocalAgentEvent(
-                kind: .toolFinished, text: summary, title: name, detail: summary,
-                isError: isError, toolCallID: callID,
-                v2Event: .toolFinished(callID: callID, name: name, isError: isError, summary: summary)
-            )
-        case "compacted":
-            let explicitSummary = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let summary: String = if let explicitSummary, !explicitSummary.isEmpty {
-                explicitSummary
-            } else if let before = object["tokens_before"], let after = object["tokens_after"] {
-                "Context compacted (\(before) → \(after) tokens)"
-            } else if let after = object["tokens_after"] {
-                "Context compacted (\(after) tokens)"
-            } else {
-                "Context compacted"
-            }
-            return MacLocalAgentEvent(
-                kind: .status, text: summary, title: "compacted", detail: summary,
-                v2Event: .compacted(summary: summary)
-            )
-        case "ui_surface":
-            let snapshotObject = object["snapshot"]
+        case .toolStarted(let rawCallID, let name):
+            let callID = rawCallID.isEmpty ? UUID().uuidString : rawCallID
+            return MacLocalAgentEvent(kind: .toolStarted, title: name, toolCallID: callID, v2Event: .toolStarted(callID: callID, name: name))
+        case .toolFinished(let rawCallID, let name, let isError, let summary):
+            let callID = rawCallID.isEmpty ? UUID().uuidString : rawCallID
+            return MacLocalAgentEvent(kind: .toolFinished, text: summary, title: name, detail: summary, isError: isError, toolCallID: callID, v2Event: .toolFinished(callID: callID, name: name, isError: isError, summary: summary))
+        case .compacted(let summary):
+            return MacLocalAgentEvent(kind: .status, text: summary, title: "compacted", detail: summary, v2Event: .compacted(summary: summary))
+        case .uiSurface(let snapshotObject):
             let snapshotJSON = jsonString(snapshotObject) ?? "{}"
             let phase = (snapshotObject as? [String: Any])?["phase"] as? String
-            return MacLocalAgentEvent(
-                kind: .status, text: snapshotJSON, title: "ui_surface", detail: phase,
-                v2Event: .uiSurface(snapshotJSON: snapshotJSON)
-            )
-        case "expert_reply", "room_reply":
-            let payload = (object["reply"] as? [String: Any]) ?? object
-            let rawName = optionalString(in: payload, keys: ["expert_name", "expertName", "name"]) ?? ""
-            let expertName = rawName.isEmpty ? "Expert" : rawName
-            let content = (payload["content"] as? String)
-                ?? (payload["text"] as? String)
-                ?? (payload["reply"] as? String) ?? ""
-            return MacLocalAgentEvent(
-                kind: .status, text: content, title: expertName, detail: content,
-                v2Event: .expertReply(expertName: expertName, content: content)
-            )
-        case "permission_requested":
-            let requestID = optionalString(in: object, keys: ["request_id"]) ?? UUID().uuidString
-            let tool = optionalString(in: object, keys: ["tool"]) ?? "tool"
-            let reason = (object["reason"] as? String) ?? ""
-            let argsJSON = jsonString(object["arguments"]) ?? ""
-            let suggestedPrefix = optionalString(in: object, keys: ["suggested_prefix"])
+            return MacLocalAgentEvent(kind: .status, text: snapshotJSON, title: "ui_surface", detail: phase, v2Event: .uiSurface(snapshotJSON: snapshotJSON))
+        case .expertReply(let expertName, let content):
+            return MacLocalAgentEvent(kind: .status, text: content, title: expertName, detail: content, v2Event: .expertReply(expertName: expertName, content: content))
+        case .permissionRequested(let rawRequestID, let tool, let reason, let allowSessionGrant, let arguments, _, _, let suggestedPrefix):
+            let requestID = rawRequestID.isEmpty ? UUID().uuidString : rawRequestID
+            let argsJSON = jsonString(arguments) ?? ""
             let request = MacRemotePermissionRequest(
-                id: requestID,
-                allowConversation: object["allow_session_grant"] as? Bool == true,
+                id: requestID, allowConversation: allowSessionGrant,
                 protocolVersion: MacRemotePermissionRequest.supportedProtocolVersion,
                 nonce: "v2-\(requestID)", hostID: hostID, clientID: clientID,
                 sessionID: conversationID, toolName: tool, arguments: argsJSON,
-                callID: requestID, reason: reason,
-                message: reason.isEmpty ? "Allow \(tool)?" : reason,
+                callID: requestID, reason: reason, message: reason.isEmpty ? "Allow \(tool)?" : reason,
                 expiresAt: nil, suggestedPrefix: suggestedPrefix
             )
-            return MacLocalAgentEvent(
-                kind: .permissionRequested, text: reason, title: tool, detail: reason,
-                toolCallID: requestID, permissionRequest: request,
-                v2Event: .permissionRequested(requestID: requestID, tool: tool, reason: reason, argumentsJSON: argsJSON)
-            )
-        case "user_question":
-            let requestID = optionalString(in: object, keys: ["request_id"]) ?? UUID().uuidString
-            let questionText = (object["question"] as? String) ?? ""
-            let rawOptions = (object["options"] as? [String]) ?? []
+            return MacLocalAgentEvent(kind: .permissionRequested, text: reason, title: tool, detail: reason, toolCallID: requestID, permissionRequest: request, v2Event: .permissionRequested(requestID: requestID, tool: tool, reason: reason, argumentsJSON: argsJSON))
+        case .userQuestion(let rawRequestID, let questionText, let rawOptions):
+            let requestID = rawRequestID.isEmpty ? UUID().uuidString : rawRequestID
             let question = MacRemoteUserInputQuestion(
                 id: requestID, prompt: questionText,
                 options: rawOptions.enumerated().map { MacRemoteUserInputOption(id: "opt-\($0)", label: $1, detail: "") },
@@ -3105,20 +3051,9 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 id: requestID, conversationID: conversationID, runID: runID ?? conversationID,
                 sessionID: conversationID, revision: 1, schemaDigest: "", state: "open", questions: [question]
             )
-            return MacLocalAgentEvent(
-                kind: .userInputRequested, text: questionText, title: "user_question",
-                detail: rawOptions.joined(separator: ", "), userInputRequest: userInput,
-                v2Event: .userQuestion(requestID: requestID, question: questionText, options: rawOptions)
-            )
-        case "turn_completed" where object["protocol_version"] == nil:
-            let sessionID = (object["session_id"] as? String) ?? conversationID
-            let finalText = (object["final_text"] as? String) ?? ""
-            return MacLocalAgentEvent(
-                kind: .finished, text: finalText, detail: "v2_turn_completed",
-                v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText)
-            )
-        default:
-            return nil
+            return MacLocalAgentEvent(kind: .userInputRequested, text: questionText, title: "user_question", detail: rawOptions.joined(separator: ", "), userInputRequest: userInput, v2Event: .userQuestion(requestID: requestID, question: questionText, options: rawOptions))
+        case .turnCompleted(let sessionID, let finalText):
+            return MacLocalAgentEvent(kind: .finished, text: finalText, detail: "v2_turn_completed", v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText))
         }
     }
 

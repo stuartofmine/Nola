@@ -62,7 +62,6 @@
         isNotFoundApiError,
         patchConversationAccess,
         type ConversationAccessSnapshot,
-        type ConversationCapabilityGroup,
     } from '../lib/securityPolicy';
 
     let {
@@ -150,33 +149,19 @@
         remaining: 'chatInspector.contextSegmentRemaining',
     };
 
-    function localizeTaskStatus(status: string, currentLocale: Locale): string {
-        switch (status.toLowerCase()) {
-            case 'completed':
-            case 'done':
-                return t(currentLocale, 'chatPage.toolCompleted');
-            case 'failed':
-            case 'error':
-                return t(currentLocale, 'chatPage.toolFailed');
-            case 'running':
-            case 'executing':
-            case 'in_progress':
-                return t(currentLocale, 'chatPage.toolRunning');
-            case 'pending':
-            case 'waiting':
-                return t(currentLocale, 'chatPage.toolPending');
-            case 'paused': return t(currentLocale, 'chatActivity.goalPaused');
-            case 'needs_user': return t(currentLocale, 'chatActivity.goalNeeds_user');
-            case 'scheduled': return t(currentLocale, 'chatActivity.tracePending');
-            case 'queued':
-                return t(currentLocale, 'chatPage.stateQueued');
-            case 'cancelled':
-            case 'canceled':
-                return t(currentLocale, 'chatPage.toolCancelled');
-            default:
-                return status;
-        }
-    }
+    const TASK_STATUS_KEYS: Record<string, string> = {
+        completed: 'chatPage.toolCompleted', done: 'chatPage.toolCompleted',
+        failed: 'chatPage.toolFailed', error: 'chatPage.toolFailed',
+        running: 'chatPage.toolRunning', executing: 'chatPage.toolRunning', in_progress: 'chatPage.toolRunning',
+        pending: 'chatPage.toolPending', waiting: 'chatPage.toolPending',
+        paused: 'chatActivity.goalPaused', needs_user: 'chatActivity.goalNeeds_user',
+        scheduled: 'chatActivity.tracePending', queued: 'chatPage.stateQueued',
+        cancelled: 'chatPage.toolCancelled', canceled: 'chatPage.toolCancelled',
+    };
+    const localizeTaskStatus = (status: string, currentLocale: Locale) => {
+        const key = TASK_STATUS_KEYS[status.toLowerCase()];
+        return key ? t(currentLocale, key) : status;
+    };
 
     $effect(() => {
         activePreview?.imageUrl;
@@ -365,57 +350,21 @@
         actionController = null;
         dataSourcesSaveController?.abort();
         dataSourcesSaveController = null;
-        actionTokens.goalLoad++;
-        actionTokens.plan++;
-        actionTokens.goalSave++;
-        actionTokens.diffLoad++;
-        actionTokens.diffAction++;
-        actionTokens.compact++;
-        actionTokens.dataSourcesLoad++;
-        actionTokens.dataSourcesSave++;
-        actionTokens.knowledgeLoad++;
-        actionTokens.knowledgeSave++;
-        actionTokens.accessLoad++;
-        actionTokens.accessSave++;
-        goalLoading = false;
-        planBusy = false;
-        goalSaving = false;
+        for (const k of Object.keys(actionTokens) as Array<keyof typeof actionTokens>) actionTokens[k]++;
+        goalLoading = planBusy = goalSaving = diffLoading = diffBusy = compacting = false;
+        dataSourcesLoading = dataSourcesSaving = knowledgeLoading = knowledgeSaving = accessLoading = accessSaving = showGoalEditor = false;
         stoppingTaskIds = new Set();
-        diffLoading = false;
-        diffBusy = false;
-        compacting = false;
-        dataSourcesLoading = false;
-        dataSourcesSaving = false;
-        knowledgeLoading = false;
-        knowledgeSaving = false;
-        accessLoading = false;
-        accessSaving = false;
-        conversationAccess = null;
-        accessError = '';
-        goal = null;
-        goalTitleDraft = '';
-        goalDescDraft = '';
-        goalError = '';
-        showGoalEditor = false;
-        planError = '';
+        conversationAccess = goal = selectedFocusTaskId = diffSnapshot = null;
         displayedTasks = [];
-        selectedFocusTaskId = null;
-        taskError = '';
-        diffSnapshot = null;
         checkpoints = [];
-        diffNotice = '';
-        diffError = '';
-        compactNotice = '';
-        compactError = '';
         dataSources = [];
-        dataSourcesNotice = '';
-        dataSourcesError = '';
-        savedKeyPoints = '';
-        keyPointsDraft = '';
-        savedWiki = '';
-        wikiDraft = '';
-        knowledgeNotice = '';
-        knowledgeError = '';
+        accessError = goalTitleDraft = goalDescDraft = goalError = planError = taskError = diffNotice = diffError = compactNotice = compactError = dataSourcesNotice = dataSourcesError = savedKeyPoints = keyPointsDraft = savedWiki = wikiDraft = knowledgeNotice = knowledgeError = '';
+    }
+
+    function nextActionSignal(): AbortSignal {
+        actionController?.abort();
+        actionController = new AbortController();
+        return actionController.signal;
     }
 
     function nextTabSignal(): AbortSignal {
@@ -459,40 +408,21 @@
     // Participants (active experts) and read-only Expert Child History derived from transcript
     const conversationParticipants = $derived.by(() => {
         const byKey = new Map<string, { id: string; name: string; role?: string; modelId?: string; count: number }>();
+        const add = (key: string | undefined, name: string | undefined, role?: string, modelId?: string) => {
+            if (!key) return;
+            const existing = byKey.get(key);
+            if (existing) {
+                existing.count++;
+                if (!existing.role && role) existing.role = role;
+                if (!existing.modelId && modelId) existing.modelId = modelId;
+            } else {
+                byKey.set(key, { id: key, name: name || key, role, modelId, count: 1 });
+            }
+        };
         for (const msg of messages) {
-            for (const mention of msg.expertMentions ?? []) {
-                const key = mention.id || mention.name;
-                if (!key) continue;
-                const existing = byKey.get(key);
-                if (existing) existing.count++;
-                else byKey.set(key, { id: key, name: mention.name || mention.id, count: 1 });
-            }
-            if (msg.expertName || msg.expertId) {
-                const key = msg.expertId || msg.expertName || '';
-                if (key) {
-                    const existing = byKey.get(key);
-                    if (existing) existing.count++;
-                    else byKey.set(key, { id: key, name: msg.expertName || key, modelId: msg.modelId, count: 1 });
-                }
-            }
-            for (const reply of msg.expertReplies ?? []) {
-                const key = reply.expertId || reply.expertName;
-                if (!key) continue;
-                const existing = byKey.get(key);
-                if (existing) {
-                    existing.count++;
-                    if (!existing.role && reply.role) existing.role = reply.role;
-                    if (!existing.modelId && reply.modelId) existing.modelId = reply.modelId;
-                } else {
-                    byKey.set(key, {
-                        id: key,
-                        name: reply.expertName || key,
-                        role: reply.role,
-                        modelId: reply.modelId,
-                        count: 1,
-                    });
-                }
-            }
+            for (const m of msg.expertMentions ?? []) add(m.id || m.name, m.name || m.id);
+            if (msg.expertName || msg.expertId) add(msg.expertId || msg.expertName, msg.expertName, undefined, msg.modelId);
+            for (const r of msg.expertReplies ?? []) add(r.expertId || r.expertName, r.expertName, r.role, r.modelId);
         }
         return Array.from(byKey.values());
     });
@@ -644,32 +574,15 @@
         }
     }
 
-    async function saveGoal(action?: 'pause' | 'resume') {
-        if (!conversationId || goalSaving || (action ? !goal : !goalTitleDraft.trim())) return;
+    async function mutateGoal(run: (convId: string, signal: AbortSignal) => Promise<void>) {
+        if (!conversationId || goalSaving) return;
         const convId = conversationId;
         const token = ++actionTokens.goalSave;
         goalSaving = true;
         goalError = '';
-        actionController?.abort();
-        actionController = new AbortController();
-        const signal = actionController.signal;
+        const signal = nextActionSignal();
         try {
-            const saved = await saveV2ConversationGoal(
-                convId,
-                action ? {action, expectedRevision: goal?.revision} : {title: goalTitleDraft.trim(), description: goalDescDraft.trim(), expectedRevision: goal?.revision},
-                signal,
-            );
-            if (disposed || signal.aborted || conversationId !== convId) return;
-            if (!saved) {
-                goalError = t($locale, 'chatActivity.writeFailed');
-                return;
-            }
-            goal = saved;
-            if (!action) {
-                goalTitleDraft = saved.title;
-                goalDescDraft = saved.description ?? '';
-                showGoalEditor = false;
-            }
+            await run(convId, signal);
         } catch (cause) {
             if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
                 goalError = errorMessage(cause);
@@ -679,28 +592,32 @@
         }
     }
 
-    async function clearGoal() {
-        if (!conversationId || goalSaving) return;
-        const convId = conversationId;
-        const token = ++actionTokens.goalSave;
-        goalSaving = true;
-        goalError = '';
-        actionController?.abort();
-        actionController = new AbortController();
-        const signal = actionController.signal;
-        try {
+    function saveGoal(action?: 'pause' | 'resume') {
+        if (action ? !goal : !goalTitleDraft.trim()) return;
+        return mutateGoal(async (convId, signal) => {
+            const saved = await saveV2ConversationGoal(
+                convId,
+                action ? { action, expectedRevision: goal?.revision } : { title: goalTitleDraft.trim(), description: goalDescDraft.trim(), expectedRevision: goal?.revision },
+                signal,
+            );
+            if (disposed || signal.aborted || conversationId !== convId) return;
+            if (!saved) { goalError = t($locale, 'chatActivity.writeFailed'); return; }
+            goal = saved;
+            if (!action) {
+                goalTitleDraft = saved.title;
+                goalDescDraft = saved.description ?? '';
+                showGoalEditor = false;
+            }
+        });
+    }
+
+    function clearGoal() {
+        return mutateGoal(async (convId, signal) => {
             await clearV2ConversationGoal(convId, signal);
             if (disposed || signal.aborted || conversationId !== convId) return;
             goal = null;
-            goalTitleDraft = '';
-            goalDescDraft = '';
-        } catch (cause) {
-            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
-                goalError = errorMessage(cause);
-            }
-        } finally {
-            if (!disposed && actionTokens.goalSave === token) goalSaving = false;
-        }
+            goalTitleDraft = goalDescDraft = '';
+        });
     }
 
     async function loadDiffAndCheckpoints(convId: string, signal: AbortSignal) {
@@ -731,22 +648,15 @@
         const convId = conversationId;
         const token = ++actionTokens.diffAction;
         diffBusy = true;
-        diffError = '';
-        diffNotice = '';
-        actionController?.abort();
-        actionController = new AbortController();
-        const signal = actionController.signal;
+        diffError = diffNotice = '';
+        const signal = nextActionSignal();
         try {
-            const res = kind === 'undo'
-                ? await undoV2Workspace(convId, signal)
-                : await redoV2Workspace(convId, signal);
+            const res = kind === 'undo' ? await undoV2Workspace(convId, signal) : await redoV2Workspace(convId, signal);
             if (disposed || signal.aborted || conversationId !== convId) return;
-            diffNotice = res.message || (kind === 'undo' ? t($locale, 'chatInspector.undo') : t($locale, 'chatInspector.redo'));
+            diffNotice = res.message || t($locale, kind === 'undo' ? 'chatInspector.undo' : 'chatInspector.redo');
             await loadDiffAndCheckpoints(convId, nextTabSignal());
         } catch (cause) {
-            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) {
-                diffError = errorMessage(cause);
-            }
+            if (!disposed && !signal.aborted && !isAbortError(cause) && conversationId === convId) diffError = errorMessage(cause);
         } finally {
             if (!disposed && actionTokens.diffAction === token) diffBusy = false;
         }
@@ -884,9 +794,7 @@
         knowledgeSaving = true;
         knowledgeError = '';
         knowledgeNotice = '';
-        actionController?.abort();
-        actionController = new AbortController();
-        const signal = actionController.signal;
+        const signal = nextActionSignal();
         const nextKeyPoints = keyPointsDraft;
         const nextWiki = wikiDraft;
         const patch: { keyPointsMarkdown?: string; wikiMarkdown?: string; summary?: string } = {};
@@ -912,37 +820,21 @@
         }
     }
 
-    async function handleMemoryOverrideChange(next: boolean | null) {
+    async function patchWorkingContext(
+        patch: { memoryEnabledOverride?: boolean | null; useRetrieval?: boolean },
+        apply: () => void,
+        rollback: () => void,
+    ) {
         if (!conversationId || workingContextSaving) return;
         const convId = conversationId;
-        const prev = memoryEnabledOverride;
-        memoryEnabledOverride = next;
+        apply();
         workingContextSaving = true;
         workingContextError = '';
         try {
-            await patchV2ConversationConfiguration(convId, { memoryEnabledOverride: next });
+            await patchV2ConversationConfiguration(convId, patch);
         } catch (cause) {
             if (!disposed && conversationId === convId) {
-                memoryEnabledOverride = prev;
-                workingContextError = errorMessage(cause);
-            }
-        } finally {
-            if (!disposed && conversationId === convId) workingContextSaving = false;
-        }
-    }
-
-    async function handleUseRetrievalToggle(next: boolean) {
-        if (!conversationId || workingContextSaving) return;
-        const convId = conversationId;
-        const prev = useRetrieval;
-        useRetrieval = next;
-        workingContextSaving = true;
-        workingContextError = '';
-        try {
-            await patchV2ConversationConfiguration(convId, { useRetrieval: next });
-        } catch (cause) {
-            if (!disposed && conversationId === convId) {
-                useRetrieval = prev;
+                rollback();
                 workingContextError = errorMessage(cause);
             }
         } finally {
@@ -962,13 +854,7 @@
         } catch (cause) {
             if (disposed || signal.aborted || isAbortError(cause) || conversationId !== convId) return;
             if (isNotFoundApiError(cause)) {
-                conversationAccess = {
-                    conversation_id: convId,
-                    blocked: [],
-                    blocked_tools: [],
-                    blocked_context_kinds: [],
-                    is_overridden: false,
-                };
+                conversationAccess = { conversation_id: convId, blocked: [], blocked_tools: [], blocked_context_kinds: [], is_overridden: false };
             } else {
                 accessError = errorMessage(cause);
             }
@@ -977,38 +863,15 @@
         }
     }
 
-    async function handleToggleCapabilityAccess(group: ConversationCapabilityGroup) {
+    async function applyConversationAccessPatch(patch: Parameters<typeof patchConversationAccess>[1]) {
         if (!conversationId || accessSaving) return;
         const convId = conversationId;
         const token = ++actionTokens.accessSave;
-        const currentlyAllowed = isCapabilityAllowed(conversationAccess, group);
         accessSaving = true;
         accessError = '';
         try {
-            const next = await patchConversationAccess(convId, { group, allowed: !currentlyAllowed });
-            if (!disposed && conversationId === convId && actionTokens.accessSave === token) {
-                conversationAccess = next;
-            }
-        } catch (cause) {
-            if (!disposed && conversationId === convId) {
-                accessError = errorMessage(cause) || t($locale, 'conversationAccess.saveError');
-            }
-        } finally {
-            if (!disposed && actionTokens.accessSave === token) accessSaving = false;
-        }
-    }
-
-    async function handleResetConversationAccess() {
-        if (!conversationId || accessSaving || !accessOverridden) return;
-        const convId = conversationId;
-        const token = ++actionTokens.accessSave;
-        accessSaving = true;
-        accessError = '';
-        try {
-            const next = await patchConversationAccess(convId, { blocked: [] });
-            if (!disposed && conversationId === convId && actionTokens.accessSave === token) {
-                conversationAccess = next;
-            }
+            const next = await patchConversationAccess(convId, patch);
+            if (!disposed && conversationId === convId && actionTokens.accessSave === token) conversationAccess = next;
         } catch (cause) {
             if (!disposed && conversationId === convId) {
                 accessError = errorMessage(cause) || t($locale, 'conversationAccess.saveError');
@@ -1994,36 +1857,15 @@
                     <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
                 </div>
                 <div class="knowledge-segmented-bar" role="tablist" aria-label={t($locale, 'chatInspector.tabKnowledge')}>
-                    <button
-                        type="button"
-                        role="tab"
-                        class="knowledge-seg-btn"
-                        class:active={knowledgeSubTab === 'points'}
-                        aria-selected={knowledgeSubTab === 'points'}
-                        onclick={() => (knowledgeSubTab = 'points')}
-                    >
-                        {t($locale, 'chatInspector.knowledgeSegmentPoints')}{#if knowledgePointCount} · {knowledgePointCount}{/if}
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
-                        class="knowledge-seg-btn"
-                        class:active={knowledgeSubTab === 'wiki'}
-                        aria-selected={knowledgeSubTab === 'wiki'}
-                        onclick={() => (knowledgeSubTab = 'wiki')}
-                    >
-                        {t($locale, 'chatInspector.knowledgeSegmentWiki')}
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
-                        class="knowledge-seg-btn"
-                        class:active={knowledgeSubTab === 'recall'}
-                        aria-selected={knowledgeSubTab === 'recall'}
-                        onclick={() => (knowledgeSubTab = 'recall')}
-                    >
-                        {t($locale, 'chatInspector.knowledgeSegmentRecall')}
-                    </button>
+                    {#each ([
+                        ['points', 'chatInspector.knowledgeSegmentPoints'],
+                        ['wiki', 'chatInspector.knowledgeSegmentWiki'],
+                        ['recall', 'chatInspector.knowledgeSegmentRecall'],
+                    ] as const) as [id, labelKey]}
+                        <button type="button" role="tab" class="knowledge-seg-btn" class:active={knowledgeSubTab === id} aria-selected={knowledgeSubTab === id} onclick={() => (knowledgeSubTab = id)}>
+                            {t($locale, labelKey)}{#if id === 'points' && knowledgePointCount} · {knowledgePointCount}{/if}
+                        </button>
+                    {/each}
                 </div>
 
                 {#if knowledgeSubTab === 'recall'}
@@ -2086,36 +1928,22 @@
                     <div class="wc-row">
                         <span class="wc-label">{t($locale, 'chatInspector.longTermMemory')}</span>
                         <div class="wc-segmented" role="group" aria-label={t($locale, 'chatInspector.longTermMemory')}>
-                            <button
-                                type="button"
-                                class="wc-seg-btn"
-                                class:active={memoryEnabledOverride === null}
-                                aria-pressed={memoryEnabledOverride === null}
-                                disabled={workingContextSaving}
-                                onclick={() => void handleMemoryOverrideChange(null)}
-                            >
-                                {t($locale, 'chatInspector.memoryDefault')}
-                            </button>
-                            <button
-                                type="button"
-                                class="wc-seg-btn"
-                                class:active={memoryEnabledOverride === true}
-                                aria-pressed={memoryEnabledOverride === true}
-                                disabled={workingContextSaving}
-                                onclick={() => void handleMemoryOverrideChange(true)}
-                            >
-                                {t($locale, 'chatInspector.memoryEnabled')}
-                            </button>
-                            <button
-                                type="button"
-                                class="wc-seg-btn"
-                                class:active={memoryEnabledOverride === false}
-                                aria-pressed={memoryEnabledOverride === false}
-                                disabled={workingContextSaving}
-                                onclick={() => void handleMemoryOverrideChange(false)}
-                            >
-                                {t($locale, 'chatInspector.memoryDisabled')}
-                            </button>
+                            {#each ([
+                                [null, 'chatInspector.memoryDefault'],
+                                [true, 'chatInspector.memoryEnabled'],
+                                [false, 'chatInspector.memoryDisabled'],
+                            ] as const) as [val, labelKey]}
+                                <button
+                                    type="button"
+                                    class="wc-seg-btn"
+                                    class:active={memoryEnabledOverride === val}
+                                    aria-pressed={memoryEnabledOverride === val}
+                                    disabled={workingContextSaving}
+                                    onclick={() => { const prev = memoryEnabledOverride; void patchWorkingContext({ memoryEnabledOverride: val }, () => (memoryEnabledOverride = val), () => (memoryEnabledOverride = prev)); }}
+                                >
+                                    {t($locale, labelKey)}
+                                </button>
+                            {/each}
                         </div>
                     </div>
                     <label class="access-option wc-toggle-row">
@@ -2125,7 +1953,7 @@
                             role="switch"
                             checked={useRetrieval}
                             disabled={workingContextSaving}
-                            onchange={event => void handleUseRetrievalToggle(event.currentTarget.checked)}
+                            onchange={event => { const next = event.currentTarget.checked; const prev = useRetrieval; void patchWorkingContext({ useRetrieval: next }, () => (useRetrieval = next), () => (useRetrieval = prev)); }}
                         />
                     </label>
                     {#if workingContextError}
@@ -2149,7 +1977,7 @@
                                         type="button"
                                         class="compact-btn"
                                         disabled={accessSaving || accessLoading}
-                                        onclick={handleResetConversationAccess}
+                                        onclick={() => accessOverridden && void applyConversationAccessPatch({ blocked: [] })}
                                     >
                                         {t($locale, 'conversationAccess.reset')}
                                     </button>
@@ -2171,7 +1999,7 @@
                                                 aria-disabled={accessSaving || inherited}
                                                 onchange={event => {
                                                     event.currentTarget.checked = allowed;
-                                                    void handleToggleCapabilityAccess(group);
+                                                    void applyConversationAccessPatch({ group, allowed: !allowed });
                                                 }}
                                             />
                                         </label>
@@ -2271,7 +2099,6 @@
     .preview-title-stack .inspector-title,
     .preview-subtitle,
     .context-engine-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
     .preview-title-stack,
     .inspector-section,
     .inspector-form,
@@ -2279,20 +2106,11 @@
     .root-copy,
     .participant-copy,
     .wc-row { display: flex; flex-direction: column; }
-
     .diff-file-list,
     .checkpoint-list,
     .source-list,
     .participant-list,
-    .expert-history-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
+    .expert-history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
     .inspector-notice,
     .plan-card,
     .goal-active-card,
@@ -2303,147 +2121,59 @@
     .main-session-root,
     .delegation-node,
     .participant-item,
-    .expert-history-item {
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-    }
+    .expert-history-item { border: 1px solid var(--glass-rim); background: var(--surface); }
 
     .preview-header-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
     .preview-title-stack { min-width: 0; gap: 1px; }
     .preview-subtitle { font-size: 11px; color: var(--muted); }
-    .inspector-preview-body {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        padding: 12px;
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-    }
+    .inspector-preview-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; flex: 1; min-height: 0; overflow-y: auto; }
     .inspector-image-stage {
-        position: relative;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px 16px 32px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 16px;
-        background-color: var(--surface-subtle);
+        position: relative; display: flex; align-items: center; justify-content: center;
+        padding: 24px 16px 32px; border: 1px solid var(--glass-rim); border-radius: 16px; background-color: var(--surface-subtle);
         background-image:
             linear-gradient(45deg, color-mix(in srgb, var(--content) 6%, transparent) 25%, transparent 25%),
             linear-gradient(-45deg, color-mix(in srgb, var(--content) 6%, transparent) 25%, transparent 25%),
             linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--content) 6%, transparent) 75%),
             linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--content) 6%, transparent) 75%);
-        background-size: 16px 16px;
-        background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-        min-height: 200px;
+        background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; min-height: 200px;
     }
-    .inspector-image-full {
-        max-width: 100%;
-        max-height: calc(100dvh - 200px);
-        object-fit: contain;
-        border-radius: 10px;
-        box-shadow: 0 2px 12px rgb(0 0 0 / 0.14);
-    }
+    .inspector-image-full { max-width: 100%; max-height: calc(100dvh - 200px); object-fit: contain; border-radius: 10px; box-shadow: 0 2px 12px rgb(0 0 0 / 0.14); }
     .inspector-image-full.pixel-crisp { min-width: 72px; min-height: 72px; image-rendering: pixelated; }
     .image-dims-badge {
-        position: absolute;
-        right: 10px;
-        bottom: 8px;
-        padding: 2px 10px;
-        border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
-        backdrop-filter: blur(6px);
-        font-family: var(--font-code);
-        font-size: 10.5px;
-        color: var(--muted);
-        font-variant-numeric: tabular-nums;
+        position: absolute; right: 10px; bottom: 8px; padding: 2px 10px; border-radius: 999px;
+        border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
+        backdrop-filter: blur(6px); font-family: var(--font-code); font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
     }
     .inspector-pdf-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .pdf-toolbar-pill {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 5px;
-        min-height: 30px;
-        padding: 4px 12px;
-        border-radius: 999px;
-        border: 1px solid var(--control-border);
-        background: var(--surface);
-        color: var(--content);
-        font-size: 12px;
-        font-weight: 500;
-        text-decoration: none;
-        cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 30px; padding: 4px 12px;
+        border-radius: 999px; border: 1px solid var(--control-border); background: var(--surface); color: var(--content);
+        font-size: 12px; font-weight: 500; text-decoration: none; cursor: pointer;
         transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
     }
     .pdf-toolbar-pill:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
-    .inspector-pdf-frame {
-        width: 100%;
-        flex: 1;
-        min-height: 480px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 16px;
-        background: var(--surface-subtle);
-    }
+    .inspector-pdf-frame { width: 100%; flex: 1; min-height: 480px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface-subtle); }
     .inspector-text-preview {
-        margin: 0;
-        padding: 14px 16px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 16px;
-        background: var(--surface);
-        color: var(--content);
-        font-family: var(--font-code);
-        font-size: 12px;
-        line-height: 1.55;
-        tab-size: 4;
-        white-space: pre;
-        overflow-x: auto;
-        user-select: text;
+        margin: 0; padding: 14px 16px; border: 1px solid var(--glass-rim); border-radius: 16px; background: var(--surface); color: var(--content);
+        font-family: var(--font-code); font-size: 12px; line-height: 1.55; tab-size: 4; white-space: pre; overflow-x: auto; user-select: text;
     }
 
     /* Drawer shell & header */
     .inspector-scrim { display: none; }
     .inspector-drawer {
-        width: 360px;
-        flex-shrink: 0;
-        display: flex;
-        flex-direction: column;
-        min-height: 0;
-        border-left: 1px solid var(--hairline);
-        background: var(--panel);
-        color: var(--content);
-        position: relative;
+        width: 360px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0;
+        border-left: 1px solid var(--hairline); background: var(--panel); color: var(--content); position: relative;
     }
-    .inspector-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 8px 12px;
-        border-bottom: 1px solid var(--hairline);
-        gap: 8px;
-    }
+    .inspector-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid var(--hairline); gap: 8px; }
     .inspector-docked-header { padding: 6px 10px 6px 14px; min-height: 40px; }
     .inspector-empty-card { padding: 14px; border-radius: 14px; border: 1px solid var(--hairline); background: var(--surface); }
     .inspector-title { margin: 0; font-size: 13px; font-weight: 600; }
     .inspector-header-actions { display: flex; align-items: center; gap: 4px; }
     .inspector-icon-btn,
     .inspector-icon-btn:not(:disabled) {
-        display: grid;
-        place-items: center;
-        width: 32px;
-        height: 32px;
-        min-width: 32px;
-        min-height: 32px;
-        padding: 0;
-        border: 1px solid transparent;
-        border-radius: 999px;
-        background: transparent;
-        box-shadow: none;
-        color: var(--muted);
-        cursor: pointer;
-        transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+        display: grid; place-items: center; width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0;
+        border: 1px solid transparent; border-radius: 999px; background: transparent; box-shadow: none; color: var(--muted);
+        cursor: pointer; transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
     }
     .inspector-icon-btn:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-refresh-icon,
@@ -2452,92 +2182,29 @@
     .meta-inline-icon { width: 12px; height: 12px; flex: none; stroke-width: 1.75; }
 
     .inspector-tabs-wrap { padding: 8px 10px; border-bottom: 1px solid var(--hairline); background: var(--canvas); }
-    .inspector-tabs {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 3px;
-        padding: 3px;
-        background: var(--glass-track-bg);
-        border: 1px solid var(--glass-track-border);
-        border-radius: 999px;
-    }
+    .inspector-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; background: var(--glass-track-bg); border: 1px solid var(--glass-track-border); border-radius: 999px; }
     .inspector-tab {
-        min-width: 0;
-        min-height: 28px;
-        padding: 4px 6px;
-        border: 1px solid transparent;
-        border-radius: 999px;
-        background: transparent;
-        box-shadow: none;
-        color: var(--muted);
-        font-size: 11px;
-        line-height: 1.2;
-        text-align: center;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        cursor: pointer;
+        min-width: 0; min-height: 28px; padding: 4px 6px; border: 1px solid transparent; border-radius: 999px; background: transparent;
+        box-shadow: none; color: var(--muted); font-size: 11px; line-height: 1.2; text-align: center;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
     }
     .inspector-tab:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-tab.active,
-    .inspector-tab.active:not(:disabled):hover {
-        background: var(--glass-pill-bg);
-        border-color: var(--glass-pill-border);
-        box-shadow: var(--glass-pill-shadow);
-        color: var(--content);
-        font-weight: 600;
-    }
-    .inspector-body {
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-    }
+    .inspector-tab.active:not(:disabled):hover { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
+    .inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 16px; }
     .inspector-body > :global(*) { flex-shrink: 0; }
     .inspector-section { gap: 8px; }
-    .inspector-section h3 {
-        margin: 0;
-        font-size: 12px;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-        color: var(--muted);
-    }
+    .inspector-section h3 { margin: 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); }
 
     /* Collapsible sections */
-    .inspector-collapsible {
-        border: 1px solid var(--group-edge);
-        border-radius: var(--radius-card);
-        background: var(--surface);
-        box-shadow: var(--surface-shadow);
-        overflow: hidden;
-    }
+    .inspector-collapsible { border: 1px solid var(--group-edge); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--surface-shadow); overflow: hidden; }
     .inspector-collapsible-summary {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 12px 14px;
-        cursor: pointer;
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--muted);
-        user-select: none;
+        display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px;
+        cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); user-select: none;
     }
     .inspector-collapsible-summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
     .inspector-collapsible-summary > span:first-child { flex: 1; overflow-wrap: anywhere; }
-    .inspector-collapsible-summary::after {
-        content: '';
-        flex: none;
-        width: 6px;
-        height: 6px;
-        border-right: 1.5px solid currentColor;
-        border-bottom: 1.5px solid currentColor;
-        transform: rotate(-45deg);
-    }
+    .inspector-collapsible-summary::after { content: ''; flex: none; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
     .inspector-collapsible[open] > .inspector-collapsible-summary { color: var(--content); border-bottom: 1px solid var(--hairline); }
     .inspector-collapsible[open] > summary::after { transform: rotate(45deg); }
     .inspector-collapsible-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
@@ -2550,71 +2217,27 @@
 
     /* Plan, goal, forms & buttons */
     .plan-card,
-    .goal-active-card {
-        padding: 14px 16px;
-        border-radius: var(--radius-card);
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        font-size: 12px;
-    }
+    .goal-active-card { padding: 14px 16px; border-radius: var(--radius-card); display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
     .plan-card[data-status='awaiting_approval'] { border-color: var(--primary); }
     .plan-steps { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 3px; }
     .plan-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
 
-    .status-pill {
-        padding: 1px 7px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--panel);
-        font-size: 10.5px;
-        font-weight: 550;
-        color: var(--muted);
-        white-space: nowrap;
-    }
-    .status-pill[data-status='completed'] {
-        color: var(--success);
-        border-color: color-mix(in srgb, var(--success) 40%, var(--border));
-        background: color-mix(in srgb, var(--success) 12%, transparent);
-    }
+    .status-pill { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); font-size: 10.5px; font-weight: 550; color: var(--muted); white-space: nowrap; }
+    .status-pill[data-status='completed'] { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, var(--border)); background: color-mix(in srgb, var(--success) 12%, transparent); }
     .status-pill[data-status='failed'],
-    .status-pill[data-status='error'] {
-        color: var(--danger);
-        border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
-        background: color-mix(in srgb, var(--danger) 12%, transparent);
-    }
-    .status-pill[data-status='running'] {
-        color: var(--info);
-        border-color: color-mix(in srgb, var(--info) 40%, var(--border));
-        background: color-mix(in srgb, var(--info) 12%, transparent);
-    }
+    .status-pill[data-status='error'] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+    .status-pill[data-status='running'] { color: var(--info); border-color: color-mix(in srgb, var(--info) 40%, var(--border)); background: color-mix(in srgb, var(--info) 12%, transparent); }
 
     .inspector-form { gap: 6px; }
     .inspector-form input,
     .inspector-form textarea,
-    .knowledge-textarea {
-        width: 100%;
-        padding: 8px 12px;
-        border: 1px solid var(--input-border);
-        border-radius: var(--radius-control);
-        background: var(--input-bg);
-        color: var(--content);
-        font-size: 12px;
-    }
+    .knowledge-textarea { width: 100%; padding: 8px 12px; border: 1px solid var(--input-border); border-radius: var(--radius-control); background: var(--input-bg); color: var(--content); font-size: 12px; }
     .inspector-form textarea { resize: none; }
     .knowledge-textarea { resize: vertical; }
     .knowledge-textarea.compact { min-height: 108px; border-radius: 13px; padding: 10px 12px; line-height: 1.55; font-size: 13px; }
     .inspector-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
     .knowledge-segmented-section .inspector-btn-row { justify-content: flex-end; }
-    .compact-btn {
-        min-height: 30px;
-        min-width: 0;
-        padding: 4px 12px;
-        font-size: 12px;
-        border-radius: 999px;
-        white-space: nowrap;
-        flex-shrink: 0;
-    }
+    .compact-btn { min-height: 30px; min-width: 0; padding: 4px 12px; font-size: 12px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
 
     /* Tasks & delegation */
     .task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
@@ -2636,37 +2259,10 @@
     .checkpoint-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
 
     /* Context panel & donut chart */
-    .context-est-pill {
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 7px;
-        border-radius: 999px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle);
-        color: var(--muted);
-        font-size: 10.5px;
-        font-weight: 500;
-    }
+    .context-est-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface-subtle); color: var(--muted); font-size: 10.5px; font-weight: 500; }
     .context-panel { padding: 12px 16px 24px; gap: 18px; }
-    .context-panel .inspector-section h3 {
-        color: var(--content);
-        text-transform: none;
-        letter-spacing: normal;
-        font-size: 13px;
-        margin-inline-end: auto;
-        overflow-wrap: anywhere;
-    }
-    .context-panel .context-action {
-        background: transparent;
-        box-shadow: none;
-        border: none;
-        color: var(--info);
-        max-width: 55%;
-        flex-shrink: 1;
-        overflow-wrap: anywhere;
-        padding: 4px 6px;
-        white-space: normal;
-    }
+    .context-panel .inspector-section h3 { color: var(--content); text-transform: none; letter-spacing: normal; font-size: 13px; margin-inline-end: auto; overflow-wrap: anywhere; }
+    .context-panel .context-action { background: transparent; box-shadow: none; border: none; color: var(--info); max-width: 55%; flex-shrink: 1; overflow-wrap: anywhere; padding: 4px 6px; white-space: normal; }
     .context-panel .context-action:hover:not(:disabled) { background: var(--hairline); }
     .context-panel .source-list { background: var(--surface); padding: 0 12px; border-radius: 12px; gap: 0; }
     .source-item:first-child { border-top: none; }
@@ -2676,28 +2272,10 @@
     .context-donut-svg { display: block; width: 104px; height: 104px; }
     .context-donut-track { stroke: color-mix(in srgb, var(--border) 65%, transparent); }
     .context-donut-seg { transition: stroke-dasharray 240ms ease, stroke-dashoffset 240ms ease; }
-    .context-donut-center {
-        position: absolute;
-        inset: 0;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        pointer-events: none;
-        padding: 0 10px;
-    }
+    .context-donut-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; padding: 0 10px; }
     .context-donut-pct { font-size: 16px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--content); }
     .context-donut-ratio { font-size: 10px; line-height: 1.25; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
-    .cache-hit-card {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        align-items: center;
-        gap: 3px 8px;
-        padding: 10px 12px;
-        border-radius: 10px;
-        background: color-mix(in srgb, var(--content) 4%, transparent);
-    }
+    .cache-hit-card { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 3px 8px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--content) 4%, transparent); }
     .cache-hit-head { display: flex; align-items: center; gap: 6px; }
     .cache-hit-dot,
     .context-legend-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
@@ -2709,14 +2287,7 @@
     .cache-hit-card[data-tier='high'] .cache-hit-value { color: var(--success); }
     .cache-hit-card[data-tier='medium'] .cache-hit-value { color: var(--warning); }
     .cache-hit-card[data-tier='neutral'] { flex: 1; }
-    .cache-hit-sub {
-        grid-column: 1 / -1;
-        padding-inline-start: 13px;
-        font-size: 11px;
-        color: var(--muted);
-        font-variant-numeric: tabular-nums;
-        overflow-wrap: anywhere;
-    }
+    .cache-hit-sub { grid-column: 1 / -1; padding-inline-start: 13px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .context-legend { flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
     .context-legend-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; }
     .context-legend-name { color: var(--muted); overflow-wrap: anywhere; }
@@ -2734,28 +2305,10 @@
     .source-location[open] { flex-basis: 100%; }
     .source-location summary { min-height: 34px; padding-block: 8px; cursor: pointer; }
     .index-btn { min-height: 34px; padding: 2px 10px; font-size: 12px; }
-    .source-blocked-badge {
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 6px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: var(--canvas);
-        color: var(--muted);
-        font-size: 10px;
-        font-weight: 600;
-        line-height: 1.4;
-    }
+    .source-blocked-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--canvas); color: var(--muted); font-size: 10px; font-weight: 600; line-height: 1.4; }
 
     /* Focus spotlight & delegation graph */
-    .focus-spotlight {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 14px 16px;
-        border-radius: var(--radius-card);
-        box-shadow: var(--surface-shadow);
-    }
+    .focus-spotlight { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: var(--radius-card); box-shadow: var(--surface-shadow); }
     .focus-spotlight[data-status='running'],
     .focus-spotlight[data-status='in_progress'],
     .focus-spotlight[data-status='executing'] { border-color: color-mix(in srgb, var(--action) 42%, var(--border)); }
@@ -2766,31 +2319,12 @@
     .focus-title { font-size: 13.5px; line-height: 1.35; color: var(--content); word-break: break-word; }
     .focus-meta-row,
     .node-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-    .focus-agent-pill {
-        padding: 1px 7px;
-        border-radius: 999px;
-        font-size: 10.5px;
-        font-weight: 600;
-        background: var(--accent-subtle);
-        color: var(--content);
-        border: 1px solid var(--border);
-    }
+    .focus-agent-pill { padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 600; background: var(--accent-subtle); color: var(--content); border: 1px solid var(--border); }
     .task-meta-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        max-width: 150px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 10.5px;
-        font-weight: 500;
+        display: inline-flex; align-items: center; gap: 4px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 500;
         font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-        background: var(--surface-elevated);
-        color: var(--muted);
-        border: 1px solid var(--glass-rim);
+        background: var(--surface-elevated); color: var(--muted); border: 1px solid var(--glass-rim);
     }
     .task-tool-badge { color: var(--content); }
     .node-edge-tag { font-size: 10.5px; color: var(--muted); }
@@ -2806,22 +2340,8 @@
     .main-session-root.active { border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim)); }
     .root-monogram,
     .node-avatar,
-    .participant-avatar {
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-    }
-    .root-monogram {
-        width: 28px;
-        height: 28px;
-        font-size: 13px;
-        font-weight: 700;
-        background: var(--primary-bg);
-        border: 1px solid var(--primary-border);
-        color: var(--on-primary);
-    }
+    .participant-avatar { border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .root-monogram { width: 28px; height: 28px; font-size: 13px; font-weight: 700; background: var(--primary-bg); border: 1px solid var(--primary-border); color: var(--on-primary); }
     .node-avatar,
     .participant-avatar { width: 24px; height: 24px; font-size: 11px; background: var(--accent-subtle); color: var(--content); }
     .node-avatar { font-weight: 700; border: 1px solid var(--glass-rim); margin-top: 1px; }
@@ -2830,33 +2350,12 @@
     .root-copy strong { font-size: 12.5px; color: var(--content); }
     .delegation-empty { margin: 8px 0 0 14px; padding-left: 12px; border-left: 1.5px solid var(--border); }
     .delegation-branches,
-    .delegation-subbranches {
-        list-style: none;
-        border-left: 1.5px solid var(--border);
-        display: flex;
-        flex-direction: column;
-    }
+    .delegation-subbranches { list-style: none; border-left: 1.5px solid var(--border); display: flex; flex-direction: column; }
     .delegation-branches { margin: 0 0 0 13px; padding: 8px 0 0 14px; gap: 8px; }
     .delegation-subbranches { margin: 6px 0 0 12px; padding: 0 0 0 12px; gap: 6px; }
     .delegation-branch { position: relative; }
-    .delegation-branch::before {
-        content: '';
-        position: absolute;
-        left: -14px;
-        top: 17px;
-        width: 14px;
-        height: 1.5px;
-        background: var(--border);
-    }
-    .delegation-node {
-        display: flex;
-        align-items: flex-start;
-        gap: 9px;
-        padding: 12px 14px;
-        border-radius: 16px;
-        cursor: pointer;
-        transition: border-color 140ms ease, background 140ms ease;
-    }
+    .delegation-branch::before { content: ''; position: absolute; left: -14px; top: 17px; width: 14px; height: 1.5px; background: var(--border); }
+    .delegation-node { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; border-radius: 16px; cursor: pointer; transition: border-color 140ms ease, background 140ms ease; }
     .delegation-node:hover { border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim)); }
     .delegation-node.focused { border-color: var(--action); background: color-mix(in srgb, var(--action) 6%, var(--surface)); }
     .delegation-node.sub { cursor: default; padding: 10px 12px; }
@@ -2864,18 +2363,10 @@
     /* Overlay & responsive drawer */
     .inspector-scrim.overlay { display: block; position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 0.42); }
     .inspector-drawer.overlay {
-        position: fixed;
-        inset: 0 0 0 auto;
-        padding-top: env(safe-area-inset-top, 0px);
-        padding-bottom: env(safe-area-inset-bottom, 0px);
-        width: min(92vw, 380px) !important;
-        z-index: 50;
-        box-shadow: var(--dialog-shadow);
-        outline: none;
+        position: fixed; inset: 0 0 0 auto; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+        width: min(92vw, 380px) !important; z-index: 50; box-shadow: var(--dialog-shadow); outline: none;
     }
-    @media (max-width: 1024px) {
-        .inspector-drawer { width: 300px; }
-    }
+    @media (max-width: 1024px) { .inspector-drawer { width: 300px; } }
     @media (pointer: coarse), (max-width: 760px) {
         .inspector-icon-btn,
         .inspector-icon-btn:not(:disabled) { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
@@ -2884,13 +2375,8 @@
     @media (max-width: 760px) {
         .inspector-scrim { display: block; position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 0.42); }
         .inspector-drawer {
-            position: fixed;
-            inset: 0 0 0 auto;
-            padding-top: env(safe-area-inset-top, 0px);
-            padding-bottom: env(safe-area-inset-bottom, 0px);
-            width: min(92vw, 340px) !important;
-            z-index: 50;
-            box-shadow: var(--dialog-shadow);
+            position: fixed; inset: 0 0 0 auto; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+            width: min(92vw, 340px) !important; z-index: 50; box-shadow: var(--dialog-shadow);
         }
     }
 
@@ -2901,66 +2387,24 @@
     .source-settings .section-row { flex-wrap: wrap; }
     .session-access-card .inspector-muted { flex: 1 1 150px; }
     .access-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); column-gap: 18px; }
-    .access-option {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        min-height: 44px;
-        padding: 4px 0;
-        font-size: 13px;
-        overflow-wrap: anywhere;
-    }
-    .context-engine-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding-top: 8px;
-        border-top: 1px solid var(--hairline);
-        font-size: 12px;
-    }
+    .access-option { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+    .context-engine-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); font-size: 12px; }
     .context-engine-val { font-weight: 600; color: var(--content); }
     .knowledge-segmented-bar,
-    .wc-segmented {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 2px;
-        padding: 2px;
-        border-radius: 10px;
-        border: 1px solid var(--glass-track-border);
-        background: var(--glass-track-bg);
-    }
+    .wc-segmented { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; border-radius: 10px; border: 1px solid var(--glass-track-border); background: var(--glass-track-bg); }
     .wc-segmented { display: flex; }
     .wc-seg-btn { flex: 1 1 auto; overflow-wrap: anywhere; }
     .knowledge-seg-btn,
     .wc-seg-btn {
-        min-height: 28px;
-        min-width: 0;
-        padding: 3px 8px;
-        border: 0;
-        border-radius: 8px;
-        background: transparent;
-        color: var(--muted);
-        font-size: 11.5px;
-        font-weight: 500;
-        cursor: pointer;
-        white-space: normal;
+        min-height: 28px; min-width: 0; padding: 3px 8px; border: 0; border-radius: 8px; background: transparent;
+        color: var(--muted); font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: normal;
         transition: background-color 120ms ease, color 120ms ease;
     }
     .knowledge-seg-btn:hover,
     .wc-seg-btn:hover { color: var(--content); }
     .knowledge-seg-btn.active,
     .wc-seg-btn.active { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
-    .working-context-controls {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 10px 12px;
-        border-radius: 14px;
-        border: 1px solid var(--group-edge);
-        background: var(--surface);
-        box-shadow: var(--surface-shadow);
-    }
+    .working-context-controls { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
     .wc-row { gap: 6px; }
     .wc-label { font-size: 12px; font-weight: 500; color: var(--content); }
     .wc-toggle-row { min-height: 32px; padding: 2px 0; }

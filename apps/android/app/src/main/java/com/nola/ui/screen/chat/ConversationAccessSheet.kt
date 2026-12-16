@@ -69,13 +69,7 @@ internal fun ConversationAccessSheet(
             catch (_: Exception) { failed = true }
         }
     }
-    ModalBottomSheet(
-        onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
-    ) {
+    com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = dismiss) {
         Column(
             Modifier
                 .fillMaxWidth()

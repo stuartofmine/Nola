@@ -629,6 +629,42 @@ export class StreamingMarkdownCache {
         return this.normalizedSource;
     }
 
+    private makeSnapshot(
+        stableBlocks: readonly MarkdownBlock[],
+        tailBlocks: MarkdownBlock[],
+        stableMetrics: readonly MarkdownBlockMetric[],
+        tailMetrics: MarkdownBlockMetric[],
+        stablePrefixSource: string,
+        mutableTailSource: string,
+        stableText: string,
+        stableTextLength: number,
+        tailText: string,
+    ): StreamingMarkdownSnapshot {
+        const offsets = this.nodeOffsets;
+        const ids = this.blockIds;
+        let cachedBlocks: MarkdownBlock[] | null = null;
+        let cachedMetrics: readonly MarkdownBlockMetric[] | null = null;
+        let cachedText: string | null = null;
+        return {
+            get blocks() {
+                return (cachedBlocks ??= stableBlocks.length > 0 ? (stableBlocks as MarkdownBlock[]).concat(tailBlocks) : tailBlocks);
+            },
+            stableBlocks,
+            tailBlocks,
+            stablePrefixSource,
+            mutableTailSource,
+            stableBlockCount: stableBlocks.length,
+            stableTextLength,
+            tailText,
+            get text() { return (cachedText ??= stableText + tailText); },
+            get blockMetrics() {
+                return (cachedMetrics ??= stableMetrics.length > 0 ? stableMetrics.concat(tailMetrics) : tailMetrics);
+            },
+            offsetOf: (node: object) => offsets.get(node) ?? 0,
+            blockIdOf: (block: MarkdownBlock) => ids.get(block),
+        };
+    }
+
     update(source: string): StreamingMarkdownSnapshot {
         if (source === this.rawSource && this.lastSnapshot) {
             this.lastParsedLength = 0;
@@ -640,23 +676,7 @@ export class StreamingMarkdownCache {
             if (this.stablePrefix.length > 0) this.prefixResets++;
             this.resetStableState();
             this.lastParsedLength = 0;
-            const offsets = this.nodeOffsets;
-            const ids = this.blockIds;
-            this.lastSnapshot = {
-                blocks: [],
-                stableBlocks: [],
-                tailBlocks: [],
-                stablePrefixSource: '',
-                mutableTailSource: '',
-                stableBlockCount: 0,
-                text: '',
-                stableTextLength: 0,
-                tailText: '',
-                blockMetrics: [],
-                offsetOf: (node: object) => offsets.get(node) ?? 0,
-                blockIdOf: (block: MarkdownBlock) => ids.get(block),
-            };
-            return this.lastSnapshot;
+            return (this.lastSnapshot = this.makeSnapshot([], [], [], [], '', '', '', 0, ''));
         }
 
         const reusedPrefix = this.stablePrefix.length > 0 && normalized.startsWith(this.stablePrefix);
@@ -675,23 +695,7 @@ export class StreamingMarkdownCache {
             const metric = indexSingleBlock(fallbackBlocks[0], 0, this.nodeOffsets);
             this.blockIds.set(fallbackBlocks[0], `${this.blockEpoch}:0`);
             this.tailBlockMetrics = [metric];
-            const offsets = this.nodeOffsets;
-            const ids = this.blockIds;
-            this.lastSnapshot = {
-                blocks: fallbackBlocks,
-                stableBlocks: [],
-                tailBlocks: fallbackBlocks,
-                stablePrefixSource: '',
-                mutableTailSource: normalized,
-                stableBlockCount: 0,
-                text: metric.text,
-                stableTextLength: 0,
-                tailText: metric.text,
-                blockMetrics: [metric],
-                offsetOf: (node: object) => offsets.get(node) ?? 0,
-                blockIdOf: (block: MarkdownBlock) => ids.get(block),
-            };
-            return this.lastSnapshot;
+            return (this.lastSnapshot = this.makeSnapshot([], fallbackBlocks, [], [metric], '', normalized, '', 0, metric.text));
         }
     }
 
@@ -775,50 +779,10 @@ export class StreamingMarkdownCache {
             cursor += metric.length;
         }
         this.tailBlockMetrics = tailMetrics;
-
-        const stableBlocksSnap = this.stableBlocksSnapshot;
-        const stableMetricsSnap = this.stableMetricsSnapshot;
-        const stableTextSnap = this.stableText;
-        const stableTextLen = this.stableTextLength;
-        const offsets = this.nodeOffsets;
-        const ids = this.blockIds;
-        let cachedBlocks: MarkdownBlock[] | null = null;
-        let cachedMetrics: readonly MarkdownBlockMetric[] | null = null;
-        let cachedText: string | null = null;
-        this.lastSnapshot = {
-            get blocks() {
-                if (!cachedBlocks) {
-                    cachedBlocks = stableBlocksSnap.length > 0
-                        ? (stableBlocksSnap as MarkdownBlock[]).concat(tailBlocks)
-                        : tailBlocks;
-                }
-                return cachedBlocks;
-            },
-            stableBlocks: stableBlocksSnap,
-            tailBlocks,
-            stablePrefixSource: this.stablePrefix,
-            mutableTailSource: mutableInput,
-            stableBlockCount: stableBlocksSnap.length,
-            stableTextLength: stableTextLen,
-            tailText,
-            get text() {
-                if (cachedText === null) {
-                    cachedText = stableTextSnap + tailText;
-                }
-                return cachedText;
-            },
-            get blockMetrics() {
-                if (!cachedMetrics) {
-                    cachedMetrics = stableMetricsSnap.length > 0
-                        ? stableMetricsSnap.concat(tailMetrics)
-                        : tailMetrics;
-                }
-                return cachedMetrics;
-            },
-            offsetOf: (node: object) => offsets.get(node) ?? 0,
-            blockIdOf: (block: MarkdownBlock) => ids.get(block),
-        };
-        return this.lastSnapshot;
+        return (this.lastSnapshot = this.makeSnapshot(
+            this.stableBlocksSnapshot, tailBlocks, this.stableMetricsSnapshot, tailMetrics,
+            this.stablePrefix, mutableInput, this.stableText, this.stableTextLength, tailText,
+        ));
     }
 
     search(query: string): SearchMatch[] {
@@ -861,35 +825,16 @@ export class StreamingMarkdownCache {
     }
 }
 
-export function inlineText(nodes: InlineNode[]): string {
-    return nodes.map(node => {
-        if (node.kind === 'br') return '\n';
-        if ('children' in node) return inlineText(node.children);
-        return node.text;
-    }).join('');
+export function inlineText(nodes: InlineNode[], brText = '\n'): string {
+    return nodes.map(node => node.kind === 'br' ? brText : 'children' in node ? inlineText(node.children, brText) : node.text).join('');
 }
 
-const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    '\'': '&#39;',
-};
-
-function escapeHtml(text: string): string {
-    if (!/[&<>"']/.test(text)) return text;
-    return text.replace(/[&<>"']/g, ch => HTML_ESCAPE_MAP[ch]);
-}
+const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' };
+const escapeHtml = (text: string): string => (/[&<>"']/.test(text) ? text.replace(/[&<>"']/g, ch => HTML_ESCAPE_MAP[ch]) : text);
 
 class BoundedLruCache<V> {
     private readonly map = new Map<string, V>();
-    private readonly maxSize: number;
-
-    constructor(maxSize: number) {
-        this.maxSize = maxSize;
-    }
-
+    constructor(private readonly maxSize: number) {}
     get(key: string): V | undefined {
         const value = this.map.get(key);
         if (value === undefined) return undefined;
@@ -897,11 +842,9 @@ class BoundedLruCache<V> {
         this.map.set(key, value);
         return value;
     }
-
     set(key: string, value: V): void {
-        if (this.map.has(key)) {
-            this.map.delete(key);
-        } else if (this.map.size >= this.maxSize) {
+        if (this.map.has(key)) this.map.delete(key);
+        else if (this.map.size >= this.maxSize) {
             const oldest = this.map.keys().next().value;
             if (oldest !== undefined) this.map.delete(oldest);
         }
@@ -911,10 +854,8 @@ class BoundedLruCache<V> {
 
 const HIGHLIGHT_CACHE = new BoundedLruCache<string>(256);
 const MATH_CACHE = new BoundedLruCache<string>(256);
-
-function tok(cls: string, raw: string): string {
-    return `<span class="tok-${cls}">${escapeHtml(raw)}</span>`;
-}
+const tok = (cls: string, raw: string) => `<span class="tok-${cls}">${escapeHtml(raw)}</span>`;
+const wordSet = (words: string): ReadonlySet<string> => new Set(words.split(' '));
 
 type CodeLangSpec = {
     keywords: ReadonlySet<string>;
@@ -937,229 +878,80 @@ type CodeLangSpec = {
 };
 
 const RUST_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn', 'else', 'enum',
-        'extern', 'false', 'fn', 'for', 'if', 'impl', 'in', 'let', 'loop', 'match', 'mod',
-        'move', 'mut', 'pub', 'ref', 'return', 'self', 'static', 'struct', 'super', 'trait',
-        'true', 'type', 'unsafe', 'use', 'where', 'while',
-    ]),
-    types: new Set([
-        'bool', 'char', 'str', 'i8', 'i16', 'i32', 'i64', 'i128', 'isize',
-        'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'f32', 'f64', 'Self',
-        'String', 'Vec', 'Option', 'Result', 'Box', 'Arc', 'Rc', 'HashMap', 'BTreeMap', 'HashSet', 'BTreeSet',
-    ]),
-    lineComment: '//',
-    blockComment: true,
-    nestedBlockComment: true,
-    rustRawStrings: true,
-    rustLifetimes: true,
-    rustMacros: true,
-    rustAttrs: true,
-    pascalTypes: true,
+    keywords: wordSet('as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while'),
+    types: wordSet('bool char str i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 Self String Vec Option Result Box Arc Rc HashMap BTreeMap HashSet BTreeSet'),
+    lineComment: '//', blockComment: true, nestedBlockComment: true, rustRawStrings: true, rustLifetimes: true, rustMacros: true, rustAttrs: true, pascalTypes: true,
 };
-
 const TS_JS_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
-        'declare', 'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally',
-        'for', 'from', 'function', 'get', 'if', 'implements', 'import', 'in', 'infer', 'instanceof',
-        'interface', 'is', 'keyof', 'let', 'module', 'namespace', 'new', 'null', 'of', 'override',
-        'private', 'protected', 'public', 'readonly', 'return', 'satisfies', 'set', 'static', 'super',
-        'switch', 'this', 'throw', 'true', 'try', 'type', 'typeof', 'undefined', 'var', 'void',
-        'while', 'with', 'yield',
-    ]),
-    types: new Set([
-        'any', 'bigint', 'boolean', 'never', 'number', 'object', 'string', 'symbol', 'unknown',
-        'Promise', 'Array', 'Record', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Partial', 'Required', 'Readonly',
-    ]),
-    lineComment: '//',
-    blockComment: true,
-    singleQuoteStrings: true,
-    backtickStrings: true,
-    atDecorators: true,
-    pascalTypes: true,
+    keywords: wordSet('as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let module namespace new null of override private protected public readonly return satisfies set static super switch this throw true try type typeof undefined var void while with yield'),
+    types: wordSet('any bigint boolean never number object string symbol unknown Promise Array Record Map Set WeakMap WeakSet Partial Required Readonly'),
+    lineComment: '//', blockComment: true, singleQuoteStrings: true, backtickStrings: true, atDecorators: true, pascalTypes: true,
 };
-
 const PYTHON_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'case',
-        'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from',
-        'global', 'if', 'import', 'in', 'is', 'lambda', 'match', 'nonlocal', 'not', 'or',
-        'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
-    ]),
-    types: new Set([
-        'int', 'float', 'str', 'bool', 'bytes', 'list', 'dict', 'set', 'tuple', 'object',
-        'Any', 'Optional', 'Union', 'Callable', 'Sequence', 'Mapping',
-    ]),
-    lineComment: '#',
-    tripleStrings: true,
-    singleQuoteStrings: true,
-    stringPrefixes: true,
-    atDecorators: true,
-    pascalTypes: true,
+    keywords: wordSet('False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try while with yield'),
+    types: wordSet('int float str bool bytes list dict set tuple object Any Optional Union Callable Sequence Mapping'),
+    lineComment: '#', tripleStrings: true, singleQuoteStrings: true, stringPrefixes: true, atDecorators: true, pascalTypes: true,
 };
-
 const SWIFT_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'actor', 'any', 'as', 'associatedtype', 'async', 'await', 'break', 'case', 'catch', 'class',
-        'continue', 'default', 'defer', 'deinit', 'didSet', 'do', 'else', 'enum', 'extension',
-        'fallthrough', 'false', 'fileprivate', 'for', 'func', 'get', 'guard', 'if', 'import', 'in',
-        'indirect', 'infix', 'init', 'inout', 'internal', 'is', 'isolated', 'lazy', 'let', 'mutating',
-        'nil', 'nonisolated', 'nonmutating', 'open', 'operator', 'optional', 'override', 'postfix',
-        'prefix', 'private', 'protocol', 'public', 'repeat', 'rethrows', 'return', 'self', 'set',
-        'some', 'static', 'struct', 'subscript', 'super', 'switch', 'throw', 'throws', 'true', 'try',
-        'typealias', 'unowned', 'var', 'weak', 'where', 'while', 'willSet',
-    ]),
-    types: new Set([
-        'Int', 'Int8', 'Int16', 'Int32', 'Int64', 'UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64',
-        'Float', 'Double', 'Bool', 'String', 'Character', 'Array', 'Dictionary', 'Set', 'Optional',
-        'Any', 'AnyObject', 'Void', 'Never', 'Self',
-    ]),
-    lineComment: '//',
-    blockComment: true,
-    nestedBlockComment: true,
-    tripleStrings: true,
-    atDecorators: true,
-    hashDirectives: true,
-    pascalTypes: true,
+    keywords: wordSet('actor any as associatedtype async await break case catch class continue default defer deinit didSet do else enum extension fallthrough false fileprivate for func get guard if import in indirect infix init inout internal is isolated lazy let mutating nil nonisolated nonmutating open operator optional override postfix prefix private protocol public repeat rethrows return self set some static struct subscript super switch throw throws true try typealias unowned var weak where while willSet'),
+    types: wordSet('Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Double Bool String Character Array Dictionary Set Optional Any AnyObject Void Never Self'),
+    lineComment: '//', blockComment: true, nestedBlockComment: true, tripleStrings: true, atDecorators: true, hashDirectives: true, pascalTypes: true,
 };
-
 const KOTLIN_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'abstract', 'actual', 'annotation', 'as', 'break', 'by', 'catch', 'class', 'companion',
-        'const', 'constructor', 'continue', 'crossinline', 'data', 'do', 'else', 'enum', 'expect',
-        'external', 'false', 'final', 'finally', 'for', 'fun', 'get', 'if', 'import', 'in', 'infix',
-        'init', 'inline', 'inner', 'interface', 'internal', 'is', 'lateinit', 'noinline', 'null',
-        'object', 'open', 'operator', 'out', 'override', 'package', 'private', 'protected', 'public',
-        'reified', 'return', 'sealed', 'set', 'super', 'suspend', 'tailrec', 'this', 'throw', 'true',
-        'try', 'typealias', 'val', 'value', 'var', 'vararg', 'when', 'where', 'while',
-    ]),
-    types: new Set([
-        'Int', 'Long', 'Short', 'Byte', 'Float', 'Double', 'Boolean', 'Char', 'String', 'Unit',
-        'Nothing', 'Any', 'List', 'MutableList', 'Map', 'MutableMap', 'Set', 'MutableSet',
-    ]),
-    lineComment: '//',
-    blockComment: true,
-    tripleStrings: true,
-    singleQuoteStrings: true,
-    atDecorators: true,
-    pascalTypes: true,
+    keywords: wordSet('abstract actual annotation as break by catch class companion const constructor continue crossinline data do else enum expect external false final finally for fun get if import in infix init inline inner interface internal is lateinit noinline null object open operator out override package private protected public reified return sealed set super suspend tailrec this throw true try typealias val value var vararg when where while'),
+    types: wordSet('Int Long Short Byte Float Double Boolean Char String Unit Nothing Any List MutableList Map MutableMap Set MutableSet'),
+    lineComment: '//', blockComment: true, tripleStrings: true, singleQuoteStrings: true, atDecorators: true, pascalTypes: true,
 };
-
 const GO_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'break', 'case', 'chan', 'const', 'continue', 'default', 'defer', 'else', 'fallthrough',
-        'false', 'for', 'func', 'go', 'goto', 'if', 'import', 'interface', 'iota', 'map', 'nil',
-        'package', 'range', 'return', 'select', 'struct', 'switch', 'true', 'type', 'var',
-    ]),
-    types: new Set([
-        'any', 'bool', 'byte', 'comparable', 'complex64', 'complex128', 'error', 'float32', 'float64',
-        'int', 'int8', 'int16', 'int32', 'int64', 'rune', 'string', 'uint', 'uint8', 'uint16',
-        'uint32', 'uint64', 'uintptr',
-    ]),
-    lineComment: '//',
-    blockComment: true,
-    singleQuoteStrings: true,
-    backtickStrings: true,
-    pascalTypes: true,
+    keywords: wordSet('break case chan const continue default defer else fallthrough false for func go goto if import interface iota map nil package range return select struct switch true type var'),
+    types: wordSet('any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr'),
+    lineComment: '//', blockComment: true, singleQuoteStrings: true, backtickStrings: true, pascalTypes: true,
 };
-
 const SQL_SPEC: CodeLangSpec = {
-    keywords: new Set([
-        'all', 'alter', 'and', 'as', 'asc', 'begin', 'between', 'by', 'case', 'cast', 'check',
-        'coalesce', 'commit', 'conflict', 'create', 'cross', 'default', 'delete', 'desc', 'distinct',
-        'do', 'drop', 'else', 'end', 'exists', 'explain', 'false', 'foreign', 'from', 'full',
-        'group', 'having', 'in', 'index', 'inner', 'insert', 'into', 'is', 'join', 'key', 'left',
-        'like', 'limit', 'not', 'nothing', 'null', 'offset', 'on', 'or', 'order', 'outer', 'pragma',
-        'primary', 'recursive', 'references', 'returning', 'right', 'rollback', 'select', 'set',
-        'table', 'then', 'transaction', 'true', 'union', 'unique', 'update', 'vacuum', 'values',
-        'view', 'when', 'where', 'with',
-    ]),
-    types: new Set([
-        'bigint', 'blob', 'bool', 'boolean', 'char', 'date', 'decimal', 'double', 'float', 'int',
-        'integer', 'json', 'jsonb', 'numeric', 'real', 'smallint', 'text', 'time', 'timestamp',
-        'uuid', 'varchar',
-    ]),
-    lineComment: '--',
-    blockComment: true,
-    singleQuoteStrings: true,
-    backtickStrings: true,
-    caseInsensitive: true,
+    keywords: wordSet('all alter and as asc begin between by case cast check coalesce commit conflict create cross default delete desc distinct do drop else end exists explain false foreign from full group having in index inner insert into is join key left like limit not nothing null offset on or order outer pragma primary recursive references returning right rollback select set table then transaction true union unique update vacuum values view when where with'),
+    types: wordSet('bigint blob bool boolean char date decimal double float int integer json jsonb numeric real smallint text time timestamp uuid varchar'),
+    lineComment: '--', blockComment: true, singleQuoteStrings: true, backtickStrings: true, caseInsensitive: true,
 };
+const BASH_KEYWORDS = wordSet('break case cd continue declare do done echo elif else esac eval exec exit export false fi for function if in local printf pwd readonly return set shift source test then trap true typeset unset until while');
+const YAML_KEYWORDS = wordSet('true false null yes no on off ~');
 
-const BASH_KEYWORDS = new Set([
-    'break', 'case', 'cd', 'continue', 'declare', 'do', 'done', 'echo', 'elif', 'else', 'esac',
-    'eval', 'exec', 'exit', 'export', 'false', 'fi', 'for', 'function', 'if', 'in', 'local',
-    'printf', 'pwd', 'readonly', 'return', 'set', 'shift', 'source', 'test', 'then', 'trap',
-    'true', 'typeset', 'unset', 'until', 'while',
-]);
+const isIdentStart = (ch: string) => (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$';
+const isIdentPart = (ch: string) => isIdentStart(ch) || (ch >= '0' && ch <= '9');
+const isDigit = (ch: string) => ch >= '0' && ch <= '9';
+const isPascalType = (word: string) => word.length >= 2 && word[0] >= 'A' && word[0] <= 'Z' && /[a-z]/.test(word);
+const scanLineEnd = (code: string, start: number) => { const nl = code.indexOf('\n', start); return nl === -1 ? code.length : nl; };
 
-const YAML_KEYWORDS = new Set(['true', 'false', 'null', 'yes', 'no', 'on', 'off', '~']);
-
-function isIdentStart(ch: string): boolean {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_' || ch === '$';
-}
-
-function isIdentPart(ch: string): boolean {
-    return isIdentStart(ch) || (ch >= '0' && ch <= '9');
-}
-
-function isDigit(ch: string): boolean {
-    return ch >= '0' && ch <= '9';
-}
-
-function isPascalType(word: string): boolean {
-    if (word.length < 2) return false;
-    const first = word[0];
-    if (first < 'A' || first > 'Z') return false;
-    let hasLower = false;
-    for (let i = 1; i < word.length; i++) {
-        const ch = word[i];
-        if (ch >= 'a' && ch <= 'z') {
-            hasLower = true;
-            break;
-        }
+function scanTripleString(code: string, start: number, delim: string): number {
+    let end = start + 3;
+    while (end < code.length) {
+        if (code[end] === '\\') { end += 2; continue; }
+        if (code.startsWith(delim, end)) return end + 3;
+        end++;
     }
-    return hasLower;
+    return end;
 }
 
 function scanQuotedString(code: string, start: number, quote: string): number {
     let i = start + 1;
     while (i < code.length) {
         const ch = code[i];
-        if (ch === '\\' && quote !== '`') {
-            i += 2;
-            continue;
-        }
-        if (ch === quote) {
-            // SQL '' escaped quote inside single-quoted string is handled naturally on next pass if adjacent
-            return i + 1;
-        }
-        if (ch === '\n' && quote !== '`') {
-            return i;
-        }
+        if (ch === '\\' && quote !== '`') { i += 2; continue; }
+        if (ch === quote) return i + 1;
+        if (ch === '\n' && quote !== '`') return i;
         i++;
     }
     return i;
 }
 
+const RADIX_CHARS: Record<string, RegExp> = { x: /[0-9a-fA-F_]/, b: /[01_]/, o: /[0-7_]/ };
+
 function scanNumber(code: string, start: number): number {
     let i = start;
     if (code[i] === '0' && i + 1 < code.length) {
-        const next = code[i + 1];
-        if (next === 'x' || next === 'X') {
+        const radix = RADIX_CHARS[code[i + 1].toLowerCase()];
+        if (radix) {
             i += 2;
-            while (i < code.length && /[0-9a-fA-F_]/.test(code[i])) i++;
-            return i;
-        }
-        if (next === 'b' || next === 'B') {
-            i += 2;
-            while (i < code.length && /[01_]/.test(code[i])) i++;
-            return i;
-        }
-        if (next === 'o' || next === 'O') {
-            i += 2;
-            while (i < code.length && /[0-7_]/.test(code[i])) i++;
+            while (i < code.length && radix.test(code[i])) i++;
             return i;
         }
     }
@@ -1169,21 +961,16 @@ function scanNumber(code: string, start: number): number {
         while (i < code.length && (isDigit(code[i]) || code[i] === '_')) i++;
     }
     if ((code[i] === 'e' || code[i] === 'E') && i + 1 < code.length) {
-        let j = i + 1;
-        if (code[j] === '+' || code[j] === '-') j++;
+        let j = i + 1 + (code[i + 1] === '+' || code[i + 1] === '-' ? 1 : 0);
         if (j < code.length && isDigit(code[j])) {
             i = j;
             while (i < code.length && (isDigit(code[i]) || code[i] === '_')) i++;
         }
     }
-    // Optional numeric suffixes (e.g. u64, usize, f32, n, L)
     if (i < code.length && /[uifnLFl]/.test(code[i])) {
         let j = i;
         while (j < code.length && /[A-Za-z0-9]/.test(code[j])) j++;
-        const suffix = code.slice(i, j);
-        if (/^(?:[uif](?:8|16|32|64|128)|usize|isize|n|L|UL|f|F|l)$/.test(suffix)) {
-            i = j;
-        }
+        if (/^(?:[uif](?:8|16|32|64|128)|usize|isize|n|L|UL|f|F|l)$/.test(code.slice(i, j))) i = j;
     }
     return i;
 }
@@ -1209,8 +996,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
 
         // Line comment
         if (spec.lineComment && code.startsWith(spec.lineComment, i)) {
-            let end = code.indexOf('\n', i);
-            if (end === -1) end = len;
+            const end = scanLineEnd(code, i);
             emit(tok('cmt', code.slice(i, end)));
             i = end;
             continue;
@@ -1297,18 +1083,9 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
             if (p < len && /[rfbuRFBU]/.test(code[p]) && code[p].toLowerCase() !== ch.toLowerCase()) p++;
             if (p < len && (code[p] === '"' || code[p] === '\'')) {
                 const quote = code[p];
-                if (spec.tripleStrings && code.startsWith(quote.repeat(3), p)) {
-                    let end = p + 3;
-                    while (end < len) {
-                        if (code[end] === '\\') { end += 2; continue; }
-                        if (code.startsWith(quote.repeat(3), end)) { end += 3; break; }
-                        end++;
-                    }
-                    emit(tok('str', code.slice(i, end)));
-                    i = end;
-                    continue;
-                }
-                const end = scanQuotedString(code, p, quote);
+                const end = spec.tripleStrings && code.startsWith(quote.repeat(3), p)
+                    ? scanTripleString(code, p, quote.repeat(3))
+                    : scanQuotedString(code, p, quote);
                 emit(tok('str', code.slice(i, end)));
                 i = end;
                 continue;
@@ -1318,13 +1095,7 @@ function highlightCodeSpec(code: string, spec: CodeLangSpec): string {
         // Triple-quoted strings
         if (spec.tripleStrings && ((ch === '"' && code[i + 1] === '"' && code[i + 2] === '"')
             || (spec.singleQuoteStrings && ch === '\'' && code[i + 1] === '\'' && code[i + 2] === '\''))) {
-            const delim = ch.repeat(3);
-            let end = i + 3;
-            while (end < len) {
-                if (code[end] === '\\') { end += 2; continue; }
-                if (code.startsWith(delim, end)) { end += 3; break; }
-                end++;
-            }
+            const end = scanTripleString(code, i, ch.repeat(3));
             emit(tok('str', code.slice(i, end)));
             i = end;
             continue;
@@ -1427,8 +1198,7 @@ function highlightJson(code: string): string {
     while (i < len) {
         const ch = code[i];
         if (ch === '/' && code[i + 1] === '/') {
-            let end = code.indexOf('\n', i);
-            if (end === -1) end = len;
+            const end = scanLineEnd(code, i);
             out.push(tok('cmt', code.slice(i, end)));
             i = end;
             continue;
@@ -1536,8 +1306,7 @@ function highlightBash(code: string): string {
     while (i < len) {
         const ch = code[i];
         if (ch === '#' && (i === 0 || /[\s;|&(]/.test(code[i - 1]))) {
-            let end = code.indexOf('\n', i);
-            if (end === -1) end = len;
+            const end = scanLineEnd(code, i);
             out.push(tok('cmt', code.slice(i, end)));
             i = end;
             continue;
@@ -1687,8 +1456,7 @@ function highlightCss(code: string): string {
             continue;
         }
         if (ch === '/' && code[i + 1] === '/') {
-            let end = code.indexOf('\n', i);
-            if (end === -1) end = len;
+            const end = scanLineEnd(code, i);
             out.push(tok('cmt', code.slice(i, end)));
             i = end;
             continue;
@@ -1788,6 +1556,22 @@ const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
     diff: 'diff', patch: 'diff',
 };
 
+const HIGHLIGHTERS: Readonly<Record<string, (code: string) => string>> = {
+    rust: c => highlightCodeSpec(c, RUST_SPEC),
+    ts: c => highlightCodeSpec(c, TS_JS_SPEC),
+    python: c => highlightCodeSpec(c, PYTHON_SPEC),
+    swift: c => highlightCodeSpec(c, SWIFT_SPEC),
+    kotlin: c => highlightCodeSpec(c, KOTLIN_SPEC),
+    go: c => highlightCodeSpec(c, GO_SPEC),
+    sql: c => highlightCodeSpec(c, SQL_SPEC),
+    json: highlightJson,
+    yaml: highlightYaml,
+    bash: highlightBash,
+    html: highlightHtml,
+    css: highlightCss,
+    diff: highlightDiff,
+};
+
 /**
  * XSS-safe, zero-dependency syntax highlighter for fenced code blocks and diffs.
  * Every input character is HTML-escaped before wrapping in `<span class="tok-...">`.
@@ -1801,23 +1585,7 @@ export function highlightCode(code: string, lang?: string): string {
         const hit = HIGHLIGHT_CACHE.get(cacheKey);
         if (hit !== undefined) return hit;
     }
-    let result: string;
-    switch (normalized) {
-        case 'rust': result = highlightCodeSpec(code, RUST_SPEC); break;
-        case 'ts': result = highlightCodeSpec(code, TS_JS_SPEC); break;
-        case 'python': result = highlightCodeSpec(code, PYTHON_SPEC); break;
-        case 'swift': result = highlightCodeSpec(code, SWIFT_SPEC); break;
-        case 'kotlin': result = highlightCodeSpec(code, KOTLIN_SPEC); break;
-        case 'go': result = highlightCodeSpec(code, GO_SPEC); break;
-        case 'sql': result = highlightCodeSpec(code, SQL_SPEC); break;
-        case 'json': result = highlightJson(code); break;
-        case 'yaml': result = highlightYaml(code); break;
-        case 'bash': result = highlightBash(code); break;
-        case 'html': result = highlightHtml(code); break;
-        case 'css': result = highlightCss(code); break;
-        case 'diff': result = highlightDiff(code); break;
-        default: result = escapeHtml(code); break;
-    }
+    const result = (HIGHLIGHTERS[normalized] ?? escapeHtml)(code);
     if (cacheable) HIGHLIGHT_CACHE.set(cacheKey, result);
     return result;
 }
@@ -1896,8 +1664,16 @@ function readMathGroup(src: string, start: number, end: number): { content: stri
     return { content: src[pos], next: pos + 1 };
 }
 
+const MATH_ESCAPES: Readonly<Record<string, string>> = {
+    '\\': '<br />', ',': '\u2009', ';': '\u2005', ':': '\u2005', '!': '', ' ': '&nbsp;', '|': '‖',
+};
+const MATH_STYLE_CLASS: Readonly<Record<string, string>> = {
+    mathbf: 'math-bf', boldsymbol: 'math-bf', bm: 'math-bf', mathit: 'math-it', mathcal: 'math-cal',
+};
+
 function formatMathRange(src: string, start: number, end: number, depth: number): string {
     if (depth > 24) return escapeHtml(src.slice(start, end));
+    const fmt = (s: string) => formatMathRange(s, 0, s.length, depth + 1);
     const out: string[] = [];
     let i = start;
 
@@ -1906,32 +1682,8 @@ function formatMathRange(src: string, start: number, end: number, depth: number)
 
         if (ch === '\\' && i + 1 < end) {
             const next = src[i + 1];
-            if (next === '\\') {
-                out.push('<br />');
-                i += 2;
-                continue;
-            }
-            if (next === ',') {
-                out.push('\u2009');
-                i += 2;
-                continue;
-            }
-            if (next === ';' || next === ':') {
-                out.push('\u2005');
-                i += 2;
-                continue;
-            }
-            if (next === '!') {
-                i += 2;
-                continue;
-            }
-            if (next === ' ') {
-                out.push('&nbsp;');
-                i += 2;
-                continue;
-            }
-            if (next === '|') {
-                out.push('‖');
+            if (Object.hasOwn(MATH_ESCAPES, next)) {
+                if (MATH_ESCAPES[next]) out.push(MATH_ESCAPES[next]);
                 i += 2;
                 continue;
             }
@@ -1948,85 +1700,47 @@ function formatMathRange(src: string, start: number, end: number, depth: number)
                 if (cmd === 'frac' || cmd === 'dfrac' || cmd === 'tfrac' || cmd === 'cfrac') {
                     const num = readMathGroup(src, cmdEnd, end);
                     const den = readMathGroup(src, num.next, end);
-                    out.push(
-                        `<span class="math-frac"><span class="math-frac-num">${formatMathRange(num.content, 0, num.content.length, depth + 1)}</span><span class="math-frac-den">${formatMathRange(den.content, 0, den.content.length, depth + 1)}</span></span>`,
-                    );
+                    out.push(`<span class="math-frac"><span class="math-frac-num">${fmt(num.content)}</span><span class="math-frac-den">${fmt(den.content)}</span></span>`);
                     i = den.next;
-                    continue;
-                }
-                if (cmd === 'sqrt') {
+                } else if (cmd === 'sqrt') {
                     let p = skipMathSpaces(src, cmdEnd, end);
                     let rootHtml = '';
                     if (p < end && src[p] === '[') {
                         let r = p + 1;
-                        while (r < end && src[r] !== ']') {
-                            if (src[r] === '\\' && r + 1 < end) r += 2;
-                            else r++;
-                        }
+                        while (r < end && src[r] !== ']') r += src[r] === '\\' && r + 1 < end ? 2 : 1;
                         if (r < end && src[r] === ']') {
-                            const rootTex = src.slice(p + 1, r);
-                            rootHtml = `<sup class="math-root">${formatMathRange(rootTex, 0, rootTex.length, depth + 1)}</sup>`;
+                            rootHtml = `<sup class="math-root">${fmt(src.slice(p + 1, r))}</sup>`;
                             p = r + 1;
                         }
                     }
                     const body = readMathGroup(src, p, end);
-                    out.push(
-                        `<span class="math-sqrt">${rootHtml}<span class="math-sqrt-sign" aria-hidden="true">√</span><span class="math-sqrt-body">${formatMathRange(body.content, 0, body.content.length, depth + 1)}</span></span>`,
-                    );
+                    out.push(`<span class="math-sqrt">${rootHtml}<span class="math-sqrt-sign" aria-hidden="true">√</span><span class="math-sqrt-body">${fmt(body.content)}</span></span>`);
                     i = body.next;
-                    continue;
-                }
-                if (cmd === 'text' || cmd === 'mathrm' || cmd === 'operatorname') {
+                } else if (cmd === 'text' || cmd === 'mathrm' || cmd === 'operatorname') {
                     const body = readMathGroup(src, cmdEnd, end);
                     out.push(`<span class="math-text">${escapeHtml(body.content)}</span>`);
                     i = body.next;
-                    continue;
-                }
-                if (cmd === 'mathbf' || cmd === 'boldsymbol' || cmd === 'bm') {
+                } else if (Object.hasOwn(MATH_STYLE_CLASS, cmd)) {
                     const body = readMathGroup(src, cmdEnd, end);
-                    out.push(`<span class="math-bf">${formatMathRange(body.content, 0, body.content.length, depth + 1)}</span>`);
+                    out.push(`<span class="${MATH_STYLE_CLASS[cmd]}">${fmt(body.content)}</span>`);
                     i = body.next;
-                    continue;
-                }
-                if (cmd === 'mathbb') {
+                } else if (cmd === 'mathbb') {
                     const body = readMathGroup(src, cmdEnd, end);
                     const trimmed = body.content.trim();
-                    if (trimmed.length === 1 && Object.hasOwn(MATH_BLACKBOARD, trimmed)) {
-                        out.push(MATH_BLACKBOARD[trimmed]);
-                    } else {
-                        out.push(`<span class="math-bb">${formatMathRange(body.content, 0, body.content.length, depth + 1)}</span>`);
-                    }
+                    out.push(trimmed.length === 1 && Object.hasOwn(MATH_BLACKBOARD, trimmed) ? MATH_BLACKBOARD[trimmed] : `<span class="math-bb">${fmt(body.content)}</span>`);
                     i = body.next;
-                    continue;
-                }
-                if (cmd === 'mathit' || cmd === 'mathcal') {
-                    const body = readMathGroup(src, cmdEnd, end);
-                    out.push(`<span class="${cmd === 'mathcal' ? 'math-cal' : 'math-it'}">${formatMathRange(body.content, 0, body.content.length, depth + 1)}</span>`);
-                    i = body.next;
-                    continue;
-                }
-                if (cmd === 'left' || cmd === 'right') {
+                } else if (cmd === 'left' || cmd === 'right') {
                     const p = skipMathSpaces(src, cmdEnd, end);
                     i = p < end && src[p] === '.' ? p + 1 : p;
-                    continue;
+                } else if (Object.hasOwn(MATH_GREEK, cmd)) {
+                    out.push(MATH_GREEK[cmd]); i = cmdEnd;
+                } else if (Object.hasOwn(MATH_SYMBOLS, cmd)) {
+                    out.push(MATH_SYMBOLS[cmd]); i = cmdEnd;
+                } else if (MATH_OPERATORS.has(cmd)) {
+                    out.push(`<span class="math-op">${escapeHtml(cmd)}</span>`); i = cmdEnd;
+                } else {
+                    out.push(escapeHtml(`\\${cmd}`)); i = cmdEnd;
                 }
-                if (Object.hasOwn(MATH_GREEK, cmd)) {
-                    out.push(MATH_GREEK[cmd]);
-                    i = cmdEnd;
-                    continue;
-                }
-                if (Object.hasOwn(MATH_SYMBOLS, cmd)) {
-                    out.push(MATH_SYMBOLS[cmd]);
-                    i = cmdEnd;
-                    continue;
-                }
-                if (MATH_OPERATORS.has(cmd)) {
-                    out.push(`<span class="math-op">${escapeHtml(cmd)}</span>`);
-                    i = cmdEnd;
-                    continue;
-                }
-                out.push(escapeHtml(`\\${cmd}`));
-                i = cmdEnd;
                 continue;
             }
             out.push(escapeHtml(ch));
@@ -2034,40 +1748,24 @@ function formatMathRange(src: string, start: number, end: number, depth: number)
             continue;
         }
 
-        if (ch === '^') {
+        if (ch === '^' || ch === '_') {
+            const tag = ch === '^' ? 'sup' : 'sub';
             const arg = readMathGroup(src, i + 1, end);
-            out.push(`<sup>${formatMathRange(arg.content, 0, arg.content.length, depth + 1)}</sup>`);
+            out.push(`<${tag}>${fmt(arg.content)}</${tag}>`);
             i = arg.next;
-            continue;
-        }
-
-        if (ch === '_') {
-            const arg = readMathGroup(src, i + 1, end);
-            out.push(`<sub>${formatMathRange(arg.content, 0, arg.content.length, depth + 1)}</sub>`);
-            i = arg.next;
-            continue;
-        }
-
-        if (ch === '{') {
+        } else if (ch === '{') {
             const group = readMathGroup(src, i, end);
-            out.push(formatMathRange(group.content, 0, group.content.length, depth + 1));
+            out.push(fmt(group.content));
             i = group.next;
-            continue;
-        }
-
-        if (ch === '}') {
+        } else if (ch === '}') {
             i++;
-            continue;
-        }
-
-        if (ch === '\n') {
+        } else if (ch === '\n') {
             out.push('<br />');
             i++;
-            continue;
+        } else {
+            out.push(escapeHtml(ch));
+            i++;
         }
-
-        out.push(escapeHtml(ch));
-        i++;
     }
 
     return out.join('');
@@ -2090,27 +1788,14 @@ export function renderMathExpression(tex: string): string {
     return result;
 }
 
-function inlineNodesPlainText(nodes: InlineNode[]): string {
-    let out = '';
-    for (const node of nodes) {
-        if (node.kind === 'text' || node.kind === 'code' || node.kind === 'math' || node.kind === 'image') {
-            out += node.text;
-        } else if (node.kind === 'strong' || node.kind === 'em' || node.kind === 'del' || node.kind === 'link') {
-            out += inlineNodesPlainText(node.children);
-        }
-    }
-    return out;
-}
-
 /**
  * Returns true only for compact inline citation links such as `[1]`, `1`, `[source]`, or `[ref 2]`.
  * Normal HTTP/HTTPS web links return false so they render with standard readable link styling.
  */
 export function isInlineReferenceLink(href: string | undefined, children: InlineNode[]): boolean {
     if (!href || !/^https?:/i.test(href)) return false;
-    const label = inlineNodesPlainText(children).trim();
-    if (!label) return false;
-    return /^(?:\[\s*(?:\d{1,3}|source|ref(?:\s*\d{1,3})?)\s*\]|\d{1,3}|source|ref(?:\s*\d{1,3})?)$/i.test(label);
+    const label = inlineText(children, '').trim();
+    return Boolean(label) && /^(?:\[\s*(?:\d{1,3}|source|ref(?:\s*\d{1,3})?)\s*\]|\d{1,3}|source|ref(?:\s*\d{1,3})?)$/i.test(label);
 }
 
 const excerptLink = new RegExp(excerptLinkPattern, 'g');

@@ -134,6 +134,16 @@
     };
 </script>
 
+{#snippet expertPill()}
+    <span class="attribution-glass-pill expert-pill">
+        <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 1.75 9.65 5.85 14 7.5 9.65 9.15 8 13.25 6.35 9.15 2 7.5 6.35 5.85 8 1.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+        </svg>
+        <strong class="attribution-name">{attribution?.expert_name ?? msg.expertName ?? t($locale, 'chatInspector.attributionExpert')}</strong>
+        <span class="attribution-kind-tag expert-tag">{t($locale, 'chatInspector.attributionExpert')}</span>
+    </span>
+{/snippet}
+
 {#snippet actionLabel(icon: keyof typeof actionPaths, label: string)}
     <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
         <title>{label}</title>
@@ -175,16 +185,8 @@
             <div class="message-role">
                 {#if attribution?.kind === 'expert'}
                     <div class="attribution-header attribution-expert">
-                        <span class="attribution-glass-pill expert-pill">
-                            <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <path d="M8 1.75 9.65 5.85 14 7.5 9.65 9.15 8 13.25 6.35 9.15 2 7.5 6.35 5.85 8 1.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-                            </svg>
-                            <strong class="attribution-name">{attribution.expert_name ?? msg.expertName ?? t($locale, 'chatInspector.attributionExpert')}</strong>
-                            <span class="attribution-kind-tag expert-tag">{t($locale, 'chatInspector.attributionExpert')}</span>
-                        </span>
-                        {#if attribution.model_id}
-                            <span class="attribution-model">{attribution.model_id}</span>
-                        {/if}
+                        {@render expertPill()}
+                        {#if attribution.model_id}<span class="attribution-model">{attribution.model_id}</span>{/if}
                     </div>
                 {:else if attribution?.kind === 'external_agent'}
                     <div class="attribution-header attribution-external">
@@ -193,27 +195,17 @@
                             <span aria-hidden="true">●</span>
                             <strong class="attribution-name">{attribution.backend_name ?? attribution.backend_id ?? t($locale, 'chatInspector.attributionExternalAgent')}</strong>
                         </span>
-                        {#if attribution.model_id}
-                            <code class="attribution-model-mono">{attribution.model_id}</code>
-                        {/if}
+                        {#if attribution.model_id}<code class="attribution-model-mono">{attribution.model_id}</code>{/if}
                     </div>
                 {:else if attribution?.kind === 'expert_via_external'}
                     <div class="attribution-header attribution-hybrid">
-                        <span class="attribution-glass-pill expert-pill">
-                            <svg class="attribution-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                                <path d="M8 1.75 9.65 5.85 14 7.5 9.65 9.15 8 13.25 6.35 9.15 2 7.5 6.35 5.85 8 1.75Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-                            </svg>
-                            <strong class="attribution-name">{attribution.expert_name ?? msg.expertName ?? t($locale, 'chatInspector.attributionExpert')}</strong>
-                            <span class="attribution-kind-tag expert-tag">{t($locale, 'chatInspector.attributionExpert')}</span>
-                        </span>
+                        {@render expertPill()}
                         {#if attribution.backend_name || attribution.backend_id}
                             <span class="attribution-via-pill">
                                 {t($locale, 'chatInspector.attributionViaBackend', { backend: attribution.backend_name ?? attribution.backend_id ?? '' })}
                             </span>
                         {/if}
-                        {#if attribution.model_id}
-                            <code class="attribution-model-mono">{attribution.model_id}</code>
-                        {/if}
+                        {#if attribution.model_id}<code class="attribution-model-mono">{attribution.model_id}</code>{/if}
                     </div>
                 {:else}
                     <span class="nola-role-mark">
@@ -407,308 +399,79 @@
             {#if msg.outcome.error && msg.outcome.error.trim() !== activeError.trim()}<span>{msg.outcome.error}</span>{/if}
         </p>
     {/if}
-    {#if msg.role === 'user'}
-        <div class="message-actions user-actions">
-            {@render messageTime()}
-            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
-                {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
+    <div class="message-actions" class:user-actions={msg.role === 'user'} class:assistant-actions={msg.role !== 'user'}>
+        {@render messageTime()}
+        <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
+            {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
+        </button>
+        {#if onquote && msg.content && (msg.role === 'user' || !streaming)}
+            <button type="button" class="msg-action" onclick={() => onquote(msg)}>
+                {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
             </button>
-            {#if onquote && msg.content}
-                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
-                    {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
-                </button>
-            {/if}
+        {/if}
+        {#if msg.role === 'user'}
             {#if !streaming}
-                <button
-                    type="button"
-                    class="msg-action"
-                    disabled={sending}
-                    onclick={() => onrequestEdit(msgIndex)}
-                >
+                <button type="button" class="msg-action" disabled={sending} onclick={() => onrequestEdit(msgIndex)}>
                     {@render actionLabel('edit', t($locale, 'chatInspector.edit'))}
                 </button>
             {/if}
-        </div>
-    {:else}
-        <div class="message-actions assistant-actions">
-            {@render messageTime()}
-            <button type="button" class="msg-action" onclick={() => oncopy(msg)}>
-                {@render actionLabel(copied ? 'check' : 'copy', copied ? t($locale, 'chatInspector.copied') : t($locale, 'chatInspector.copy'))}
-            </button>
-            {#if onquote && !streaming && msg.content}
-                <button type="button" class="msg-action" onclick={() => onquote(msg)}>
-                    {@render actionLabel('quote', t($locale, 'chatPage.quote'))}
-                </button>
-            {/if}
-            {#if !streaming && msg.content}
-                <button
-                    type="button"
-                    class="msg-action"
-                    class:active={showRaw}
-                    aria-pressed={showRaw}
-                    onclick={() => (showRaw = !showRaw)}
-                >
+        {:else if !streaming}
+            {#if msg.content}
+                <button type="button" class="msg-action" class:active={showRaw} aria-pressed={showRaw} onclick={() => (showRaw = !showRaw)}>
                     {@render actionLabel(showRaw ? 'rendered' : 'raw', showRaw ? t($locale, 'chatInspector.renderedView') : t($locale, 'chatInspector.rawOutput'))}
                 </button>
             {/if}
-            {#if !streaming}
-                <button
-                    type="button"
-                    class="msg-action"
-                    disabled={sending}
-                    onclick={() => onregenerate(msgIndex)}
-                >
-                    {@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}
-                </button>
-            {/if}
-        </div>
-    {/if}
+            <button type="button" class="msg-action" disabled={sending} onclick={() => onregenerate(msgIndex)}>
+                {@render actionLabel('regenerate', t($locale, 'chatInspector.regenerate'))}
+            </button>
+        {/if}
+    </div>
 </article>
 
 <style>
-    .sr-only {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-    }
-    .reply-waiting {
-        display: flex;
-        align-items: center;
-        min-height: 24px;
-        font-size: 13px;
-        color: var(--muted);
-    }
-    .dots {
-        display: flex;
-        gap: 4px;
-        contain: layout style paint;
-        will-change: transform, opacity;
-        transform: translateZ(0);
-    }
-    .dots i {
-        width: 4px;
-        height: 4px;
-        border-radius: 50%;
-        background: currentColor;
-        contain: layout style paint;
-        will-change: transform, opacity;
-        transform: translateZ(0);
-    }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .reply-waiting { display: flex; align-items: center; min-height: 24px; font-size: 13px; color: var(--muted); }
+    .dots { display: flex; gap: 4px; contain: layout style paint; will-change: transform, opacity; transform: translateZ(0); }
+    .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; contain: layout style paint; will-change: transform, opacity; transform: translateZ(0); }
     @media (prefers-reduced-motion: no-preference) {
         .dots i { animation: waiting 1.26s ease-in-out infinite; }
         .dots i:nth-child(2) { animation-delay: .16s; }
         .dots i:nth-child(3) { animation-delay: .32s; }
     }
-    @keyframes waiting {
-        0%, 60%, 100% { opacity: .5; transform: translate3d(0, 0, 0); }
-        30% { opacity: 1; transform: translate3d(0, -2px, 0); }
-    }
-    .message {
-        position: relative;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        min-width: 0;
-    }
-    .message.settled {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 180px;
-    }
-    .message.user {
-        align-self: flex-end;
-        max-width: min(82%, 760px);
-        width: fit-content;
-        align-items: flex-end;
-        gap: 4px;
-    }
-    .message.user .message-body {
-        max-width: 100%;
-        min-width: 0;
-        padding: 11px 16px;
-        border-radius: 20px 20px 6px 20px;
-        border: 1px solid var(--user-bubble-border);
-        background: var(--user-bubble);
-        color: var(--user-bubble-ink, var(--content));
-    }
-    .message.user.editing {
-        align-items: stretch;
-        width: min(84%, 640px);
-    }
-    .message.user .attachment-chip {
-        color: var(--content);
-    }
-    .message.assistant {
-        width: 100%;
-        padding: 6px 2px;
-        border: none;
-        border-radius: 0;
-        background: transparent;
-    }
-    .message.assistant.attributed {
-        position: relative;
-        padding: 8px 4px 8px 16px;
-    }
-    .message.assistant.attributed::before {
-        content: '';
-        position: absolute;
-        left: 2px;
-        top: 8px;
-        bottom: 8px;
-        width: 2.5px;
-        border-radius: 999px;
-        background: var(--attr-expert-accent);
-    }
-    .message.assistant.attributed-hybrid::before {
-        background: linear-gradient(180deg, var(--attr-expert-accent) 0%, var(--attr-external-accent) 100%);
-    }
-    .attribution-header {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-        min-width: 0;
-    }
-    .attribution-glass-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 3px 9px 3px 7px;
-        border-radius: 999px;
-        font-size: 12px;
-        line-height: 1.25;
-        box-shadow: inset 0 1px 0 var(--glass-specular-top);
-    }
-    .attribution-glass-pill.expert-pill {
-        color: var(--attr-expert-accent);
-        background: var(--attr-expert-bg);
-        border: 1px solid var(--attr-expert-border);
-    }
-    .attribution-glass-pill.external-pill {
-        color: var(--attr-external-accent);
-        background: var(--attr-external-bg);
-        border: 1px solid var(--attr-external-border);
-    }
-    .attribution-icon {
-        width: 13px;
-        height: 13px;
-        flex: none;
-    }
-    .attribution-name {
-        color: var(--content);
-        font-weight: 650;
-        font-size: 12.5px;
-        letter-spacing: -0.01em;
-    }
-    .attribution-kind-tag {
-        display: inline-flex;
-        align-items: center;
-        padding: 1px 6px;
-        border-radius: 999px;
-        font-size: 10.5px;
-        font-weight: 600;
-        letter-spacing: 0.01em;
-    }
-    .attribution-kind-tag.expert-tag {
-        color: var(--attr-expert-accent);
-        background: color-mix(in srgb, var(--attr-expert-accent) 13%, transparent);
-    }
-    .attribution-via-pill {
-        display: inline-flex;
-        align-items: center;
-        padding: 3px 8px;
-        border-radius: 999px;
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--attr-external-accent);
-        background: var(--attr-external-bg);
-        border: 1px solid var(--attr-external-border);
-        box-shadow: inset 0 1px 0 var(--glass-specular-top);
-    }
-    .attribution-model {
-        font-size: 11.5px;
-        font-weight: 500;
-        color: var(--muted);
-    }
-    .attribution-model-mono {
-        font-family: var(--font-code);
-        font-size: 11px;
-        font-weight: 500;
-        color: var(--muted);
-        padding: 2px 7px;
-        border-radius: 999px;
-        background: var(--composer-pill-bg);
-        border: 1px solid var(--hairline);
-    }
-    .message-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        min-height: 24px;
-    }
-    .message-role {
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--muted);
-    }
-    .nola-role-mark {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        color: var(--muted);
-        font-size: 12.5px;
-        font-weight: 600;
-    }
-    .nola-role-glyph {
-        display: inline-grid;
-        place-items: center;
-        width: 20px;
-        height: 20px;
-        border-radius: 50%;
-        background: var(--panel);
-        border: 1px solid var(--border);
-        color: var(--content);
-        font-family: var(--font-display);
-        font-size: 13px;
-        font-weight: 700;
-        line-height: 1;
-    }
-    .message-actions {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0;
-        max-width: 100%;
-    }
-    .message-actions time {
-        color: var(--ink-muted);
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-        margin-right: 7px;
-    }
+    @keyframes waiting { 0%, 60%, 100% { opacity: .5; transform: translate3d(0, 0, 0); } 30% { opacity: 1; transform: translate3d(0, -2px, 0); } }
+    .message { position: relative; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .message.settled { content-visibility: auto; contain-intrinsic-size: auto 180px; }
+    .message.user { align-self: flex-end; max-width: min(82%, 760px); width: fit-content; align-items: flex-end; gap: 4px; }
+    .message.user .message-body { max-width: 100%; min-width: 0; padding: 11px 16px; border-radius: 20px 20px 6px 20px; border: 1px solid var(--user-bubble-border); background: var(--user-bubble); color: var(--user-bubble-ink, var(--content)); }
+    .message.user.editing { align-items: stretch; width: min(84%, 640px); }
+    .message.user .attachment-chip { color: var(--content); }
+    .message.assistant { width: 100%; padding: 6px 2px; border: none; border-radius: 0; background: transparent; }
+    .message.assistant.attributed { position: relative; padding: 8px 4px 8px 16px; }
+    .message.assistant.attributed::before { content: ''; position: absolute; left: 2px; top: 8px; bottom: 8px; width: 2.5px; border-radius: 999px; background: var(--attr-expert-accent); }
+    .message.assistant.attributed-hybrid::before { background: linear-gradient(180deg, var(--attr-expert-accent) 0%, var(--attr-external-accent) 100%); }
+    .attribution-header { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+    .attribution-glass-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; font-size: 12px; line-height: 1.25; box-shadow: inset 0 1px 0 var(--glass-specular-top); }
+    .attribution-glass-pill.expert-pill { color: var(--attr-expert-accent); background: var(--attr-expert-bg); border: 1px solid var(--attr-expert-border); }
+    .attribution-glass-pill.external-pill { color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); }
+    .attribution-icon { width: 13px; height: 13px; flex: none; }
+    .attribution-name { color: var(--content); font-weight: 650; font-size: 12.5px; letter-spacing: -0.01em; }
+    .attribution-kind-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.01em; }
+    .attribution-kind-tag.expert-tag { color: var(--attr-expert-accent); background: color-mix(in srgb, var(--attr-expert-accent) 13%, transparent); }
+    .attribution-via-pill { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--attr-external-accent); background: var(--attr-external-bg); border: 1px solid var(--attr-external-border); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
+    .attribution-model { font-size: 11.5px; font-weight: 500; color: var(--muted); }
+    .attribution-model-mono { font-family: var(--font-code); font-size: 11px; font-weight: 500; color: var(--muted); padding: 2px 7px; border-radius: 999px; background: var(--composer-pill-bg); border: 1px solid var(--hairline); }
+    .message-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; }
+    .message-role { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .nola-role-mark { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+    .nola-role-glyph { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--panel); border: 1px solid var(--border); color: var(--content); font-family: var(--font-display); font-size: 13px; font-weight: 700; line-height: 1; }
+    .message-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0; max-width: 100%; }
+    .message-actions time { color: var(--ink-muted); font-size: 11px; font-variant-numeric: tabular-nums; margin-right: 7px; }
     .user-actions { justify-content: flex-end; }
-    .message.search-highlighted {
-        outline: 2px solid var(--accent, var(--info));
-        outline-offset: 4px;
-        border-radius: 14px;
-    }
-    .msg-action {
-        display: grid;
-        place-items: center;
-        min-width: 32px;
-        min-height: 32px;
-        padding: 0;
-        border: none;
-        background: transparent;
-        color: var(--ink-muted);
-        border-radius: 50%;
-        cursor: pointer;
-    }
+    .message.search-highlighted { outline: 2px solid var(--accent, var(--info)); outline-offset: 4px; border-radius: 14px; }
+    .msg-action { display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; border: none; background: transparent; color: var(--ink-muted); border-radius: 50%; cursor: pointer; }
     .msg-action svg { width: 15px; height: 15px; }
     .msg-action span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .msg-action.active, .msg-action:hover { color: var(--content); background: var(--composer-pill-hover-bg); border-color: transparent; }
     @media (hover: hover) and (pointer: fine) {
         .user-actions .msg-action { opacity: 0; transition: opacity 120ms ease; }
         .message.user:is(:hover, :focus-within) .msg-action { opacity: 1; }
@@ -717,285 +480,49 @@
         .msg-action { min-width: 44px; min-height: 44px; }
         .msg-action svg { width: 17px; height: 17px; }
     }
-    .msg-action.active,
-    .msg-action:hover {
-        color: var(--content);
-        background: var(--composer-pill-hover-bg);
-        border-color: transparent;
-    }
-    .inline-confirm {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        padding: 10px 14px;
-        border-radius: 14px;
-        border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--dialog-border));
-        background: var(--dialog-bg, var(--surface));
-        color: var(--content);
-        font-size: 12.5px;
-        box-shadow: var(--shadow-float);
-    }
-    .inline-confirm label {
-        flex: 1 1 100%;
-        width: 100%;
-        display: grid;
-        gap: 6px;
-    }
-    .inline-edit-textarea {
-        width: 100%;
-        min-height: 92px;
-        resize: vertical;
-    }
-    .inline-confirm-actions {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-    }
-    .compact-action {
-        min-height: 28px;
-        min-width: 0;
-        padding: 3px 10px;
-        font-size: 12px;
-        border-radius: 6px;
-    }
-    .attachment-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .attachment-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 3px 8px;
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        background: var(--panel);
-        font-size: 12px;
-    }
-    .attachment-chip.has-thumb {
-        border-radius: 10px;
-        padding: 4px 8px 4px 4px;
-    }
-    .attachment-chip-btn {
-        color: var(--content);
-        cursor: pointer;
-        min-width: 0;
-        min-height: 0;
-    }
-    .attachment-chip-btn:hover {
-        border-color: var(--info);
-    }
-    .attachment-thumb {
-        width: 28px;
-        height: 28px;
-        object-fit: cover;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        flex-shrink: 0;
-    }
-    .attachment-thumb.message-thumb {
-        width: 48px;
-        height: 48px;
-    }
-    .expert-chip {
-        border-color: var(--info);
-        color: var(--content);
-    }
-    .reasoning-box {
-        border: 1px solid var(--hairline);
-        border-radius: 13px;
-        padding: 6px 12px;
-        background: var(--surface-subtle);
-        font-size: 13px;
-    }
-    .reasoning-trigger {
-        width: 100%;
-        border: 0;
-        background: transparent;
-        padding: 0;
-        font: inherit;
-        text-align: start;
-        cursor: pointer;
-        color: var(--muted);
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-height: 28px;
-        padding-block: 2px;
-        font-size: 12px;
-    }
-    .reasoning-reveal {
-        display: grid;
-        grid-template-rows: 0fr;
-        opacity: 0;
-        transition: grid-template-rows 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease;
-    }
-    .reasoning-box.open .reasoning-reveal {
-        grid-template-rows: 1fr;
-        opacity: 1;
-    }
-    .reasoning-clip {
-        min-height: 0;
-        min-width: 0;
-        overflow: hidden;
-    }
-    .disclosure-label {
-        flex: 1;
-        min-width: 0;
-        font-weight: 500;
-    }
-    .disclosure-chevron {
-        width: 14px;
-        height: 14px;
-        flex: none;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.9;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-        opacity: 0.65;
-        transform-origin: 50% 50%;
-        transition: transform 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease;
-    }
-    @media (prefers-reduced-motion: reduce) {
-        .reasoning-reveal, .disclosure-chevron { transition: none; }
-    }
-    .reasoning-box.open .disclosure-chevron {
-        transform: rotate(180deg);
-        opacity: 0.9;
-    }
-    .reasoning-box pre {
-        margin: 8px 0 2px;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        font-size: 12px;
-        color: var(--muted);
-    }
-    .reasoning-box pre.reasoning-scroll {
-        max-height: 180px;
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        line-height: 1.5;
-        padding-right: 4px;
-    }
-    .ui-surfaces {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-    .user-text {
-        margin: 0;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        line-height: 1.55;
-    }
+    .inline-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--dialog-border)); background: var(--dialog-bg, var(--surface)); color: var(--content); font-size: 12.5px; box-shadow: var(--shadow-float); }
+    .inline-confirm label { flex: 1 1 100%; width: 100%; display: grid; gap: 6px; }
+    .inline-edit-textarea { width: 100%; min-height: 92px; resize: vertical; }
+    .inline-confirm-actions { display: flex; align-items: center; gap: 6px; }
+    .compact-action { min-height: 28px; min-width: 0; padding: 3px 10px; font-size: 12px; border-radius: 6px; }
+    .attachment-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .attachment-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); font-size: 12px; }
+    .attachment-chip.has-thumb { border-radius: 10px; padding: 4px 8px 4px 4px; }
+    .attachment-chip-btn { color: var(--content); cursor: pointer; min-width: 0; min-height: 0; }
+    .attachment-chip-btn:hover { border-color: var(--info); }
+    .attachment-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; }
+    .attachment-thumb.message-thumb { width: 48px; height: 48px; }
+    .expert-chip { border-color: var(--info); color: var(--content); }
+    .reasoning-box { border: 1px solid var(--hairline); border-radius: 13px; padding: 6px 12px; background: var(--surface-subtle); font-size: 13px; }
+    .reasoning-trigger { width: 100%; border: 0; background: transparent; padding: 2px 0; font: inherit; font-size: 12px; text-align: start; cursor: pointer; color: var(--muted); display: flex; align-items: center; gap: 8px; min-height: 28px; }
+    .reasoning-reveal { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease; }
+    .reasoning-box.open .reasoning-reveal { grid-template-rows: 1fr; opacity: 1; }
+    .reasoning-clip { min-height: 0; min-width: 0; overflow: hidden; }
+    .disclosure-label { flex: 1; min-width: 0; font-weight: 500; }
+    .disclosure-chevron { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.65; transform-origin: 50% 50%; transition: transform 220ms cubic-bezier(.25, .1, .25, 1), opacity 160ms ease; }
+    @media (prefers-reduced-motion: reduce) { .reasoning-reveal, .disclosure-chevron { transition: none; } }
+    .reasoning-box.open .disclosure-chevron { transform: rotate(180deg); opacity: 0.9; }
+    .reasoning-box pre { margin: 8px 0 2px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
+    .reasoning-box pre.reasoning-scroll { max-height: 180px; overflow-y: auto; overscroll-behavior: contain; line-height: 1.5; padding-right: 4px; }
+    .ui-surfaces { display: flex; flex-direction: column; gap: 8px; }
+    .user-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
     @media (max-width: 760px) {
-        .user-text {
-            line-height: 1.72;
-        }
-        .reasoning-box pre.reasoning-scroll {
-            line-height: 1.65;
-        }
+        .user-text { line-height: 1.72; }
+        .reasoning-box pre.reasoning-scroll { line-height: 1.65; }
     }
-    .turn-outcome {
-        margin: 0.5rem 0 0;
-        font-size: 0.875rem;
-        color: var(--muted);
-        overflow-wrap: anywhere;
-    }
-    .turn-outcome span {
-        display: block;
-    }
-    .reply-references {
-        font-size: 12px;
-        color: var(--citation-muted, #606060);
-        margin-top: 6px;
-        padding-top: 8px;
-        border-top: 1px solid var(--hairline);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .reply-references {
-            color: var(--citation-muted, #a3a3a3);
-        }
-    }
-    :global(:root[data-appearance='dark']) .reply-references {
-        color: var(--citation-muted, #a3a3a3);
-    }
-    .reply-references-heading {
-        margin: 0;
-        font-weight: 500;
-    }
-    .reply-references-heading span {
-        margin-inline-start: 4px;
-        font-variant-numeric: tabular-nums;
-    }
-    .reply-references ol {
-        list-style: none;
-        padding: 0;
-        margin: 4px 0 0;
-    }
-    .reply-references li {
-        display: flex;
-        gap: 6px;
-        align-items: baseline;
-        min-height: 26px;
-        padding-block: 3px;
-    }
-    .reply-references li > span {
-        flex: none;
-        font-variant-numeric: tabular-nums;
-    }
-    .reply-references a {
-        color: inherit;
-        text-decoration: none;
-        overflow-wrap: anywhere;
-        min-width: 0;
-    }
-    .reply-references a:hover,
-    .reply-references a:focus-visible {
-        color: var(--content);
-        text-decoration: none;
-    }
-    .reply-references-toggle {
-        margin-top: 2px;
-        padding: 4px 0;
-        min-height: 28px;
-        min-width: 0;
-        border: 0;
-        background: transparent;
-        color: inherit;
-        font: inherit;
-        cursor: pointer;
-    }
-    .reply-references-toggle:hover,
-    .reply-references-toggle:focus-visible {
-        color: var(--content);
-        text-decoration: none;
-    }
-    .raw-output {
-        margin: 0;
-        padding: 12px 14px;
-        border-radius: 10px;
-        border: 1px solid var(--border);
-        background: var(--surface-2, var(--bg-2));
-        color: var(--content, var(--fg));
-        font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
-        font-size: 13px;
-        line-height: 1.55;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        user-select: text;
-        -webkit-user-select: text;
-        max-height: 60vh;
-        overflow: auto;
-    }
-    @media (pointer: coarse) {
-        .reply-references li,
-        .reply-references-toggle {
-            min-height: 44px;
-        }
-    }
+    .turn-outcome { margin: 0.5rem 0 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+    .turn-outcome span { display: block; }
+    .reply-references { font-size: 12px; color: var(--citation-muted, #606060); margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+    @media (prefers-color-scheme: dark) { :global(:root:not([data-appearance='light'])) .reply-references { color: var(--citation-muted, #a3a3a3); } }
+    :global(:root[data-appearance='dark']) .reply-references { color: var(--citation-muted, #a3a3a3); }
+    .reply-references-heading { margin: 0; font-weight: 500; }
+    .reply-references-heading span { margin-inline-start: 4px; font-variant-numeric: tabular-nums; }
+    .reply-references ol { list-style: none; padding: 0; margin: 4px 0 0; }
+    .reply-references li { display: flex; gap: 6px; align-items: baseline; min-height: 26px; padding-block: 3px; }
+    .reply-references li > span { flex: none; font-variant-numeric: tabular-nums; }
+    .reply-references a { color: inherit; text-decoration: none; overflow-wrap: anywhere; min-width: 0; }
+    .reply-references-toggle { margin-top: 2px; padding: 4px 0; min-height: 28px; min-width: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+    .reply-references :is(a, .reply-references-toggle):is(:hover, :focus-visible) { color: var(--content); text-decoration: none; }
+    .raw-output { margin: 0; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2, var(--bg-2)); color: var(--content, var(--fg)); font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace); font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; max-height: 60vh; overflow: auto; }
+    @media (pointer: coarse) { .reply-references li, .reply-references-toggle { min-height: 44px; } }
 </style>

@@ -25,24 +25,6 @@ struct ChatAttachmentImportResult: Sendable {
     let failedCount: Int
 }
 
-enum ChatPasteboardAttachmentResolver {
-    static func attachmentURLs(
-        from pasteboard: UIPasteboard,
-        onFailure: (Error) -> Void = { _ in },
-        writeImage: (Data) -> URL?
-    ) -> [URL]? {
-        if let urls = pasteboard.urls, !urls.isEmpty, urls.allSatisfy(\.isFileURL) { return urls }
-        // A copied web link belongs in the text draft. Only local files and
-        // actual bitmap representations enter the attachment pipeline.
-        guard let image = pasteboard.image else { return nil }
-        guard let data = image.pngData(), let url = writeImage(data) else {
-            onFailure(CocoaError(.fileWriteUnknown))
-            return [] // handled failure; do not silently invoke UIKit image paste
-        }
-        return [url]
-    }
-}
-
 @MainActor
 enum ChatComposerAccessibility {
     static func configure(_ view: UITextView) {

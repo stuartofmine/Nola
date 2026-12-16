@@ -238,64 +238,47 @@ private struct ChatRemoteRunRecoveryBannerView: View {
         )
     }
 
+    private func recoveryActionButton(_ key: String, value: String, comment: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(NSLocalizedString(key, value: value, comment: comment))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.primaryColor)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: remoteRunObservationError != nil && !remoteRunNeedsResume ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                let isErr = remoteRunObservationError != nil && !remoteRunNeedsResume
+                Image(systemName: isErr ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 13))
-                    .foregroundStyle(remoteRunObservationError != nil && !remoteRunNeedsResume ? DesignTokens.dangerColor : DesignTokens.warningColor)
-                    .padding(.top, 1)
-                    .accessibilityHidden(true)
+                    .foregroundStyle(isErr ? DesignTokens.dangerColor : DesignTokens.warningColor)
+                    .padding(.top, 1).accessibilityHidden(true)
                 Text(summaryText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .truncationMode(.tail)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(3).truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(spacing: 12) {
                 if remoteSubmissionPending {
-                    Button(action: onCancelPendingSubmission) {
-                        Text(NSLocalizedString("chat.host.cancel_submission", value: "Cancel pending submission", comment: "Cancel without sending a new request"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DesignTokens.primaryColor)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.host.cancel_submission")
+                    recoveryActionButton("chat.host.cancel_submission", value: "Cancel pending submission",
+                                         comment: "Cancel without sending a new request", id: "chat.host.cancel_submission", action: onCancelPendingSubmission)
                 }
                 if remoteRunNeedsResume {
-                    Button(action: onResumeObservedRun) {
-                        Text(NSLocalizedString("chat.host.resume_existing_run", value: "Resume existing task", comment: "Resume the exact interrupted Host Run"))
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DesignTokens.primaryColor)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.host.resume_existing_run")
+                    recoveryActionButton("chat.host.resume_existing_run", value: "Resume existing task",
+                                         comment: "Resume the exact interrupted Host Run", id: "chat.host.resume_existing_run", action: onResumeObservedRun)
                 } else if remoteRunObservationError != nil {
                     if canCancelRejectedUIQueue {
-                        Button(action: onCancelRejectedUIQueue) {
-                            Text(NSLocalizedString("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action", comment: "Cancel rejected UI queue action"))
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(DesignTokens.primaryColor)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("chat.ui.cancelRejectedQueue")
+                        recoveryActionButton("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action",
+                                             comment: "Cancel rejected UI queue action", id: "chat.ui.cancelRejectedQueue", action: onCancelRejectedUIQueue)
                     }
-                    Button(
-                        NSLocalizedString("chat.host.retry_observation", value: "Reconnect to task", comment: "Read the existing Host Run without new input"),
-                        action: onRetryObservation
-                    )
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("chat.host.retry_observation")
+                    recoveryActionButton("chat.host.retry_observation", value: "Reconnect to task",
+                                         comment: "Read the existing Host Run without new input", id: "chat.host.retry_observation", action: onRetryObservation)
                 }
                 Spacer(minLength: 0)
             }
@@ -414,135 +397,70 @@ private struct ChatStatusBannersView: View {
         VStack(spacing: 0) {
             if let failure = loadFailure, failure.conversationID == currentConversationID {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(DesignTokens.dangerColor)
-                        .accessibilityHidden(true)
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundStyle(DesignTokens.dangerColor).accessibilityHidden(true)
                     Text(failure.message.isEmpty ? NSLocalizedString("chat.history.load_failed", comment: "Conversation refresh failed") : failure.message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 4)
-                    Button(NSLocalizedString("chat.history.retry", comment: "Retry reading conversation")) {
-                        onRetryLoad(failure.conversationID)
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.primaryColor)
-                    .buttonStyle(.plain)
+                    Button(NSLocalizedString("chat.history.retry", comment: "Retry reading conversation")) { onRetryLoad(failure.conversationID) }
+                        .font(.caption.weight(.medium)).foregroundStyle(DesignTokens.primaryColor).buttonStyle(.plain)
                 }
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 6)
+                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 6)
                 .accessibilityIdentifier("chat.history.load_error")
             }
 
             if let summary = v2CompactionSummary, !summary.isEmpty {
                 HStack(spacing: 8) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(.secondary)
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button {
-                        chatManager.dismissV2CompactionSummary()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    Text(summary).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Button { chatManager.dismissV2CompactionSummary() } label: {
+                        Image(systemName: "xmark").font(.caption).foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
+                    .buttonStyle(.plain).accessibilityLabel(NSLocalizedString("common.close", value: "Close", comment: "Close"))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                )
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 4)
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
                 .accessibilityIdentifier("chat.v2.compactionBanner")
             }
 
             if let questionPrompt = pendingV2UserQuestion {
-                IOSV2UserQuestionCard(
-                    prompt: questionPrompt,
-                    onRespond: { requestID, answer in
-                        try await chatManager.respondToV2UserQuestion(
-                            requestID: requestID,
-                            answer: answer
-                        )
-                    }
-                )
-                .id(questionPrompt.requestID)
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 4)
+                IOSV2UserQuestionCard(prompt: questionPrompt) { try await chatManager.respondToV2UserQuestion(requestID: $0, answer: $1) }
+                    .id(questionPrompt.requestID).padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
             }
 
             if let pendingPermission = pendingHostPermissionRequest {
                 HStack(spacing: 10) {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DesignTokens.warningColor)
-                        .accessibilityHidden(true)
+                    Image(systemName: "hand.raised.fill").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.warningColor).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(NSLocalizedString(
-                            "chat.permission.sticky_banner.title",
-                            value: "Action required — Review permission",
-                            comment: "Sticky banner shown above composer when a permission prompt is pending"
-                        ))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DesignTokens.contentColor)
-                        .lineLimit(1)
-                        Text(pendingPermission.toolName)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Text(NSLocalizedString("chat.permission.sticky_banner.title", value: "Action required — Review permission", comment: "Sticky banner shown above composer when a permission prompt is pending"))
+                            .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.contentColor).lineLimit(1)
+                        Text(pendingPermission.toolName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 6)
                     if let onReviewPendingPermission {
                         Button(action: onReviewPendingPermission) {
-                            Text(NSLocalizedString(
-                                "chat.permission.sticky_banner.review",
-                                value: "Review",
-                                comment: "Scroll to pending permission prompt"
-                            ))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryColor)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 36)
+                            Text(NSLocalizedString("chat.permission.sticky_banner.review", value: "Review", comment: "Scroll to pending permission prompt"))
+                                .font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor).padding(.horizontal, 10).frame(minHeight: 36)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("chat.permission.sticky_banner.review")
+                        .buttonStyle(.plain).accessibilityIdentifier("chat.permission.sticky_banner.review")
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(DesignTokens.warningColor.opacity(0.10), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .strokeBorder(DesignTokens.warningColor.opacity(0.32), lineWidth: 1)
-                )
-                .padding(.horizontal, DesignTokens.spacing_lg)
-                .padding(.vertical, 4)
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.warningColor.opacity(0.32), lineWidth: 1))
+                .padding(.horizontal, DesignTokens.spacing_lg).padding(.vertical, 4)
                 .accessibilityIdentifier("chat.permission.sticky_banner")
             }
 
-            if let message = hostPermissionSubmissionError,
-               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let message = hostPermissionSubmissionError, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ChatSubmissionErrorBanner(message: message, onDismissPermissionError: onDismissPermissionError)
             }
 
             if remoteSubmissionPending || remoteRunNeedsResume || remoteRunObservationError != nil {
                 ChatRemoteRunRecoveryBannerView(
-                    remoteSubmissionPending: remoteSubmissionPending,
-                    remoteRunNeedsResume: remoteRunNeedsResume,
-                    remoteRunObservationError: remoteRunObservationError,
-                    canCancelRejectedUIQueue: chatManager.canCancelRejectedUIQueue,
+                    remoteSubmissionPending: remoteSubmissionPending, remoteRunNeedsResume: remoteRunNeedsResume,
+                    remoteRunObservationError: remoteRunObservationError, canCancelRejectedUIQueue: chatManager.canCancelRejectedUIQueue,
                     onCancelPendingSubmission: { chatManager.cancelPendingRemoteSubmission() },
                     onResumeObservedRun: { chatManager.resumeObservedRemoteRun() },
                     onCancelRejectedUIQueue: { chatManager.cancelRejectedUIQueue() },
@@ -1128,11 +1046,6 @@ struct ChatView: View {
             }
     }
 
-    private var currentPromptTemplateName: String? {
-        guard let templateID = currentPromptTemplateID else { return nil }
-        return container.promptTemplates?.templates.first(where: { $0.id == templateID })?.name
-    }
-
     private var currentModelSourceLabel: String {
         if selectedModel?.isLocal == true {
             return NSLocalizedString("chat.model.local", value: "Local model", comment: "Chat header local model badge")
@@ -1174,24 +1087,6 @@ struct ChatView: View {
         return model.name
     }
 
-
-    private var skillsChipDetailLabel: String {
-        let allSkills = mergedSkillDisplayList(local: currentUploadedSkills, host: currentHostUploadedSkills)
-        let enabledCount = allSkills.filter { $0.enabled }.count
-        let totalCount = allSkills.count
-        return totalCount > 0 ? "\(enabledCount)/\(totalCount)" : "0"
-    }
-
-    private var skillsChipTint: Color {
-        let allSkills = mergedSkillDisplayList(local: currentUploadedSkills, host: currentHostUploadedSkills)
-        guard !allSkills.isEmpty else { return .secondary }
-        return allSkills.contains(where: { $0.enabled }) ? DesignTokens.primaryColor : .secondary
-    }
-
-    private var shouldShowStatusBar: Bool {
-        activeAssistantMessageID == nil
-            && (processingState.showsInlineStatus || container.chatManager.retrievalInProgress)
-    }
 
     private var conversationSettingsSheet: some View {
         NavigationStack {
@@ -1644,36 +1539,7 @@ struct ChatView: View {
         }
         submittedTurns[owner] = messages.filter { $0.id == userMessageID || $0.id == assistantMessageID }
 
-        let reasoningState = Publishers.CombineLatest(
-            execution.$thinking.removeDuplicates(),
-            execution.$thinkingFinished.removeDuplicates()
-        )
-        let responseState = Publishers.CombineLatest4(
-            execution.$currentResponse.removeDuplicates(),
-            reasoningState,
-            execution.$hostToolEvents.removeDuplicates(),
-            execution.$agentTraceProjection.removeDuplicates(by: { lhs, rhs in
-                lhs.isVisuallyEquivalent(to: rhs)
-            })
-        )
-        let streamCancellable = Publishers.CombineLatest(
-            responseState, execution.$agentTaskProjection.removeDuplicates()
-        )
-            .coalescingChatFrames()
-            .sink { response, tasks in
-                let (content, reasoning, events, projection) = response
-                updateAssistantDraft(
-                    assistantId: assistantMessageID,
-                    afterUserId: userMessageID,
-                    content: content,
-                    thinking: reasoning.0,
-                    thinkingFinished: reasoning.1,
-                    hostToolEvents: events,
-                    traceActivities: projection.activities,
-                    tracePhase: projection.phase,
-                    taskProjection: tasks.tasks.isEmpty ? nil : tasks
-                )
-            }
+        let streamCancellable = observeAssistantDraftStream(execution: execution, assistantId: assistantMessageID, afterUserId: userMessageID)
         let completionCancellable = execution.$processingState
             .dropFirst()
             .filter { !$0.blocksInput }
@@ -1696,6 +1562,25 @@ struct ChatView: View {
             streamCancellable.cancel()
             completionCancellable.cancel()
         }
+    }
+
+    private func observeAssistantDraftStream(execution: ChatManager, assistantId: UUID, afterUserId: UUID) -> AnyCancellable {
+        let reasoningState = Publishers.CombineLatest(execution.$thinking.removeDuplicates(), execution.$thinkingFinished.removeDuplicates())
+        let responseState = Publishers.CombineLatest4(
+            execution.$currentResponse.removeDuplicates(), reasoningState, execution.$hostToolEvents.removeDuplicates(),
+            execution.$agentTraceProjection.removeDuplicates(by: { $0.isVisuallyEquivalent(to: $1) })
+        )
+        return Publishers.CombineLatest(responseState, execution.$agentTaskProjection.removeDuplicates())
+            .coalescingChatFrames()
+            .sink { response, tasks in
+                let (content, reasoning, events, projection) = response
+                updateAssistantDraft(
+                    assistantId: assistantId, afterUserId: afterUserId, content: content,
+                    thinking: reasoning.0, thinkingFinished: reasoning.1, hostToolEvents: events,
+                    traceActivities: projection.activities, tracePhase: projection.phase,
+                    taskProjection: tasks.tasks.isEmpty ? nil : tasks
+                )
+            }
     }
 
     private func receiveConversationRenamed(_ notification: Notification) {
@@ -1731,109 +1616,54 @@ struct ChatView: View {
         composerDrafts.recordWriteStatus(owner: owner, detail: notification.userInfo?["detail"] as? String)
     }
 
+    private func headerCircleIcon(_ symbol: String) -> some View {
+        ZStack {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(DesignTokens.contentColor)
+        }
+        .frame(width: 40, height: 40)
+        .glassSurface(in: Circle(), showShadow: false, borderWidth: 0.5)
+        .frame(width: 44, height: 44)
+        .contentShape(Circle())
+    }
+
     private var compactConversationHeader: some View {
         HStack(spacing: 10) {
-            Button(action: onBack) {
-                ZStack {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(DesignTokens.contentColor)
-                }
-                .frame(width: 40, height: 40)
-                .glassSurface(in: Circle(), showShadow: false, borderWidth: 0.5)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.nolaTactileControl)
-            .accessibilityLabel(Text("common.back"))
-            .accessibilityIdentifier("chat.navigation.back")
+            Button(action: onBack) { headerCircleIcon("chevron.backward") }
+                .buttonStyle(.nolaTactileControl)
+                .accessibilityLabel(Text("common.back"))
+                .accessibilityIdentifier("chat.navigation.back")
 
-
-            ChatRenderSection {
-                chatTopBar(showsHistoryToggle: false, presentation: .model)
-            }
-            .frame(maxWidth: .infinity)
+            ChatRenderSection { chatTopBar(showsHistoryToggle: false, presentation: .model) }
+                .frame(maxWidth: .infinity)
 
             Menu {
-                Button(action: openWorkTools) {
-                    Label("work.tools.title", systemImage: "square.grid.2x2")
-                }
-                .accessibilityIdentifier("chat.conversation.details")
-
-                Button {
-                    activeSheet = .imSearch
-                } label: {
-                    Label(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass")
-                }
-                .accessibilityIdentifier("chat.topbar.search")
-
-                Button(action: openConversationAccess) {
-                    Label(String(localized: "chat.access.title"), systemImage: "hand.raised")
-                }
-                .accessibilityIdentifier("chat.access.open")
-
+                Button(action: openWorkTools) { Label("work.tools.title", systemImage: "square.grid.2x2") }.accessibilityIdentifier("chat.conversation.details")
+                Button { activeSheet = .imSearch } label: { Label(String(localized: "chat.search.loaded.title"), systemImage: "magnifyingglass") }.accessibilityIdentifier("chat.topbar.search")
+                Button(action: openConversationAccess) { Label(String(localized: "chat.access.title"), systemImage: "hand.raised") }.accessibilityIdentifier("chat.access.open")
                 Divider()
-
-                Button {
-                    activeSheet = .inspector(.progress)
-                } label: {
-                    Label(String(localized: "inspector.progress", table: "ConversationInspector"), systemImage: "checklist")
-                }
-                .accessibilityIdentifier("chat.inspector.progress")
-
-                Button {
-                    activeSheet = .inspector(.resources)
-                } label: {
-                    Label(String(localized: "inspector.resources", table: "ConversationInspector"), systemImage: "folder")
-                }
-                .accessibilityIdentifier("chat.inspector.resources")
-
-                Button(action: openExpertPicker) {
-                    Label(String(localized: "chat.experts.title"), systemImage: "person.2")
-                }
-                .accessibilityIdentifier("chat.experts.open")
-
+                Button { activeSheet = .inspector(.progress) } label: { Label(String(localized: "inspector.progress", table: "ConversationInspector"), systemImage: "checklist") }.accessibilityIdentifier("chat.inspector.progress")
+                Button { activeSheet = .inspector(.resources) } label: { Label(String(localized: "inspector.resources", table: "ConversationInspector"), systemImage: "folder") }.accessibilityIdentifier("chat.inspector.resources")
+                Button(action: openExpertPicker) { Label(String(localized: "chat.experts.title"), systemImage: "person.2") }.accessibilityIdentifier("chat.experts.open")
                 Divider()
-
-                Button {
-                    openConversationSettings()
-                } label: {
-                    Label(
-                        NSLocalizedString("chat.more_settings.title", value: "Conversation Settings", comment: "Conversation settings"),
-                        systemImage: "slider.horizontal.3"
-                    )
+                Button(action: openConversationSettings) {
+                    Label(NSLocalizedString("chat.more_settings.title", value: "Conversation Settings", comment: "Conversation settings"), systemImage: "slider.horizontal.3")
                 }
                 .accessibilityIdentifier("chat.conversation.settings")
-            } label: {
-                ZStack {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(DesignTokens.contentColor)
-                }
-                .frame(width: 40, height: 40)
-                .glassSurface(in: Circle(), showShadow: false, borderWidth: 0.5)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-            }
+            } label: { headerCircleIcon("ellipsis") }
             .buttonStyle(.nolaTactileControl)
             .accessibilityLabel(Text(NSLocalizedString("chat.more_settings.title", value: "Conversation Settings", comment: "Conversation actions")))
             .accessibilityIdentifier("chat.topbar.more")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 16).padding(.vertical, 6)
         .background(
-            LinearGradient(
-                stops: [
-                    .init(color: DesignTokens.chatBackgroundColor.opacity(0.94), location: 0),
-                    .init(color: DesignTokens.chatBackgroundColor.opacity(0.70), location: 0.62),
-                    .init(color: DesignTokens.chatBackgroundColor.opacity(0), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
+            LinearGradient(stops: [
+                .init(color: DesignTokens.chatBackgroundColor.opacity(0.94), location: 0),
+                .init(color: DesignTokens.chatBackgroundColor.opacity(0.70), location: 0.62),
+                .init(color: DesignTokens.chatBackgroundColor.opacity(0), location: 1)
+            ], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea(edges: .top).allowsHitTesting(false)
         )
     }
 
@@ -2337,50 +2167,28 @@ struct ChatView: View {
     private func hostWorkspacePillBar(hostName: String) -> some View {
         let isOnline = hostConnectionPhase == .connected
         let isChecking = hostConnectionPhase == .checking || hostConnectionPhase == .unconfigured
-        let statusTint: Color = isOnline
-            ? DesignTokens.successColor
-            : (isChecking ? DesignTokens.warningColor : DesignTokens.dangerColor)
+        let statusTint: Color = isOnline ? DesignTokens.successColor : (isChecking ? DesignTokens.warningColor : DesignTokens.dangerColor)
         let statusLabel: String = isOnline
             ? NSLocalizedString("model.host.status.online", value: "Online", comment: "Host online status")
             : (isChecking
                 ? NSLocalizedString("model.host.status.connecting", value: "Connecting", comment: "Host connecting status")
                 : NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status"))
-
         HStack {
             Spacer(minLength: 0)
-            Button {
-                composerFocused = false
-                activeSheet = .hostWorkspacePicker(.workspace)
-            } label: {
+            Button { composerFocused = false; activeSheet = .hostWorkspacePicker(.workspace) } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "desktopcomputer")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(statusTint)
-                    Text("\(hostName) · \(statusLabel)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(statusTint)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    Image(systemName: "desktopcomputer").font(.caption.weight(.semibold)).foregroundStyle(statusTint)
+                    Text("\(hostName) · \(statusLabel)").font(.caption.weight(.semibold)).foregroundStyle(statusTint).lineLimit(1).truncationMode(.tail)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(statusTint.opacity(colorScheme == .dark ? 0.16 : 0.10))
-                )
-                .glassSurface(
-                    in: Capsule(style: .continuous),
-                    showShadow: false,
-                    borderColor: statusTint.opacity(0.35),
-                    borderWidth: 1
-                )
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Capsule(style: .continuous).fill(statusTint.opacity(colorScheme == .dark ? 0.16 : 0.10)))
+                .glassSurface(in: Capsule(style: .continuous), showShadow: false, borderColor: statusTint.opacity(0.35), borderWidth: 1)
             }
             .buttonStyle(.nolaTactileControl)
             .accessibilityIdentifier("chat.host_status.pill")
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 14).padding(.vertical, 6)
     }
 
     private var composerHostName: String? {
@@ -2524,27 +2332,7 @@ struct ChatView: View {
             selectedReasoningEffort: $selectedReasoningEffort,
             accentForBackend: externalBackendAccent,
             onSelectBackend: { backendID in
-                do {
-                    try container.chatManager.selectExecutionBackendForCurrentConversation(
-                        backendID,
-                        availableBackendIDs: Set(
-                            currentHostExecutionBackends
-                                .filter { $0.availabilityState == .available }
-                                .map(\.id)
-                        )
-                    )
-                    currentExecutionBackend = backendID
-                    selectedExternalModelID = ""
-                    selectedReasoningEffort = ""
-                    currentHostModelOverride = nil
-                    persistRuntimeControlState(
-                        clearModelOverride: true,
-                        clearReasoningEffort: true
-                    )
-                } catch {
-                    container.logger.log(.error, "ChatView", "Failed to save execution unit", metadata: ["error": error.localizedDescription])
-                    attachmentImportMessage = error.localizedDescription
-                }
+                selectExecutionBackend(backendID, resetOverrides: true)
             },
             onSelectModel: { modelID in
                 let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2565,6 +2353,25 @@ struct ChatView: View {
             },
             onDismiss: { showsRuntimePickerSheet = false }
         )
+    }
+
+    private func selectExecutionBackend(_ backendID: String, resetOverrides: Bool) {
+        do {
+            try container.chatManager.selectExecutionBackendForCurrentConversation(
+                backendID,
+                availableBackendIDs: Set(currentHostExecutionBackends.filter { $0.availabilityState == .available }.map(\.id))
+            )
+            currentExecutionBackend = backendID
+            if resetOverrides {
+                selectedExternalModelID = ""
+                selectedReasoningEffort = ""
+                currentHostModelOverride = nil
+                persistRuntimeControlState(clearModelOverride: true, clearReasoningEffort: true)
+            }
+        } catch {
+            container.logger.log(.error, "ChatView", "Failed to save execution unit", metadata: ["error": error.localizedDescription])
+            if resetOverrides { attachmentImportMessage = error.localizedDescription }
+        }
     }
 
     private func persistRuntimeControlState(
@@ -2673,19 +2480,7 @@ struct ChatView: View {
                 selectChatModel(model)
             },
             onSelectExecutionBackend: { backendID in
-                do {
-                    try container.chatManager.selectExecutionBackendForCurrentConversation(
-                        backendID,
-                        availableBackendIDs: Set(
-                            currentHostExecutionBackends
-                                .filter { $0.availabilityState == .available }
-                                .map(\.id)
-                        )
-                    )
-                    currentExecutionBackend = backendID
-                } catch {
-                    container.logger.log(.error, "ChatView", "Failed to save execution unit", metadata: ["error": error.localizedDescription])
-                }
+                selectExecutionBackend(backendID, resetOverrides: false)
             },
             onShowProgress: { activeSheet = .inspector(.progress) },
             onShowResources: { activeSheet = .inspector(.resources) },
@@ -2722,33 +2517,10 @@ struct ChatView: View {
     private func workToolsDestinationView(_ destination: IOSConversationWorkDestination, owner: UUID?) -> AnyView {
         let resolvedOwner = owner ?? container.chatManager.currentConversationId
         switch destination {
-        case .progress:
+        case .progress, .goals, .resources:
+            let pane: IOSConversationInspectorPane = destination == .progress ? .progress : (destination == .goals ? .goals : .resources)
             return AnyView(IOSConversationInspector(
-                pane: .progress,
-                conversationID: resolvedOwner?.uuidString,
-                loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
-                submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
-                discardGoalControl: { try await container.chatManager.discardConversationGoalControl(conversationID: $0) },
-                documents: currentUploadedDocuments + currentHostUploadedDocuments,
-                processingState: container.chatManager.processingState,
-                initialObjective: initialGoalObjective,
-                embeddedInNavigationStack: true
-            ))
-        case .goals:
-            return AnyView(IOSConversationInspector(
-                pane: .goals,
-                conversationID: resolvedOwner?.uuidString,
-                loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
-                submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
-                discardGoalControl: { try await container.chatManager.discardConversationGoalControl(conversationID: $0) },
-                documents: currentUploadedDocuments + currentHostUploadedDocuments,
-                processingState: container.chatManager.processingState,
-                initialObjective: initialGoalObjective,
-                embeddedInNavigationStack: true
-            ))
-        case .resources:
-            return AnyView(IOSConversationInspector(
-                pane: .resources,
+                pane: pane,
                 conversationID: resolvedOwner?.uuidString,
                 loadProgress: { try await container.chatManager.loadConversationProgress(conversationID: $0) },
                 submitGoalControl: { try await container.chatManager.controlConversationGoal(conversationID: $0, control: $1) },
@@ -3796,38 +3568,9 @@ struct ChatView: View {
             "submittedCount": String(submittedTurns[conversationId]?.count ?? 0)
         ])
 
-        var responseStateCancellable: AnyCancellable? = nil
-
-        let reasoningState = Publishers.CombineLatest(
-            execution.$thinking.removeDuplicates(),
-            execution.$thinkingFinished.removeDuplicates()
+        let responseStateCancellable: AnyCancellable? = observeAssistantDraftStream(
+            execution: execution, assistantId: assistantMessageId, afterUserId: userMessageId
         )
-        let responseState = Publishers.CombineLatest4(
-            execution.$currentResponse.removeDuplicates(),
-            reasoningState,
-            execution.$hostToolEvents.removeDuplicates(),
-            execution.$agentTraceProjection.removeDuplicates(by: { lhs, rhs in
-                lhs.isVisuallyEquivalent(to: rhs)
-            })
-        )
-        responseStateCancellable = Publishers.CombineLatest(
-            responseState, execution.$agentTaskProjection.removeDuplicates()
-        )
-            .coalescingChatFrames()
-            .sink { response, tasks in
-                let (content, reasoning, events, projection) = response
-                updateAssistantDraft(
-                    assistantId: assistantMessageId,
-                    afterUserId: userMessageId,
-                    content: content,
-                    thinking: reasoning.0,
-                    thinkingFinished: reasoning.1,
-                    hostToolEvents: events,
-                    traceActivities: projection.activities,
-                    tracePhase: projection.phase,
-                    taskProjection: tasks.tasks.isEmpty ? nil : tasks
-                )
-            }
 
         let capabilities = Set([
             hybridFilesEnabled ? "files_read" : nil,
@@ -4837,104 +4580,61 @@ private struct IOSV2UserQuestionCard: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "questionmark.bubble.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DesignTokens.contentColor)
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(DesignTokens.contentColor)
                     .frame(width: 28, height: 28)
-                    .background(
-                        DesignTokens.choiceFillColor,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
-                    )
+                    .background(DesignTokens.choiceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(DesignTokens.borderColor, lineWidth: 1))
                 Text(prompt.question)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DesignTokens.contentColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 3)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.contentColor)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 3)
             }
             if !prompt.options.isEmpty {
                 VStack(spacing: 8) {
                     ForEach(Array(prompt.options.enumerated()), id: \.offset) { _, option in
-                        Button {
-                            NolaHaptics.selection()
-                            submitAnswer(option)
-                        } label: {
+                        Button { NolaHaptics.selection(); submitAnswer(option) } label: {
                             HStack(spacing: 10) {
-                                Text(option)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(DesignTokens.contentColor)
-                                    .multilineTextAlignment(.leading)
+                                Text(option).font(.subheadline.weight(.medium)).foregroundStyle(DesignTokens.contentColor).multilineTextAlignment(.leading)
                                 Spacer(minLength: 8)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DesignTokens.secondaryContentColor)
+                                Image(systemName: "arrow.up.right").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.secondaryContentColor)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                            .padding(.horizontal, 14).padding(.vertical, 12)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(DesignTokens.choiceFillColor)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(DesignTokens.borderColor, lineWidth: 1)
-                            )
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(DesignTokens.choiceFillColor))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(DesignTokens.borderColor, lineWidth: 1))
                             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        .buttonStyle(.nolaTactileControl)
-                        .disabled(isSubmitting)
+                        .buttonStyle(.nolaTactileControl).disabled(isSubmitting)
                     }
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
-                TextField(
-                    NSLocalizedString("chat.v2.question.placeholder", value: "Type your answer...", comment: "V2 user question answer placeholder"),
-                    text: $answerText
-                )
-                .nolaInputFieldSurface()
-                .disabled(isSubmitting)
+                TextField(NSLocalizedString("chat.v2.question.placeholder", value: "Type your answer...", comment: "V2 user question answer placeholder"), text: $answerText)
+                    .nolaInputFieldSurface().disabled(isSubmitting)
                 HStack(spacing: 10) {
                     Spacer(minLength: 0)
-                    Button {
-                        submitAnswer(nil)
-                    } label: {
+                    Button { submitAnswer(nil) } label: {
                         Text(NSLocalizedString("chat.v2.question.skip", value: "Skip", comment: "Skip V2 user question"))
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 16)
+                            .font(.subheadline.weight(.medium)).padding(.horizontal, 16)
                     }
-                    .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12))
-                    .disabled(isSubmitting)
+                    .buttonStyle(NolaSecondaryButtonStyle(cornerRadius: 12)).disabled(isSubmitting)
                     Button {
                         let trimmed = answerText.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !trimmed.isEmpty else { return }
                         submitAnswer(trimmed, clearInput: true)
                     } label: {
                         Text(NSLocalizedString("chat.v2.question.submit", value: "Submit", comment: "Submit V2 user question answer"))
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 18)
+                            .font(.subheadline.weight(.semibold)).padding(.horizontal, 18)
                     }
                     .buttonStyle(NolaPrimaryButtonStyle(cornerRadius: 12))
                     .disabled(isSubmitting || answerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            if isSubmitting {
-                ProgressView().controlSize(.small)
-            }
-            if let submissionError {
-                Text(submissionError)
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.dangerColor)
-            }
+            if isSubmitting { ProgressView().controlSize(.small) }
+            if let submissionError { Text(submissionError).font(.caption).foregroundStyle(DesignTokens.dangerColor) }
         }
         .padding(16)
         .background(DesignTokens.surfaceColor, in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(DesignTokens.glassRimColor(for: colorScheme), lineWidth: 1)
-        )
+        .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(DesignTokens.glassRimColor(for: colorScheme), lineWidth: 1))
         .accessibilityIdentifier("chat.v2.userQuestionCard")
     }
 
@@ -5246,75 +4946,42 @@ struct IOSHostWorkspacePickerSheet: View {
         .accessibilityIdentifier(tab == .workspace ? "chat.host_sheet.tab.workspace" : "chat.host_sheet.tab.models")
     }
 
+    private var hairlineBottom: some View {
+        Rectangle().fill(DesignTokens.hairlineBorderColor(for: colorScheme)).frame(height: 0.5)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    tabButton(
-                        .workspace,
-                        title: NSLocalizedString("chat.host_sheet.tab.directory", value: "Directory", comment: "Host sheet directory tab")
-                    )
-                    tabButton(
-                        .models,
-                        title: NSLocalizedString("chat.host_sheet.tab.models", value: "Host Models", comment: "Host sheet models tab")
-                    )
+                    tabButton(.workspace, title: NSLocalizedString("chat.host_sheet.tab.directory", value: "Directory", comment: "Host sheet directory tab"))
+                    tabButton(.models, title: NSLocalizedString("chat.host_sheet.tab.models", value: "Host Models", comment: "Host sheet models tab"))
                 }
                 .padding(.top, 8)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                        .frame(height: 0.5)
-                }
+                .overlay(alignment: .bottom) { hairlineBottom }
 
                 HStack(spacing: 6) {
-                    Text(NSLocalizedString("chat.host_sheet.current_host_prefix", value: "Current Host:", comment: "Current host strip prefix"))
-                        .foregroundStyle(.secondary)
-                    Text(hostDisplayName)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Circle()
-                        .fill(isHostOnline ? DesignTokens.successColor : Color.secondary)
-                        .frame(width: 7, height: 7)
+                    Text(NSLocalizedString("chat.host_sheet.current_host_prefix", value: "Current Host:", comment: "Current host strip prefix")).foregroundStyle(.secondary)
+                    Text(hostDisplayName).fontWeight(.semibold).foregroundStyle(.primary).lineLimit(1).truncationMode(.tail)
+                    Circle().fill(isHostOnline ? DesignTokens.successColor : Color.secondary).frame(width: 7, height: 7)
                     Spacer(minLength: 0)
                 }
-                .font(.caption)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                        .frame(height: 0.5)
-                }
+                .font(.caption).padding(.horizontal, 16).padding(.vertical, 10)
+                .overlay(alignment: .bottom) { hairlineBottom }
 
                 if let errorMessage, !errorMessage.isEmpty {
                     HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        Text(errorMessage).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.red.opacity(0.10))
+                    .padding(.horizontal, 16).padding(.vertical, 10).background(Color.red.opacity(0.10))
                 }
 
-                if selectedTab == .workspace {
-                    workspaceTabContent
-                } else {
-                    modelsTabContent
-                }
+                if selectedTab == .workspace { workspaceTabContent } else { modelsTabContent }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.close) { dismiss() }
-                }
-            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L10n.close) { dismiss() } } }
             .task(id: selectedTab) {
                 guard selectedTab == .workspace, listing == nil else { return }
                 await loadDirectories(path: nil)
@@ -5328,86 +4995,51 @@ struct IOSHostWorkspacePickerSheet: View {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .center, spacing: 10) {
-                        Image(systemName: "folder")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryColor)
+                        Image(systemName: "folder").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
                         Text(activeWorkspacePath ?? listing?.default_workspace_dir ?? baseURL.absoluteString)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
+                            .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                            .textSelection(.enabled).lineLimit(2).truncationMode(.middle)
                         Spacer(minLength: 4)
-                        Image(systemName: "checkmark")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(DesignTokens.primaryColor)
+                        Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
                     }
-
                     if activeIsScratch {
                         HStack(spacing: 6) {
                             Text(NSLocalizedString("model.host.workspace.sandbox", value: "Sandbox", comment: "Sandbox workspace badge"))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(DesignTokens.warningColor)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
+                                .font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.warningColor)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
                                 .background(DesignTokens.warningColor.opacity(0.14), in: Capsule())
                             Text(NSLocalizedString("chat.host_workspace.sandbox_note", value: "Isolated scratch directory", comment: "Scratch workspace note"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
                     }
                 }
                 .padding(14)
-                .background(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.14 : 0.08))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-                )
+                .background(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).fill(DesignTokens.primaryColor.opacity(colorScheme == .dark ? 0.14 : 0.08)))
+                .overlay(RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                 .listRowBackground(Color.clear)
 
-                Button {
-                    Task { await applyWorkspace("default") }
-                } label: {
-                    Label(
-                        NSLocalizedString("chat.host_workspace.reset_default", value: "Reset to default", comment: "Reset host workspace to default"),
-                        systemImage: "arrow.counterclockwise"
-                    )
-                    .font(.subheadline)
+                Button { Task { await applyWorkspace("default") } } label: {
+                    Label(NSLocalizedString("chat.host_workspace.reset_default", value: "Reset to default", comment: "Reset host workspace to default"),
+                          systemImage: "arrow.counterclockwise").font(.subheadline)
                 }
-                .disabled(isUpdating)
-                .accessibilityIdentifier("chat.host_workspace.reset_default")
+                .disabled(isUpdating).accessibilityIdentifier("chat.host_workspace.reset_default")
             }
 
             if let recent = listing?.recent_workspaces, !recent.isEmpty {
                 Section {
                     ForEach(recent, id: \.self) { path in
-                        Button {
-                            Task { await applyWorkspace(path) }
-                        } label: {
+                        let lastComp = URL(fileURLWithPath: path).lastPathComponent
+                        Button { Task { await applyWorkspace(path) } } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: "clock")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(URL(fileURLWithPath: path).lastPathComponent.isEmpty ? path : URL(fileURLWithPath: path).lastPathComponent)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(IOSPairedHostRoster.abbreviateWorkspacePath(path))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                                    Text(lastComp.isEmpty ? path : lastComp).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
+                                    Text(IOSPairedHostRoster.abbreviateWorkspacePath(path)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                 }
                                 Spacer(minLength: 4)
                                 if activeWorkspacePath == path {
-                                    Image(systemName: "checkmark")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(DesignTokens.primaryColor)
+                                    Image(systemName: "checkmark").font(.caption.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
                                 }
                             }
                         }
@@ -5421,36 +5053,19 @@ struct IOSHostWorkspacePickerSheet: View {
             Section {
                 if let currentPath = listing?.path, !currentPath.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(currentPath)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
+                        Text(currentPath).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                         HStack(spacing: 10) {
-                            Button {
-                                Task { await loadDirectories(path: listing?.parent) }
-                            } label: {
-                                Label(
-                                    NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"),
-                                    systemImage: "arrow.up.left"
-                                )
+                            Button { Task { await loadDirectories(path: listing?.parent) } } label: {
+                                Label(NSLocalizedString("chat.host_workspace.up", value: "Up", comment: "Go up one directory"), systemImage: "arrow.up.left")
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(isLoading || isUpdating)
-
+                            .buttonStyle(.bordered).controlSize(.small).disabled(isLoading || isUpdating)
                             Spacer(minLength: 4)
-
-                            Button {
-                                Task { await applyWorkspace(currentPath) }
-                            } label: {
+                            Button { Task { await applyWorkspace(currentPath) } } label: {
                                 Text(NSLocalizedString("chat.host_workspace.use_this", value: "Use this directory", comment: "Use current browsed directory"))
                                     .font(.caption.weight(.semibold))
                             }
-                            .buttonStyle(.borderedProminent)
-                            .foregroundStyle(DesignTokens.onActionColor)
-                            .controlSize(.small)
-                            .disabled(isUpdating)
+                            .buttonStyle(.borderedProminent).foregroundStyle(DesignTokens.onActionColor)
+                            .controlSize(.small).disabled(isUpdating)
                             .accessibilityIdentifier("chat.host_workspace.use_this")
                         }
                     }
@@ -5461,98 +5076,63 @@ struct IOSHostWorkspacePickerSheet: View {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(NSLocalizedString("chat.host_workspace.loading", value: "Loading directories…", comment: "Loading host directories"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 } else if let entries = listing?.entries, !entries.isEmpty {
                     ForEach(entries) { entry in
                         HStack(spacing: 8) {
-                            Button {
-                                Task { await loadDirectories(path: entry.path) }
-                            } label: {
+                            Button { Task { await loadDirectories(path: entry.path) } } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: entry.is_root ? "externaldrive.fill" : "folder.fill")
-                                        .foregroundStyle(DesignTokens.primaryColor)
+                                    Image(systemName: entry.is_root ? "externaldrive.fill" : "folder.fill").foregroundStyle(DesignTokens.primaryColor)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.name)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
+                                        Text(entry.name).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
                                         if entry.is_root {
-                                            Text(IOSPairedHostRoster.abbreviateWorkspacePath(entry.path))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
+                                            Text(IOSPairedHostRoster.abbreviateWorkspacePath(entry.path)).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                         }
                                     }
                                     Spacer(minLength: 4)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                                 }
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .disabled(isLoading || isUpdating)
+                            .buttonStyle(.plain).disabled(isLoading || isUpdating)
 
-                            Button {
-                                Task { await applyWorkspace(entry.path) }
-                            } label: {
-                                Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory"))
-                                    .font(.caption.weight(.medium))
+                            Button { Task { await applyWorkspace(entry.path) } } label: {
+                                Text(NSLocalizedString("chat.host_workspace.select", value: "Use", comment: "Select workspace directory")).font(.caption.weight(.medium))
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                            .disabled(isUpdating)
+                            .buttonStyle(.bordered).controlSize(.mini).disabled(isUpdating)
                         }
                     }
                 } else {
                     Text(NSLocalizedString("chat.host_workspace.empty_dirs", value: "No shareable directories available. Configure shared root directories on your Host.", comment: "No shareable directories available"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Button {
                     showCustomPathInput.toggle()
-                    if showCustomPathInput && customPathDraft.isEmpty {
-                        customPathDraft = activeWorkspacePath ?? ""
-                    }
+                    if showCustomPathInput && customPathDraft.isEmpty { customPathDraft = activeWorkspacePath ?? "" }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "folder.badge.plus")
-                            .foregroundStyle(DesignTokens.primaryColor)
-                        Text(NSLocalizedString("chat.host_workspace.custom_path", value: "Custom path…", comment: "Custom workspace path row"))
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
+                        Image(systemName: "folder.badge.plus").foregroundStyle(DesignTokens.primaryColor)
+                        Text(NSLocalizedString("chat.host_workspace.custom_path", value: "Custom path…", comment: "Custom workspace path row")).font(.subheadline).foregroundStyle(.primary)
                         Spacer()
-                        Image(systemName: showCustomPathInput ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        Image(systemName: showCustomPathInput ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityIdentifier("chat.host_workspace.custom_path")
 
                 if showCustomPathInput {
                     HStack(spacing: 8) {
-                        TextField(
-                            NSLocalizedString("chat.host_workspace.custom_path_placeholder", value: "/path/to/workspace", comment: "Custom workspace path placeholder"),
-                            text: $customPathDraft
-                        )
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.subheadline)
-                        .accessibilityIdentifier("chat.host_workspace.custom_path_field")
-
+                        TextField(NSLocalizedString("chat.host_workspace.custom_path_placeholder", value: "/path/to/workspace", comment: "Custom workspace path placeholder"), text: $customPathDraft)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.subheadline)
+                            .accessibilityIdentifier("chat.host_workspace.custom_path_field")
                         Button(NSLocalizedString("chat.host_workspace.apply", value: "Apply", comment: "Apply custom workspace path")) {
                             let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty else { return }
                             Task { await applyWorkspace(trimmed) }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(DesignTokens.onActionColor)
-                        .controlSize(.small)
-                        .disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .buttonStyle(.borderedProminent).foregroundStyle(DesignTokens.onActionColor)
+                        .controlSize(.small).disabled(isUpdating || customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .accessibilityIdentifier("chat.host_workspace.custom_path_apply")
                     }
                 }
@@ -5560,8 +5140,7 @@ struct IOSHostWorkspacePickerSheet: View {
                 Text(NSLocalizedString("chat.host_workspace.browse_section", value: "Shareable Directories", comment: "Shareable host directories section"))
             } footer: {
                 Text(NSLocalizedString("chat.host_workspace.scope_footer", value: "Switching directory only affects the current conversation and does not change other sessions' workspaces.", comment: "Workspace switch conversation scope footer"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -5571,56 +5150,38 @@ struct IOSHostWorkspacePickerSheet: View {
             Section {
                 if hostModels.isEmpty {
                     Text(NSLocalizedString("model.host.models.empty", value: "No models configured on this Host yet.", comment: "No host models configured"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(hostModels) { profile in
                         let selected = isSelectedModel(profile)
                         let isSwitching = switchingModelID == profile.id
-                        Button {
-                            Task { await applyModelOverride(profile) }
-                        } label: {
+                        Button { Task { await applyModelOverride(profile) } } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(profile.displayName)
-                                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
+                                    Text(profile.displayName).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(.primary).lineLimit(1)
                                     if let provider = profile.provider, !provider.isEmpty {
-                                        Text(provider)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
+                                        Text(provider).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
                                 Spacer(minLength: 4)
                                 if isDefaultModel(profile) {
                                     Text(NSLocalizedString("model.host.models.default_badge", value: "Default", comment: "Default host model badge"))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DesignTokens.primaryColor)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
+                                        .font(.caption2.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor)
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
                                         .background(DesignTokens.primaryColor.opacity(0.12), in: Capsule())
                                 }
-                                if isSwitching {
-                                    ProgressView().controlSize(.small)
-                                } else if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(DesignTokens.primaryColor)
-                                }
+                                if isSwitching { ProgressView().controlSize(.small) }
+                                else if selected { Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.primaryColor) }
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .disabled(switchingModelID != nil)
+                        .buttonStyle(.plain).disabled(switchingModelID != nil)
                         .accessibilityIdentifier("chat.host_sheet.model.\(profile.id)")
                     }
                 }
             } footer: {
                 Text(NSLocalizedString("chat.host_sheet.models_footer", value: "Selecting a Host model applies to the current conversation.", comment: "Host model selection footer"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -5773,82 +5334,44 @@ private struct IOSRuntimePickerSheetView: View {
         let secondaryForeground = colorScheme == .dark ? Color.white.opacity(0.62) : Color(red: 69 / 255, green: 69 / 255, blue: 78 / 255)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
-                onSelectBackend(backend.id)
-            }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) { onSelectBackend(backend.id) }
         } label: {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(isAvailable ? tone : secondaryForeground.opacity(0.4))
-                    .frame(width: 6, height: 6)
-                Text(backend.display_name)
-                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                    .foregroundStyle(primaryForeground)
+                Circle().fill(isAvailable ? tone : secondaryForeground.opacity(0.4)).frame(width: 6, height: 6)
+                Text(backend.display_name).font(.subheadline.weight(isSelected ? .semibold : .regular)).foregroundStyle(primaryForeground)
                 if let ver = backend.version, !ver.isEmpty, backend.id != "nola" {
-                    Text("v\(ver)")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(secondaryForeground)
+                    Text("v\(ver)").font(.caption2.monospaced()).foregroundStyle(secondaryForeground)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(
-                isSelected ? tone.opacity(0.14) : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1)
-            )
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(isSelected ? tone.opacity(0.14) : (colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)), in: Capsule())
+            .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
         }
-        .buttonStyle(.plain)
-        .disabled(!isAvailable)
-        .opacity(isAvailable ? 1 : 0.45)
+        .buttonStyle(.plain).disabled(!isAvailable).opacity(isAvailable ? 1 : 0.45)
     }
 
     private func modelSection(tone: Color) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "chat.host_workspace.models_section"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-            VStack(spacing: 6) {
-                ForEach(activeModels) { m in
-                    modelRow(m, tone: tone)
-                }
-            }
+            Text(String(localized: "chat.host_workspace.models_section")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            VStack(spacing: 6) { ForEach(activeModels) { modelRow($0, tone: tone) } }
         }
     }
 
     private func modelRow(_ m: WebAgentProvider.HostAgentSettings.ExecutionBackend.Model, tone: Color) -> some View {
-        let selected = selectedExternalModelID == m.id
-            || (selectedExternalModelID.isEmpty && m.id == activeBackend?.default_model_id)
+        let selected = selectedExternalModelID == m.id || (selectedExternalModelID.isEmpty && m.id == activeBackend?.default_model_id)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                selectedExternalModelID = m.id
-            }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedExternalModelID = m.id }
             onSelectModel(m.id)
         } label: {
             HStack {
-                Text(m.display_name)
-                    .font(.subheadline.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(.primary)
+                Text(m.display_name).font(.subheadline.weight(selected ? .semibold : .regular)).foregroundStyle(.primary)
                 Spacer()
-                if let ctx = m.context_window, ctx > 0 {
-                    Text("\(ctx / 1000)k")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(tone)
-                }
+                if let ctx = m.context_window, ctx > 0 { Text("\(ctx / 1000)k").font(.caption.monospaced()).foregroundStyle(.secondary) }
+                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone) }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                selected ? tone.opacity(0.10) : Color.primary.opacity(0.04),
-                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-            )
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(selected ? tone.opacity(0.10) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -5857,9 +5380,7 @@ private struct IOSRuntimePickerSheetView: View {
         let defaultEff = activeBackend?.default_reasoning_effort ?? activeModel?.default_reasoning_effort
         let effectiveSelected = selectedReasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "reasoning.effort.title", table: "Reasoning"))
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
+            Text(String(localized: "reasoning.effort.title", table: "Reasoning")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(efforts, id: \.self) { level in
@@ -5868,23 +5389,15 @@ private struct IOSRuntimePickerSheetView: View {
                             : (defaultEff?.caseInsensitiveCompare(level) == .orderedSame)
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                selectedReasoningEffort = level
-                            }
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { selectedReasoningEffort = level }
                             onSelectReasoningEffort(level)
                         } label: {
                             Text(level.capitalized)
                                 .font(.caption.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? tone : .primary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(
-                                    isSelected ? tone.opacity(0.14) : Color.primary.opacity(0.05),
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1)
-                                )
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(isSelected ? tone.opacity(0.14) : Color.primary.opacity(0.05), in: Capsule())
+                                .overlay(Capsule().stroke(isSelected ? tone.opacity(0.4) : Color.clear, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }

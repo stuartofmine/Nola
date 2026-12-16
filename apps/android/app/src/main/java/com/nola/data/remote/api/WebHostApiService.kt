@@ -51,15 +51,17 @@ import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
-internal val GENERATIVE_UI_OPERATIONS: Set<String> = setOf(
-    "surfaces",
-    "interactions",
-    "queued-input",
-    "queued-input/cancel",
-    "revision",
-    "changes",
-    "preview",
+private val GENERATIVE_UI_PATHS: Map<String, String> = mapOf(
+    "surfaces" to "ui-surfaces",
+    "preview" to "ui-surface-preview",
+    "changes" to "ui-surface-changes",
+    "revision" to "ui-surface-revision",
+    "interactions" to "ui-interactions",
+    "queued-input" to "events",
+    "queued-input/cancel" to "cancel",
 )
+
+internal val GENERATIVE_UI_OPERATIONS: Set<String> = GENERATIVE_UI_PATHS.keys
 
 @Singleton
 class WebHostApiService @Inject constructor(
@@ -390,50 +392,27 @@ class WebHostApiService @Inject constructor(
     }
 
     suspend fun searchGitHubSkills(
-        hostBaseUrl: String,
-        token: String,
-        query: String,
-        limit: Int = 10,
-        pinnedCertificateSha256: String = "",
-    ): List<GitHubSkillSearchItem> {
-        val encodedQuery = java.net.URLEncoder.encode(query.trim(), Charsets.UTF_8.name())
-        val clampedLimit = limit.coerceIn(1, 30)
-        val body = runGitHubSkillRequest("GitHub skill search failed") {
-            getV2Json(
-                hostBaseUrl = hostBaseUrl,
-                token = token,
-                path = "skills/github/search?q=$encodedQuery&limit=$clampedLimit",
-                pinnedCertificateSha256 = pinnedCertificateSha256,
-            )
+        hostBaseUrl: String, token: String, query: String, limit: Int = 10, pinnedCertificateSha256: String = "",
+    ): List<GitHubSkillSearchItem> = parseGitHubSkillSearchResults(
+        runGitHubSkillRequest("GitHub skill search failed") {
+            getV2Json(hostBaseUrl, token, "skills/github/search?q=${URLEncoder.encode(query.trim(), Charsets.UTF_8.name())}&limit=${limit.coerceIn(1, 30)}", pinnedCertificateSha256)
         }
-        return parseGitHubSkillSearchResults(body)
-    }
+    )
 
     suspend fun installGitHubSkill(
-        hostBaseUrl: String,
-        token: String,
-        source: String,
-        skillPath: String? = null,
-        pinnedCertificateSha256: String = "",
-    ): GitHubSkillInstallResult {
-        val normalizedPath = skillPath?.trim()?.takeIf { it.isNotEmpty() }
-        val requestBody = buildJsonObject {
-            put("source", source.trim())
-            if (normalizedPath != null) {
-                put("skill_path", normalizedPath)
-            }
-        }
-        val body = runGitHubSkillRequest("GitHub skill install failed") {
+        hostBaseUrl: String, token: String, source: String, skillPath: String? = null, pinnedCertificateSha256: String = "",
+    ): GitHubSkillInstallResult = parseGitHubSkillInstallResult(
+        runGitHubSkillRequest("GitHub skill install failed") {
             postV2Json(
-                hostBaseUrl = hostBaseUrl,
-                token = token,
-                path = "skills/github/install",
-                body = requestBody,
-                pinnedCertificateSha256 = pinnedCertificateSha256,
+                hostBaseUrl, token, "skills/github/install",
+                buildJsonObject {
+                    put("source", source.trim())
+                    skillPath?.trim()?.takeIf { it.isNotEmpty() }?.let { put("skill_path", it) }
+                },
+                pinnedCertificateSha256,
             )
         }
-        return parseGitHubSkillInstallResult(body)
-    }
+    )
 
     suspend fun expertMessageCommand(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
         pinnedCertificateSha256: String = ""): JsonObject {
@@ -508,20 +487,11 @@ class WebHostApiService @Inject constructor(
         pinnedCertificateSha256: String = ""): JsonObject =
         postV2Json(hostBaseUrl, token, "agent-rooms", request, pinnedCertificateSha256)
 
-    suspend fun generativeUi(hostBaseUrl: String, token: String, operation: String, request: JsonObject,
-        pinnedCertificateSha256: String = ""): JsonObject {
-        require(operation in GENERATIVE_UI_OPERATIONS)
-        val convId = extractConversationId(request)
-        return when (operation) {
-            "surfaces" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/ui-surfaces", request, pinnedCertificateSha256)
-            "preview" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/ui-surface-preview", request, pinnedCertificateSha256)
-            "changes" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/ui-surface-changes", request, pinnedCertificateSha256)
-            "revision" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/ui-surface-revision", request, pinnedCertificateSha256)
-            "interactions" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/ui-interactions", request, pinnedCertificateSha256)
-            "queued-input" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/events", request, pinnedCertificateSha256)
-            "queued-input/cancel" -> postV2Json(hostBaseUrl, token, "chat/conversations/$convId/cancel", request, pinnedCertificateSha256)
-            else -> error("Unsupported generative UI operation: $operation")
-        }
+    suspend fun generativeUi(
+        hostBaseUrl: String, token: String, operation: String, request: JsonObject, pinnedCertificateSha256: String = "",
+    ): JsonObject {
+        val suffix = requireNotNull(GENERATIVE_UI_PATHS[operation]) { "Unsupported generative UI operation: $operation" }
+        return postV2Json(hostBaseUrl, token, "chat/conversations/${extractConversationId(request)}/$suffix", request, pinnedCertificateSha256)
     }
 
     suspend fun readAssistantJournal(hostBaseUrl: String, token: String, request: JsonObject,
@@ -787,31 +757,24 @@ internal fun prepareBoundAgentStreamPayload(req: JsonObject): JsonObject {
     }
 
     val modelIntent = req["model_intent"] as? JsonObject
-    val modelId = (req["modelId"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        ?: (req["model_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        ?: (modelIntent?.get("profile_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        ?: (modelIntent?.get("model_id") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        ?: (modelIntent?.get("modelId") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-    val reasoningEffort = (req["reasoningEffort"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        ?: (req["reasoning_effort"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-    val permissionProfile = (req["permissionProfile"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-        ?: (req["permission_profile"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+    val modelId = req.nonBlankString("modelId", "model_id")
+        ?: modelIntent?.nonBlankString("profile_id", "model_id", "modelId")
+    val reasoningEffort = req.nonBlankString("reasoningEffort", "reasoning_effort")
+    val permissionProfile = req.nonBlankString("permissionProfile", "permission_profile")
     val selectedExperts = req["selected_experts"] as? JsonArray
     val deviceBridge = req["device_bridge"] as? JsonObject
 
     return buildJsonObject {
         req.forEach { (key, value) -> put(key, value) }
         put("content", prompt)
-        if (messages != null && messages.isNotEmpty()) put("messages", messages)
+        if (!messages.isNullOrEmpty()) put("messages", messages)
         if (mergedAttachments.isNotEmpty()) put("attachments", JsonArray(mergedAttachments))
-        if (!modelId.isNullOrBlank()) put("modelId", modelId)
-        if (!reasoningEffort.isNullOrBlank()) put("reasoningEffort", reasoningEffort)
-        if (!permissionProfile.isNullOrBlank()) put("permissionProfile", permissionProfile)
-        if (selectedExperts != null && selectedExperts.isNotEmpty()) put("selected_experts", selectedExperts)
-        if (deviceBridge != null) put("device_bridge", deviceBridge)
-        if (modelIntent != null) put("model_intent", modelIntent)
-
-
+        modelId?.let { put("modelId", it) }
+        reasoningEffort?.let { put("reasoningEffort", it) }
+        permissionProfile?.let { put("permissionProfile", it) }
+        if (!selectedExperts.isNullOrEmpty()) put("selected_experts", selectedExperts)
+        deviceBridge?.let { put("device_bridge", it) }
+        modelIntent?.let { put("model_intent", it) }
     }
 }
 
@@ -1011,38 +974,21 @@ internal fun buildWebHostAgentRequestBody(
         put("queued_user_command_id", it)
         put("user_message_id", "ui:$it:user")
     }
+    fun putIfNotBlank(key: String, value: String) { if (value.isNotBlank()) put(key, value) }
     put("messages", messages)
     put("allow_local_dev_tools", allowLocalDevTools)
     put("max_iterations", maxIterations)
     put("timezone", timezone)
-    if (language.isNotBlank()) {
-        put("language", language)
-    }
+    putIfNotBlank("language", language)
     put("agent_mode", agentMode)
     put("permission_profile", permissionProfile.wireValue)
-    if (responseStyle.isNotBlank()) {
-        put("response_style", responseStyle)
-    }
-    if (customSystemPrompt.isNotBlank()) {
-        put("custom_system_prompt", customSystemPrompt)
-    }
-    if (nativeAppHostId.isNotBlank()) {
-        put("native_app_host_id", nativeAppHostId)
-    }
-    if (!conversationId.isNullOrEmpty()) {
-        put("conversationId", conversationId)
-    }
-    if (expectedHostId.isNotBlank()) {
-        put("expected_host_id", expectedHostId)
-    }
-    if (clientId.isNotBlank()) {
-        put("client_id", clientId)
-    }
-    if (deviceBridge != null) {
-        put("device_bridge", deviceBridge)
-    }
+    putIfNotBlank("response_style", responseStyle)
+    putIfNotBlank("custom_system_prompt", customSystemPrompt)
+    putIfNotBlank("native_app_host_id", nativeAppHostId)
+    if (!conversationId.isNullOrEmpty()) put("conversationId", conversationId)
+    putIfNotBlank("expected_host_id", expectedHostId)
+    putIfNotBlank("client_id", clientId)
+    deviceBridge?.let { put("device_bridge", it) }
     put("execution_backend", executionBackend.ifBlank { "nola" })
-    if (externalSessionId.isNotBlank()) {
-        put("external_session_id", externalSessionId)
-    }
+    putIfNotBlank("external_session_id", externalSessionId)
 }
