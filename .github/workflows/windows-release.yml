@@ -1,9 +1,6 @@
 name: Windows Release Build
 
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/windows-release.yml]
   workflow_dispatch:
     inputs:
       tag:
@@ -22,7 +19,6 @@ permissions:
 
 jobs:
   build-windows-x64:
-    if: github.event_name != 'push' || github.event.before == '47f32cfbdb73bee8d6ede2c982b9d6f3d14d86ea'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -30,7 +26,7 @@ jobs:
         id: meta
         shell: pwsh
         env:
-          REQUESTED_TAG: ${{ github.event_name == 'push' && 'v0.1.0' || inputs.tag || github.event.release.tag_name }}
+          REQUESTED_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
           $tag = $env:REQUESTED_TAG
           if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { throw "Invalid release tag" }
@@ -41,7 +37,7 @@ jobs:
       - name: Checkout release ref
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'push' && github.event.before || inputs.build_from_main && github.ref == 'refs/heads/main' && github.sha || steps.meta.outputs.tag }}
+          ref: ${{ inputs.build_from_main && github.ref == 'refs/heads/main' && github.sha || steps.meta.outputs.tag }}
 
       - name: Verify Windows release version
         shell: pwsh
