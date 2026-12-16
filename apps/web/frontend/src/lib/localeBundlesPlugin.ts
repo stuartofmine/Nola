@@ -11,7 +11,6 @@ const RESOLVED_PREFIX = '\0virtual:nola-locale/';
 
 // Preserve the exact merge precedence previously defined in i18n.ts.
 const ORDERED_LOCALE_FILES = [
-    'expertColors.ts',
     'chatInspector.ts',
     'agentRooms.ts',
     'modelConnections.ts',
@@ -42,13 +41,10 @@ const ORDERED_LOCALE_FILES = [
     'chatActivity.ts',
     'chatPermissionMode.ts',
     'chatDataSources.ts',
-    'chatTools.ts',
     'chatBrowser.ts',
     'modelTest.ts',
     'localModelCenter.ts',
-    'recovery.ts',
     'executionScope.ts',
-    'workspaceWorkflow.ts',
     'securityPolicy.ts',
 ] as const;
 
@@ -130,7 +126,7 @@ async function compileAllLocaleBundles(cacheBust = 0): Promise<Map<SupportedLoca
 }
 
 /**
- * Splits the 39 multi-language catalog files + tool-names.json into 9 per-locale
+ * Splits the 35 multi-language catalog files + tool-names.json into 9 per-locale
  * virtual modules (`virtual:nola-locale/<lang>`) so Vite emits separate lazy chunks
  * and cold boot only downloads the active locale (+ English fallback).
  */

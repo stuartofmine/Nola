@@ -28,6 +28,10 @@ export function initialWorkspaceLocation(href: string, width: number): URL {
     if (!Number.isFinite(width) || width < 0) return location;
     if (location.pathname === '/' || location.pathname === '/ui' || location.pathname === '/ui/') {
         location.pathname = '/chat';
+    } else if (location.pathname === '/today' || location.pathname === '/dashboard' || location.pathname === '/results') {
+        location.pathname = '/chat';
+        location.search = '';
+        location.hash = '';
     }
     if (width <= 760 && location.pathname === '/chat') {
         const content = location.searchParams.get('content');

@@ -6,111 +6,7 @@ import SwiftUI
 import UIKit
 import SwiftMath
 
-enum ChatMarkdownDisplayNormalizer {
-    private static let htmlBreakRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
-    }()
-
-    static func replaceHTMLBreaks(_ text: String) -> String {
-        guard text.contains("<") else { return text }
-        guard text.contains("`") else {
-            return replaceBreakTags(in: text)
-        }
-
-        var result = ""
-        result.reserveCapacity(text.count)
-        var segmentStart = text.startIndex
-        var index = text.startIndex
-
-        while index < text.endIndex {
-            if text[index] == "`" {
-                let tickStart = index
-                while index < text.endIndex, text[index] == "`" {
-                    index = text.index(after: index)
-                }
-                let tickCount = text.distance(from: tickStart, to: index)
-
-                if let closeEnd = findClosingBackticks(in: text, from: index, count: tickCount) {
-                    if segmentStart < tickStart {
-                        result += replaceBreakTags(in: String(text[segmentStart..<tickStart]))
-                    }
-                    result += text[tickStart..<closeEnd]
-                    index = closeEnd
-                    segmentStart = closeEnd
-                }
-            } else {
-                index = text.index(after: index)
-            }
-        }
-
-        if segmentStart < text.endIndex {
-            result += replaceBreakTags(in: String(text[segmentStart..<text.endIndex]))
-        }
-        return result
-    }
-
-    private static func replaceBreakTags(in text: String) -> String {
-        guard text.contains("<") else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return htmlBreakRegex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "\n")
-    }
-
-    private static func findClosingBackticks(
-        in text: String,
-        from start: String.Index,
-        count: Int
-    ) -> String.Index? {
-        var index = start
-        while index < text.endIndex {
-            if text[index] == "`" {
-                let runStart = index
-                while index < text.endIndex, text[index] == "`" {
-                    index = text.index(after: index)
-                }
-                if text.distance(from: runStart, to: index) == count {
-                    return index
-                }
-            } else {
-                index = text.index(after: index)
-            }
-        }
-        return nil
-    }
-
-    static func preservingSoftLineBreaks(in markdown: String) -> String {
-        let breakNormalized = replaceHTMLBreaks(markdown)
-        let lines = breakNormalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard lines.count > 1 else { return breakNormalized }
-
-        var output = ""
-        var inFence = false
-
-        for index in lines.indices {
-            let line = lines[index]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let isFence = trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
-
-            output += line
-
-            guard index < lines.index(before: lines.endIndex) else { continue }
-
-            if isFence {
-                inFence.toggle()
-                output += "\n"
-                continue
-            }
-
-            let nextLine = lines[lines.index(after: index)]
-            let nextTrimmed = nextLine.trimmingCharacters(in: .whitespaces)
-            let alreadyHardBreak = line.hasSuffix("  ") || line.hasSuffix("\\")
-            let shouldPreserveAsHardBreak = !inFence && !trimmed.isEmpty && !nextTrimmed.isEmpty && !alreadyHardBreak
-
-            output += shouldPreserveAsHardBreak ? "  \n" : "\n"
-        }
-
-        return output
-    }
-}
+typealias ChatMarkdownDisplayNormalizer = AppleMarkdownDisplayNormalizer
 
 struct ChatSmoothStreamingMarkdownView: View {
     let content: String
@@ -495,101 +391,27 @@ private struct ChatMarkdownListItemView: View {
 
 
 private struct ChatMarkdownCodeBlock: View {
-    @Environment(\.colorScheme) private var colorScheme
     let language: String?
     let text: String
-    @State private var showCopiedHint = false
-    @State private var copyFeedbackTask: Task<Void, Never>?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(codeLabel.uppercased())
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .tracking(0.5)
-                    .foregroundColor(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
-                Spacer(minLength: 8)
-                Button {
-                    copyCode()
-                } label: {
-                    Label(
-                        showCopiedHint
-                            ? NSLocalizedString("chat.markdown.code.copied", value: "Copied", comment: "Code copied")
-                            : NSLocalizedString("chat.markdown.code.copy", value: "Copy", comment: "Copy code"),
-                        systemImage: showCopiedHint ? "checkmark" : "doc.on.doc"
-                    )
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(showCopiedHint ? DesignTokens.successColor : DesignTokens.primaryColor)
-                    .padding(.horizontal, 9)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(text.isEmpty)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.035))
-
-            Rectangle()
-                .fill(DesignTokens.hairlineBorderColor(for: colorScheme))
-                .frame(height: 0.5)
-
-            ScrollView(.horizontal, showsIndicators: true) {
-                SelectableMessageText(value: AttributedString(text))
-                    .font(.system(size: 13.5, design: .monospaced))
-                    .lineSpacing(4.5)
-                    .foregroundColor(.primary)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        AppleMarkdownCodeBlockView(
+            language: language,
+            source: text,
+            copyLabel: NSLocalizedString("chat.markdown.code.copy", value: "Copy", comment: "Copy code"),
+            copiedLabel: NSLocalizedString("chat.markdown.code.copied", value: "Copied", comment: "Code copied"),
+            cornerRadius: DesignTokens.radius_md,
+            onCopySuccess: { NolaHaptics.success() }
+        ) {
+            SelectableMessageText(value: AttributedString(text))
+                .font(.system(size: 13.5, design: .monospaced))
+                .lineSpacing(4.5)
+                .foregroundColor(.primary)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .fill(DesignTokens.rowFillColor.opacity(colorScheme == .dark ? 0.72 : 0.85))
-        )
-        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_md, style: .continuous)
-                .strokeBorder(DesignTokens.hairlineBorderColor(for: colorScheme), lineWidth: 0.75)
-        )
-        .onDisappear {
-            copyFeedbackTask?.cancel()
-            showCopiedHint = false
-        }
-        .onChange(of: text) { _, _ in
-            copyFeedbackTask?.cancel()
-            showCopiedHint = false
-        }
-    }
-
-    private func copyCode() {
-        guard !text.isEmpty else { return }
-        UIPasteboard.general.string = text
-        NolaHaptics.success()
-        copyFeedbackTask?.cancel()
-        withAnimation(.easeOut(duration: 0.12)) {
-            showCopiedHint = true
-        }
-        copyFeedbackTask = Task { @MainActor in
-            do { try await Task.sleep(for: .seconds(1.1)) } catch { return }
-            withAnimation(.easeIn(duration: 0.16)) {
-                showCopiedHint = false
-            }
-        }
-    }
-
-    private var codeLabel: String {
-        let normalized = language?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let normalized, !normalized.isEmpty else {
-            return NSLocalizedString("chat.markdown.code", value: "Code", comment: "Code block label")
-        }
-        return normalized.lowercased()
     }
 }
 
@@ -1108,13 +930,7 @@ enum ChatMarkdownBlockParser {
     }
 
     private static func normalizeTableRow(_ cells: [String], columnCount: Int) -> [String] {
-        if cells.count == columnCount {
-            return cells
-        }
-        if cells.count > columnCount {
-            return Array(cells.prefix(columnCount))
-        }
-        return cells + Array(repeating: "", count: columnCount - cells.count)
+        AppleMarkdownTableSerializer.normalizedRow(cells, columnCount: columnCount)
     }
 
     private static func normalizeTableAlignments(_ alignments: [ChatMarkdownTableAlignment], columnCount: Int) -> [ChatMarkdownTableAlignment] {

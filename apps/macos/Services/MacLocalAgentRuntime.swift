@@ -546,7 +546,7 @@ nonisolated struct MacLocalAgentEvent: Sendable {
     let contextUsedTokens: Int?
     let contextWindowTokens: Int?
     let contextPromptLimit: Int?
-    let artifactURLs: [URL]
+    private(set) var artifactURLs: [URL]
     let trace: MacAgentTraceEnvelope?
     let v2Event: MacV2StreamEvent?
     private(set) var canonicalRunID: String? = nil
@@ -557,10 +557,10 @@ nonisolated struct MacLocalAgentEvent: Sendable {
 
     init(
         kind: Kind,
-        text: String,
-        title: String?,
-        detail: String?,
-        isError: Bool,
+        text: String = "",
+        title: String? = nil,
+        detail: String? = nil,
+        isError: Bool = false,
         terminalReason: String? = nil,
         eventID: String = UUID().uuidString,
         toolCallID: String? = nil,
@@ -627,35 +627,9 @@ nonisolated struct MacLocalAgentEvent: Sendable {
     }
 
     func addingArtifactURLs(_ urls: [URL]) -> MacLocalAgentEvent {
-        let merged = Array(NSOrderedSet(array: artifactURLs + urls))
-            .compactMap { $0 as? URL }
-        return MacLocalAgentEvent(
-            kind: kind,
-            text: text,
-            title: title,
-            detail: detail,
-            isError: isError,
-            terminalReason: terminalReason,
-            eventID: eventID,
-            toolCallID: toolCallID,
-            permissionRequest: permissionRequest,
-            userInputRequest: userInputRequest,
-            coreTurnTerminal: coreTurnTerminal,
-            coreTaskUpdate: coreTaskUpdate,
-            corePermissionProjection: corePermissionProjection,
-            assistantJournalCursor: assistantJournalCursor,
-            assistantRunTerminalSealDigest: assistantRunTerminalSealDigest,
-            contextUsedTokens: contextUsedTokens,
-            contextWindowTokens: contextWindowTokens,
-            contextPromptLimit: contextPromptLimit,
-            artifactURLs: merged,
-            trace: trace,
-            v2Event: self.v2Event
-        ).bindingCanonicalRun(canonicalRunID)
-            .bindingSubmissionIntent(remoteSubmissionIntent)
-            .bindingCoreSession(conversationID: validatedCoreConversationID,
-                                coreSessionID: validatedCoreSessionID)
-            .bindingControlSession(validatedControlSessionID)
+        var event = self
+        event.artifactURLs = Array(NSOrderedSet(array: artifactURLs + urls)).compactMap { $0 as? URL }
+        return event
     }
 }
 
@@ -1387,6 +1361,14 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
     }
 
+    private static func signalProcessGroup(pid: Int32, signal: Int32) {
+        guard pid > 0 else { return }
+        let pgid = Darwin.getpgid(pid)
+        if pgid > 0, pgid != Darwin.getpgrp() {
+            _ = Darwin.kill(-pgid, signal)
+        }
+    }
+
     func cancel(conversationID: String) {
         guard let process = processes[conversationID] else {
             if startingConversations.contains(conversationID) {
@@ -1398,52 +1380,24 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         if process.isRunning,
            cancellationRequestedConversationIDs.insert(conversationID).inserted {
             if let input = controlInputs.removeValue(forKey: conversationID) {
-                let cancelPayload: [String: Any] = [
-                    "type": "cancel",
-                    "conversation_id": conversationID,
-                ]
-                let framedCancel: Data? = (try? JSONSerialization.data(withJSONObject: cancelPayload, options: [.sortedKeys])).map {
-                    var data = $0
-                    data.append(0x0A)
-                    return data
-                }
+                let framedCancel: Data? = (try? JSONSerialization.data(
+                    withJSONObject: ["type": "cancel", "conversation_id": conversationID],
+                    options: [.sortedKeys]
+                )).map { var d = $0; d.append(0x0A); return d }
                 Self.controlWriteQueue.async {
-                    if let framedCancel {
-                        try? input.write(contentsOf: framedCancel)
-                    }
+                    if let framedCancel { try? input.write(contentsOf: framedCancel) }
                     try? input.close()
                 }
             }
-            let pid = process.processIdentifier
-            if pid > 0 {
-                let pgid = Darwin.getpgid(pid)
-                if pgid > 0, pgid != Darwin.getpgrp() {
-                    _ = Darwin.kill(-pgid, SIGINT)
-                }
-            }
+            Self.signalProcessGroup(pid: process.processIdentifier, signal: SIGINT)
             process.interrupt()
-            // Keep stdout and the continuation alive until Core publishes its
-            // canonical TurnCancelled event. A local synthetic terminal races
-            // the final journal commit and leaves persisted and visible state
-            // disagreeing after reload.
             cancellationEscalationTasks[conversationID]?.cancel()
             cancellationEscalationTasks[conversationID] = Task {
-                do {
-                    try await Task.sleep(for: .seconds(5))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled,
-                      self.processes[conversationID] === process,
-                      process.isRunning else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard !Task.isCancelled, self.processes[conversationID] === process, process.isRunning else { return }
                 let escalatedPID = process.processIdentifier
-                if escalatedPID > 0 {
-                    let pgid = Darwin.getpgid(escalatedPID)
-                    if pgid > 0, pgid != Darwin.getpgrp() {
-                        _ = Darwin.kill(-pgid, SIGKILL)
-                    }
-                    _ = Darwin.kill(escalatedPID, SIGKILL)
-                }
+                Self.signalProcessGroup(pid: escalatedPID, signal: SIGKILL)
+                if escalatedPID > 0 { _ = Darwin.kill(escalatedPID, SIGKILL) }
             }
         }
     }
@@ -1473,11 +1427,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         guard let process = processes[conversationID], process.isRunning,
               let input = controlInputs[conversationID] else { return false }
         let value = try JSONSerialization.jsonObject(with: JSONEncoder().encode(control))
-        var frame = try JSONSerialization.data(withJSONObject: [
-            "type": "goal_control", "session_id": conversationID, "control": value,
-        ], options: [.sortedKeys])
-        frame.append(0x0A)
-        try await Self.writeControlDataOffActor(frame, to: input)
+        try await writeControlFrame(["type": "goal_control", "session_id": conversationID, "control": value], to: input)
         return true
     }
 
@@ -1588,44 +1538,33 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         try await sendPermissionDecision(conversationID: conversationID, request: request, decision: request.instructionDecision(instruction))
     }
 
+    private static func permissionError(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "NolaMac.AgentHost.Permission", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private func removePendingPermissionRequest(conversationID: String, requestID: String) {
+        pendingPermissionRequests[conversationID]?.removeValue(forKey: requestID)
+        if pendingPermissionRequests[conversationID]?.isEmpty == true {
+            pendingPermissionRequests.removeValue(forKey: conversationID)
+        }
+    }
+
     private func sendPermissionDecision(conversationID: String, request: MacRemotePermissionRequest, decision: MacRemotePermissionDecision) async throws {
-        if request.nonce.hasPrefix("v2-") {
-            guard request.sessionID == conversationID else {
-                throw NSError(
-                    domain: "NolaMac.AgentHost.Permission",
-                    code: 1,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            String(localized: "The permission request belongs to a different conversation.")
-                    ]
-                )
-            }
-            guard let pendingRequest = pendingPermissionRequests[conversationID]?[request.id],
-                  pendingRequest == request else {
-                throw NSError(
-                    domain: "NolaMac.AgentHost.Permission",
-                    code: 5,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            String(localized: "The permission request is no longer pending.")
-                    ]
-                )
-            }
+        let isV2 = request.nonce.hasPrefix("v2-")
+        let sessionMatches = isV2 ? (request.sessionID == conversationID) : isAdmittedPermissionSession(request, conversationID: conversationID)
+        guard sessionMatches else {
+            throw Self.permissionError(1, String(localized: "The permission request belongs to a different conversation."))
+        }
+        guard let pendingRequest = pendingPermissionRequests[conversationID]?[request.id],
+              pendingRequest == request else {
+            throw Self.permissionError(5, String(localized: "The permission request is no longer pending."))
+        }
+        if isV2 {
             guard let process = processes[conversationID], process.isRunning,
                   let input = controlInputs[conversationID] else {
-                throw NSError(
-                    domain: "NolaMac.AgentHost.Permission",
-                    code: 2,
-                    userInfo: [
-                        NSLocalizedDescriptionKey:
-                            String(localized: "The agent permission input channel is no longer active.")
-                    ]
-                )
+                throw Self.permissionError(2, String(localized: "The agent permission input channel is no longer active."))
             }
-            var v2Payload: [String: Any] = [
-                "type": "permission_response",
-                "request_id": request.id,
-            ]
+            var v2Payload: [String: Any] = ["type": "permission_response", "request_id": request.id]
             switch decision.resolution {
             case .authorization(let allow, let scope):
                 v2Payload["allow"] = allow
@@ -1633,109 +1572,46 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     v2Payload["decision"] = "deny"
                     v2Payload["scope"] = "once"
                 } else {
-                    switch scope {
-                    case .once:
-                        v2Payload["decision"] = "allow_once"
-                        v2Payload["scope"] = "once"
-                    case .conversation:
-                        v2Payload["decision"] = "allow_session"
-                        v2Payload["scope"] = "session"
-                    case .always:
-                        v2Payload["decision"] = "allow_always"
-                        v2Payload["scope"] = "always"
+                    let mapping: (String, String) = switch scope {
+                    case .once: ("allow_once", "once")
+                    case .conversation: ("allow_session", "session")
+                    case .always: ("allow_always", "always")
                     }
+                    v2Payload["decision"] = mapping.0
+                    v2Payload["scope"] = mapping.1
                 }
             case .provideInstruction:
                 throw MacPermissionInstructionError.unsupported
             }
             try await writeControlFrame(v2Payload, to: input)
-            pendingPermissionRequests[conversationID]?.removeValue(forKey: request.id)
-            if pendingPermissionRequests[conversationID]?.isEmpty == true {
-                pendingPermissionRequests.removeValue(forKey: conversationID)
-            }
+            removePendingPermissionRequest(conversationID: conversationID, requestID: request.id)
             return
-        }
-        guard isAdmittedPermissionSession(request, conversationID: conversationID) else {
-            throw NSError(
-                domain: "NolaMac.AgentHost.Permission",
-                code: 1,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        String(localized: "The permission request belongs to a different conversation.")
-                ]
-            )
-        }
-        guard let pendingRequest = pendingPermissionRequests[conversationID]?[request.id],
-              pendingRequest == request else {
-            throw NSError(
-                domain: "NolaMac.AgentHost.Permission",
-                code: 5,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        String(localized: "The permission request is no longer pending.")
-                ]
-            )
         }
         guard let input = controlInputs[conversationID],
               let toolPlan = toolPlans[conversationID],
               let projectURL = projectURLs[conversationID],
               let executableURL = executableURLs[conversationID] else {
-            throw NSError(
-                domain: "NolaMac.AgentHost.Permission",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        String(localized: "The agent permission input channel is no longer active.")
-                ]
-            )
+            throw Self.permissionError(2, String(localized: "The agent permission input channel is no longer active."))
         }
         let policySessionID = request.isDelegatedSubagentRequest
             ? (admittedControlSessionID(conversationID: conversationID) ?? request.sessionID)
             : request.sessionID
         guard toolPlan.matchesPermissionChallenge(
-            toolId: request.toolName,
-            hostId: request.hostID,
-            clientId: request.clientID,
-            sessionId: policySessionID,
-            policyDigest: request.policyDigest,
-            manifestDigest: request.manifestDigest,
-            mcpDescriptorData: request.mcpDescriptorData
+            toolId: request.toolName, hostId: request.hostID, clientId: request.clientID,
+            sessionId: policySessionID, policyDigest: request.policyDigest,
+            manifestDigest: request.manifestDigest, mcpDescriptorData: request.mcpDescriptorData
         ) else {
-            throw NSError(
-                domain: "NolaMac.AgentHost.Permission",
-                code: 3,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        String(localized: "The permission request does not match the active tool plan.")
-                ]
-            )
+            throw Self.permissionError(3, String(localized: "The permission request does not match the active tool plan."))
         }
-        let freshPlan = try MacCoreToolPolicy.localPlan(
-            executableURL: executableURL,
-            projectURL: projectURL,
-            sessionId: conversationID
-        )
+        let freshPlan = try MacCoreToolPolicy.localPlan(executableURL: executableURL, projectURL: projectURL, sessionId: conversationID)
         guard freshPlan.sourceManifestId == toolPlan.sourceManifestId,
               freshPlan.matchesPermissionChallenge(
-                toolId: request.toolName,
-                hostId: request.hostID,
-                clientId: request.clientID,
-                sessionId: policySessionID,
-                policyDigest: freshPlan.output.policyDigest,
-                manifestDigest: freshPlan.output.manifestDigest,
-                mcpDescriptorData: request.mcpDescriptorData
+                toolId: request.toolName, hostId: request.hostID, clientId: request.clientID,
+                sessionId: policySessionID, policyDigest: freshPlan.output.policyDigest,
+                manifestDigest: freshPlan.output.manifestDigest, mcpDescriptorData: request.mcpDescriptorData
               ) else {
-            if case .authorization = decision.resolution {
-                cancel(conversationID: conversationID)
-            }
-            throw NSError(
-                domain: "NolaMac.AgentHost.Permission",
-                code: 4,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        String(localized: "The local agent tool manifest changed. Please retry the request.")
-                ]
-            )
+            if case .authorization = decision.resolution { cancel(conversationID: conversationID) }
+            throw Self.permissionError(4, String(localized: "The local agent tool manifest changed. Please retry the request."))
         }
         if request.mcpDescriptorData != nil {
             guard let launch = ownedLaunches[conversationID],
@@ -1745,12 +1621,8 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                 throw MacCoreToolPolicyError.stalePlan
             }
         }
-        let payload = decision.payload
-        try await writeControlFrame(payload, to: input)
-        pendingPermissionRequests[conversationID]?.removeValue(forKey: request.id)
-        if pendingPermissionRequests[conversationID]?.isEmpty == true {
-            pendingPermissionRequests.removeValue(forKey: conversationID)
-        }
+        try await writeControlFrame(decision.payload, to: input)
+        removePendingPermissionRequest(conversationID: conversationID, requestID: request.id)
     }
 
     func deleteSession(id: String) async throws {
@@ -2257,10 +2129,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     event = event.bindingCanonicalRun(currentRunID)
                     if !didLogFirstProtocolEvent {
                         didLogFirstProtocolEvent = true
-                        let elapsed = runStartedAt.duration(to: .now)
-                        let elapsedComponents = elapsed.components
-                        let latencyMilliseconds = elapsedComponents.seconds * 1_000
-                            + elapsedComponents.attoseconds / 1_000_000_000_000_000
                         await Logger.shared.log(
                             "Agent Host first protocol event",
                             level: .info,
@@ -2269,7 +2137,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                                 "conversation": String(request.conversationID.prefix(12)),
                                 "backend": request.executionBackend,
                                 "event": String(describing: event.kind),
-                                "latency_ms": String(latencyMilliseconds),
+                                "latency_ms": milliseconds(from: runStartedAt, to: .now),
                                 "locate_ms": milliseconds(from: runStartedAt, to: executableReadyAt),
                                 "deliverables_ms": milliseconds(from: executableReadyAt, to: deliverablesReadyAt),
                                 "tool_policy_ms": milliseconds(from: deliverablesReadyAt, to: toolPlanReadyAt),
@@ -2284,10 +2152,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                     }
                     if event.assistantJournalCursor != nil, !didLogFirstAssistantDelta {
                         didLogFirstAssistantDelta = true
-                        let elapsed = runStartedAt.duration(to: .now)
-                        let elapsedComponents = elapsed.components
-                        let latencyMilliseconds = elapsedComponents.seconds * 1_000
-                            + elapsedComponents.attoseconds / 1_000_000_000_000_000
                         await Logger.shared.log(
                             "Agent Host first committed assistant publication",
                             level: .info,
@@ -2295,7 +2159,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
                             metadata: [
                                 "conversation": String(request.conversationID.prefix(12)),
                                 "backend": request.executionBackend,
-                                "latency_ms": String(latencyMilliseconds),
+                                "latency_ms": milliseconds(from: runStartedAt, to: .now),
                             ]
                         )
                     }
@@ -3007,24 +2871,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         )
     }
 
-    #if DEBUG
-    func runCaptureWithExecutableForTesting(
-        executableURL: URL,
-        currentDirectoryURL: URL,
-        arguments: [String],
-        input: Data? = nil
-    ) async throws -> Data {
-        let environment = runtimeEnvironment(projectURL: currentDirectoryURL)
-        return try await Self.executeCapture(
-            executableURL: executableURL,
-            currentDirectoryURL: currentDirectoryURL,
-            arguments: arguments,
-            environment: environment,
-            input: input
-        )
-    }
-    #endif
-
     private func runtimeEnvironment(
         projectURL: URL,
         permissionMode: MacPermissionMode = .workspaceAuto,
@@ -3163,52 +3009,22 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             let sessionID = (object["session_id"] as? String) ?? conversationID
             let model = (object["model"] as? String) ?? ""
             return MacLocalAgentEvent(
-                kind: .status,
-                text: "",
-                title: "session_started",
-                detail: sessionID,
-                isError: false,
+                kind: .status, title: "session_started", detail: sessionID,
                 v2Event: .sessionStarted(sessionID: sessionID, model: model)
             )
         case "stream_reset":
-            return MacLocalAgentEvent(
-                kind: .status,
-                text: "",
-                title: "stream_reset",
-                detail: nil,
-                isError: false,
-                v2Event: .streamReset
-            )
+            return MacLocalAgentEvent(kind: .status, title: "stream_reset", v2Event: .streamReset)
         case "text_delta":
             let delta = (object["delta"] as? String) ?? ""
-            return MacLocalAgentEvent(
-                kind: .status,
-                text: delta,
-                title: nil,
-                detail: "v2_text_delta",
-                isError: false,
-                v2Event: .textDelta(delta)
-            )
+            return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_text_delta", v2Event: .textDelta(delta))
         case "reasoning_delta":
             let delta = (object["delta"] as? String) ?? ""
-            return MacLocalAgentEvent(
-                kind: .status,
-                text: delta,
-                title: nil,
-                detail: "v2_reasoning_delta",
-                isError: false,
-                v2Event: .reasoningDelta(delta)
-            )
+            return MacLocalAgentEvent(kind: .status, text: delta, detail: "v2_reasoning_delta", v2Event: .reasoningDelta(delta))
         case "tool_started":
             let callID = (object["call_id"] as? String) ?? UUID().uuidString
             let name = (object["name"] as? String) ?? "tool"
             return MacLocalAgentEvent(
-                kind: .toolStarted,
-                text: "",
-                title: name,
-                detail: nil,
-                isError: false,
-                toolCallID: callID,
+                kind: .toolStarted, title: name, toolCallID: callID,
                 v2Event: .toolStarted(callID: callID, name: name)
             )
         case "tool_finished":
@@ -3217,158 +3033,88 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             let isError = (object["is_error"] as? Bool) ?? false
             let summary = (object["summary"] as? String) ?? ""
             return MacLocalAgentEvent(
-                kind: .toolFinished,
-                text: summary,
-                title: name,
-                detail: summary,
-                isError: isError,
-                toolCallID: callID,
+                kind: .toolFinished, text: summary, title: name, detail: summary,
+                isError: isError, toolCallID: callID,
                 v2Event: .toolFinished(callID: callID, name: name, isError: isError, summary: summary)
             )
         case "compacted":
             let explicitSummary = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let summary: String
-            if let explicitSummary, !explicitSummary.isEmpty {
-                summary = explicitSummary
+            let summary: String = if let explicitSummary, !explicitSummary.isEmpty {
+                explicitSummary
             } else if let before = object["tokens_before"], let after = object["tokens_after"] {
-                summary = "Context compacted (\(before) → \(after) tokens)"
+                "Context compacted (\(before) → \(after) tokens)"
             } else if let after = object["tokens_after"] {
-                summary = "Context compacted (\(after) tokens)"
+                "Context compacted (\(after) tokens)"
             } else {
-                summary = "Context compacted"
+                "Context compacted"
             }
             return MacLocalAgentEvent(
-                kind: .status,
-                text: summary,
-                title: "compacted",
-                detail: summary,
-                isError: false,
+                kind: .status, text: summary, title: "compacted", detail: summary,
                 v2Event: .compacted(summary: summary)
             )
         case "ui_surface":
             let snapshotObject = object["snapshot"]
-            let snapshotJSON: String = {
-                guard let snapshotObject,
-                      JSONSerialization.isValidJSONObject(snapshotObject),
-                      let data = try? JSONSerialization.data(withJSONObject: snapshotObject, options: [.sortedKeys]),
-                      let text = String(data: data, encoding: .utf8) else {
-                    return "{}"
-                }
-                return text
-            }()
+            let snapshotJSON = jsonString(snapshotObject) ?? "{}"
             let phase = (snapshotObject as? [String: Any])?["phase"] as? String
             return MacLocalAgentEvent(
-                kind: .status,
-                text: snapshotJSON,
-                title: "ui_surface",
-                detail: phase,
-                isError: false,
+                kind: .status, text: snapshotJSON, title: "ui_surface", detail: phase,
                 v2Event: .uiSurface(snapshotJSON: snapshotJSON)
             )
         case "expert_reply", "room_reply":
             let payload = (object["reply"] as? [String: Any]) ?? object
-            let rawName = (payload["expert_name"] as? String)
-                ?? (payload["expertName"] as? String)
-                ?? (payload["name"] as? String)
-                ?? ""
-            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let expertName = trimmedName.isEmpty ? "Expert" : trimmedName
+            let rawName = optionalString(in: payload, keys: ["expert_name", "expertName", "name"]) ?? ""
+            let expertName = rawName.isEmpty ? "Expert" : rawName
             let content = (payload["content"] as? String)
                 ?? (payload["text"] as? String)
-                ?? (payload["reply"] as? String)
-                ?? ""
+                ?? (payload["reply"] as? String) ?? ""
             return MacLocalAgentEvent(
-                kind: .status,
-                text: content,
-                title: expertName,
-                detail: content,
-                isError: false,
+                kind: .status, text: content, title: expertName, detail: content,
                 v2Event: .expertReply(expertName: expertName, content: content)
             )
         case "permission_requested":
-            let requestID = (object["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
-            let tool = (object["tool"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "tool"
+            let requestID = optionalString(in: object, keys: ["request_id"]) ?? UUID().uuidString
+            let tool = optionalString(in: object, keys: ["tool"]) ?? "tool"
             let reason = (object["reason"] as? String) ?? ""
-            let argsJSON: String = {
-                guard let rawArgs = object["arguments"],
-                      JSONSerialization.isValidJSONObject(rawArgs),
-                      let data = try? JSONSerialization.data(withJSONObject: rawArgs, options: [.sortedKeys]),
-                      let text = String(data: data, encoding: .utf8) else {
-                    return ""
-                }
-                return text
-            }()
-            let rawPrefix = (object["suggested_prefix"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let suggestedPrefix = rawPrefix?.isEmpty == false ? rawPrefix : nil
+            let argsJSON = jsonString(object["arguments"]) ?? ""
+            let suggestedPrefix = optionalString(in: object, keys: ["suggested_prefix"])
             let request = MacRemotePermissionRequest(
                 id: requestID,
                 allowConversation: object["allow_session_grant"] as? Bool == true,
                 protocolVersion: MacRemotePermissionRequest.supportedProtocolVersion,
-                nonce: "v2-\(requestID)",
-                hostID: hostID,
-                clientID: clientID,
-                sessionID: conversationID,
-                toolName: tool,
-                arguments: argsJSON,
-                callID: requestID,
-                reason: reason,
+                nonce: "v2-\(requestID)", hostID: hostID, clientID: clientID,
+                sessionID: conversationID, toolName: tool, arguments: argsJSON,
+                callID: requestID, reason: reason,
                 message: reason.isEmpty ? "Allow \(tool)?" : reason,
-                expiresAt: nil,
-                suggestedPrefix: suggestedPrefix
+                expiresAt: nil, suggestedPrefix: suggestedPrefix
             )
             return MacLocalAgentEvent(
-                kind: .permissionRequested,
-                text: reason,
-                title: tool,
-                detail: reason,
-                isError: false,
-                toolCallID: requestID,
-                permissionRequest: request,
+                kind: .permissionRequested, text: reason, title: tool, detail: reason,
+                toolCallID: requestID, permissionRequest: request,
                 v2Event: .permissionRequested(requestID: requestID, tool: tool, reason: reason, argumentsJSON: argsJSON)
             )
         case "user_question":
-            let requestID = (object["request_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+            let requestID = optionalString(in: object, keys: ["request_id"]) ?? UUID().uuidString
             let questionText = (object["question"] as? String) ?? ""
             let rawOptions = (object["options"] as? [String]) ?? []
-            let mappedOptions = rawOptions.enumerated().map { index, label in
-                MacRemoteUserInputOption(id: "opt-\(index)", label: label, detail: "")
-            }
             let question = MacRemoteUserInputQuestion(
-                id: requestID,
-                prompt: questionText,
-                options: mappedOptions,
-                allowsFreeform: true,
-                required: true,
-                maxTextCharacters: 4096
+                id: requestID, prompt: questionText,
+                options: rawOptions.enumerated().map { MacRemoteUserInputOption(id: "opt-\($0)", label: $1, detail: "") },
+                allowsFreeform: true, required: true, maxTextCharacters: 4096
             )
             let userInput = MacRemoteUserInputRequest(
-                id: requestID,
-                conversationID: conversationID,
-                runID: runID ?? conversationID,
-                sessionID: conversationID,
-                revision: 1,
-                schemaDigest: "",
-                state: "open",
-                questions: [question]
+                id: requestID, conversationID: conversationID, runID: runID ?? conversationID,
+                sessionID: conversationID, revision: 1, schemaDigest: "", state: "open", questions: [question]
             )
             return MacLocalAgentEvent(
-                kind: .userInputRequested,
-                text: questionText,
-                title: "user_question",
-                detail: rawOptions.joined(separator: ", "),
-                isError: false,
-                userInputRequest: userInput,
+                kind: .userInputRequested, text: questionText, title: "user_question",
+                detail: rawOptions.joined(separator: ", "), userInputRequest: userInput,
                 v2Event: .userQuestion(requestID: requestID, question: questionText, options: rawOptions)
             )
         case "turn_completed" where object["protocol_version"] == nil:
             let sessionID = (object["session_id"] as? String) ?? conversationID
             let finalText = (object["final_text"] as? String) ?? ""
             return MacLocalAgentEvent(
-                kind: .finished,
-                text: finalText,
-                title: nil,
-                detail: "v2_turn_completed",
-                isError: false,
+                kind: .finished, text: finalText, detail: "v2_turn_completed",
                 v2Event: .turnCompleted(sessionID: sessionID, finalText: finalText)
             )
         default:
@@ -3385,24 +3131,14 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
             let message = optionalString(in: object, keys: ["message", "error", "detail", "reason"])
                 ?? String(localized: "Response failed", table: "Chat")
             return MacLocalAgentEvent(
-                kind: .failed,
-                text: message,
-                title: type,
-                detail: message,
-                isError: true,
-                terminalReason: message,
-                v2Event: .turnFailed(message: message)
+                kind: .failed, text: message, title: type, detail: message,
+                isError: true, terminalReason: message, v2Event: .turnFailed(message: message)
             )
         case "turn_cancelled" where object["protocol_version"] == nil:
             let reason = optionalString(in: object, keys: ["reason", "message", "detail"])
             return MacLocalAgentEvent(
-                kind: .cancelled,
-                text: "",
-                title: "turn_cancelled",
-                detail: reason,
-                isError: false,
-                terminalReason: reason,
-                v2Event: .turnCancelled(reason: reason)
+                kind: .cancelled, title: "turn_cancelled", detail: reason,
+                terminalReason: reason, v2Event: .turnCancelled(reason: reason)
             )
         default:
             return decodeV2StreamEvent(object: object, type: type, conversationID: conversationID)
@@ -3484,8 +3220,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
         return MacLocalAgentEvent(
             kind: status == .failed ? .failed : (status == .cancelled ? .cancelled : .finished),
-            text: "",
-            title: nil,
             detail: terminal.reason,
             isError: status == .failed,
             terminalReason: terminal.reason,
@@ -3507,10 +3241,7 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
         return MacLocalAgentEvent(
             kind: .status,
-            text: "",
             title: update.task.currentStep,
-            detail: nil,
-            isError: false,
             eventID: "core-task:\(update.taskProjectionRevision):\(update.task.id)",
             coreTaskUpdate: update
         )
@@ -3538,10 +3269,6 @@ actor MacAgentHostRuntime: MacLocalAgentRuntime {
         }
         return MacLocalAgentEvent(
             kind: .status,
-            text: "",
-            title: nil,
-            detail: nil,
-            isError: false,
             eventID: "core-permission:\(update.permissionProjectionRevision)",
             corePermissionProjection: update
         )

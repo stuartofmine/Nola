@@ -963,33 +963,6 @@ pub(super) fn issue_browser_session(sessions: &Mutex<BTreeMap<String, i64>>) -> 
     session_tok
 }
 
-// --- OAuth PKCE / Device-Code Flow State ---
-
-#[derive(Debug, Clone)]
-pub(super) struct OAuthFlowState {
-    pub(super) request_id: String,
-    pub(super) account_id: String,
-    pub(super) provider: String,
-    pub(super) method: i64,
-    pub(super) state: String,
-    pub(super) csrf_state: String,
-    pub(super) code_challenge: String,
-    pub(super) authorization_url: Option<String>,
-    pub(super) verification_url: Option<String>,
-    pub(super) user_code: Option<String>,
-    pub(super) callback_mode: Option<String>,
-    pub(super) instructions: Option<String>,
-    pub(super) poll_interval_seconds: Option<u64>,
-    pub(super) cancellation_confirmed: Option<bool>,
-    pub(super) expires_at_ms: i64,
-}
-
-pub(super) fn generate_pkce_pair() -> (String, String) {
-    let verifier = base64url_encode(&random_bytes_32());
-    let challenge = base64url_encode(&Sha256::digest(verifier.as_bytes()));
-    (verifier, challenge)
-}
-
 // =============================================================================
 // Self-contained RFC 4648 Base64/Base64URL + NIST AES-256-GCM (`aes-gcm-v1`)
 // =============================================================================

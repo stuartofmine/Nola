@@ -14,69 +14,9 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
     let contextUsage: ContextUsage
     let surface: Surface
 
-    struct Message: Decodable, Equatable, Sendable {
-        let messageID: String
-        let role: Role
-        let state: MessageState
-        let revision: UInt64
-        let createdAtMs: Int64
-        let error: String?
-        let parts: [Part]
-        let attachmentPayload: String?
-        let replyAttribution: AppleReplyAttribution?
-
-        private enum CodingKeys: String, CodingKey {
-            case role, state, revision, parts, error
-            case messageID = "message_id"
-            case createdAtMs = "created_at_ms"
-            case attachmentPayload = "attachment_payload"
-            case replyAttribution = "reply_attribution"
-            case replyAttributionCamel = "replyAttribution"
-        }
-
-        init(from decoder: Decoder) throws {
-            let v = try decoder.container(keyedBy: CodingKeys.self)
-            messageID = try v.decode(String.self, forKey: .messageID)
-            role = try v.decode(Role.self, forKey: .role)
-            state = try v.decode(MessageState.self, forKey: .state)
-            revision = try v.decode(UInt64.self, forKey: .revision)
-            createdAtMs = try v.decode(Int64.self, forKey: .createdAtMs)
-            error = try v.decodeIfPresent(String.self, forKey: .error)
-            parts = try v.decode([Part].self, forKey: .parts)
-            attachmentPayload = try v.decodeIfPresent(String.self, forKey: .attachmentPayload)
-            let decodedAttribution = try v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttribution)
-                ?? v.decodeIfPresent(AppleReplyAttribution.self, forKey: .replyAttributionCamel)
-            replyAttribution = decodedAttribution?.isDefaultNola == true ? nil : decodedAttribution
-            for case .tool(let tool) in parts {
-                if let owner = tool.fullOutput, owner.messageID != messageID || owner.partID != tool.partID || owner.toolCallID != tool.toolCallID {
-                    throw DecodingError.dataCorruptedError(forKey: .parts, in: v, debugDescription: "Full output belongs to a foreign message, Part or tool call")
-                }
-            }
-        }
-    }
-
+    typealias Message = AppleConversationProjectionV1.Message<Part>
     typealias Role = AppleConversationProjectionV1.Role
-
-    enum MessageState: String, Decodable, Equatable, Sendable {
-        case pending, running, completed, cancelled, failed
-
-        init(from decoder: Decoder) throws {
-            let raw = try decoder.singleValueContainer().decode(String.self)
-            switch raw {
-            case "final": self = .completed
-            default:
-                guard let value = Self(rawValue: raw) else {
-                    throw DecodingError.dataCorrupted(
-                        DecodingError.Context(
-                            codingPath: decoder.codingPath,
-                            debugDescription: "Cannot initialize MessageState from invalid String value \(raw)"
-                        )
-                    )
-                }
-                self = value
-            }
-        }
-    }
+    typealias MessageState = AppleConversationProjectionV1.MessageState
 
     typealias ActivityState = AppleConversationProjectionV1.ActivityState
     typealias AffectedResource = AppleConversationProjectionV1.AffectedResource
@@ -107,7 +47,7 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
         }
     }
 
-    enum Part: Decodable, Equatable, Sendable {
+    enum Part: Decodable, Equatable, Sendable, AppleProjectionPartOwnershipCheckable {
         /// Read-only journal detail; never a live execution or permission Part.
         case journalDetail(id: String, revision: UInt64, kind: String, title: String, content: String)
         case historical(id: String, revision: UInt64, projection: HistoricalProjection)
@@ -145,6 +85,11 @@ nonisolated struct IOSConversationProjectionV1: Decodable, Equatable, Sendable {
             case .uiSurface(let value): return value.partID
             case .uiAction(let value): return value.partID
             }
+        }
+
+        func matchesMessageOwner(_ messageID: String) -> Bool {
+            guard case .tool(let tool) = self, let owner = tool.fullOutput else { return true }
+            return owner.messageID == messageID && owner.partID == tool.partID && owner.toolCallID == tool.toolCallID
         }
 
         private enum CodingKeys: String, CodingKey {

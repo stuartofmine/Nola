@@ -226,8 +226,6 @@ import com.nola.core.AgentCoreTaskHandle
 import com.nola.core.AgentCoreTaskGuidanceQueue
 import com.nola.core.AgentCoreTaskKind
 import com.nola.core.AgentCoreTaskState
-import com.nola.core.AgentCoreSkillRun
-import com.nola.core.AgentCoreSkillRunStatus
 import com.nola.core.PersonalIntelligenceCore
 import com.nola.data.health.AndroidHealthDataSource
 import com.nola.domain.model.ChatRole
@@ -2034,45 +2032,33 @@ internal fun ChatScreen(
                     }
                     val isExternalRuntime = state.currentExecutionBackend != "nola"
                     val isDarkTheme = NolaColors.isDark
-                    val runtimeAccent = when (state.currentExecutionBackend) {
+                    val primaryColor = MaterialTheme.colorScheme.primary
+                    fun backendAccentColor(id: String): Color = when (id) {
                         "codex" -> if (isDarkTheme) Color(0xFF2DD4BF) else Color(0xFF0D9488)
                         "claude_code" -> if (isDarkTheme) Color(0xFFE88B68) else Color(0xFFC96442)
                         "antigravity" -> if (isDarkTheme) Color(0xFF818CF8) else Color(0xFF4F46E5)
                         "opencode" -> if (isDarkTheme) Color(0xFFA5B4FC) else Color(0xFF6366F1)
-                        else -> MaterialTheme.colorScheme.primary
+                        else -> primaryColor
                     }
+                    val runtimeAccent = backendAccentColor(state.currentExecutionBackend)
                     if (showRuntimeSheet && state.executionBackends.isNotEmpty()) {
                         ModalBottomSheet(
                             onDismissRequest = { showRuntimeSheet = false },
                             containerColor = MaterialTheme.colorScheme.surface,
                         ) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                                    .navigationBarsPadding(),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).navigationBarsPadding(),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                Text(
-                                    text = activeBackend?.displayName ?: "Nola",
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
+                                Text(activeBackend?.displayName ?: "Nola", style = MaterialTheme.typography.titleMedium)
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     state.executionBackends.forEach { backend ->
                                         val selected = backend.id == state.currentExecutionBackend
                                         val enabled = backend.availabilityState == com.nola.data.remote.dto.ExecutionBackendAvailability.Available
-                                        val chipTone = when (backend.id) {
-                                            "codex" -> if (isDarkTheme) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-                                            "claude_code" -> if (isDarkTheme) Color(0xFFE88B68) else Color(0xFFC96442)
-                                            "antigravity" -> if (isDarkTheme) Color(0xFF818CF8) else Color(0xFF4F46E5)
-                                            "opencode" -> if (isDarkTheme) Color(0xFFA5B4FC) else Color(0xFF6366F1)
-                                            else -> MaterialTheme.colorScheme.primary
-                                        }
+                                        val chipTone = backendAccentColor(backend.id)
                                         Surface(
                                             onClick = {
                                                 if (enabled) {
@@ -2089,23 +2075,14 @@ internal fun ChatScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(if (enabled) chipTone else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                                                )
+                                                Box(Modifier.size(6.dp).clip(CircleShape).background(if (enabled) chipTone else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)))
                                                 Text(
-                                                    text = backend.displayName,
+                                                    backend.displayName,
                                                     style = MaterialTheme.typography.labelLarge,
                                                     color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                                 )
                                                 backend.version?.takeIf { it.isNotBlank() && backend.id != "nola" }?.let { ver ->
-                                                    Text(
-                                                        text = "v$ver",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
+                                                    Text("v$ver", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 }
                                             }
                                         }
@@ -2120,29 +2097,16 @@ internal fun ChatScreen(
                                             Surface(
                                                 onClick = { selectedExternalModelId = m.id },
                                                 shape = RoundedCornerShape(12.dp),
-                                                color = if (isSelected) runtimeAccent.copy(alpha = 0.10f)
-                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                                color = if (isSelected) runtimeAccent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                                             ) {
                                                 Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
-                                                    Text(
-                                                        text = m.displayName,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f),
-                                                    )
+                                                    Text(m.displayName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                                     m.contextWindow?.takeIf { it > 0 }?.let { ctx ->
-                                                        Text(
-                                                            text = "${ctx / 1000}k",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
+                                                        Text("${ctx / 1000}k", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                     }
                                                 }
                                             }
@@ -2152,24 +2116,15 @@ internal fun ChatScreen(
                                         it.id == selectedExternalModelId || it.id == activeBackend?.defaultModelId
                                     }?.reasoningEfforts ?: backendModels.firstOrNull()?.reasoningEfforts.orEmpty()
                                     if (modelEfforts.isNotEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
+                                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             modelEfforts.forEach { level ->
-                                                val isDefault = level.equals(
-                                                    activeBackend?.defaultReasoningEffort,
-                                                    ignoreCase = true,
-                                                )
+                                                val isDefault = level.equals(activeBackend?.defaultReasoningEffort, ignoreCase = true)
                                                 Surface(
                                                     shape = RoundedCornerShape(999.dp),
-                                                    color = if (isDefault) runtimeAccent.copy(alpha = 0.14f)
-                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                    color = if (isDefault) runtimeAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                                 ) {
                                                     Text(
-                                                        text = level,
+                                                        level,
                                                         style = MaterialTheme.typography.labelMedium,
                                                         color = if (isDefault) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -2179,14 +2134,12 @@ internal fun ChatScreen(
                                         }
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
                     }
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2196,121 +2149,47 @@ internal fun ChatScreen(
                                     ?: activeBackend?.models?.firstOrNull { it.id == activeBackend.defaultModelId }?.displayName
                                     ?: activeBackend?.defaultModelId
                             } else null
-                            val pillLabel = listOfNotNull(
-                                activeBackend?.displayName ?: "Nola",
-                                activeModelLabel,
-                            ).joinToString(" · ")
-                            Surface(
-                                onClick = { showRuntimeSheet = true },
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Transparent,
+                            val pillLabel = listOfNotNull(activeBackend?.displayName ?: "Nola", activeModelLabel).joinToString(" · ")
+                            ComposerToolbarPill(
+                                label = pillLabel,
+                                labelColor = if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurface,
+                                showChevron = true,
                                 modifier = Modifier.testTag("chat.composer.runtime.pill"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                                    )
-                                    Text(
-                                        text = pillLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 132.dp),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
+                                onClick = { showRuntimeSheet = true },
+                                leading = {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (isExternalRuntime) runtimeAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)))
+                                },
+                            )
                         }
                         if (isWebHostModel) {
-                            // Workspace pill (vector folder icon, zero raw emoji)
-                            val wsFallback = stringResource(
-                                if (state.hostWorkspaceIsScratch) R.string.host_workspace_sandbox_badge
-                                else R.string.host_workspace_pill_default
-                            )
-                            val wsLabel = com.nola.ui.components.hostWorkspaceCompactPath(
-                                state.hostWorkspaceRoot,
-                                wsFallback,
-                            )
-                            Surface(
+                            val wsFallback = stringResource(if (state.hostWorkspaceIsScratch) R.string.host_workspace_sandbox_badge else R.string.host_workspace_pill_default)
+                            ComposerToolbarPill(
+                                label = com.nola.ui.components.hostWorkspaceCompactPath(state.hostWorkspaceRoot, wsFallback),
+                                showChevron = true,
+                                modifier = Modifier.testTag("chat.host.workspace.pill"),
                                 onClick = {
                                     hostSheetInitialTab = 0
                                     showHostWorkspaceSheet = true
                                     viewModel.browseHostWorkspaceDirectories(null)
                                 },
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Transparent,
-                                modifier = Modifier.testTag("chat.host.workspace.pill"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.nola_folder),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = wsLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 132.dp),
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            }
+                                leading = {
+                                    Icon(painterResource(R.drawable.nola_folder), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                                },
+                            )
                         }
                         if (state.hostGoalInProgress) {
-                            Surface(
-                                onClick = { inspector = ConversationInspector.Progress },
-                                shape = RoundedCornerShape(999.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            ComposerToolbarPill(
+                                label = stringResource(R.string.inspector_progress),
+                                labelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .heightIn(min = 44.dp)
-                                    .testTag("chat.composer.goalProgress"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.nola_goal),
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.inspector_progress),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
+                                maxLabelWidth = androidx.compose.ui.unit.Dp.Unspecified,
+                                modifier = Modifier.heightIn(min = 44.dp).testTag("chat.composer.goalProgress"),
+                                onClick = { inspector = ConversationInspector.Progress },
+                                leading = {
+                                    Icon(painterResource(R.drawable.nola_goal), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                },
+                            )
                         }
                     }
                 },
@@ -2707,9 +2586,6 @@ internal fun ChatTranscript(
     // orderedRuns/orderedTasks materialize their full projection. Build the
     // owner index once per authoritative projection so each visible message
     // does an O(1) lookup while answer text is streaming.
-    val skillRunsByOwnerTurn = remember(state.coreSkillProjection) {
-        state.coreSkillProjection.orderedRuns.groupBy { it.ownerParentTurnId }
-    }
     val taskHandlesById = remember(state.coreTaskProjection) {
         state.coreTaskProjection.orderedTasks.associateBy { it.id }
     }
@@ -3007,7 +2883,6 @@ internal fun ChatTranscript(
                             emptyList()
                         },
                         liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
-                        skillRuns = ownerTurnId?.let(skillRunsByOwnerTurn::get).orEmpty(),
                         taskHandles = canonicalTaskHandles(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById),
                         taskGuidance = state.coreTaskProjection.guidance,
                         conversationId = state.conversationId,
@@ -4310,7 +4185,6 @@ fun MessageBubble(
     thinkingEnabled: Boolean = true,
     liveToolEvents: List<HostAgentToolEvent> = emptyList(),
     liveAnswerSources: List<AnswerSource> = emptyList(),
-    skillRuns: List<AgentCoreSkillRun> = emptyList(),
     taskHandles: List<AgentCoreTaskHandle> = emptyList(),
     taskGuidance: Map<String, AgentCoreTaskGuidanceQueue> = emptyMap(),
     conversationId: String? = null,
@@ -4349,8 +4223,7 @@ fun MessageBubble(
                 .filter { it.id == surfaceCurrentToolCallId }
         else -> archivedHostToolEvents
     }
-    val skillToolEventIds = skillRuns.mapTo(mutableSetOf()) { "core-skill:${it.runId}" }
-    val visibleHostToolEvents = hostToolEvents.filterNot { it.id in skillToolEventIds }
+    val visibleHostToolEvents = hostToolEvents
     val hasCanonicalActivities = message.canonicalParts.any {
         it is ConversationProjectionV1.Part.Tool ||
             (it is ConversationProjectionV1.Part.Reasoning && thinkingEnabled && !it.summary.isNullOrBlank())
@@ -4373,7 +4246,7 @@ fun MessageBubble(
     val expertPadding = if (LocalConfiguration.current.screenWidthDp < 360) 12.dp else 14.dp
     val compactExpertWidth = if (assistantContainerColor != null && thinking.isBlank() &&
         !isRetryingModel && !isCompactingContext && visibleHostToolEvents.isEmpty() &&
-        skillRuns.isEmpty() && taskHandles.isEmpty() && answerSources.isEmpty() &&
+        taskHandles.isEmpty() && answerSources.isEmpty() &&
         message.canonicalParts.all { it is ConversationProjectionV1.Part.Text }) {
         expertReplyBubbleWidth(visibleText, expertPadding)
     } else null
@@ -4577,7 +4450,6 @@ fun MessageBubble(
                                 executionAnswer(message.canonicalParts, message.text).isBlank() &&
                                 !isRetryingModel && !isCompactingContext &&
                                 visibleHostToolEvents.isEmpty() &&
-                                skillRuns.isEmpty() &&
                                 taskHandles.isEmpty()
                         )
                     )
@@ -4632,7 +4504,6 @@ fun MessageBubble(
                                 is ConversationProjectionV1.Part.ModelAttempt -> ModelAttemptDisclosures(listOf(part))
                                 is ConversationProjectionV1.Part.Source, is ConversationProjectionV1.Part.Citation -> Unit
                                 is ConversationProjectionV1.Part.Attachment -> CanonicalSourceCards(listOf(part), onReadText)
-                                is ConversationProjectionV1.Part.Skill -> AgentCoreSkillRunList(skillRuns.filter { it.runId == part.runId }, Modifier.fillMaxWidth(), live = isStreaming)
                                 is ConversationProjectionV1.Part.Task -> AgentCoreTaskList(
                                     tasks = taskHandles.filter { it.id == part.taskId },
                                     loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.meta?.get("nola.canonicalMessageID") ?: message.id, before) } },
@@ -4645,7 +4516,6 @@ fun MessageBubble(
                     } }
                 } else {
                     if (visibleHostToolEvents.isNotEmpty()) HostToolTimeline(visibleHostToolEvents, Modifier.fillMaxWidth(), isLive = isStreaming)
-                    if (skillRuns.isNotEmpty()) AgentCoreSkillRunList(skillRuns, Modifier.fillMaxWidth(), live = isStreaming)
                     if (taskHandles.isNotEmpty()) AgentCoreTaskList(tasks = taskHandles, controls = emptyMap(),
                         loadDetail = loadTaskDetail?.let { loader -> { task, before -> loader(task, message.id, before) } },
                         recovery = taskRecovery?.let { action -> { task, decision, submit -> action(task, message.id, decision, submit) } },
@@ -4813,46 +4683,6 @@ private fun ModelAttemptDisclosures(parts: List<ConversationProjectionV1.Part>) 
             }
         }
     }
-}
-
-@Composable
-private fun AgentCoreSkillRunList(
-    runs: List<AgentCoreSkillRun>,
-    modifier: Modifier = Modifier,
-    live: Boolean = false,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        runs.forEach { run ->
-            AgentCoreSkillRunCard(run = run, live = live)
-        }
-    }
-}
-
-@Composable
-private fun AgentCoreSkillRunCard(run: AgentCoreSkillRun, live: Boolean) {
-    var details by remember(run.runId) { mutableStateOf(false) }
-    val incomplete = !live && !run.status.isTerminal
-    val name = if (run.skillId == "conduct-deep-research" && (run.displayName.isBlank() || run.displayName == run.skillId))
-        stringResource(R.string.chat_skill_deep_research) else run.displayName.ifBlank { run.skillId }
-    val label = if (incomplete) R.string.chat_skill_run_incomplete else when (run.status) {
-        AgentCoreSkillRunStatus.Running -> R.string.chat_skill_run_running
-        AgentCoreSkillRunStatus.WaitingForCatalog -> R.string.chat_skill_run_waiting
-        AgentCoreSkillRunStatus.Completed -> R.string.chat_skill_run_completed
-        AgentCoreSkillRunStatus.Failed -> R.string.chat_skill_run_failed
-        AgentCoreSkillRunStatus.Cancelled -> R.string.chat_skill_run_cancelled
-    }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(stringResource(label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        androidx.compose.material3.IconButton(onClick = { details = true }) {
-            Icon(Icons.Filled.Info, stringResource(R.string.canonical_details), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-    if (details) NolaAlertDialog(onDismissRequest = { details = false }, title = { Text(name) },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.chat_skill_run_usage, run.usage.modelTurns, run.usage.toolCalls, run.usage.elapsedMillis / 1000))
-            run.failure?.takeIf(String::isNotBlank)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        } }, confirmButton = { TextButton(onClick = { details = false }) { Text(stringResource(R.string.common_done)) } })
 }
 
 @Composable
@@ -5849,42 +5679,55 @@ private fun V2WorkspaceReviewSheet(
                     }
                 }
             }
-            if (review.stagedDiff.isNotBlank()) {
-                NolaCard {
-                    Text(
-                        text = stringResource(R.string.chat_v2_workspace_review_staged),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = review.stagedDiff,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    )
-                }
-            }
-            if (review.unstagedDiff.isNotBlank()) {
-                NolaCard {
-                    Text(
-                        text = stringResource(R.string.chat_v2_workspace_review_unstaged),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = review.unstagedDiff,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    )
+            listOf(
+                R.string.chat_v2_workspace_review_staged to review.stagedDiff,
+                R.string.chat_v2_workspace_review_unstaged to review.unstagedDiff,
+            ).forEach { (titleRes, diff) ->
+                if (diff.isNotBlank()) {
+                    NolaCard {
+                        Text(stringResource(titleRes), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(diff, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
                 }
             }
             if (review.truncated) {
-                Text(
-                    text = stringResource(R.string.chat_v2_workspace_review_truncated),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(stringResource(R.string.chat_v2_workspace_review_truncated), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(modifier = Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ComposerToolbarPill(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
+    containerColor: Color = Color.Transparent,
+    border: BorderStroke? = null,
+    maxLabelWidth: androidx.compose.ui.unit.Dp = 132.dp,
+    showChevron: Boolean = false,
+    leading: @Composable () -> Unit,
+) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(999.dp), color = containerColor, border = border, modifier = modifier) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            leading()
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (maxLabelWidth != androidx.compose.ui.unit.Dp.Unspecified) Modifier.widthIn(max = maxLabelWidth) else Modifier,
+            )
+            if (showChevron) {
+                Icon(Icons.Filled.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+            }
         }
     }
 }

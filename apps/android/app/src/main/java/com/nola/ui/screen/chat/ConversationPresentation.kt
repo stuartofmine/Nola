@@ -1,7 +1,6 @@
 package com.nola.ui.screen.chat
 
 import com.nola.agent.trace.AgentTraceProjection
-import com.nola.core.AgentCoreSkillRuntimeProjection
 import com.nola.core.AgentCoreTaskProjection
 import com.nola.core.AndroidAgentPermissionMode
 import com.nola.domain.model.ConversationGenerationOverride
@@ -46,7 +45,6 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     permissionMode = defaultPermission,
     permissionSaving = false,
     permissionSaveFailed = false,
-    permissionCommitRevision = 0,
     permissionPolicyRunId = null,
     permissionPolicyRevision = 0,
     remotePermissionPolicy = null,
@@ -60,13 +58,11 @@ internal fun ChatUiState.newConversationPresentation(defaultPermission: AndroidA
     conversationWiki = "",
     selectedDataSourceIds = emptyList(),
     selectableSourceIds = emptySet(),
-    agentCoreSnapshot = null,
     agentPermissionRequest = null,
     agentPermissionAction = null,
     answerSources = emptyList(),
     hostTaskList = null,
     coreTaskProjection = AgentCoreTaskProjection(),
-    coreSkillProjection = AgentCoreSkillRuntimeProjection(),
     traceProjection = AgentTraceProjection(),
     userQuestionQueue = emptyList(),
     submittingUserQuestionId = null,

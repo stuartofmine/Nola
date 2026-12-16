@@ -1,12 +1,12 @@
 export function safeLoginNext(value: string | null): string {
     const raw = value ?? '';
     const next = raw.trim();
-    if (!next.startsWith('/') || next.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(raw)) return '/dashboard';
+    if (!next.startsWith('/') || next.startsWith('//') || /[\\\u0000-\u001f\u007f]/.test(raw)) return '/chat';
     try {
         const url = new URL(next, 'https://nola.invalid');
-        if (url.origin !== 'https://nola.invalid' || url.pathname.startsWith('//') || url.pathname.startsWith('/login') || url.pathname === '/api' || url.pathname.startsWith('/api/')) return '/dashboard';
+        if (url.origin !== 'https://nola.invalid' || url.pathname.startsWith('//') || url.pathname.startsWith('/login') || url.pathname === '/api' || url.pathname.startsWith('/api/')) return '/chat';
         return url.pathname + url.search + url.hash;
-    } catch { return '/dashboard'; }
+    } catch { return '/chat'; }
 }
 
 export function isLoopbackHostname(hostname?: string): boolean {

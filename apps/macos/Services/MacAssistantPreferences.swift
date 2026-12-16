@@ -4,26 +4,6 @@
 
 import Foundation
 
-struct MacStructuredMemoryRecord: Codable, Equatable, Identifiable {
-    let id: String
-    var namespace: String
-    var scope: String
-    var kind: String
-    var content: String
-    var confidence: Double
-    var provenanceKind: String
-    var sourceReference: String?
-    var observedAt: Date?
-    var createdAt: Date
-    var updatedAt: Date
-    var retention: String
-    var expiresAt: Date?
-    var supersedes: [String]
-    var tags: [String]
-    var contentHash: String?
-    var previousVersionID: String?
-}
-
 nonisolated enum MacProductSettingKeys {
     static let memoryEnabled = "assistant.memory.enabled"
     static let userPreferences = "assistant.user_preferences"

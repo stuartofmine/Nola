@@ -581,41 +581,17 @@ pub(super) fn handle_update_cmd(args: &[String]) -> Result<u8, String> {
             if target_filter.is_none() {
                 target_filter = positional.get(2).cloned();
             }
-            let source_bytes = fs::read(&src)
-                .map_err(|e| format!("failed to read source '{}': {e}", src.display()))?;
-            let feed_bytes = fs::read(&feed)
-                .map_err(|e| format!("failed to read feed '{}': {e}", feed.display()))?;
-            let verified = verify_signed_feed_bytes(&source_bytes, &feed_bytes)?;
-            if let Some(ref target) = target_filter {
-                let found = verified.arr_any(&["targets"])
-                    .is_some_and(|arr| {
-                        arr.iter().any(|t| {
-                            t.str_any(&["target"]) == Some(target.as_str())
-                        })
-                    });
-                if !found {
-                    return Err(format!(
-                        "signed feed verified, but does not contain target '{target}'"
-                    ));
-                }
-            }
+            let verified = crate::updater_control::verify_feed_files(
+                &src,
+                &feed,
+                target_filter.as_deref(),
+            )?;
             println!("{}", serde_json::to_string_pretty(&verified).unwrap());
             Ok(0)
         }
         Some("download") => {
             if let [_, directory] = args {
-                let directory = Path::new(directory);
-                if !directory.is_absolute() {
-                    return Err("usage: nola update download <absolute-directory>".into());
-                }
-                let update = check_for_update("", env!("CARGO_PKG_VERSION"))?;
-                let artifact = update.latest.ok_or(update.status)?;
-                if artifact.kind == "store" {
-                    return Err(format!("Store: {}", artifact.download_url));
-                }
-                let receipt = nola_modules::updater::download_update_package_with_size(
-                    &artifact.download_url, &artifact.sha256, artifact.size, directory,
-                )?;
+                let receipt = crate::updater_control::download_latest_to_dir(Path::new(directory))?;
                 println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
                 return Ok(0);
             }

@@ -12,12 +12,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-internal fun isModelOutputLimitFinishReason(finishReason: String): Boolean =
-    when (finishReason.trim().lowercase()) {
-        "length", "max_tokens", "max_output_tokens", "token_limit" -> true
-        else -> false
-    }
-
 internal suspend fun Flow<com.nola.llm.LlmStreamEvent>.collectThroughProtocolCompletion(
     action: suspend (com.nola.llm.LlmStreamEvent) -> Unit,
 ) {
@@ -68,12 +62,6 @@ internal class AgentNativeToolCallAccumulator(
             capabilityId = buffer.capabilityId,
             argumentsDelta = pending,
         )
-    }
-
-    fun append(callId: String, capabilityId: String, argumentsDelta: String) {
-        val existingIndex = buffers.entries.firstOrNull { it.value.callId == callId }?.key
-        val index = existingIndex ?: ((buffers.keys.maxOrNull() ?: -1) + 1)
-        append(index, callId, capabilityId, argumentsDelta)
     }
 
     fun completedCalls(): List<JsonObject> = buffers.values.map { buffer ->

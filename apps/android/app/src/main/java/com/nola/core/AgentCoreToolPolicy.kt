@@ -22,13 +22,7 @@ enum class AndroidAgentExecutionMode(
 ) {
     DeviceLocal("device_local", setOf("device"), true),
     HostRemote("host_remote", setOf("agent_host"), false),
-    Hybrid("hybrid", setOf("device", "agent_host"), true);
-
-    companion object {
-        fun fromWireValue(value: String): AndroidAgentExecutionMode? = entries.firstOrNull {
-            it.wireValue == value
-        }
-    }
+    Hybrid("hybrid", setOf("device", "agent_host"), true),
 }
 
 @Serializable
@@ -505,7 +499,6 @@ internal object AndroidAgentToolPolicyPlanner {
         val expiresAtMs = nowMs + MANIFEST_TTL_MS
         val version = manifestVersion.incrementAndGet()
         val capabilities = snapshot.availableCapabilities.intersect(handlerCapabilities).sorted()
-        val route = if (executionMode.supportsDeviceExecution) "device" else "agent_host"
         val candidates = AndroidAgentToolRegistry.candidates + listOfNotNull(uiToolSchema?.let {
             AndroidAgentToolCandidate("render_ui", checkNotNull(AndroidAgentToolRegistry.handlerId("render_ui")), it)
         })
@@ -687,14 +680,4 @@ internal fun revalidateFrozenAndroidToolPlan(
         "Android tool authority changed; the frozen Run cannot adopt new permissions"
     }
     return fresh
-}
-
-/** Shared by foreground and independent child dispatch before permission/tool execution. */
-internal fun androidToolPlanForHostRequest(
-    requestType: String?, frozen: AgentCoreAndroidToolPlan,
-    refresh: (() -> AgentCoreAndroidToolPlan)?, nowMs: Long = System.currentTimeMillis(),
-): AgentCoreAndroidToolPlan {
-    if (requestType !in setOf("request_permission", "execute_tool") || frozen.receiptIsValid(nowMs)) return frozen
-    return revalidateFrozenAndroidToolPlan(frozen,
-        checkNotNull(refresh) { "Expired tool authority cannot be refreshed" }(), nowMs)
 }

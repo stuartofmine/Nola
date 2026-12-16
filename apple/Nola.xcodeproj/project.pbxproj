@@ -25,8 +25,6 @@
 		C10000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift */; };
 		C10000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift */; };
 		C10000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift */; };
-		C10000000000000000000007 /* apps/ios/Services/ErrorHandlingExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000007 /* apps/ios/Services/ErrorHandlingExtensions.swift */; };
-		C10000000000000000000008 /* apps/ios/Services/KeychainHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000008 /* apps/ios/Services/KeychainHelper.swift */; };
 		C10000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift */; };
 		C1000000000000000000000A /* apps/ios/Services/NolaError.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000A /* apps/ios/Services/NolaError.swift */; };
 		C1000000000000000000000B /* apps/ios/Services/Localizable.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2000000000000000000000B /* apps/ios/Services/Localizable.swift */; };
@@ -130,8 +128,6 @@
 		C20000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/PromptTemplates.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/LLM/LLMResponseValidator.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/Chat/ChatThinkingParser.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000007 /* apps/ios/Services/ErrorHandlingExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/ErrorHandlingExtensions.swift; sourceTree = SOURCE_ROOT; };
-		C20000000000000000000008 /* apps/ios/Services/KeychainHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/KeychainHelper.swift; sourceTree = SOURCE_ROOT; };
 		C20000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/ModelParametersStore.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000000A /* apps/ios/Services/NolaError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/NolaError.swift; sourceTree = SOURCE_ROOT; };
 		C2000000000000000000000B /* apps/ios/Services/Localizable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = apps/ios/Services/Localizable.swift; sourceTree = SOURCE_ROOT; };
@@ -295,8 +291,6 @@
 				C20000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift */,
 				C20000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift */,
 				C20000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift */,
-				C20000000000000000000007 /* apps/ios/Services/ErrorHandlingExtensions.swift */,
-				C20000000000000000000008 /* apps/ios/Services/KeychainHelper.swift */,
 				C20000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift */,
 				C2000000000000000000000A /* apps/ios/Services/NolaError.swift */,
 				C2000000000000000000000B /* apps/ios/Services/Localizable.swift */,
@@ -824,8 +818,6 @@
 				C10000000000000000000004 /* apps/ios/LLM/PromptTemplates.swift in Sources */,
 				C10000000000000000000005 /* apps/ios/LLM/LLMResponseValidator.swift in Sources */,
 				C10000000000000000000006 /* apps/ios/Services/Chat/ChatThinkingParser.swift in Sources */,
-				C10000000000000000000007 /* apps/ios/Services/ErrorHandlingExtensions.swift in Sources */,
-				C10000000000000000000008 /* apps/ios/Services/KeychainHelper.swift in Sources */,
 				C10000000000000000000009 /* apps/ios/Services/ModelParametersStore.swift in Sources */,
 				C1000000000000000000000A /* apps/ios/Services/NolaError.swift in Sources */,
 				C1000000000000000000000B /* apps/ios/Services/Localizable.swift in Sources */,

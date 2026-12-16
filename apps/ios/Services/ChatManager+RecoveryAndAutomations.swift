@@ -28,7 +28,7 @@ extension ChatManager {
     ) async throws -> IOSMemoryWorkerRunReport {
         guard maximumJobCount > 0 else { return IOSMemoryWorkerRunReport() }
         let requestedSessionId = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let modelClient = TextAgentModelClient(client: effectiveLLMClient)
+        let modelClient = effectiveLLMClient
         guard let applicationStore = IOSApplicationRuntime.shared else {
             throw IOSApplicationRuntimeError.applicationUnavailable
         }
@@ -160,7 +160,7 @@ extension ChatManager {
     /// control protocol and are deliberately rejected at this boundary.
     func requireLocalRecoveryOwner(_ conversationID: UUID) throws {
         guard isConversationExecution, currentConversationId == conversationID,
-              deviceAgentCoordinator == nil, !messageInFlight,
+              activeCoreAgentTurnTask == nil, !messageInFlight,
               observedRemoteRun == nil, !remoteObservationUnresolved,
               let conversation = try container.conversationStore?.getConversation(conversationId: conversationID),
               conversation.selectedModelInfo?.isWebBackend != true else {
@@ -283,35 +283,12 @@ extension ChatManager {
             setUnknownRecoveryPhase(.rejected, owner: owner)
             return
         }
-        let identity = try IOSCanonicalAgentTurnIdentity(recoveringSubmissionID: owner.runID,
-            assistantMessageID: owner.assistantMessageID)
-        let application = IOSCanonicalAgentApplication(store: container.applicationRuntime,
-            descriptor: .init(conversationID: owner.conversationID.uuidString, conversationTitle: "",
-                identity: identity, userText: "", userContentJSON: nil, contextCheckpointID: nil, boundRunID: owner.runID))
-        let generation = activeGenerationId
-        let frozen = try await Task.detached { try application.loadExactRunInvocation() }.value
-        guard generation == activeGenerationId else { throw DeviceAgentCoordinatorError.invalidTransition }
-        guard let sessionID = frozen.coreSessionID else { throw DeviceAgentCoordinatorError.invalidTransition }
         frozenUnknownEffectInspection = nil
         if reply.outcome == .unknownPreservedBlocked {
-            let terminal = try await Task.detached { try application.committedTerminalSeal(coreSessionID: sessionID) }.value
-            guard generation == activeGenerationId, let seal = terminal,
-                  seal.result.value.kind == .blocked else { throw DeviceAgentCoordinatorError.invalidTransition }
             setUnknownRecoveryPhase(.blocked, owner: owner)
             return
         }
         setUnknownRecoveryPhase(.retryAuthorized, owner: owner)
-        let model = try IOSPreparedRunModel.recover(frozen, using: container.applicationRuntime)
-        observeCommittedAssistant(conversationID: owner.conversationID.uuidString,
-            assistantMessageID: owner.assistantMessageID, generation: activeGenerationId)
-        messageInFlight = true
-        defer {
-            messageInFlight = false
-            scheduleQueuedSuccessorIfReady()
-        }
-        _ = try await runDeviceAgentTurn(sessionId: sessionID, input: "", history: [],
-            conversationId: owner.conversationID, preparedModel: model, turnIdentity: identity,
-            persistedUserText: "", userContentJSON: nil, inputOrigin: .systemRecovery, recovering: frozen)
         unknownEffectRecovery = nil
     }
 
@@ -322,34 +299,11 @@ extension ChatManager {
         return worker
     }
 
-    /// Restores the bound invocation; never calls Begin or samples a replacement model.
+    /// Legacy step-by-step scheduled action recovery is retired under unified Core turns.
     func resumeScheduledAction(execution: IOSAutomationExecutionIdentity,
                                binding: IOSAutomationExecutionBinding) async throws -> String {
-        if !isConversationExecution {
-            let worker = automationExecution(for: execution.conversationID)
-            defer { if worker.deviceAgentCoordinator == nil { automationExecutions[execution.conversationID] = nil } }
-            return try await worker.resumeScheduledAction(execution: execution, binding: binding)
-        }
-        guard deviceAgentCoordinator == nil,
-              binding.conversationID == execution.conversationID,
-              binding.submissionID == execution.submissionID else {
-            throw DeviceAgentCoordinatorError.invalidTransition
-        }
-        let identity = IOSCanonicalAgentTurnIdentity(automation: execution)
-        let application = IOSCanonicalAgentApplication(store: container.applicationRuntime,
-            descriptor: .init(conversationID: execution.conversationID, conversationTitle: "",
-                identity: identity, userText: "", userContentJSON: nil, contextCheckpointID: nil,
-                boundRunID: binding.runID))
-        let frozen = try application.loadExactRunInvocation()
-        guard frozen.invocationConfigDigest == binding.invocationConfigDigest,
-              let coreSessionID = frozen.coreSessionID else {
-            throw DeviceAgentCoordinatorError.invalidTransition
-        }
-        let model = try IOSPreparedRunModel.recover(frozen, using: container.applicationRuntime)
-        return try await runDeviceAgentTurn(sessionId: coreSessionID, input: "", history: [],
-            conversationId: nil, preparedModel: model, turnIdentity: identity,
-            persistedUserText: "", userContentJSON: nil, inputOrigin: .scheduledAction,
-            recovering: frozen)
+        _ = (execution, binding)
+        throw IOSApplicationRuntimeError.rejected("Legacy step-by-step scheduled action recovery is retired")
     }
 
     func processScheduledAction(
@@ -361,14 +315,14 @@ extension ChatManager {
     ) async throws -> String {
         if !isConversationExecution {
             let worker = automationExecution(for: execution.conversationID)
-            defer { if worker.deviceAgentCoordinator == nil { automationExecutions[execution.conversationID] = nil } }
+            defer { if worker.activeCoreAgentTurnTask == nil { automationExecutions[execution.conversationID] = nil } }
             return try await worker.processScheduledAction(prompt, execution: execution,
                 lease: lease, spec: spec, referenceComponents: referenceComponents)
         }
         guard IOSApplicationRuntime.isAvailable else {
             throw AgentCoreRuntimeError.libraryUnavailable
         }
-        guard deviceAgentCoordinator == nil else {
+        guard activeCoreAgentTurnTask == nil else {
             throw DeviceAgentCoordinatorError.alreadyRunning
         }
         guard spec.prompt == prompt, spec.executionScope == .deviceLocal(hostID: AgentCoreRuntimeConfig.localHostID),

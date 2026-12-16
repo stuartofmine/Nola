@@ -11,11 +11,11 @@ import Combine
 
 private extension View {
     @ViewBuilder
-    func initialChatOffset() -> some View {
-        if #available(iOS 18.0, *) {
+    func initialChatOffset(enabled: Bool = true) -> some View {
+        if enabled, #available(iOS 18.0, *) {
             defaultScrollAnchor(.bottom, for: .initialOffset)
         } else {
-            // iOS 17 uses the existing explicit scroll and bookmark restoration.
+            // iOS 17 and restored non-latest bookmarks use explicit scroll restoration.
             self
         }
     }
@@ -29,8 +29,10 @@ private struct ChatTranscriptStack<Content: View>: View {
     var body: some View {
         if compact {
             VStack(alignment: .leading, spacing: 20, content: content)
+                .scrollTargetLayout()
         } else {
             LazyVStack(alignment: .leading, spacing: 20, content: content)
+                .scrollTargetLayout()
         }
     }
 }
@@ -290,9 +292,9 @@ struct ChatMessageTimeline: View {
                         }
                     }
             }
-            // Start the lazy stack at the newest rows before the first frame.
-            // Later resizes and saved reading positions use the explicit follow policy.
-            .initialChatOffset()
+            // Start the lazy stack at the newest rows before the first frame unless
+            // restoring a saved non-latest reading position.
+            .initialChatOffset(enabled: initialRestoredBookmarkID == nil)
             // Observe the reading position without pinning the old top row when
             // a new turn or a keyboard resize moves the end of the transcript.
             .scrollPosition(id: Binding<ChatTimelineMessageIdentity?>(
@@ -346,7 +348,17 @@ struct ChatMessageTimeline: View {
                    !bookmark.followsLatest, let id = bookmark.visibleID, ids.contains(id) {
                     followsLatest = false
                     cancelFollow()
-                    proxy.scrollTo(ChatTimelineMessageIdentity(conversationID: conversationID, messageID: id), anchor: .top)
+                    let target = ChatTimelineMessageIdentity(conversationID: conversationID, messageID: id)
+                    let generation = followGeneration
+                    proxy.scrollTo(target, anchor: .top)
+                    DispatchQueue.main.async {
+                        guard generation == followGeneration, !followsLatest, !userScrolling else { return }
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            proxy.scrollTo(target, anchor: .top)
+                        }
+                    }
                 } else {
                     followsLatest = true
                     scrollToLatest(with: proxy)
@@ -623,12 +635,22 @@ struct ChatMessageTimeline: View {
                 Color.clear.frame(height: 8)
                     .id(bottomAnchorID)
             }
-            .scrollTargetLayout()
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.horizontal, 16)
             .padding(.top, 16)
         }
+    }
+
+    private var initialRestoredBookmarkID: UUID? {
+        guard let conversationID,
+              let bookmark = readingPositions?.conversations[conversationID],
+              !bookmark.followsLatest,
+              let id = bookmark.visibleID,
+              messages.contains(where: { $0.id == id }) else {
+            return nil
+        }
+        return id
     }
 
     private var showsLatestButton: Bool {

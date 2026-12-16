@@ -648,6 +648,14 @@ fun ModelsScreen(
 
             val hasConfiguredApiModels = state.officialModels.isNotEmpty() || state.configuredApiModels.isNotEmpty()
             var showAddApiForm by rememberSaveable(hasConfiguredApiModels) { mutableStateOf(!hasConfiguredApiModels) }
+            val addApiForm: @Composable () -> Unit = {
+                EndpointConfigFields(
+                    initialEndpoint = "", initialApiKey = "", initialModel = "",
+                    initialWireProtocol = ModelWireProtocol.ChatCompletions,
+                    saving = state.savingEndpoint, error = state.endpointSaveError, draft = viewModel.connectionDraft,
+                    onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) }
+                )
+            }
             NolaCard {
                 if (hasConfiguredApiModels) {
                     NolaDisclosureBar(
@@ -656,26 +664,10 @@ fun ModelsScreen(
                         onToggle = { showAddApiForm = !showAddApiForm },
                         modifier = Modifier.testTag(MODEL_API_CONNECTION_TEST_TAG),
                     )
-                    AnimatedVisibility(
-                        visible = showAddApiForm,
-                        enter = nolaDisclosureEnter(),
-                        exit = nolaDisclosureExit(),
-                    ) {
-                        EndpointConfigFields(
-                            initialEndpoint = "", initialApiKey = "", initialModel = "",
-                            initialWireProtocol = ModelWireProtocol.ChatCompletions,
-                            saving = state.savingEndpoint, error = state.endpointSaveError, draft = viewModel.connectionDraft,
-                            onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) }
-                        )
-                    }
+                    AnimatedVisibility(visible = showAddApiForm, enter = nolaDisclosureEnter(), exit = nolaDisclosureExit()) { addApiForm() }
                 } else {
                     NolaSectionTitle(icon = Icons.Filled.Add, title = stringResource(R.string.models_add_api_model))
-                    EndpointConfigFields(
-                        initialEndpoint = "", initialApiKey = "", initialModel = "",
-                        initialWireProtocol = ModelWireProtocol.ChatCompletions,
-                        saving = state.savingEndpoint, error = state.endpointSaveError, draft = viewModel.connectionDraft,
-                        onSave = { endpoint, key, model, protocol -> viewModel.saveApiEndpoint(endpoint, key, model, protocol) }
-                    )
+                    addApiForm()
                 }
             }
 
@@ -1251,107 +1243,63 @@ private fun ActiveHostOverviewCard(
 
             HorizontalDivider(color = accentBlue.copy(alpha = 0.22f))
 
-            // Row 1: Workspace Directory + "Switch >"
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenWorkspacePicker)
-                    .padding(vertical = 4.dp)
-                    .testTag("models.host.overview.workspace"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    painter = androidx.compose.ui.res.painterResource(R.drawable.nola_folder),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.host_overview_workspace),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (isScratchWorkspace) {
-                            NolaBadge(
-                                text = stringResource(R.string.host_workspace_sandbox_badge),
-                                tint = MaterialTheme.colorScheme.tertiary,
-                            )
-                        }
-                    }
-                    Text(
-                        text = workspaceRoot?.takeIf { it.isNotBlank() }
-                            ?: stringResource(R.string.host_workspace_sandbox_badge),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "${stringResource(R.string.host_roster_switch)} ›",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = accentBlue,
-                )
-            }
-
-            // Row 2: Host Models + "View >"
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onOpenModelsSheet)
-                    .padding(vertical = 4.dp)
-                    .testTag("models.host.overview.models"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    painter = androidx.compose.ui.res.painterResource(R.drawable.nola_models),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.host_overview_models),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = when {
-                            defaultModelName != null && modelCount > 1 ->
-                                stringResource(R.string.host_models_summary_format, defaultModelName, modelCount)
-                            defaultModelName != null -> defaultModelName
-                            else -> stringResource(R.string.host_overview_no_models)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "${stringResource(R.string.host_models_view_action)} ›",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = accentBlue,
-                )
-            }
+            HostOverviewActionRow(
+                iconRes = R.drawable.nola_folder,
+                label = stringResource(R.string.host_overview_workspace),
+                badgeText = if (isScratchWorkspace) stringResource(R.string.host_workspace_sandbox_badge) else null,
+                value = workspaceRoot?.takeIf { it.isNotBlank() } ?: stringResource(R.string.host_workspace_sandbox_badge),
+                actionLabel = "${stringResource(R.string.host_roster_switch)} ›",
+                accentColor = accentBlue,
+                testTag = "models.host.overview.workspace",
+                onClick = onOpenWorkspacePicker,
+            )
+            HostOverviewActionRow(
+                iconRes = R.drawable.nola_models,
+                label = stringResource(R.string.host_overview_models),
+                value = when {
+                    defaultModelName != null && modelCount > 1 -> stringResource(R.string.host_models_summary_format, defaultModelName, modelCount)
+                    defaultModelName != null -> defaultModelName
+                    else -> stringResource(R.string.host_overview_no_models)
+                },
+                actionLabel = "${stringResource(R.string.host_models_view_action)} ›",
+                accentColor = accentBlue,
+                testTag = "models.host.overview.models",
+                onClick = onOpenModelsSheet,
+            )
         }
+    }
+}
+
+@Composable
+private fun HostOverviewActionRow(
+    @androidx.annotation.DrawableRes iconRes: Int,
+    label: String,
+    value: String,
+    actionLabel: String,
+    accentColor: Color,
+    testTag: String,
+    badgeText: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(painterResource(iconRes), contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (badgeText != null) NolaBadge(text = badgeText, tint = MaterialTheme.colorScheme.tertiary)
+            }
+            Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text(actionLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = accentColor)
     }
 }
 
@@ -2000,97 +1948,38 @@ private fun ModelRowOverflowButton(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        DropdownMenu(
-            expanded = overflowExpanded,
-            onDismissRequest = { overflowExpanded = false }
-        ) {
-            if (onEdit != null) {
+        DropdownMenu(expanded = overflowExpanded, onDismissRequest = { overflowExpanded = false }) {
+            @Composable
+            fun menuItem(
+                labelRes: Int,
+                enabled: Boolean = true,
+                destructive: Boolean = false,
+                icon: @Composable () -> Unit,
+                onClick: () -> Unit,
+            ) {
+                val color = if (!destructive) Color.Unspecified else MaterialTheme.colorScheme.error.copy(alpha = if (enabled) 1f else 0.38f)
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.intelligence_edit)) },
-                    leadingIcon = {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Filled.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        overflowExpanded = false
-                        onEdit()
-                    }
+                    text = { Text(stringResource(labelRes), color = color) },
+                    leadingIcon = icon,
+                    enabled = enabled,
+                    onClick = { overflowExpanded = false; onClick() },
                 )
             }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.common_parameters)) },
-                leadingIcon = {
-                    Icon(
-                        painterResource(R.drawable.nola_settings),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                onClick = {
-                    overflowExpanded = false
-                    onParams()
-                }
-            )
+            if (onEdit != null) {
+                menuItem(R.string.intelligence_edit, icon = { Icon(Icons.Filled.Edit, null, Modifier.size(18.dp)) }, onClick = onEdit)
+            }
+            menuItem(R.string.common_parameters, icon = { Icon(painterResource(R.drawable.nola_settings), null, Modifier.size(18.dp)) }, onClick = onParams)
             if (onTest != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.models_inference_test)) },
-                    leadingIcon = {
-                        Icon(
-                            painterResource(R.drawable.nola_execution),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        overflowExpanded = false
-                        onTest()
-                    }
-                )
+                menuItem(R.string.models_inference_test, icon = { Icon(painterResource(R.drawable.nola_execution), null, Modifier.size(18.dp)) }, onClick = onTest)
             }
             if (onCapabilities != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.models_execution_capabilities)) },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Security,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    onClick = {
-                        overflowExpanded = false
-                        onCapabilities()
-                    }
-                )
+                menuItem(R.string.models_execution_capabilities, icon = { Icon(Icons.Filled.Security, null, Modifier.size(18.dp)) }, onClick = onCapabilities)
             }
             if (onDeleteLocal != null) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            stringResource(R.string.common_delete),
-                            color = if (!isRunning) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.error.copy(alpha = 0.38f)
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Filled.Delete,
-                            contentDescription = null,
-                            tint = if (!isRunning) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.error.copy(alpha = 0.38f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    enabled = !isRunning,
-                    onClick = {
-                        overflowExpanded = false
-                        haptics.warning()
-                        onDeleteLocal()
-                    }
-                )
+                val tint = MaterialTheme.colorScheme.error.copy(alpha = if (!isRunning) 1f else 0.38f)
+                menuItem(R.string.common_delete, enabled = !isRunning, destructive = true,
+                    icon = { Icon(Icons.Filled.Delete, null, tint = tint, modifier = Modifier.size(18.dp)) },
+                    onClick = { haptics.warning(); onDeleteLocal() })
             }
         }
     }
@@ -3059,57 +2948,36 @@ fun WebHostConfigSheet(
                     isConnecting = false
                 } else requestDismiss()
             }
+            val primaryBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                Button(
+                    onClick = ::submit,
+                    enabled = canSubmit,
+                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
+                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
+                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSubmit),
+                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    modifier = btnMod.heightIn(min = 46.dp),
+                ) {
+                    if (isConnecting) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(stringResource(actionRes), textAlign = TextAlign.Center)
+                }
+            }
+            val cancelBtn: @Composable (Modifier) -> Unit = { btnMod ->
+                TextButton(onClick = onCancelClick, modifier = btnMod) { Text(cancelLabel, textAlign = TextAlign.Center) }
+            }
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 if (maxWidth < 340.dp) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = ::submit,
-                            enabled = canSubmit,
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSubmit),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
-                        ) {
-                            if (isConnecting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(stringResource(actionRes), textAlign = TextAlign.Center)
-                        }
-                        TextButton(
-                            onClick = onCancelClick,
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(cancelLabel, textAlign = TextAlign.Center) }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        primaryBtn(Modifier.fillMaxWidth())
+                        cancelBtn(Modifier.fillMaxWidth())
                     }
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = onCancelClick,
-                            modifier = Modifier.weight(1f)
-                        ) { Text(cancelLabel, textAlign = TextAlign.Center) }
-                        Button(
-                            onClick = ::submit,
-                            enabled = canSubmit,
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSubmit),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                            modifier = Modifier.weight(1f).heightIn(min = 46.dp)
-                        ) {
-                            if (isConnecting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(stringResource(actionRes), textAlign = TextAlign.Center)
-                        }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        cancelBtn(Modifier.weight(1f))
+                        primaryBtn(Modifier.weight(1f))
                     }
                 }
             }

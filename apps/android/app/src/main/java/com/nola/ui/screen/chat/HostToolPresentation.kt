@@ -6,7 +6,6 @@ package com.nola.ui.screen.chat
 
 import com.nola.ui.components.HostToolVisualKind
 import com.nola.ui.components.resolveHostToolVisualKind
-import com.nola.core.AgentCoreCapabilityActivationEnvelope
 import com.nola.domain.model.HostAgentPermissionRequest
 import com.nola.domain.model.HostAgentToolEvent
 
@@ -17,30 +16,6 @@ internal fun upsertHostToolEvent(
     val index = events.indexOfFirst { it.id == event.id }
     if (index < 0) return events + event
     return events.toMutableList().also { it[index] = event }
-}
-
-internal class CapabilityActivationBuffer(
-    private val maximumSessions: Int = 64,
-    private val maximumEventsPerSession: Int = 32,
-) {
-    private val activations = linkedMapOf<String, LinkedHashMap<String, AgentCoreCapabilityActivationEnvelope>>()
-
-    fun stage(activation: AgentCoreCapabilityActivationEnvelope): List<HostAgentToolEvent> {
-        val session = activations.getOrPut(activation.sessionId) { linkedMapOf() }
-        val id = activation.toHostToolEvent().id
-        val previous = session[id]
-        if (previous == null || previous.cursor < activation.cursor) session[id] = activation
-        while (session.size > maximumEventsPerSession) session.remove(session.keys.first())
-        while (activations.size > maximumSessions) activations.remove(activations.keys.first())
-        return events(activation.sessionId)
-    }
-
-    fun events(sessionId: String): List<HostAgentToolEvent> =
-        activations[sessionId]?.values?.map { it.toHostToolEvent() }.orEmpty()
-
-    fun clear(sessionId: String) {
-        activations.remove(sessionId)
-    }
 }
 
 internal data class HostToolActivityPresentation(

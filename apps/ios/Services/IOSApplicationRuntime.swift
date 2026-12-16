@@ -329,13 +329,9 @@ nonisolated struct IOSContextCompactionSource: Codable, Equatable {
     let context_fingerprint: String
 }
 
-nonisolated struct IOSConfigurationCommitResult: Decodable {
-    enum Status: String, Decodable { case committed, conflict, notFound = "not_found" }
-    let status: Status
-    let snapshot: [String: AgentCoreJSONValue]?
-    let expected_revision: Int64?
-    let actual_revision: Int64?
-    let conversation_id: String?
+typealias IOSConfigurationCommitResult = AppleConfigurationCommitResult
+
+nonisolated extension AppleConfigurationCommitResult {
     func requireCommitted() throws {
         guard status == .committed, snapshot != nil else {
             throw IOSApplicationRuntimeError.rejected(status == .conflict
@@ -394,7 +390,7 @@ private nonisolated struct IOSCanonicalMessageWriteResult: Decodable {
     }
 }
 
-nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
+nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, @unchecked Sendable {
     static let expectedABI: UInt32 = 1
     static let expectedServiceProtocol: UInt32 = 1
     static var isAvailable: Bool {
@@ -515,8 +511,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     ) throws -> IOSCanonicalDataSource {
         let staged: IOSCanonicalDataSource
         if let expectedRevision {
-            staged = try execute(DataSourceCommandEnvelope(command: UpdateDataSourceCommand(
-                type: "update_configuration",
+            staged = try updateDataSourceConfiguration(
                 id: submission.draft.id,
                 expectedRevision: expectedRevision,
                 input: IOSCanonicalDataSourceConfigurationUpdate(
@@ -530,81 +525,30 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
                     privacy: submission.draft.privacy,
                     updatedAtMs: submission.draft.updatedAtMs
                 )
-            )))
+            )
         } else {
-            staged = try execute(DataSourceCommandEnvelope(command: DataSourceInputCommand(
-                type: "create_draft",
-                input: submission.draft
-            )))
+            staged = try createDataSourceDraft(submission.draft)
         }
         guard let contract = submission.validationContract else { return staged }
         let now = Int64(Date().timeIntervalSince1970 * 1_000)
-        let pending: IOSCanonicalDataSource = try execute(
-            DataSourceCommandEnvelope(command: RequestDataSourceValidationCommand(
-                type: "request_validation",
-                id: staged.id,
-                expectedRevision: staged.revision,
-                requestedAtMs: now
-            ))
-        )
+        let pending = try requestDataSourceValidation(id: staged.id, expectedRevision: staged.revision, requestedAtMs: now)
         guard let validationToken = pending.validation.validationToken else {
             throw IOSApplicationRuntimeError.invalidResponse
         }
         let validated: IOSCanonicalDataSource = try execute(
-            DataSourceCommandEnvelope(command: RecordDataSourceValidationCommand(
-                type: "record_validation",
+            AppleDomainEnvelope.dataSource(AppleRecordDataSourceValidationCommand(
                 id: staged.id,
                 validationToken: validationToken,
-                result: DataSourceValidationSuccess(status: "succeeded", contract: contract),
+                result: AppleDataSourceValidationSuccess(contract: contract),
                 recordedAtMs: now
             ))
         )
-        return try execute(DataSourceCommandEnvelope(command: SetDataSourceEnabledCommand(
-            type: "set_default_enabled",
+        return try setDataSourceDefaultEnabled(
             id: validated.id,
             expectedRevision: validated.revision,
             enabled: submission.enabled,
             updatedAtMs: now
-        )))
-    }
-
-    func listDataSources() throws -> [IOSCanonicalDataSource] {
-        try executeList(
-            DataSourceCommandEnvelope(command: TypeCommand(type: "list")),
-            wrapperKeys: ["sources", "data_sources", "items", "records"]
         )
-    }
-
-    func putProductSetting(key: String, valueJSON: String, updatedAtMs: Int64) throws -> IOSCanonicalProductSetting {
-        try executeMutation(ProductSettingWriteCommand(
-            type: "put_product_setting",
-            key: key,
-            valueJSON: valueJSON,
-            updatedAtMs: updatedAtMs
-        ))
-    }
-
-    func productSetting(key: String) throws -> IOSCanonicalProductSetting? {
-        try executeOptional(ProductSettingKeyCommand(type: "get_product_setting", key: key))
-    }
-
-    func putProductSettingChecked(key: String, valueJSON: String, expectedRevision: Int64?,
-                                  updatedAtMs: Int64) throws -> IOSCanonicalProductSetting {
-        struct Checked: Encodable {
-            let type = "put_product_setting_checked"
-            let key: String
-            let valueJSON: String
-            let expectedRevision: Int64?
-            let updatedAtMs: Int64
-            enum CodingKeys: String, CodingKey {
-                case type, key
-                case valueJSON = "value_json"
-                case expectedRevision = "expected_revision"
-                case updatedAtMs = "updated_at_ms"
-            }
-        }
-        return try executeMutation(Checked(key: key, valueJSON: valueJSON,
-            expectedRevision: expectedRevision, updatedAtMs: updatedAtMs))
     }
 
     /// Core owns strict version/tag validation; no client-side legacy fallback.
@@ -626,15 +570,6 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         }
     }
 
-    @discardableResult
-    func deleteProductSetting(key: String) throws -> Bool {
-        try executeBoolMutation(ProductSettingKeyCommand(type: "delete_product_setting", key: key))
-    }
-
-    func upsertModelProfile(_ input: IOSCanonicalModelProfile) throws {
-        let _: AgentCoreJSONValue? = try executeOptional(ModelCommandEnvelope(command: ModelInputCommand(type: "upsert_profile", input: input)))
-    }
-
     /// Publishes a complete profile against its observed revision (zero means absent).
     /// The caller preserves fields it is not editing. Only a confirmed conflict or
     /// rejection proves that newly staged credentials were not published; transport
@@ -643,7 +578,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     func upsertModelProfileCAS(_ input: IOSCanonicalModelProfile, expectedRevision: UInt64,
                                requestID: String = UUID().uuidString.lowercased()) throws -> UInt64 {
         let receipt = try submitReceipt(
-            ModelCommandEnvelope(command: ModelInputCommand(type: "upsert_profile", input: input)),
+            AppleDomainEnvelope.model(AppleInputCommand(type: "upsert_profile", input: input)),
             expectedRevision: expectedRevision, requestID: requestID)
         guard let revision = receipt["committed_revision"] as? NSNumber,
               let committedRevision = UInt64(revision.stringValue), committedRevision > 0 else {
@@ -652,28 +587,10 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         return committedRevision
     }
 
-    func resetModelParameters(profileIDs: [String], parametersJSON: String, updatedAtMs: Int64) throws {
-        struct Reset: Encodable {
-            let type = "reset_parameters"
-            let profileIDs: [String]
-            let parametersJSON: String
-            let updatedAtMs: Int64
-            enum CodingKeys: String, CodingKey {
-                case type
-                case profileIDs = "profile_ids"
-                case parametersJSON = "parameters_json"
-                case updatedAtMs = "updated_at_ms"
-            }
-        }
-        let _: AgentCoreJSONValue? = try executeOptional(ModelCommandEnvelope(command: Reset(
-            profileIDs: profileIDs, parametersJSON: parametersJSON, updatedAtMs: updatedAtMs
-        )))
-    }
-
     /// Returns the revision from this write's durable receipt, not a later read.
     func configureModelParameters(_ input: IOSCanonicalModelProfile, expectedRevision: UInt64,
                                   requestID: String = UUID().uuidString.lowercased()) throws -> UInt64 {
-        let receipt = try submitReceipt(ModelCommandEnvelope(command: ModelInputCommand(type: "configure_parameters", input: input)), expectedRevision: expectedRevision, requestID: requestID)
+        let receipt = try submitReceipt(AppleDomainEnvelope.model(AppleInputCommand(type: "configure_parameters", input: input)), expectedRevision: expectedRevision, requestID: requestID)
         guard let revision = receipt["committed_revision"] as? NSNumber else { throw IOSApplicationRuntimeError.invalidResponse }
         return revision.uint64Value
     }
@@ -907,7 +824,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         try decision.validate()
         guard IOSUnknownEffectRecoveryDecision.validID(requestID) else { throw IOSApplicationRuntimeError.invalidResponse }
         let reply: IOSUnknownEffectRecoveryReply = try executeMutation(
-            InputCommand(type: "resolve_unknown_effect_recovery", input: decision), requestID: requestID)
+            AppleInputCommand(type: "resolve_unknown_effect_recovery", input: decision), requestID: requestID)
         try reply.validate(for: decision)
         return reply
     }
@@ -1257,96 +1174,13 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         #endif
     }
 
-    func modelProfile(id: String) throws -> IOSCanonicalModelProfile? {
-        try executeOptional(ModelCommandEnvelope(command: ModelProfileCommand(type: "get_profile", id: id)))
-    }
-
-    func listModelProfiles() throws -> [IOSCanonicalModelProfile] {
-        try executeList(
-            ModelCommandEnvelope(command: TypeCommand(type: "list_profiles")),
-            wrapperKeys: ["profiles", "items", "records"]
-        )
-    }
-
-    @discardableResult
-    func deleteModelProfile(id: String) throws -> Bool {
-        try executeBoolMutation(ModelCommandEnvelope(command: DeleteCommand(
-            type: "delete_profile",
-            id: id,
-            deletedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
-        )))
-    }
-
-    func pendingSyncChanges(limit: Int = 100) throws -> [IOSCanonicalSyncChange] {
-        try executeList(
-            LimitCommand(type: "pending_sync_changes", limit: max(1, limit)),
-            wrapperKeys: ["changes", "items", "records"]
-        )
-    }
-
-    @discardableResult
-    func resolveSyncChange(
-        operationID: String,
-        status: String,
-        remoteCursor: Int64?,
-        resolvedAtMs: Int64
-    ) throws -> Bool {
-        try executeBoolMutation(ResolveSyncChangeCommand(
-            type: "resolve_sync_change",
-            operationID: operationID,
-            status: status,
-            remoteCursor: remoteCursor,
-            resolvedAtMs: resolvedAtMs
-        ))
-    }
-
-    func syncCursor(replicaID: String) throws -> IOSCanonicalSyncCursor? {
-        try executeOptional(SyncCursorCommand(type: "get_sync_cursor", replicaID: replicaID))
-    }
-
-    func saveSyncCursor(replicaID: String, cursor: Int64, updatedAtMs: Int64) throws -> IOSCanonicalSyncCursor {
-        try execute(SaveSyncCursorCommand(
-            type: "save_sync_cursor",
-            replicaID: replicaID,
-            cursor: cursor,
-            updatedAtMs: updatedAtMs
-        ))
-    }
-
-    func applyRemoteSyncPage(
-        replicaID: String,
-        changes: [IOSCanonicalRemoteSyncChange],
-        nextCursor: Int64,
-        appliedAtMs: Int64
-    ) throws -> IOSCanonicalRemoteSyncPageResult {
-        try execute(ApplyRemoteSyncPageCommand(
-            type: "apply_remote_sync_page",
-            input: .init(
-                replicaID: replicaID,
-                changes: changes,
-                nextCursor: nextCursor,
-                appliedAtMs: appliedAtMs
-            )
-        ))
-    }
-
-    @discardableResult
-    func deleteDataSource(id: String, expectedRevision: Int64, deletedAtMs: Int64) throws -> Bool {
-        return try executeBoolMutation(DataSourceCommandEnvelope(command: DeleteDataSourceCommand(
-            type: "delete",
-            id: id,
-            expectedRevision: expectedRevision,
-            deletedAtMs: deletedAtMs
-        )))
-    }
-
     func appendDataSourceUsage(_ input: IOSCanonicalDataSourceUsage) throws {
-        let _ = try executeBoolMutation(DataSourceCommandEnvelope(command: DataSourceInputCommand(type: "record_usage", input: input)))
+        let _ = try executeBoolMutation(AppleDomainEnvelope.dataSource(AppleInputCommand(type: "record_usage", input: input)))
     }
 
     func listDataSourceUsage(limit: Int = 200) throws -> [IOSCanonicalDataSourceUsage] {
         try executeList(
-            DataSourceCommandEnvelope(command: ListUsageCommand(type: "list_usage", limit: limit)),
+            AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: limit)),
             wrapperKeys: ["usage", "items", "records"]
         )
     }
@@ -1369,7 +1203,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         return try namespaces.flatMap { namespace in
             let input = Query(namespace: namespace, query: query, now_iso: ISO8601DateFormatter().string(from: Date()), limit: limit)
             let records: [IOSCanonicalMemoryRecord] = try executeList(
-                MemoryCommandEnvelope(command: MemoryInputCommand(type: "recall", input: input)),
+                AppleDomainEnvelope.memory(AppleInputCommand(type: "recall", input: input)),
                 wrapperKeys: ["memories", "items", "records"]
             )
             return records
@@ -1377,14 +1211,14 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     }
 
     func upsertMemory(_ input: IOSCanonicalMemoryCandidate) throws -> IOSCanonicalMemoryRecord {
-        try executeMutation(MemoryCommandEnvelope(command: MemoryCommitCommand(
+        try executeMutation(AppleDomainEnvelope.memory(MemoryCommitCommand(
             type: "commit", input: input, intent: "explicit_user"
         )))
     }
 
     func listMemories(limit: Int = Int.max) throws -> [IOSCanonicalMemoryRecord] {
         try executeList(
-            MemoryCommandEnvelope(command: LimitCommand(type: "list", limit: limit)),
+            AppleDomainEnvelope.memory(AppleLimitCommand(type: "list", limit: limit)),
             wrapperKeys: ["memories", "items", "records"]
         )
     }
@@ -1402,7 +1236,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
                 case deletedAtMs = "deleted_at_ms"
             }
         }
-        return try executeMutation(MemoryCommandEnvelope(command: Replacement(
+        return try executeMutation(AppleDomainEnvelope.memory(Replacement(
             expected: expected, candidates: candidates, deletedAtMs: deletedAtMs
         )))
     }
@@ -1411,14 +1245,14 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         _ input: IOSCanonicalAutomationDefinition
     ) throws -> IOSCanonicalAutomationDefinition {
         try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "definition", command: InputCommand(type: "upsert", input: input)
+            type: "definition", command: AppleInputCommand(type: "upsert", input: input)
         )))
     }
 
     func listAutomationDefinitions() throws -> [IOSCanonicalAutomationDefinition] {
         try executeList(
             AutomationCommandEnvelope(command: AutomationObjectCommand(
-                type: "definition", command: TypeCommand(type: "list")
+                type: "definition", command: AppleTypedCommand(type: "list")
             )),
             wrapperKeys: ["automations", "definitions", "items", "records"]
         )
@@ -1428,30 +1262,8 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     func deleteAutomationDefinition(id: String, deletedAtMs: Int64) throws -> Bool {
         try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
             type: "definition",
-            command: DeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs)
+            command: AppleDeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs)
         )))
-    }
-
-    func enqueueAutomationRun(_ input: IOSCanonicalAutomationRun) throws -> IOSCanonicalAutomationRun {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "run", command: InputCommand(type: "enqueue", input: input)
-        )))
-    }
-
-    func claimAutomationRun(id: String, workerID: String, leaseToken: String, nowMs: Int64, leaseUntilMs: Int64) throws -> Bool {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "run", command: AutomationLeaseCommand(
-            type: "claim", id: id, workerID: workerID,
-            leaseToken: leaseToken, nowMs: nowMs, leaseUntilMs: leaseUntilMs
-        ))))
-    }
-
-    func heartbeatAutomationRun(id: String, leaseToken: String, nowMs: Int64, leaseUntilMs: Int64) throws -> Bool {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "run", command: AutomationHeartbeatCommand(
-            type: "heartbeat", id: id, leaseToken: leaseToken,
-            nowMs: nowMs, leaseUntilMs: leaseUntilMs
-        ))))
     }
 
     func retryAutomationRun(id: String, leaseToken: String, nextRetryAtMs: Int64, errorJSON: String, updatedAtMs: Int64) throws -> Bool {
@@ -1462,50 +1274,9 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         ))))
     }
 
-    func observeAutomationExecution(occurrenceID: String) throws -> IOSAutomationExecutionObservation {
-        try execute(AppleAutomationExecutionCommand(type: "observe_automation_execution", occurrenceID: occurrenceID))
-    }
-    func reconcileAutomationExecution(occurrenceID: String, reconciledAtMs: Int64) throws -> IOSAutomationExecutionReceipt? {
-        try executeOptional(AppleAutomationExecutionCommand(type: "reconcile_automation_execution", occurrenceID: occurrenceID, reconciledAtMs: reconciledAtMs))
-    }
-    func observeAutomationWorker(lease: IOSAutomationExecutionLease, observation: IOSAutomationWorkerObservation, observedAtMs: Int64) throws -> Bool {
-        try execute(AppleAutomationExecutionCommand(type: "observe_automation_worker", lease: lease, observation: observation, observedAtMs: observedAtMs))
-    }
-    func ackAutomationNotification(occurrenceID: String, notificationID: String, deliveredAtMs: Int64) throws -> Bool {
-        try execute(AppleAutomationExecutionCommand(type: "ack_automation_notification", occurrenceID: occurrenceID, notificationID: notificationID, deliveredAtMs: deliveredAtMs))
-    }
-    func listPendingAutomationExecutions(afterOccurrenceID: String?, limit: Int) throws -> [String] {
-        try executeList(
-            AppleAutomationExecutionCommand(type: "list_pending_automation_executions", afterOccurrenceID: afterOccurrenceID, limit: limit),
-            wrapperKeys: ["executions", "occurrences", "items", "records"]
-        )
-    }
-
-    func loadAutomationRun(id: String) throws -> IOSCanonicalAutomationRun? {
-        try executeOptional(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "run", command: AutomationIDCommand(type: "load", id: id)
-        )))
-    }
-
-    func listAutomationRuns(automationID: String? = nil, limit: Int = 500) throws -> [IOSCanonicalAutomationRun] {
-        try executeList(
-            AutomationCommandEnvelope(command: AutomationObjectCommand(
-                type: "run", command: ListAutomationRunsCommand(
-                    type: "list", automationID: automationID, limit: limit
-                )
-            )),
-            wrapperKeys: ["runs", "items", "records"]
-        )
-    }
-
-    @discardableResult
-    func deleteMemory(id: String, deletedAtMs: Int64) throws -> Bool {
-        try executeBoolMutation(MemoryCommandEnvelope(command: DeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs)))
-    }
-
     func upsertSkill(_ input: AppleCanonicalSkill) throws -> AppleCanonicalSkill {
         let receipt = try submitReceipt(
-            SkillCommandEnvelope(command: SkillInputCommand(type: "upsert", input: input)),
+            AppleDomainEnvelope.skill(AppleInputCommand(type: "upsert", input: input)),
             requestID: UUID().uuidString.lowercased()
         )
         guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
@@ -1518,56 +1289,25 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         return try JSONDecoder().decode(AppleCanonicalSkill.self, from: data)
     }
 
-    func skillEditor(id: String) throws -> AppleCanonicalSkillEditor? {
-        try execute(SkillCommandEnvelope(command: SkillIdentityCommand(type: "get_editor", id: id)))
-    }
-
     func createUserSkill(_ input: AppleCanonicalSkill) throws -> AppleCanonicalSkillEditor {
-        try executeMutation(SkillCommandEnvelope(command: SkillInputCommand(type: "create_user", input: input)))
+        try executeMutation(AppleDomainEnvelope.skill(AppleInputCommand(type: "create_user", input: input)))
     }
 
     func configureUserSkill(_ input: AppleCanonicalSkill, expected: AppleCanonicalSkillEditor) throws -> AppleCanonicalSkillEditor {
         guard input.id == expected.record.id else {
             throw IOSApplicationRuntimeError.rejected("Skill editor identity cannot change")
         }
-        return try executeMutation(SkillCommandEnvelope(command: SkillRevisionInputCommand(
+        return try executeMutation(AppleDomainEnvelope.skill(AppleSkillRevisionInputCommand(
             type: "configure_user", input: input, expectedRevision: expected.revision
         )))
     }
 
-    func setSkillEnabled(_ enabled: Bool, expected: AppleCanonicalSkillEditor, updatedAtMs: Int64) throws -> AppleCanonicalSkillEditor {
-        try executeMutation(SkillCommandEnvelope(command: SkillToggleCommand(
-            type: "set_enabled_checked", id: expected.record.id, enabled: enabled,
-            expectedRevision: expected.revision, updatedAtMs: updatedAtMs
-        )))
-    }
-
-    @discardableResult
-    func deleteUserSkill(expected: AppleCanonicalSkillEditor, deletedAtMs: Int64) throws -> Bool {
-        try executeBoolMutation(SkillCommandEnvelope(command: RevisionDeleteCommand(
-            type: "delete_user_checked", id: expected.record.id,
-            expectedRevision: expected.revision, deletedAtMs: deletedAtMs
-        )))
-    }
-
-    func listSkills() throws -> [AppleCanonicalSkill] {
-        try executeList(
-            SkillCommandEnvelope(command: TypeCommand(type: "list")),
-            wrapperKeys: ["skills", "items", "records"]
-        )
-    }
-
-    @discardableResult
-    func deleteUserSkill(id: String, deletedAtMs: Int64) throws -> Bool {
-        try executeBoolMutation(SkillCommandEnvelope(command: DeleteCommand(type: "delete_user", id: id, deletedAtMs: deletedAtMs)))
-    }
-
     func upsertMCPServer(_ input: IOSCanonicalMCPServer) throws -> IOSCanonicalMCPServer {
-        try executeMutation(MCPCommandEnvelope(command: MCPInputCommand(type: "upsert", input: input)))
+        try executeMutation(AppleDomainEnvelope.mcp(AppleInputCommand(type: "upsert", input: input)))
     }
 
     func createMCPServer(_ input: IOSCanonicalMCPServer) throws -> IOSCanonicalMCPServer {
-        try executeMutation(MCPCommandEnvelope(command: MCPWriteCommand(
+        try executeMutation(AppleDomainEnvelope.mcp(AppleMCPWriteCommand(
             type: "create", id: input.id, displayName: input.displayName, enabled: input.enabled,
             configurationJSON: input.configurationJSON, expectedRevision: nil,
             createdAtMs: input.createdAtMs, updatedAtMs: nil
@@ -1578,25 +1318,11 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         guard input.id == expected.id else {
             throw IOSApplicationRuntimeError.rejected("MCP editor identity cannot change")
         }
-        return try executeMutation(MCPCommandEnvelope(command: MCPWriteCommand(
+        return try executeMutation(AppleDomainEnvelope.mcp(AppleMCPWriteCommand(
             type: "configure", id: input.id, displayName: input.displayName, enabled: input.enabled,
             configurationJSON: input.configurationJSON, expectedRevision: expected.revision,
             createdAtMs: nil, updatedAtMs: input.updatedAtMs
         )))
-    }
-
-    @discardableResult
-    func deleteMCPServer(expected: IOSCanonicalMCPServer, deletedAtMs: Int64) throws -> Bool {
-        try executeBoolMutation(MCPCommandEnvelope(command: RevisionDeleteCommand(
-            type: "delete_checked", id: expected.id, expectedRevision: expected.revision, deletedAtMs: deletedAtMs
-        )))
-    }
-
-    func listMCPServers() throws -> [IOSCanonicalMCPServer] {
-        try executeList(
-            MCPCommandEnvelope(command: TypeCommand(type: "list")),
-            wrapperKeys: ["servers", "items", "records"]
-        )
     }
 
     func createConversation(
@@ -1606,7 +1332,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         createdAtMs: Int64,
         updatedAtMs: Int64
     ) throws {
-        let receipt: IOSCanonicalCreateConversationResult = try execute(InputCommand(
+        let receipt: IOSCanonicalCreateConversationResult = try execute(AppleInputCommand(
             type: "create_conversation",
             input: IOSCanonicalCreateConversationInput(
                 id: id,
@@ -1631,7 +1357,7 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         messages: [IOSCanonicalConversationMessage],
         importedAtMs: Int64
     ) throws {
-        let _: IOSCanonicalMessageWriteResult = try execute(InputCommand(
+        let _: IOSCanonicalMessageWriteResult = try execute(AppleInputCommand(
             type: "import_conversation_transcript",
             input: IOSCanonicalImportConversationTranscriptInput(
                 importID: importID,
@@ -1660,15 +1386,11 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     }
 
     func loadConversation(id: String) throws -> IOSCanonicalConversation? {
-        try executeOptional(ConversationIDCommand(type: "load_conversation", conversationID: id))
-    }
-
-    func conversationSourceOwner(conversationID: String) throws -> AppleConversationSourceOwner {
-        try execute(ConversationIDCommand(type: "load_conversation_source_owner", conversationID: conversationID))
+        try executeOptional(AppleConversationIDCommand(type: "load_conversation", conversationID: id))
     }
 
     func loadConversationProjectionV1(id: String) throws -> IOSConversationProjectionV1 {
-        try execute(ConversationIDCommand(type: "load_conversation_projection_v1", conversationID: id))
+        try execute(AppleConversationIDCommand(type: "load_conversation_projection_v1", conversationID: id))
     }
 
     func loadConversationProjectionWindowV1(
@@ -1777,14 +1499,6 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
     }
 
 
-    func selectConversationExecution(_ command: SelectConversationExecutionCommand<AgentCoreJSONValue>) throws -> IOSConfigurationCommitResult {
-        try execute(command)
-    }
-
-    func setConversationPermission(_ command: SetConversationPermissionCommand) throws -> IOSConfigurationCommitResult {
-        try execute(command)
-    }
-
     func patchConversationConfiguration(id: String, expectedRevision: Int64, patchJSON: String,
                                        updatedAtMs: Int64) throws -> IOSConfigurationCommitResult {
         struct Input: Encodable {
@@ -1793,18 +1507,13 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
             let patch_json: String
             let updated_at_ms: Int64
         }
-        return try execute(InputCommand(type: "patch_conversation_configuration", input: Input(
+        return try execute(AppleInputCommand(type: "patch_conversation_configuration", input: Input(
             conversation_id: id, expected_revision: expectedRevision, patch_json: patchJSON, updated_at_ms: updatedAtMs)))
     }
 
     @discardableResult
     func deleteConversation(id: String) throws -> Bool {
-        try executeBoolMutation(ConversationIDCommand(type: "delete_conversation", conversationID: id))
-    }
-
-    @discardableResult
-    func deleteMCPServer(id: String, deletedAtMs: Int64) throws -> Bool {
-        try executeBoolMutation(MCPCommandEnvelope(command: DeleteCommand(type: "delete", id: id, deletedAtMs: deletedAtMs)))
+        try executeBoolMutation(AppleConversationIDCommand(type: "delete_conversation", conversationID: id))
     }
 
     /// Internal typed adapters build the command; UI and feature services do
@@ -1833,22 +1542,6 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
             throw IOSApplicationRuntimeError.rejected(String(localized: "Historical content changed. Reopen its details."))
         }
         return page
-    }
-
-    func listUISurfaces(conversationID: String) throws -> [AppleUISnapshot<AgentCoreJSONValue>] {
-        try execute(AppleUIListCommand(conversation_id: conversationID))
-    }
-
-    func previewUISurface(_ input: AppleUIPreviewInput<AgentCoreJSONValue>) throws -> AppleUIPreviewResult<AgentCoreJSONValue> {
-        try execute(AppleUIPreviewCommand(input: input))
-    }
-
-    func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?) throws -> AppleUISurfaceUpdate<AgentCoreJSONValue> {
-        try execute(AppleUIReadChangesCommand(identity: identity, base_revision: baseRevision))
-    }
-
-    func readUISurfaceRevision(identity: AppleUISurfaceIdentity, revision: UInt64) throws -> AppleUISnapshot<AgentCoreJSONValue>? {
-        try execute(AppleUIReadRevisionCommand(identity: identity, revision: revision))
     }
 
     func submitUIInteraction(_ input: AppleUISubmission<AgentCoreJSONValue>) throws -> AppleUIInteractionReceipt<AgentCoreJSONValue> {
@@ -2014,6 +1707,25 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         return try execute(ActionCommand(action: action, body: ActionBody(attemptId: attemptId)))
     }
 
+    func executeCommand<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result {
+        try execute(command)
+    }
+
+    func executeOptionalCommand<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result? {
+        try executeOptional(command)
+    }
+
+    func executeListCommand<Command: Encodable, Element: Decodable>(
+        _ command: Command,
+        wrapperKeys: [String]
+    ) throws -> [Element] {
+        try executeList(command, wrapperKeys: wrapperKeys)
+    }
+
+    func executeBoolCommand<Command: Encodable>(_ command: Command) throws -> Bool {
+        try executeBoolMutation(command)
+    }
+
     private func execute<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result {
         try executeMutation(command)
     }
@@ -2023,33 +1735,20 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         wrapperKeys: [String]
     ) throws -> [Element] {
         let receipt = try submitReceipt(command, requestID: UUID().uuidString.lowercased())
-        guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-        if let array = result as? [Any] {
-            let data = try JSONSerialization.data(withJSONObject: array, options: [.fragmentsAllowed])
-            return try JSONDecoder().decode([Element].self, from: data)
+        guard let result = receipt["result"],
+              let decoded: [Element] = try AppleApplicationJSONCodec.decodeListObject(result, wrapperKeys: wrapperKeys) else {
+            throw IOSApplicationRuntimeError.invalidResponse
         }
-        if let object = result as? [String: Any] {
-            for key in wrapperKeys {
-                if let array = object[key] as? [Any] {
-                    let data = try JSONSerialization.data(withJSONObject: array, options: [.fragmentsAllowed])
-                    return try JSONDecoder().decode([Element].self, from: data)
-                }
-            }
-            return []
-        }
-        throw IOSApplicationRuntimeError.invalidResponse
+        return decoded
     }
 
     private func executeBoolMutation<Command: Encodable>(_ command: Command) throws -> Bool {
         let receipt = try submitReceipt(command, requestID: UUID().uuidString.lowercased())
-        guard let result = receipt["result"] else { throw IOSApplicationRuntimeError.invalidResponse }
-        if let boolValue = result as? Bool { return boolValue }
-        if let object = result as? [String: Any] {
-            if let deleted = object["deleted"] as? Bool { return deleted }
-            if let revoked = object["revoked"] as? Bool { return revoked }
-            return (object["ok"] as? Bool) ?? true
+        guard let result = receipt["result"],
+              let value = AppleApplicationJSONCodec.decodeBoolObject(result) else {
+            throw IOSApplicationRuntimeError.invalidResponse
         }
-        throw IOSApplicationRuntimeError.invalidResponse
+        return value
     }
 
     private func executeOptional<Command: Encodable, Result: Decodable>(_ command: Command) throws -> Result? {
@@ -2058,237 +1757,11 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
         return try JSONDecoder().decode(Result.self, from: JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]))
     }
 
-    nonisolated private struct InputCommand<Input: Encodable>: Encodable { let type: String; let input: Input }
-    nonisolated private struct TypeCommand: Encodable { let type: String }
-    nonisolated private struct SkillCommandEnvelope<Command: Encodable>: Encodable {
-        let type = "skill"
-        let command: Command
-    }
-    nonisolated private struct SkillInputCommand<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-    }
-    nonisolated private struct SkillIdentityCommand: Encodable { let type: String; let id: String }
-    nonisolated private struct SkillRevisionInputCommand: Encodable {
-        let type: String
-        let input: AppleCanonicalSkill
-        let expectedRevision: Int64
-        enum CodingKeys: String, CodingKey { case type, input; case expectedRevision = "expected_revision" }
-    }
-    nonisolated private struct SkillToggleCommand: Encodable {
-        let type: String
-        let id: String
-        let enabled: Bool
-        let expectedRevision: Int64
-        let updatedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, id, enabled
-            case expectedRevision = "expected_revision"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-    nonisolated private struct RevisionDeleteCommand: Encodable {
-        let type: String
-        let id: String
-        let expectedRevision: Int64
-        let deletedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, id
-            case expectedRevision = "expected_revision"
-            case deletedAtMs = "deleted_at_ms"
-        }
-    }
-    nonisolated private struct MCPCommandEnvelope<Command: Encodable>: Encodable {
-        let type = "mcp"
-        let command: Command
-    }
-    nonisolated private struct MCPInputCommand<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-    }
-    nonisolated private struct MCPWriteCommand: Encodable {
-        let type: String
-        let id: String
-        let displayName: String
-        let enabled: Bool
-        let configurationJSON: String
-        let expectedRevision: Int64?
-        let createdAtMs: Int64?
-        let updatedAtMs: Int64?
-        enum CodingKeys: String, CodingKey {
-            case type, id, enabled
-            case displayName = "display_name"
-            case configurationJSON = "configuration_json"
-            case expectedRevision = "expected_revision"
-            case createdAtMs = "created_at_ms"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-    nonisolated private struct DataSourceCommandEnvelope<Command: Encodable>: Encodable {
-        let type = "data_source"
-        let command: Command
-    }
-    nonisolated private struct DataSourceInputCommand<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-    }
-    nonisolated private struct DataSourceIDCommand: Encodable {
-        let type: String
-        let id: String
-    }
-    nonisolated private struct UpdateDataSourceCommand: Encodable {
-        let type: String
-        let id: String
-        let expectedRevision: Int64
-        let input: IOSCanonicalDataSourceConfigurationUpdate
-
-        enum CodingKeys: String, CodingKey {
-            case type, id, input
-            case expectedRevision = "expected_revision"
-        }
-    }
-    nonisolated private struct RequestDataSourceValidationCommand: Encodable {
-        let type: String
-        let id: String
-        let expectedRevision: Int64
-        let requestedAtMs: Int64
-
-        enum CodingKeys: String, CodingKey {
-            case type, id
-            case expectedRevision = "expected_revision"
-            case requestedAtMs = "requested_at_ms"
-        }
-    }
-    nonisolated private struct DataSourceValidationSuccess: Encodable {
-        let status: String
-        let contract: [String: AgentCoreDataSourceJSON]
-    }
-    nonisolated private struct RecordDataSourceValidationCommand: Encodable {
-        let type: String
-        let id: String
-        let validationToken: String
-        let result: DataSourceValidationSuccess
-        let recordedAtMs: Int64
-
-        enum CodingKeys: String, CodingKey {
-            case type, id, result
-            case validationToken = "validation_token"
-            case recordedAtMs = "recorded_at_ms"
-        }
-    }
-    nonisolated private struct SetDataSourceEnabledCommand: Encodable {
-        let type: String
-        let id: String
-        let expectedRevision: Int64
-        let enabled: Bool
-        let updatedAtMs: Int64
-
-        enum CodingKeys: String, CodingKey {
-            case type, id, enabled
-            case expectedRevision = "expected_revision"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-    nonisolated private struct DeleteDataSourceCommand: Encodable {
-        let type: String
-        let id: String
-        let expectedRevision: Int64
-        let deletedAtMs: Int64
-
-        enum CodingKeys: String, CodingKey {
-            case type, id
-            case expectedRevision = "expected_revision"
-            case deletedAtMs = "deleted_at_ms"
-        }
-    }
-    nonisolated private struct MemoryCommandEnvelope<Command: Encodable>: Encodable {
-        let type = "memory"
-        let command: Command
-    }
-    nonisolated private struct MemoryInputCommand<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-    }
     nonisolated private struct MemoryCommitCommand<Input: Encodable>: Encodable {
         let type: String
         let input: Input
         let intent: String
     }
-    nonisolated private struct ModelCommandEnvelope<Command: Encodable>: Encodable {
-        let type = "model"
-        let command: Command
-    }
-    nonisolated private struct ModelInputCommand<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-    }
-    nonisolated private struct ProductSettingWriteCommand: Encodable {
-        let type: String
-        let key: String
-        let valueJSON: String
-        let updatedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, key
-            case valueJSON = "value_json"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-    nonisolated private struct ProductSettingKeyCommand: Encodable { let type: String; let key: String }
-    nonisolated private struct ModelProfileCommand: Encodable { let type: String; let id: String }
-    nonisolated private struct ResolveSyncChangeCommand: Encodable {
-        let type: String
-        let operationID: String
-        let status: String
-        let remoteCursor: Int64?
-        let resolvedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, status
-            case operationID = "operation_id"
-            case remoteCursor = "remote_cursor"
-            case resolvedAtMs = "resolved_at_ms"
-        }
-    }
-    nonisolated private struct SyncCursorCommand: Encodable {
-        let type: String
-        let replicaID: String
-        enum CodingKeys: String, CodingKey { case type; case replicaID = "replica_id" }
-    }
-    nonisolated private struct SaveSyncCursorCommand: Encodable {
-        let type: String
-        let replicaID: String
-        let cursor: Int64
-        let updatedAtMs: Int64
-        enum CodingKeys: String, CodingKey {
-            case type, cursor
-            case replicaID = "replica_id"
-            case updatedAtMs = "updated_at_ms"
-        }
-    }
-
-    nonisolated private struct ApplyRemoteSyncPageCommand: Encodable {
-        struct Input: Encodable {
-            let replicaID: String
-            let changes: [IOSCanonicalRemoteSyncChange]
-            let nextCursor: Int64
-            let appliedAtMs: Int64
-            enum CodingKeys: String, CodingKey {
-                case changes
-                case replicaID = "replica_id"
-                case nextCursor = "next_cursor"
-                case appliedAtMs = "applied_at_ms"
-            }
-        }
-        let type: String
-        let input: Input
-    }
-    nonisolated private struct DeleteCommand: Encodable {
-        let type: String
-        let id: String
-        let deletedAtMs: Int64
-        enum CodingKeys: String, CodingKey { case type, id; case deletedAtMs = "deleted_at_ms" }
-    }
-    nonisolated private struct ListUsageCommand: Encodable { let type: String; let limit: Int }
-    nonisolated private struct LimitCommand: Encodable { let type: String; let limit: Int }
     nonisolated private struct AutomationRetryCommand: Encodable {
         let type: String; let id: String; let leaseToken: String; let nextRetryAtMs: Int64
         let errorJSON: String; let updatedAtMs: Int64
@@ -2297,11 +1770,6 @@ nonisolated final class IOSApplicationRuntime: @unchecked Sendable {
             case nextRetryAtMs = "next_retry_at_ms"; case errorJSON = "error_json"
             case updatedAtMs = "updated_at_ms"
         }
-    }
-    nonisolated private struct ConversationIDCommand: Encodable {
-        let type: String
-        let conversationID: String
-        enum CodingKeys: String, CodingKey { case type; case conversationID = "conversation_id" }
     }
     nonisolated private struct ConversationProjectionWindowCommand: Encodable {
         let type: String
@@ -2737,13 +2205,13 @@ nonisolated enum IOSCanonicalDataSourceReadResult: Encodable {
 
 extension IOSApplicationRuntime {
     func requestDataSourceRefresh(id: String, expectedRevision: Int64, reason: String, requestedAtMs: Int64) throws -> IOSCanonicalDataSource {
-        try execute(DataSourceCommandEnvelope(command: RequestSourceRefresh(
+        try execute(AppleDomainEnvelope.dataSource(RequestSourceRefresh(
             id: id, expectedRevision: expectedRevision, reason: reason, requestedAtMs: requestedAtMs
         )))
     }
 
     func recordDataSourceRead(id: String, readToken: String, result: IOSCanonicalDataSourceReadResult, recordedAtMs: Int64) throws -> IOSCanonicalDataSource {
-        try execute(DataSourceCommandEnvelope(command: RecordSourceRead(
+        try execute(AppleDomainEnvelope.dataSource(RecordSourceRead(
             id: id, readToken: readToken, result: result, recordedAtMs: recordedAtMs
         )))
     }
@@ -2816,16 +2284,16 @@ nonisolated struct IOSCanonicalDataSourceContextSelection: Decodable, Equatable 
 
 extension IOSApplicationRuntime {
     nonisolated func resolveDataSources(conversationID: String, nowMs: Int64, disclosesToCloud: Bool = true) throws -> [IOSCanonicalDataSourceContextSelection] {
-        try execute(DataSourceCommandEnvelope(command: ResolveSources(conversationID: conversationID, nowMs: nowMs, disclosesToCloud: disclosesToCloud)))
+        try execute(AppleDomainEnvelope.dataSource(ResolveSources(conversationID: conversationID, nowMs: nowMs, disclosesToCloud: disclosesToCloud)))
     }
 
     @discardableResult
     nonisolated func setDataSourceOverride(conversationID: String, sourceID: String, value: IOSCanonicalDataSourceOverride, updatedAtMs: Int64) throws -> Bool {
-        try execute(DataSourceCommandEnvelope(command: SetSourceOverride(conversationID: conversationID, sourceID: sourceID, value: value, updatedAtMs: updatedAtMs)))
+        try execute(AppleDomainEnvelope.dataSource(SetSourceOverride(conversationID: conversationID, sourceID: sourceID, value: value, updatedAtMs: updatedAtMs)))
     }
 
     nonisolated func dataSourceOverride(conversationID: String, sourceID: String) throws -> IOSCanonicalDataSourceOverride {
-        try execute(DataSourceCommandEnvelope(command: GetSourceOverride(conversationID: conversationID, sourceID: sourceID)))
+        try execute(AppleDomainEnvelope.dataSource(GetSourceOverride(conversationID: conversationID, sourceID: sourceID)))
     }
 
     nonisolated private struct ResolveSources: Encodable {

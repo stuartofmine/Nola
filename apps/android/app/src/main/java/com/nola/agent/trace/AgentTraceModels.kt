@@ -120,9 +120,7 @@ data class AgentTraceToolProjection(
     val arguments: JsonObject = JsonObject(emptyMap()),
     val resources: List<AgentTraceResource> = emptyList(),
     val result: JsonElement? = null,
-) {
-    val stableId: String get() = "$traceId:$spanId"
-}
+)
 
 data class AgentTraceProjection(
     val traceId: String? = null,
@@ -146,18 +144,6 @@ data class AgentTraceProjection(
 ) {
     val isTerminal: Boolean
         get() = status in setOf("succeeded", "failed", "cancelled")
-
-    val currentTool: AgentTraceToolProjection?
-        get() = tools.lastOrNull {
-            it.status in setOf(
-                "queued",
-                "running",
-                "waiting",
-                "permission_required",
-                "suspended",
-                "retry_waiting",
-            )
-        }
 }
 
 data class AgentTraceReduction(

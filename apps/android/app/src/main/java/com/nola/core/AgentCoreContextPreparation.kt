@@ -126,8 +126,6 @@ internal object AgentCoreContextNative {
 object AgentCoreContextPreparation {
     private val json = NolaJson.WireNoNulls
 
-    val isAvailable: Boolean get() = AgentCoreContextNative.isAvailable
-
     fun encodeInput(input: AgentCoreContextPrepareInput): ByteArray =
         json.encodeToString(input).encodeToByteArray()
 

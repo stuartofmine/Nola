@@ -336,20 +336,6 @@ struct MacThinkingProcessRow: View {
             ? String(localized: "Thinking")
             : summary
     }
-
-    private func localizedToolTitle(for trace: MacAssistantTrace) -> String {
-        let rawTitle = MacToolPresentationPolicy.displayTitle(for: trace)
-        let normalized = rawTitle
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-
-        if normalized == "skill context" {
-            return String(localized: "Skill Context")
-        }
-        return rawTitle
-    }
 }
 
 private struct MacGroupedToolTraceRow: View {

@@ -540,26 +540,16 @@ public final class ChatManager: ObservableObject {
         localAgentPermissionQueue.removeAll()
         localAgentPermissionDecisions.removeAll()
         retrievalInProgress = false
-        if let coordinator = deviceAgentCoordinator {
-            deviceAgentCoordinator = nil
-            Task { await coordinator.cancel(reason: "conversation_deleted") }
-        }
+        activeCoreAgentTurnPump?.cancel()
+        activeCoreAgentTurnPump = nil
+        activeCoreAgentTurnTask?.cancel()
+        activeCoreAgentTurnTask = nil
         processingState = .idle
         retireObserversAndTasks()
     }
 
     func pauseLocalGoalForLifecycle() async {
-        guard isConversationExecution, let owner = currentConversationId, localGoalDriver != nil else { return }
-        do {
-            let result = try await stepLocalGoal(hostAvailable: false)
-            if result.objectFields?["interrupted_run_id"]?.stringScalar != nil {
-                await deviceAgentCoordinator?.cancel(reason: "cancelled_by_user")
-            }
-        } catch {
-            // A pending Run remains owned and recoverable. Never report a
-            // successful stop solely because this process is backgrounding.
-            logger.log(.warn, "ChatManager", "Goal lifecycle pause remains unconfirmed")
-        }
+        // Unified Core agent turns do not maintain a client-side local goal driver.
     }
 
 
@@ -567,15 +557,9 @@ public final class ChatManager: ObservableObject {
     /// snapshots can be large and must not invalidate the entire SwiftUI chat
     /// hierarchy; views observe only derived presentation projections.
     @Published public internal(set) var agentTaskProjection = AgentCoreTaskProjection()
-    @Published public internal(set) var agentSkillRuntimeProjection = AgentCoreSkillRuntimeProjection()
     @Published public internal(set) var localAgentPermissionRequest: IOSAgentPermissionRequest?
     @Published public internal(set) var localAgentScopedResourceRequest: IOSAgentPermissionRequest?
     var localAgentPermissionQueue: [IOSAgentPermissionRequest] = []
-    var childPermissionCoordinators: [IOSChildPermissionOwner: DeviceAgentCoordinator] = [:]
-    var embeddedChildHosts: [String: IOSLocalTaskHost] = [:]
-    var embeddedChildWakeTask: Task<Void, Never>?
-    var inspectingEmbeddedChildWake = false
-    var embeddedChildWakeRequested = false
     /// Estimated token count for the current response (progressively updated during streaming)
     @Published public var currentTokenCount: Int = 0
     @Published public var selectedModelInfo: ModelInfo?
@@ -700,7 +684,6 @@ public final class ChatManager: ObservableObject {
                   let session = conversationExecutions[id],
                   !session.messageInFlight,
                   !session.processingState.blocksInput,
-                  session.deviceAgentCoordinator == nil,
                   session.activeCoreAgentTurnTask == nil,
                   session.activeCoreAgentTurnPump == nil,
                   session.observedRemoteRun == nil,
@@ -724,7 +707,8 @@ public final class ChatManager: ObservableObject {
     }
     var canBeginNewMessage: Bool {
         if !isConversationExecution { return unknownEffectPendingConversationID == nil && (selectedExecution?.canBeginNewMessage ?? true) }
-        return !messageInFlight && !processingState.blocksInput && deviceAgentCoordinator == nil
+        return !messageInFlight && !processingState.blocksInput
+            && activeCoreAgentTurnTask == nil && activeCoreAgentTurnPump == nil
             && !remoteObservationUnresolved && observedRemoteRun == nil
             && !unknownEffectRecoveryChecking
             && (unknownEffectRecovery == nil || unknownEffectRecovery?.phase == .blocked || unknownEffectRecovery?.phase == .rejected)
@@ -734,7 +718,7 @@ public final class ChatManager: ObservableObject {
         guard let session = conversationExecutions[conversationID] else { return nil }
         touchConversationExecution(conversationID)
         if prepareForSubmission, currentConversationId == conversationID, !session.processingState.blocksInput,
-           session.deviceAgentCoordinator == nil, session.selectedModelInfo != selectedModelInfo {
+           session.activeCoreAgentTurnTask == nil, session.selectedModelInfo != selectedModelInfo {
             session.selectedModelInfo = selectedModelInfo
             session.executionClient = (container.llmClient as? ModelService)?.makeScopedClient()
                 ?? ModelService(provider: container.llmClient)
@@ -812,7 +796,6 @@ public final class ChatManager: ObservableObject {
     var bridgeScopedResourceContinuation: CheckedContinuation<AgentCoreJSONValue?, Never>?
     /// Pending UI choice only. Core owns and persists conversation-level permission rules.
     var localAgentPermissionDecisions: [String: AgentCorePermissionDecision] = [:]
-    var deviceAgentCoordinator: DeviceAgentCoordinator?
     var activeHostConversationId: String?
     var remoteSubmissionProviders: [String: WebAgentProvider] = [:]
     let remoteTaskObservation = IOSRemoteTaskObservation()
@@ -848,7 +831,6 @@ public final class ChatManager: ObservableObject {
     var agentTraceReducer = AgentTraceReducer()
     var agentTraceContext = AgentTraceContext(conversationId: "")
     var webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
-    var webAgentSkillRuntimeReducer = AgentCoreSkillRuntimeProjectionReducer()
     let agentCoreHostExecutor: IOSAgentHostExecutor
     let agentCorePermissionBroker = IOSAgentPermissionBroker()
 
@@ -878,7 +860,6 @@ public final class ChatManager: ObservableObject {
             committedJournalPresentation = nil
             agentTraceProjection = AgentRunProjection()
             agentTaskProjection = AgentCoreTaskProjection()
-            agentSkillRuntimeProjection = AgentCoreSkillRuntimeProjection()
             agentCoreSnapshot = nil
             permissionConfigurationOwner = .inactive
             latestResponseMeta = [:]
@@ -995,10 +976,6 @@ public final class ChatManager: ObservableObject {
             guard let self, let session, self.selectedExecution === session else { return }
             self.agentTaskProjection = value
         }.store(in: &selectedExecutionSubscriptions)
-        session.$agentSkillRuntimeProjection.sink { [weak self, weak session] value in
-            guard let self, let session, self.selectedExecution === session else { return }
-            self.agentSkillRuntimeProjection = value
-        }.store(in: &selectedExecutionSubscriptions)
         session.$localAgentPermissionRequest.sink { [weak self, weak session] value in
             guard let self, let session, self.selectedExecution === session else { return }
             self.localAgentPermissionRequest = value
@@ -1057,17 +1034,6 @@ public final class ChatManager: ObservableObject {
     }
 
     var cancellationInFlight = false
-
-    /// Persist the exact native interrupt before a UI epoch change can detach
-    /// the stream and retire its physical execution permit.
-    static func cancelNativeBeforeRetiringObservation(_ coordinator: DeviceAgentCoordinator,
-        isCurrent: () -> Bool, retireObservation: () -> Void) async -> Bool {
-        guard isCurrent() else { return false }
-        await coordinator.cancel(reason: "cancelled_by_user")
-        guard isCurrent() else { return false }
-        retireObservation()
-        return true
-    }
 
     public func cancelCurrentGeneration(retireSubmission: (() -> Void)? = nil) {
         if !isConversationExecution { selectedExecution?.cancelCurrentGeneration(retireSubmission: retireSubmission); return }
@@ -1130,28 +1096,17 @@ public final class ChatManager: ObservableObject {
             cancellationInFlight = false
             return
         }
-        let deviceCoordinator = deviceAgentCoordinator
-        if !usesWebHost && deviceCoordinator == nil {
+        if !usesWebHost {
             retireObservation()
             processingState = .idle
             retireSubmission?()
             cancellationInFlight = false
             return
         }
-        if usesWebHost { retireObservation() }
-        let trimmed = currentResponse.trimmingCharacters(in: .whitespacesAndNewlines)
-        if usesWebHost { retireSubmission?() }
+        retireObservation()
+        retireSubmission?()
         Task {
             defer { cancellationInFlight = false }
-            if !usesWebHost, let deviceCoordinator {
-                guard await Self.cancelNativeBeforeRetiringObservation(deviceCoordinator, isCurrent: {
-                    activeGenerationId == requestedGeneration && committedAssistantOwner == requestedOwner
-                        && currentConversationId == requestedConversation
-                }, retireObservation: {
-                    retireObservation()
-                    retireSubmission?()
-                }) else { return }
-            }
             var remoteCancelError: Error?
             if let webProvider, let hostConversationId, let cancellationIdentity,
                cancellationIdentity.conversation_id == hostConversationId {
@@ -1167,37 +1122,15 @@ public final class ChatManager: ObservableObject {
                     logger.log(.warn, "ChatManager", "Web Host cancellation request failed", metadata: ["error": error.localizedDescription])
                 }
             }
-            if usesWebHost { await deviceCoordinator?.cancel(reason: "cancelled_by_user") }
-            if !usesWebHost {
-                do {
-                    guard let deviceCoordinator else {
-                        throw DeviceAgentCoordinatorError.cancellationOutcomeUnconfirmed
-                    }
-                    try await deviceCoordinator.waitForCancellation()
-                    try validateNewMessageAdmission()
-                    guard activeGenerationId == cancelledGeneration else { return }
-                    currentResponse = trimmed.isEmpty
-                        ? NSLocalizedString("chat.generation.cancelled", value: "Generation stopped.", comment: "Generation cancellation message")
-                        : ChatTextPolicy.trimmingTrailingWhitespaceAndNewlines(from: currentResponse) + NSLocalizedString("chat.generation.cancelled_suffix", value: "\n\n(Generation stopped)", comment: "Generation cancellation suffix")
-                    processingState = .completed
-                } catch {
-                    guard activeGenerationId == cancelledGeneration else { return }
-                    processingState = .error(IOSLocalRunAdmissionError.activeRun.localizedDescription)
-                    logger.log(.error, "ChatManager", "Cancellation remains unresolved", metadata: ["error": error.localizedDescription])
-                    await discoverUnknownEffectRecovery()
-                }
-            }
             if activeGenerationId == cancelledGeneration {
                 refreshCommittedAssistant()
-                if usesWebHost {
-                    let startedObservation = await restoreRemoteJournalIfNeeded()
-                    if activeGenerationId == cancelledGeneration, !startedObservation, processingState.blocksInput {
-                        if let remoteCancelError {
-                            remoteRunObservationError = remoteCancelError.localizedDescription
-                            processingState = .error(remoteCancelError.localizedDescription)
-                        } else {
-                            processingState = .completed
-                        }
+                let startedObservation = await restoreRemoteJournalIfNeeded()
+                if activeGenerationId == cancelledGeneration, !startedObservation, processingState.blocksInput {
+                    if let remoteCancelError {
+                        remoteRunObservationError = remoteCancelError.localizedDescription
+                        processingState = .error(remoteCancelError.localizedDescription)
+                    } else {
+                        processingState = .completed
                     }
                 }
             }
@@ -1225,8 +1158,6 @@ public final class ChatManager: ObservableObject {
                         guard let self else { return }
                         self.cancelBackgroundGraceWindow()
                         self.remoteObservationForeground = true
-                        self.wakeLocalGoal()
-                        await self.recoverEmbeddedChildTasks()
                         await self.restoreRemoteJournalIfNeeded()
                         self.wakeRemoteUIQueue()
                     }
@@ -1334,7 +1265,6 @@ public final class ChatManager: ObservableObject {
                     ])
                 }
             }
-            await self.recoverEmbeddedChildTasks()
             await self.restoreActiveLocalRunIfNeeded()
         }
     }

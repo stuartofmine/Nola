@@ -111,30 +111,28 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
 
     let mut accounts: Vec<Value> = Vec::new();
     let mut seen_account_ids: HashSet<String> = HashSet::new();
-    for kind in ["model_account", "source_account"] {
-        for rec in suite.list_records::<Value>(kind).unwrap_or_default() {
-            let Some(id) = rec.str_non_empty(&["id", "account_id"])
-            else {
-                continue;
-            };
-            if !seen_account_ids.insert(id.to_string()) {
-                continue;
-            }
-            let rev = rec.i64_any(&["revision"]).unwrap_or(1);
-            let display_name = rec.str_any(&["display_name", "name"])
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(id);
-            let source = rec.str_or(&["source", "provider"], "custom");
-            accounts.push(json!({
-                "revision": rev,
-                "account": {
-                    "id": id,
-                    "display_name": display_name,
-                    "source": source,
-                    "state": rec.str_or(&["state"], "connected")
-                }
-            }));
+    for rec in suite.list_records::<Value>("model_account").unwrap_or_default() {
+        let Some(id) = rec.str_non_empty(&["id", "account_id"])
+        else {
+            continue;
+        };
+        if !seen_account_ids.insert(id.to_string()) {
+            continue;
         }
+        let rev = rec.i64_any(&["revision"]).unwrap_or(1);
+        let display_name = rec.str_any(&["display_name", "name"])
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(id);
+        let source = rec.str_or(&["source", "provider"], "custom");
+        accounts.push(json!({
+            "revision": rev,
+            "account": {
+                "id": id,
+                "display_name": display_name,
+                "source": source,
+                "state": rec.str_or(&["state"], "connected")
+            }
+        }));
     }
 
     json!({
@@ -146,6 +144,6 @@ pub(super) fn build_model_connections_inventory(store: &Store, suite: &ModulesSu
 
 pub(super) fn vault_key(vault: &Vault, id: &str, account: Option<&str>) -> Option<String> {
     let read = |key: &str| vault.get_secret(key).ok().flatten().filter(|s| !s.trim().is_empty());
-    read(&crate::config::vault_secret_key(id)).or_else(|| account.and_then(|aid|
-        read(&format!("model_account_secret:{aid}")).or_else(|| read(&format!("source_account_token:{aid}")))))
+    read(&crate::config::vault_secret_key(id))
+        .or_else(|| account.and_then(|aid| read(&format!("model_account_secret:{aid}"))))
 }

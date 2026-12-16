@@ -29,14 +29,6 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var prefs: PreferenceDataStore
 
-    @Inject
-    lateinit var agentTurnService: com.nola.core.AndroidAgentTurnService
-
-    override fun onStart() {
-        super.onStart()
-        agentTurnService.resumeEmbeddedChildren()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

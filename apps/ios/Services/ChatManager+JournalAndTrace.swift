@@ -20,9 +20,7 @@ extension ChatManager {
         }
         agentTraceReducer = AgentTraceReducer()
         webAgentTaskProjectionReducer = AgentCoreTaskProjectionReducer()
-        webAgentSkillRuntimeReducer = AgentCoreSkillRuntimeProjectionReducer()
         agentTaskProjection = AgentCoreTaskProjection()
-        agentSkillRuntimeProjection = AgentCoreSkillRuntimeProjection()
         agentTraceContext = AgentTraceContext(
             conversationId: conversationIdentity,
             messageId: messageIdentity
@@ -309,25 +307,6 @@ extension ChatManager {
             eventSequence: window.eventSequence, messages: window.projection.messages,
             activeRun: window.projection.activeRun, surface: window.projection.surface)
         refreshJournalPresentations(window.assistantJournalHeads)
-    }
-
-    func applyAgentSkillRuntimeProjection(_ projection: AgentCoreSkillRuntimeProjection) {
-        guard agentSkillRuntimeProjection != projection else { return }
-        agentSkillRuntimeProjection = projection
-        let projectedEvents = projection.mergingHostToolEvents(hostToolEvents)
-        if hostToolEvents != projectedEvents {
-            hostToolEvents = projectedEvents
-        }
-    }
-
-    func applyAgentCapabilityActivation(_ activation: AgentCoreCapabilityActivationEnvelope) {
-        let projected = activation.hostToolEvent
-        if let index = hostToolEvents.firstIndex(where: { $0.id == projected.id }) {
-            guard hostToolEvents[index] != projected else { return }
-            hostToolEvents[index] = projected
-        } else {
-            hostToolEvents.append(projected)
-        }
     }
 
     func applyAgentTrace(_ events: [AgentTraceEvent]) {

@@ -118,17 +118,6 @@ struct MacScreenRecordingPermissionSnapshot: Sendable, Equatable {
     }
 }
 
-enum MacCapabilityPermissionRefreshPolicy {
-    static func intervalSeconds(
-        applicationIsActive: Bool,
-        hasUnresolvedSystemPermission: Bool
-    ) -> UInt64 {
-        if applicationIsActive, hasUnresolvedSystemPermission { return 2 }
-        if applicationIsActive { return 10 }
-        return 30
-    }
-}
-
 enum MacAccessibilityTargetState: Sendable, Equatable {
     case readable
     case permissionRequired

@@ -95,40 +95,17 @@ extension ChatManager {
         processingState = .idle
         _ = try await processMessage(text, userMessageID: executionID)
     }
-    /// Room recovery attaches only to this owner's exact canonical Run. It
-    /// never begins another turn and preserves unknown-effect decision gates.
+    /// Room recovery observes remote journals; local turns run atomically in Rust Core.
     func recoverRoomExecution(executionID: String) async throws {
-        guard isConversationExecution, let conversationID = currentConversationId else {
+        guard isConversationExecution, currentConversationId != nil else {
             throw DeviceAgentCoordinatorError.invalidTransition
         }
         if getCurrentModel()?.isWebBackend == true {
             await restoreRemoteJournalIfNeeded()
             return
         }
+        _ = executionID
         await discoverUnknownEffectRecovery()
-        guard deviceAgentCoordinator == nil, !messageInFlight,
-              !unknownEffectRecoveryChecking, unknownEffectRecovery == nil,
-              unknownEffectRecoveryError == nil, unknownEffectPendingConversationID == nil else { return }
-        let projection = try container.applicationRuntime.loadConversationProjectionV1(id: conversationID.uuidString)
-        guard projection.activeRun?.runID == executionID else { return }
-        let identity = try IOSCanonicalAgentApplication.recoveryIdentity(store: container.applicationRuntime,
-            conversationID: conversationID.uuidString, expectedRunID: executionID)
-        let application = IOSCanonicalAgentApplication(store: container.applicationRuntime,
-            descriptor: .init(conversationID: conversationID.uuidString, conversationTitle: "",
-                identity: identity, userText: "", userContentJSON: nil, contextCheckpointID: nil, boundRunID: executionID))
-        let frozen = try application.loadExactRunInvocation()
-        guard let sessionID = frozen.coreSessionID else { throw DeviceAgentCoordinatorError.invalidTransition }
-        let prepared = try IOSPreparedRunModel.recover(frozen, using: container.applicationRuntime)
-        observeCommittedAssistant(conversationID: conversationID.uuidString,
-            assistantMessageID: identity.assistantMessageID, generation: activeGenerationId)
-        messageInFlight = true
-        defer {
-            messageInFlight = false
-            scheduleQueuedSuccessorIfReady()
-        }
-        _ = try await runDeviceAgentTurn(sessionId: sessionID, input: "", history: [],
-            conversationId: conversationID, preparedModel: prepared, turnIdentity: identity,
-            persistedUserText: "", userContentJSON: nil, inputOrigin: .systemRecovery, recovering: frozen)
     }
 }
 

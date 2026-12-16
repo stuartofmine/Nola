@@ -3831,7 +3831,7 @@ fn real_scheduled_automation_creation_time_authorization_and_grant_revocation_e2
     );
 
     // Active automation capabilities in Rust & GET /api/scheduled-actions must no longer include `shell`.
-    let active_caps = nola_app::security_policy::active_automation_approved_capabilities(
+    let active_caps = nola_modules::automations_messaging::active_automation_approved_capabilities(
         &store,
         &action_id,
         reauth_action,

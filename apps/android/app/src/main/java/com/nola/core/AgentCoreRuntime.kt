@@ -4,16 +4,10 @@ package com.nola.core
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 internal object AgentCoreNative {
@@ -121,12 +115,6 @@ internal object AgentCoreNative {
     external fun nativeAutomationPlan(input: ByteArray): ByteArray?
 }
 
-interface AgentCoreTransitionRuntime {
-    suspend fun submit(submission: JsonObject): JsonObject
-    suspend fun snapshot(): JsonObject
-    suspend fun pendingHostRequests(): JsonObject
-}
-
 /** Pure evaluation only: no execution handle or mutable reducer authority. */
 object AgentCoreToolPolicyEvaluator {
     fun evaluate(input: AgentCoreToolPolicyInput): AgentCoreToolPolicyOutput? {
@@ -135,87 +123,6 @@ object AgentCoreToolPolicyEvaluator {
             ?: return null
         return AgentCoreToolPolicyCodec.decode(bytes)
     }
-}
-
-/** Authoritative Core context-window resolution (configured -> else 256K; overflow -> /2). */
-object AgentCoreContextPolicy {
-    const val DEFAULT_CONTEXT_WINDOW_TOKENS: Int = 262_144
-    const val MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS: Int = 4_096
-
-    fun resolveContextWindow(
-        configured: Int?,
-        reasoningEnabled: Boolean = false,
-        overflowOccurred: Boolean = false,
-    ): Int {
-        if (AgentCoreNative.isLoaded) {
-            val payload = buildJsonObject {
-                if (configured != null && configured >= 512) {
-                    put("context_window_tokens", configured)
-                }
-                put("reasoning_enabled", reasoningEnabled)
-                if (overflowOccurred) {
-                    put("overflow_occurred", true)
-                }
-            }.toString().toByteArray(Charsets.UTF_8)
-            val resolved = runCatching {
-                AgentCoreNative.nativeContextBudget(payload)
-                    ?.toString(Charsets.UTF_8)
-                    ?.let { Json.parseToJsonElement(it).jsonObject["context_window_tokens"]?.jsonPrimitive?.intOrNull }
-            }.getOrNull()
-            if (resolved != null && resolved >= MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS) {
-                return resolved
-            }
-        }
-        val base = if (configured != null && configured >= 512) {
-            configured.coerceAtMost(4_000_000)
-        } else {
-            DEFAULT_CONTEXT_WINDOW_TOKENS
-        }
-        return if (overflowOccurred) {
-            (base / 2).coerceAtLeast(MIN_DYNAMIC_CONTEXT_WINDOW_TOKENS)
-        } else {
-            base
-        }
-    }
-}
-
-class AgentCoreProtocolException(
-    val code: String,
-    val category: String,
-    override val message: String,
-) : IllegalStateException(message)
-
-internal fun JsonObject.agentCoreTransitionOrThrow(): JsonObject {
-    val accepted = (this["ok"] as? JsonPrimitive)
-        ?.content
-        ?.toBooleanStrictOrNull()
-    if (accepted != true) {
-        val message = (this["error"] as? JsonPrimitive)?.content
-            ?: throw AgentCoreProtocolException(
-                code = "invalid_error_envelope",
-                category = "protocol_violation",
-                message = "Agent Core returned an invalid error envelope",
-            )
-        val code = (this["error_code"] as? JsonPrimitive)?.content
-            ?: throw AgentCoreProtocolException(
-                code = "missing_error_code",
-                category = "protocol_violation",
-                message = "Agent Core returned no error code",
-            )
-        val category = (this["error_category"] as? JsonPrimitive)?.content
-            ?: throw AgentCoreProtocolException(
-                code = "missing_error_category",
-                category = "protocol_violation",
-                message = "Agent Core returned no error category",
-            )
-        throw AgentCoreProtocolException(code, category, message)
-    }
-    return this["transition"] as? JsonObject
-        ?: throw AgentCoreProtocolException(
-            code = "missing_transition",
-            category = "protocol_violation",
-            message = "Agent Core returned no transition",
-        )
 }
 
 @Serializable
@@ -272,67 +179,6 @@ data class AgentCoreTokenUsage(
     @SerialName("reasoning_tokens") val reasoningTokens: Int? = null,
 )
 
-internal fun AgentCoreTokenUsage.toCoreUsageJson(): JsonObject = buildJsonObject {
-    put("input_tokens", promptTokens)
-    put("cached_input_tokens", cachedInputTokens)
-    put("cache_write_input_tokens", cacheWriteInputTokens)
-    put("output_tokens", completionTokens)
-    put("reasoning_tokens", reasoningTokens)
-    put("total_tokens", totalTokens)
-    put("request_count", 1)
-    // Budget lower bound is not a complete usage total or a user-facing count.
-    put("known_token_lower_bound", totalTokens ?: ((promptTokens ?: 0).toLong() + (completionTokens ?: 0).toLong()))
-}
-
-@Serializable
-data class AgentCorePromptCacheDiagnostic(
-    val schemaVersion: Int = 1,
-    val status: String,
-    val identityStable: Boolean = false,
-    val identitySha256: String? = null,
-    val reasons: List<String> = emptyList(),
-    val fragmentChanges: List<AgentCorePromptCacheFragmentChange> = emptyList(),
-    val cacheReadInputTokens: Int? = null,
-    val cacheWriteInputTokens: Int? = null,
-)
-
-@Serializable
-data class AgentCorePromptCacheFragmentChange(
-    val fragmentId: String,
-    val kind: String,
-)
-
-@Serializable
-data class AgentCoreSnapshot(
-    val platform: String,
-    @SerialName("execution_mode") val executionMode: String = "device_local",
-    @SerialName("host_id") val hostId: String? = null,
-    val phase: String,
-    @SerialName("session_id") val sessionId: String? = null,
-    @SerialName("turn_id") val turnId: String? = null,
-    val iteration: Int = 0,
-    @SerialName("message_count") val messageCount: Int = 0,
-    @SerialName("estimated_context_tokens") val estimatedContextTokens: Int = 0,
-    @SerialName("context_window_tokens") val contextWindowTokens: Int? = null,
-    @SerialName("context_usage_percent") val contextUsagePercent: Double? = null,
-    @SerialName("pending_tool_count") val pendingToolCount: Int = 0,
-    @SerialName("session_closing") val sessionClosing: Boolean = false,
-    @SerialName("session_closed") val sessionClosed: Boolean = false,
-    @SerialName("awaiting_permission") val awaitingPermission: Boolean = false,
-    @SerialName("awaiting_host_call") val awaitingHostCall: Boolean = false,
-    val usage: AgentCoreTokenUsage = AgentCoreTokenUsage(),
-    @SerialName("prompt_cache_diagnostic")
-    val promptCacheDiagnostic: AgentCorePromptCacheDiagnostic? = null,
-    val permissions: AgentCorePermissionProjection? = null,
-)
-
-@Serializable
-data class AgentCorePermissionProjection(
-    val revision: Long = 0,
-    val pending: List<AgentCorePendingPermissionRequest> = emptyList(),
-    @SerialName("active_policy") val activePolicy: AgentActivePermissionPolicy? = null,
-)
-
 @Serializable
 data class AgentActivePermissionPolicy(
     @SerialName("run_id") val runId: String,
@@ -357,18 +203,3 @@ data class AgentPermissionInstruction(
         }
     }
 }
-
-@Serializable
-data class AgentCorePendingPermissionRequest(
-    @SerialName("allow_conversation") val allowConversation: Boolean,
-    @SerialName("request_id") val requestId: String,
-    @SerialName("turn_id") val turnId: String,
-    @SerialName("call_id") val callId: String,
-    @SerialName("capability_id") val capabilityId: String,
-    val resource: String,
-    val arguments: JsonElement,
-    @SerialName("permission_domain") val permissionDomain: String,
-    val rationale: String,
-    val evaluation: JsonElement,
-    @SerialName("permission_instructions") val permissionInstructions: List<AgentPermissionInstruction> = emptyList(),
-)

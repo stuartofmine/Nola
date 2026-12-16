@@ -12,33 +12,23 @@ import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
 import android.provider.CalendarContract
-import android.system.Os
 import androidx.core.content.ContextCompat
 import com.nola.data.local.datastore.MemoryProfileDataStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
@@ -46,9 +36,6 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.time.Instant
 import java.time.ZoneId
-import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 data class AndroidAgentHostCallRequest(
     val callId: String,
@@ -69,12 +56,6 @@ class AndroidAgentHostExecutor(
     private val context: Context,
     private val memoryProfileDataStore: MemoryProfileDataStore,
 ) {
-    internal suspend fun readableMcpServerIds(): Set<String> {
-        val principal=memoryProfileDataStore.getOrCreateResourcePrincipalId()
-        return memoryProfileDataStore.getSnapshot().mcpServers
-            .filter { it.enabled && AndroidManagedResourceAccess.project(it,principal).canReadContent }
-            .map { it.serverId }.toSet()
-    }
     fun runtimeHandlerCapabilities(): Set<String> = AndroidAgentToolRegistry.capabilities
     fun runtimeHandlerIds(): Set<String> = AndroidAgentToolRegistry.handlerIds
 

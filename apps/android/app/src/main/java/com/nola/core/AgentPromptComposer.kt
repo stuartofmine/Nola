@@ -7,8 +7,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -176,57 +174,3 @@ class AgentRequestModelBuilder(
         }.getOrNull()?.trim()?.takeIf(String::isNotEmpty)
     }.distinct()
 }
-
-/** Project ordered Core items without merging tool batches across their results. */
-internal fun androidCoreModelMessages(items: List<JsonElement>): List<AgentCoreMessage> {
-    val messages = mutableListOf<AgentCoreMessage>()
-    items.forEach { element ->
-        val item = element as? JsonObject ?: return@forEach
-        when (itemString(item, "type")) {
-            "message" -> messages += AgentCoreMessage(
-                role = itemString(item, "role").orEmpty(),
-                content = itemString(item, "content").orEmpty(),
-            )
-            "tool_call" -> {
-                val call = buildJsonObject {
-                    put("id", itemString(item, "call_id").orEmpty())
-                    put("type", "function")
-                    put(
-                        "function",
-                        buildJsonObject {
-                            put("name", itemString(item, "name").orEmpty())
-                            put("arguments", (item["arguments"] ?: JsonObject(emptyMap())).toString())
-                        },
-                    )
-                }
-                val index = messages.lastIndex
-                if (index >= 0 && messages[index].role == "assistant") {
-                    messages[index] = messages[index].copy(
-                        toolCalls = messages[index].toolCalls + call,
-                    )
-                } else {
-                    messages += AgentCoreMessage(
-                        role = "assistant",
-                        content = "",
-                        toolCalls = listOf(call),
-                    )
-                }
-            }
-            "tool_result" -> messages += AgentCoreMessage(
-                role = "tool",
-                content = (item["output"] ?: JsonNull).toString(),
-                name = itemString(item, "name"),
-                toolCallId = itemString(item, "call_id"),
-            )
-            "compaction" -> messages += AgentCoreMessage(
-                role = "system",
-                content = itemString(item, "summary").orEmpty(),
-            )
-        }
-    }
-    return messages
-}
-
-
-private fun itemString(item: JsonObject, key: String): String? =
-    (item[key] as? JsonPrimitive)?.contentOrNull

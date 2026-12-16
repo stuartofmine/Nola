@@ -41,46 +41,6 @@ struct MacSidebarNavigationButtonBody<Label: View>: View {
     }
 }
 
-struct MacSidebarIconButtonStyle: ButtonStyle {
-    var cornerRadius: CGFloat = 8
-
-    func makeBody(configuration: Configuration) -> some View {
-        MacSidebarIconButtonBody(
-            label: configuration.label,
-            isPressed: configuration.isPressed,
-            cornerRadius: cornerRadius
-        )
-    }
-}
-
-struct MacSidebarIconButtonBody<Label: View>: View {
-    let label: Label
-    let isPressed: Bool
-    let cornerRadius: CGFloat
-    @State private var isHovering = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        label
-            .frame(minWidth: MacDesignTokens.Control.iconButton, minHeight: MacDesignTokens.Control.iconButton)
-            .foregroundStyle(isHovering ? Color.primary : Color.secondary)
-            .background(
-                isEnabled && isPressed ? MacDesignColor.pressed : isEnabled && isHovering ? MacDesignColor.hover : Color.clear,
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.primary.opacity(isHovering ? 0.085 : 0), lineWidth: 0.5)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .onHover { isHovering = isEnabled && $0 }
-            .onChange(of: isEnabled) { _, enabled in if !enabled { isHovering = false } }
-            .opacity(isEnabled ? 1 : 0.45)
-            .animation(.easeOut(duration: 0.16), value: isHovering)
-            .animation(.easeOut(duration: 0.09), value: isPressed)
-    }
-}
-
 struct MacWorkspaceSettingsRow: View {
     let isSelected: Bool
     let action: () -> Void

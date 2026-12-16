@@ -1214,60 +1214,67 @@ private fun DataSourceEditorDialog(
         }
     }
 
-    if (showDeleteConfirmation) {
+    @Composable
+    fun ConfirmDestructiveDialog(
+        titleRes: Int, messageRes: Int, confirmRes: Int, enabled: Boolean = true,
+        onDismissDialog: () -> Unit, onConfirm: () -> Unit,
+    ) {
         com.nola.ui.components.NolaAlertDialog(
-            onDismissRequest = { if (!validating) showDeleteConfirmation = false },
-            title = { Text(stringResource(R.string.data_sources_delete_confirm_title)) },
-            text = { Text(stringResource(R.string.data_sources_delete_confirm_message)) },
+            onDismissRequest = { if (enabled) onDismissDialog() },
+            title = { Text(stringResource(titleRes)) },
+            text = { Text(stringResource(messageRes)) },
             confirmButton = {
                 Button(
-                    onClick = {
-                        showDeleteConfirmation = false
-                        onDelete?.invoke()
-                    },
-                    enabled = !validating,
+                    onClick = onConfirm, enabled = enabled,
                     shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
                     colors = com.nola.ui.components.nolaDestructiveButtonColors(),
                     border = com.nola.ui.components.nolaDestructiveButtonBorder(),
                     elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.common_delete))
-                }
+                ) { Text(stringResource(confirmRes)) }
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirmation = false }, enabled = !validating) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            }
+            dismissButton = { TextButton(onClick = onDismissDialog, enabled = enabled) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
 
+    if (showDeleteConfirmation) {
+        ConfirmDestructiveDialog(
+            R.string.data_sources_delete_confirm_title, R.string.data_sources_delete_confirm_message, R.string.common_delete,
+            enabled = !validating, onDismissDialog = { showDeleteConfirmation = false },
+            onConfirm = { showDeleteConfirmation = false; onDelete?.invoke() },
+        )
+    }
     if (showDiscardConfirmation) {
-        com.nola.ui.components.NolaAlertDialog(
-            onDismissRequest = { showDiscardConfirmation = false },
-            title = { Text(stringResource(R.string.data_sources_discard_confirm_title)) },
-            text = { Text(stringResource(R.string.data_sources_discard_confirm_message)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDiscardConfirmation = false
-                        onDismiss()
-                    },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.data_sources_discard_confirm_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDiscardConfirmation = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            }
+        ConfirmDestructiveDialog(
+            R.string.data_sources_discard_confirm_title, R.string.data_sources_discard_confirm_message, R.string.data_sources_discard_confirm_action,
+            onDismissDialog = { showDiscardConfirmation = false },
+            onConfirm = { showDiscardConfirmation = false; onDismiss() },
+        )
+    }
+
+    val clearErr = { if (errorMessage != null) onClearError() }
+    @Composable
+    fun EditorField(
+        value: String,
+        onChange: (String) -> Unit,
+        label: String,
+        tag: String,
+        placeholder: String? = null,
+        supporting: String? = null,
+        keyboardType: KeyboardType = KeyboardType.Text,
+        password: Boolean = false,
+    ) {
+        OutlinedTextField(
+            enabled = !validating,
+            value = value,
+            onValueChange = { onChange(it); clearErr() },
+            modifier = Modifier.fillMaxWidth().testTag(tag),
+            label = { Text(label) },
+            placeholder = placeholder?.let { p -> { Text(p) } },
+            supportingText = supporting?.let { s -> { Text(s) } },
+            visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            singleLine = true,
         )
     }
 
@@ -1280,81 +1287,26 @@ private fun DataSourceEditorDialog(
         shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = sheetState,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.9f)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    if (source == null) stringResource(R.string.data_sources_editor_add_title)
-                    else stringResource(R.string.data_sources_editor_edit_title),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Text(
-                    stringResource(R.string.data_sources_editor_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding().navigationBarsPadding().padding(horizontal = 20.dp)) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(stringResource(if (source == null) R.string.data_sources_editor_add_title else R.string.data_sources_editor_edit_title), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.data_sources_editor_subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            LazyColumn(
-                modifier = Modifier.weight(1f).testTag("data.sources.editor.fields"),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            LazyColumn(modifier = Modifier.weight(1f).testTag("data.sources.editor.fields"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item { EditorField(name, { name = it }, stringResource(R.string.data_sources_editor_name), "data.sources.editor.name") }
                 item {
-                    OutlinedTextField(
-                        enabled = !validating,
-                        value = name,
-                        onValueChange = {
-                            name = it
-                            if (errorMessage != null) onClearError()
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.name"),
-                        label = { Text(stringResource(R.string.data_sources_editor_name)) },
-                        singleLine = true
-                    )
-                }
-                item {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            stringResource(R.string.data_sources_editor_kind),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                UnifiedDataSourceKind.Url,
-                                UnifiedDataSourceKind.Rss,
-                                UnifiedDataSourceKind.Sqlite,
-                                UnifiedDataSourceKind.Git,
-                                UnifiedDataSourceKind.Imap,
-                            ).forEach { candidate ->
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(stringResource(R.string.data_sources_editor_kind), style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(UnifiedDataSourceKind.Url, UnifiedDataSourceKind.Rss, UnifiedDataSourceKind.Sqlite, UnifiedDataSourceKind.Git, UnifiedDataSourceKind.Imap).forEach { candidate ->
                                 val selected = kind == candidate
                                 FilterChip(
-                                    selected = selected,
-                                    enabled = !validating,
-                                    onClick = {
-                                        kind = candidate
-                                        if (errorMessage != null) onClearError()
-                                    },
-                                    shape = CircleShape,
+                                    selected = selected, enabled = !validating, shape = CircleShape,
+                                    onClick = { kind = candidate; clearErr() },
                                     colors = com.nola.ui.components.nolaChoiceChipColors(),
                                     border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !validating, selected = selected),
                                     label = { Text(dataSourceKindDisplayLabel(candidate)) },
-                                    modifier = Modifier.testTag("data.sources.editor.kind.${candidate.name}")
+                                    modifier = Modifier.testTag("data.sources.editor.kind.${candidate.name}"),
                                 )
                             }
                         }
@@ -1362,38 +1314,21 @@ private fun DataSourceEditorDialog(
                 }
                 if (kind == UnifiedDataSourceKind.Imap) {
                     item {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                stringResource(R.string.data_sources_imap_presets_label),
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.data_sources_imap_presets_label), style = MaterialTheme.typography.labelLarge)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 IMAP_PROVIDER_PRESETS.forEach { preset ->
                                     val selected = location.trim().equals(preset.server, ignoreCase = true)
                                     FilterChip(
-                                        selected = selected,
-                                        enabled = !validating,
+                                        selected = selected, enabled = !validating, shape = CircleShape,
                                         onClick = {
-                                            if (name.isBlank()) {
-                                                name = preset.label
-                                            }
-                                            location = preset.server
-                                            imapMailbox = preset.mailbox
-                                            if (errorMessage != null) onClearError()
+                                            if (name.isBlank()) name = preset.label
+                                            location = preset.server; imapMailbox = preset.mailbox; clearErr()
                                         },
-                                        shape = CircleShape,
                                         colors = com.nola.ui.components.nolaChoiceChipColors(),
                                         border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !validating, selected = selected),
                                         label = { Text(preset.label) },
-                                        modifier = Modifier.testTag("data.sources.editor.imap.preset.${preset.id}")
+                                        modifier = Modifier.testTag("data.sources.editor.imap.preset.${preset.id}"),
                                     )
                                 }
                             }
@@ -1401,116 +1336,37 @@ private fun DataSourceEditorDialog(
                     }
                 }
                 item {
-                    OutlinedTextField(
-                        enabled = !validating,
-                        value = location,
-                        onValueChange = {
-                            location = it
-                            if (errorMessage != null) onClearError()
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.location"),
-                        label = {
-                            Text(
-                                stringResource(
-                                    if (kind == UnifiedDataSourceKind.Imap) R.string.data_sources_imap_server_label
-                                    else R.string.data_sources_editor_location
-                                )
-                            )
-                        },
-                        placeholder = { Text(dataSourceLocationPlaceholder(kind)) },
-                        supportingText = { Text(dataSourceLocationHint(kind)) },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (kind == UnifiedDataSourceKind.Url || kind == UnifiedDataSourceKind.Rss) {
-                                KeyboardType.Uri
-                            } else {
-                                KeyboardType.Text
-                            }
-                        ),
-                        singleLine = true
+                    EditorField(
+                        value = location, onChange = { location = it },
+                        label = stringResource(if (kind == UnifiedDataSourceKind.Imap) R.string.data_sources_imap_server_label else R.string.data_sources_editor_location),
+                        tag = "data.sources.editor.location",
+                        placeholder = dataSourceLocationPlaceholder(kind),
+                        supporting = dataSourceLocationHint(kind),
+                        keyboardType = if (kind == UnifiedDataSourceKind.Url || kind == UnifiedDataSourceKind.Rss) KeyboardType.Uri else KeyboardType.Text,
                     )
                 }
                 if (kind == UnifiedDataSourceKind.Imap) {
+                    item { EditorField(imapUsername, { imapUsername = it }, stringResource(R.string.data_sources_imap_email_label), "data.sources.editor.imap.email", "you@gmail.com", keyboardType = KeyboardType.Email) }
+                    item { EditorField(imapMailbox, { imapMailbox = it }, stringResource(R.string.data_sources_imap_mailbox_label), "data.sources.editor.imap.mailbox", "INBOX") }
                     item {
-                        OutlinedTextField(
-                            enabled = !validating,
-                            value = imapUsername,
-                            onValueChange = {
-                                imapUsername = it
-                                if (errorMessage != null) onClearError()
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.email"),
-                            label = { Text(stringResource(R.string.data_sources_imap_email_label)) },
-                            placeholder = { Text("you@gmail.com") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                            singleLine = true
-                        )
-                    }
-                    item {
-                        OutlinedTextField(
-                            enabled = !validating,
-                            value = imapMailbox,
-                            onValueChange = {
-                                imapMailbox = it
-                                if (errorMessage != null) onClearError()
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.mailbox"),
-                            label = { Text(stringResource(R.string.data_sources_imap_mailbox_label)) },
-                            placeholder = { Text("INBOX") },
-                            singleLine = true
-                        )
-                    }
-                    item {
-                        OutlinedTextField(
-                            enabled = !validating,
-                            value = imapAppPassword,
-                            onValueChange = {
-                                imapAppPassword = it
-                                if (errorMessage != null) onClearError()
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.password"),
-                            label = { Text(stringResource(R.string.data_sources_imap_password_label)) },
-                            placeholder = { Text(stringResource(R.string.data_sources_imap_password_placeholder)) },
-                            supportingText = { Text(stringResource(R.string.data_sources_imap_password_hint)) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            singleLine = true
+                        EditorField(
+                            imapAppPassword, { imapAppPassword = it }, stringResource(R.string.data_sources_imap_password_label),
+                            "data.sources.editor.imap.password", stringResource(R.string.data_sources_imap_password_placeholder),
+                            stringResource(R.string.data_sources_imap_password_hint), KeyboardType.Password, password = true,
                         )
                     }
                     item {
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("data.sources.editor.imap.security_banner"),
+                            modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.imap.security_banner"),
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(11.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(top = 2.dp).size(19.dp),
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.data_sources_imap_security_title),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.data_sources_imap_security_desc),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                                Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.padding(top = 2.dp).size(19.dp), tint = MaterialTheme.colorScheme.primary)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(stringResource(R.string.data_sources_imap_security_title), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                    Text(stringResource(R.string.data_sources_imap_security_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -1520,29 +1376,12 @@ private fun DataSourceEditorDialog(
                     Text(stringResource(R.string.data_sources_editor_policy), style = MaterialTheme.typography.labelLarge)
                     DataSourceAccessPolicy.entries.forEach { candidate ->
                         Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .selectable(
-                                    enabled = !validating,
-                                    selected = policy == candidate,
-                                    onClick = {
-                                        policy = candidate
-                                        if (errorMessage != null) onClearError()
-                                    },
-                                    role = Role.RadioButton
-                                )
-                                .padding(vertical = 4.dp)
-                                .testTag("data.sources.editor.policy.${candidate.name}"),
-                            verticalAlignment = Alignment.CenterVertically
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                                .selectable(enabled = !validating, selected = policy == candidate, onClick = { policy = candidate; clearErr() }, role = Role.RadioButton)
+                                .padding(vertical = 4.dp).testTag("data.sources.editor.policy.${candidate.name}"),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(
-                                enabled = !validating,
-                                selected = policy == candidate,
-                                onClick = null,
-                                colors = com.nola.ui.components.nolaRadioButtonColors(),
-                            )
+                            RadioButton(enabled = !validating, selected = policy == candidate, onClick = null, colors = com.nola.ui.components.nolaRadioButtonColors())
                             Column(Modifier.weight(1f)) {
                                 Text(policyLabel(candidate), style = MaterialTheme.typography.bodyMedium)
                                 Text(policyDetail(candidate), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1552,19 +1391,10 @@ private fun DataSourceEditorDialog(
                 }
                 item {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .toggleable(
-                                enabled = !validating,
-                                value = allowCloud,
-                                role = Role.Switch,
-                                onValueChange = {
-                                    allowCloud = it
-                                    if (errorMessage != null) onClearError()
-                                }
-                            )
+                        modifier = Modifier.fillMaxWidth()
+                            .toggleable(enabled = !validating, value = allowCloud, role = Role.Switch, onValueChange = { allowCloud = it; clearErr() })
                             .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(stringResource(R.string.data_sources_editor_cloud), style = MaterialTheme.typography.bodyMedium)
@@ -1574,18 +1404,10 @@ private fun DataSourceEditorDialog(
                     }
                 }
                 item {
-                    OutlinedTextField(
-                        enabled = !validating,
-                        value = maxAge,
-                        onValueChange = {
-                            maxAge = it.filter(Char::isDigit).take(5)
-                            if (errorMessage != null) onClearError()
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("data.sources.editor.max_age"),
-                        label = { Text(stringResource(R.string.data_sources_editor_max_age)) },
-                        supportingText = { Text(stringResource(R.string.data_sources_editor_max_age_hint)) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
+                    EditorField(
+                        maxAge, { maxAge = it.filter(Char::isDigit).take(5) },
+                        stringResource(R.string.data_sources_editor_max_age), "data.sources.editor.max_age",
+                        supporting = stringResource(R.string.data_sources_editor_max_age_hint), keyboardType = KeyboardType.Number,
                     )
                 }
                 source?.validationContract?.let { contract ->

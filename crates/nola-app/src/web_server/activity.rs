@@ -75,7 +75,7 @@ pub(super) fn build_goal_projection(store: &Store, conv_id: &str, goal: &Value) 
     })
 }
 
-pub(super) fn parse_message_boundary(
+pub(crate) fn parse_message_boundary(
     body: &Value,
 ) -> Result<Option<nola_store::HistoryBoundary<'_>>, &'static str> {
     if let Some(value) = ["fromSeq", "from_seq", "upToSeq", "up_to_seq"]

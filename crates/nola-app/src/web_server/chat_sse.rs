@@ -6,16 +6,16 @@ use crate::json_args::JsonValueExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nola_engine::{
     register_planning_tools, register_subagent_tools, AgentEngine, AgentEvent, AgentRunConfig,
-    ApprovalCallback, ConversationRuntime, EffectivePolicy, ForceToolSet, HookRunner, ModelCaller,
+    ApprovalCallback, ConversationRuntime, ForceToolSet, HookRunner, ModelCaller,
     PlanningState, SubagentManager, UserInputCallback,
 };
 use nola_mcp::McpManager;
 use nola_modules::a2ui::{
-    list_conversation_surfaces, register_scoped_tools_with_turn as register_a2ui_tools,
+    register_scoped_tools_with_turn as register_a2ui_tools,
 };
 use nola_modules::ModulesSuite;
 use nola_store::Store;
@@ -23,7 +23,7 @@ use nola_tools::{
     BrowserManager, PtyManager, SandboxMode, ShellExecutionPipeline, ToolContext,
 };
 use nola_types::{
-    new_id, now_ms, HostCapabilities, PermissionProfile,
+    new_id, HostCapabilities, PermissionProfile,
 };
 use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, StatusCode};
@@ -345,22 +345,11 @@ pub(super) fn handle_sse_chat_turn(
         }
     }
     let mut route = if is_external_turn {
-        nola_types::ModelRouteConfig {
-            connection_id: turn_execution_backend.clone().unwrap_or_else(|| "external".into()),
-            endpoint: String::new(),
-            protocol: nola_types::ModelProtocol::OpenAiChat,
-            model: turn_execution_model.clone().unwrap_or_default(),
-            api_key: String::new(),
-            context_window: 128_000,
-            compact_threshold_tokens: None,
-            max_output_tokens: None,
-            temperature: None,
-            top_p: None,
-            top_k: None,
-            capabilities: nola_types::ModelCapabilities::default(),
-            reasoning_effort: None,
-            prompt_cache_key: None,
-        }
+        crate::turn_context::external_backend_route(
+            turn_execution_backend.clone().unwrap_or_else(|| "external".into()),
+            turn_execution_model.clone().unwrap_or_default(),
+            None,
+        )
     } else {
         let result = if let Some((source, selection)) = plan_selection {
             if local_trust {
@@ -472,19 +461,14 @@ pub(super) fn handle_sse_chat_turn(
 
     let network_allowed = turn_policy.network_allowed;
     let workspace_trusted = profile == PermissionProfile::AllowAll;
-    let mut policy = EffectivePolicy::load(
+    let policy = crate::turn_context::hydrate_effective_policy(
+        &store,
         &effective_workspace_root,
         suite.user_home.as_deref(),
-        workspace_trusted,
-        Some(profile),
+        &turn_policy,
         network_allowed,
+        false,
     );
-    crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
-    crate::turn_context::apply_local_dev_tools_policy(
-        &mut policy,
-        turn_policy.enable_local_dev_tools,
-    );
-    crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
     let hooks = HookRunner::load(
         &effective_workspace_root,
         suite.user_home.as_deref(),
@@ -705,219 +689,74 @@ pub(super) fn handle_sse_chat_turn(
         .unwrap_or_else(new_id);
 
     // Live interactive approval callback with narrow session-scoped grant check `(conv_id, tool_name, target_key)`
-    let tx_approval = tx.clone();
-    let pending_approval = runtime.interactions();
-    let cancel_approval = Arc::clone(&cancel);
-    let conv_id_for_approval = conversation_id.clone();
-    let run_id_for_approval = runtime_run_id.clone();
-    let crypto_for_approval = crypto_tok.clone();
-    let approval_store = store.clone();
-    let approval_workspace = effective_workspace_root.clone();
-    // Pair FIFO admission with SSE publication; never hold this lock while waiting.
-    let approval_admission = Mutex::new(());
-    let approval_cb: ApprovalCallback = Arc::new(move |spec, args, reason| {
-        let tool_name = spec.schema.name.clone();
-        let live_workspace = approval_store
-            .get_session(&conv_id_for_approval)
-            .ok()
-            .flatten()
-            .map(|s| PathBuf::from(&s.workspace_root))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| approval_workspace.clone());
-        let target_key = nola_engine::approval_target_key_for_workspace(
-            &tool_name,
-            args,
-            &live_workspace,
-        );
-        let active_profile = crate::web_api::effective_conversation_permission_profile(
-            &approval_store,
-            &conv_id_for_approval,
-        );
-        let approval_meta = nola_engine::classify_approval_metadata_for_profile(
-            &tool_name,
-            args,
-            reason,
-            active_profile,
-        );
-        let req_id = new_id();
-        let mut review_args = args.clone();
-        nola_llm::PrivacyRedactor::redact_json_value(&mut review_args);
-        let resp_rx = {
-            let _guard = approval_admission.lock().unwrap();
-            if cancel_approval.load(Ordering::SeqCst) {
-                return false;
-            }
-            if approval_meta.allow_session_grant
-                && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
-            {
-                return true;
-            }
-            let resp_rx = pending_approval.register_approval_for_run_with_profile(
-                req_id.clone(),
-                conv_id_for_approval.clone(),
-                Some(run_id_for_approval.clone()),
-                tool_name.clone(),
-                target_key.clone(),
-                reason.to_string(),
-                args.clone(),
-                now_ms() + 120_000,
-                active_profile,
-            );
-            // A parallel approval can land between lookup and registration.
-            if approval_meta.allow_session_grant
-                && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
-            {
-                pending_approval.remove_interaction(&conv_id_for_approval, &req_id);
-                return !cancel_approval.load(Ordering::SeqCst);
-            }
+    let tx_ap_req = tx.clone();
+    let crypto_ap_req = crypto_tok.clone();
+    let tx_ap_res = tx.clone();
+    let crypto_ap_res = crypto_tok.clone();
+    let cancel_ap_res = Arc::clone(&cancel);
+    let approval_cb: ApprovalCallback = crate::turn_context::build_hub_approval_callback(
+        store.clone(),
+        runtime.interactions(),
+        conversation_id.clone(),
+        Some(runtime_run_id.clone()),
+        effective_workspace_root.clone(),
+        true,
+        String::new(),
+        Duration::from_secs(120),
+        Arc::clone(&cancel),
+        None,
+        move |p| {
             let frame = json!({
-                "type": "permission_requested",
-                "request_id": req_id,
-                "tool": tool_name,
-                "reason": reason,
-                "risk_level": approval_meta.risk_level,
-                "allow_session_grant": approval_meta.allow_session_grant,
-                "target_preview": approval_meta.target_preview,
-                "suggested_prefix": approval_meta.suggested_prefix,
-                "safe_review_text": format!("{tool_name} {review_args}"),
-                "supports_intervention": false,
-                "arguments": review_args
+                "type": "permission_requested", "request_id": p.request_id, "tool": p.tool_name,
+                "reason": p.reason, "risk_level": p.meta.risk_level,
+                "allow_session_grant": p.meta.allow_session_grant,
+                "target_preview": p.meta.target_preview, "suggested_prefix": p.meta.suggested_prefix,
+                "safe_review_text": format!("{} {}", p.tool_name, p.review_args),
+                "supports_intervention": false, "arguments": p.review_args
             });
-            if tx_approval
-                .send(encode_sse_frame(&frame, crypto_for_approval.as_deref()))
-                .is_err()
-            {
-                pending_approval.remove_interaction(&conv_id_for_approval, &req_id);
-                return false;
-            }
-            resp_rx
-        };
-        let deadline = Instant::now() + Duration::from_secs(120);
-        let mut timed_out_or_cancelled = false;
-        let decision = loop {
-            if cancel_approval.load(Ordering::SeqCst) {
-                timed_out_or_cancelled = true;
-                break false;
-            }
-            match resp_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(allow) => break allow,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
-                        timed_out_or_cancelled = true;
-                        break false;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    timed_out_or_cancelled = true;
-                    break false;
-                }
-            }
-        };
-        pending_approval.remove_interaction(&conv_id_for_approval, &req_id);
-        let resolved_frame = json!({
-            "type": "permission_resolved",
-            "request_id": req_id,
-            "tool": tool_name,
-            "allowed": decision,
-            "reason": if timed_out_or_cancelled {
-                if cancel_approval.load(Ordering::SeqCst) {
-                    "cancelled"
-                } else {
-                    "timeout"
-                }
-            } else if decision {
-                "approved"
-            } else {
-                "denied"
-            }
-        });
-        let _ = tx_approval.send(encode_sse_frame(
-            &resolved_frame,
-            crypto_for_approval.as_deref(),
-        ));
-        if decision
-            && approval_meta.allow_session_grant
-            && pending_approval.has_session_grant(&conv_id_for_approval, &tool_name, &target_key)
-        {
-            let _ = nola_engine::policy::persist_session_target_approval(
-                &approval_store,
-                &conv_id_for_approval,
-                &live_workspace,
-                &tool_name,
-                args,
-            );
-        }
-        decision
-    });
+            tx_ap_req.send(encode_sse_frame(&frame, crypto_ap_req.as_deref())).is_ok()
+        },
+        move |req_id, tool_name, decision, timed_out_or_cancelled| {
+            let reason = if timed_out_or_cancelled {
+                if cancel_ap_res.load(Ordering::SeqCst) { "cancelled" } else { "timeout" }
+            } else if decision { "approved" } else { "denied" };
+            let frame = json!({
+                "type": "permission_resolved", "request_id": req_id, "tool": tool_name,
+                "allowed": decision, "reason": reason
+            });
+            let _ = tx_ap_res.send(encode_sse_frame(&frame, crypto_ap_res.as_deref()));
+        },
+    );
 
     // Live interactive user-input callback (`request_user_input`) -> emits SSE `user_question`
-    let tx_question = tx.clone();
-    let pending_question = runtime.interactions();
-    let cancel_question = Arc::clone(&cancel);
-    let conv_id_for_question = conversation_id.clone();
-    let run_id_for_question = runtime_run_id.clone();
-    let crypto_for_question = crypto_tok.clone();
-    let user_input_cb: UserInputCallback = Arc::new(move |question, options| {
-        let req_id = new_id();
-        let resp_rx = pending_question.register_question_for_run(
-            req_id.clone(),
-            conv_id_for_question.clone(),
-            Some(run_id_for_question.clone()),
-            question.to_string(),
-            options.to_vec(),
-            None,
-        );
-        let frame = json!({
-            "type": "user_question",
-            "request_id": req_id,
-            "question": question,
-            "options": options
-        });
-        let _ = tx_question.send(encode_sse_frame(&frame, crypto_for_question.as_deref()));
-        let deadline = Instant::now() + Duration::from_secs(120);
-        let mut timed_out_or_cancelled = false;
-        let answer = loop {
-            if cancel_question.load(Ordering::SeqCst) {
-                timed_out_or_cancelled = true;
-                break None;
-            }
-            match resp_rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(ans) => break ans,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
-                        timed_out_or_cancelled = true;
-                        break None;
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    timed_out_or_cancelled = true;
-                    break None;
-                }
-            }
-        };
-        pending_question.remove_interaction(&conv_id_for_question, &req_id);
-        let resolved_frame = json!({
-            "type": "user_question_resolved",
-            "request_id": req_id,
-            "answered": answer.is_some(),
-            "reason": if timed_out_or_cancelled {
-                if cancel_question.load(Ordering::SeqCst) {
-                    "cancelled"
-                } else {
-                    "timeout"
-                }
-            } else if answer.is_some() {
-                "answered"
-            } else {
-                "dismissed"
-            }
-        });
-        let _ = tx_question.send(encode_sse_frame(
-            &resolved_frame,
-            crypto_for_question.as_deref(),
-        ));
-        answer
-    });
+    let tx_q_req = tx.clone();
+    let crypto_q_req = crypto_tok.clone();
+    let tx_q_res = tx.clone();
+    let crypto_q_res = crypto_tok.clone();
+    let cancel_q_res = Arc::clone(&cancel);
+    let user_input_cb: UserInputCallback = crate::turn_context::build_hub_question_callback(
+        runtime.interactions(),
+        conversation_id.clone(),
+        Some(runtime_run_id.clone()),
+        Duration::from_secs(120),
+        false,
+        Arc::clone(&cancel),
+        None,
+        move |req_id, question, options| {
+            let frame = json!({"type": "user_question", "request_id": req_id, "question": question, "options": options});
+            let _ = tx_q_req.send(encode_sse_frame(&frame, crypto_q_req.as_deref()));
+        },
+        move |req_id, answer, timed_out_or_cancelled| {
+            let reason = if timed_out_or_cancelled {
+                if cancel_q_res.load(Ordering::SeqCst) { "cancelled" } else { "timeout" }
+            } else if answer.is_some() { "answered" } else { "dismissed" };
+            let frame = json!({
+                "type": "user_question_resolved", "request_id": req_id,
+                "answered": answer.is_some(), "reason": reason
+            });
+            let _ = tx_q_res.send(encode_sse_frame(&frame, crypto_q_res.as_deref()));
+        },
+    );
 
     let tool_locale = req.headers().iter()
         .find(|h| h.field.equiv("Accept-Language"))
@@ -1157,7 +996,7 @@ pub(super) fn handle_sse_chat_turn(
 
         let mut ui_tool_args: std::collections::HashMap<String, Value> =
             std::collections::HashMap::new();
-        let mut on_sse_event = |ev: AgentEvent| {
+        let on_sse_event = |ev: AgentEvent| {
             runtime.apply_event(&conv_id_c, &ev);
             if let Some(ref mut pt) = paired_turn {
                 for j_frame in pt.on_agent_event(&store_persist, &ev) {
@@ -1183,30 +1022,14 @@ pub(super) fn handle_sse_chat_turn(
             } = &ev
             {
                 if !is_error && (name == "render_ui_surface" || name == "delete_ui_surface") {
-                    let target_sid = ui_tool_args
-                        .remove(call_id)
-                        .as_ref()
-                        .and_then(nola_modules::a2ui::extract_surface_id_from_args);
-                    let surfaces = list_conversation_surfaces(&store_persist, &conv_id_c);
-                    let matched: Vec<_> = if let Some(ref sid) = target_sid {
-                        surfaces
-                            .into_iter()
-                            .filter(|s| s.identity.surface_id == *sid)
-                            .collect()
-                    } else {
-                        surfaces
-                            .into_iter()
-                            .filter(|s| s.identity.owner.originating_run_id == runtime_run_id)
-                            .collect()
-                    };
-                    for snap in matched {
+                    let tool_args = ui_tool_args.remove(call_id);
+                    for snap in crate::turn_context::resolve_updated_a2ui_surfaces(
+                        &store_persist, &conv_id_c, &runtime_run_id, tool_args.as_ref(),
+                    ) {
                         if let Ok(val) = serde_json::to_value(&snap) {
                             runtime.record_ui_surface(&conv_id_c, val.clone());
                             let ui_frame = json!({ "type": "ui_surface", "snapshot": val });
-                            let _ = tx.send(encode_sse_frame(
-                                &ui_frame,
-                                crypto_for_stream.as_deref(),
-                            ));
+                            let _ = tx.send(encode_sse_frame(&ui_frame, crypto_for_stream.as_deref()));
                         }
                     }
                 }
@@ -1218,99 +1041,32 @@ pub(super) fn handle_sse_chat_turn(
         let mut external_reported_model = turn_execution_model.clone();
         let run_res = if is_external_turn {
             let ext_backend = turn_execution_backend.as_deref().unwrap_or("codex");
-            let effective_ext_session_id = turn_external_session_id.clone().or_else(|| {
-                crate::execution_backends::load_persisted_external_session_id(
-                    &store_persist,
-                    &conv_id_c,
-                    ext_backend,
-                )
-            });
-            match crate::execution_backends::run_external_agent_turn(
+            crate::turn_context::run_external_agent_as_engine_turn(
+                &store_persist,
+                &conv_id_c,
                 ext_backend,
                 &prompt,
                 &effective_workspace_root,
                 turn_execution_model.as_deref(),
                 turn_reasoning_effort.as_deref(),
-                effective_ext_session_id.as_deref(),
+                turn_external_session_id.as_deref(),
                 &cancel,
-                |ev| match ev {
-                    crate::execution_backends::ExternalAgentStreamEvent::TextDelta(delta) => {
-                        if !delta.is_empty() {
-                            on_sse_event(AgentEvent::TextDelta { delta });
-                        }
-                    }
-                    crate::execution_backends::ExternalAgentStreamEvent::ReasoningDelta(delta) => {
-                        if !delta.is_empty() {
-                            on_sse_event(AgentEvent::ReasoningDelta { delta });
-                        }
-                    }
-                    crate::execution_backends::ExternalAgentStreamEvent::SessionStarted(sid) => {
-                        crate::execution_backends::persist_external_session_id(
-                            &store_persist,
-                            &conv_id_c,
-                            ext_backend,
-                            &sid,
-                        );
-                        let frame = json!({
-                            "type": "status",
-                            "title": ext_backend,
-                            "detail": "external_session_started",
-                            "text": sid,
-                            "session_id": conv_id_c
-                        });
-                        let _ = tx.send(encode_sse_frame(&frame, crypto_for_stream.as_deref()));
-                    }
-                    crate::execution_backends::ExternalAgentStreamEvent::ModelReported(m) => {
-                        if external_reported_model.is_none() {
-                            external_reported_model = Some(m);
-                        }
-                    }
-                    crate::execution_backends::ExternalAgentStreamEvent::Usage(_)
-                    | crate::execution_backends::ExternalAgentStreamEvent::FinalFallback(_)
-                    | crate::execution_backends::ExternalAgentStreamEvent::Error(_) => {}
-                },
-            ) {
-                Ok(er) => {
-                    if let Some(m) = er.reported_model {
-                        external_reported_model = Some(m);
-                    }
-                    if let Some(ref sid) = er.session_id {
-                        crate::execution_backends::persist_external_session_id(
-                            &store_persist,
-                            &conv_id_c,
-                            ext_backend,
-                            sid,
-                        );
-                    }
-                    crate::execution_backends::persist_external_turn_usage(
-                        &store_persist,
-                        &conv_id_c,
-                        &er.usage,
-                    );
-                    on_sse_event(AgentEvent::TurnCompleted {
-                        session_id: conv_id_c.clone(),
-                        steps: 1,
-                        usage: er.usage.clone(),
-                        final_text: er.final_text.clone(),
-                        stop_reason: None,
-                        cancelled: er.cancelled,
-                        status: er.cancelled.then(|| "cancelled".to_string()),
+                true,
+                on_sse_event,
+                |sid| {
+                    let frame = json!({
+                        "type": "status", "title": ext_backend,
+                        "detail": "external_session_started", "text": sid, "session_id": conv_id_c
                     });
-                    Ok(nola_engine::AgentRunResult {
-                        session_id: conv_id_c.clone(),
-                        final_text: er.final_text,
-                        steps: 1,
-                        usage: er.usage,
-                        effects: Vec::new(),
-                        cancelled: er.cancelled,
-                        stop_reason: None,
-                        verification: None,
-                    })
+                    let _ = tx.send(encode_sse_frame(&frame, crypto_for_stream.as_deref()));
+                },
+            )
+            .map(|(res, model)| {
+                if model.is_some() {
+                    external_reported_model = model;
                 }
-                Err(msg) => Err(nola_engine::AgentError::Llm(
-                    nola_llm::LlmError::Wire(msg),
-                )),
-            }
+                res
+            })
         } else {
             engine.run_with_media(&ctx, &prompt, user_media, run_cfg, on_sse_event)
         };

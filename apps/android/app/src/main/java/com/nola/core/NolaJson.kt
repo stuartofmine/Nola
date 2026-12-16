@@ -87,8 +87,6 @@ object NolaJson {
 
 fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 
-fun JsonObject.nonBlankStr(key: String): String? = str(key)?.takeIf { it.isNotBlank() }
-
 fun JsonObject.exactStr(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 

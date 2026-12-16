@@ -3,6 +3,11 @@
 import Foundation
 import Combine
 import SwiftUI
+#if os(macOS)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 /// Model-provided destinations never confer local file access.
 enum AppleInlineReferenceStyle {
@@ -569,3 +574,298 @@ extension EnvironmentValues {
         set { self[AppleStreamingRevealActiveKey.self] = newValue }
     }
 }
+
+// MARK: - Shared Display Normalization, Math Tokenization, Code Block, Mermaid & Table Helpers
+
+nonisolated enum AppleMarkdownDisplayNormalizer {
+    private static let htmlBreakRegex: NSRegularExpression = {
+        try! NSRegularExpression(pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
+    }()
+
+    /// Interpret only HTML `<br>` line breaks outside backtick spans, never arbitrary HTML.
+    static func replaceHTMLBreaks(_ source: String) -> String {
+        guard source.contains("<") else { return source }
+        if !source.contains("`") {
+            let range = NSRange(source.startIndex..., in: source)
+            return htmlBreakRegex.stringByReplacingMatches(in: source, options: [], range: range, withTemplate: "\n")
+        }
+        var result = ""
+        result.reserveCapacity(source.count)
+        var index = source.startIndex
+        var codeFence = 0
+        while index < source.endIndex {
+            let tail = source[index...]
+            if tail.first == "`" {
+                let run = tail.prefix { $0 == "`" }
+                if codeFence == 0 { codeFence = run.count }
+                else if codeFence == run.count { codeFence = 0 }
+                result += run
+                index = source.index(index, offsetBy: run.count)
+                continue
+            }
+            if codeFence == 0, tail.first == "<",
+               let match = tail.range(of: #"^<br\s*/?>"#, options: [.regularExpression, .caseInsensitive]) {
+                result += "\n"
+                index = match.upperBound
+            } else {
+                result.append(source[index])
+                index = source.index(after: index)
+            }
+        }
+        return result
+    }
+
+    static func preservingSoftLineBreaks(in markdown: String, normalizeHTMLBreaks: Bool = true) -> String {
+        let source = normalizeHTMLBreaks ? replaceHTMLBreaks(markdown) : markdown
+        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard lines.count > 1 else { return source }
+
+        var output = ""
+        output.reserveCapacity(source.count + lines.count * 2)
+        var inFence = false
+
+        for index in lines.indices {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let isFence = trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~")
+
+            output += line
+            guard index < lines.index(before: lines.endIndex) else { continue }
+
+            if isFence {
+                inFence.toggle()
+                output += "\n"
+                continue
+            }
+
+            let nextTrimmed = lines[lines.index(after: index)].trimmingCharacters(in: .whitespaces)
+            let alreadyHardBreak = line.hasSuffix("  ") || line.hasSuffix("\\")
+            let shouldPreserve = !inFence && !trimmed.isEmpty && !nextTrimmed.isEmpty && !alreadyHardBreak
+            output += shouldPreserve ? "  \n" : "\n"
+        }
+        return output
+    }
+}
+
+nonisolated enum AppleMarkdownMath {
+    enum Segment: Equatable {
+        case text(String)
+        case math(source: String, display: Bool, original: String)
+    }
+
+    static func segments(_ source: String) -> [Segment] {
+        var result: [Segment] = []
+        var plain = ""
+        var index = source.startIndex
+        var codeFence = 0
+        while index < source.endIndex {
+            let tail = source[index...]
+            if tail.first == "`" {
+                let run = tail.prefix { $0 == "`" }
+                if codeFence == 0 { codeFence = run.count }
+                else if codeFence == run.count { codeFence = 0 }
+                plain += run
+                index = source.index(index, offsetBy: run.count)
+                continue
+            }
+            if codeFence == 0 {
+                let delimiters = [("$$", "$$", true), ("\\[", "\\]", true),
+                                  ("\\(", "\\)", false), ("$", "$", false)]
+                if let (open, close, display) = delimiters.first(where: { tail.hasPrefix($0.0) }) {
+                    let start = source.index(index, offsetBy: open.count)
+                    if let end = source.range(of: close, range: start..<source.endIndex) {
+                        let body = String(source[start..<end.lowerBound])
+                        let validSingleDollar = open != "$" ||
+                            (!body.contains("\n") && body.first?.isWhitespace == false && body.last?.isWhitespace == false)
+                        if !body.isEmpty, body.count <= 8192, validSingleDollar {
+                            if !plain.isEmpty { result.append(.text(plain)); plain = "" }
+                            result.append(.math(source: body, display: display,
+                                                original: String(source[index..<end.upperBound])))
+                            index = end.upperBound
+                            continue
+                        }
+                    }
+                }
+            }
+            let character = source[index]
+            plain.append(character)
+            index = source.index(after: index)
+            if character == "\\", index < source.endIndex {
+                plain.append(source[index])
+                index = source.index(after: index)
+            }
+        }
+        if !plain.isEmpty { result.append(.text(plain)) }
+        return result
+    }
+
+    static func lineBreaks(_ source: String) -> String {
+        AppleMarkdownDisplayNormalizer.replaceHTMLBreaks(source)
+    }
+}
+
+nonisolated enum AppleMarkdownTableSerializer {
+    static func markdownSource(headers: [String], rows: [[String]]) -> String {
+        func escapeCell(_ text: String) -> String {
+            text.replacingOccurrences(of: "\n", with: "<br>")
+                .replacingOccurrences(of: "|", with: "\\|")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let head = "| " + headers.map(escapeCell).joined(separator: " | ") + " |"
+        let sep = "| " + headers.map { _ in "---" }.joined(separator: " | ") + " |"
+        let body = rows.map { row in
+            let cells = headers.indices.map { idx in
+                escapeCell(row.indices.contains(idx) ? row[idx] : "")
+            }
+            return "| " + cells.joined(separator: " | ") + " |"
+        }
+        return ([head, sep] + body).joined(separator: "\n")
+    }
+
+    static func normalizedRow(_ cells: [String], columnCount: Int) -> [String] {
+        if cells.count >= columnCount { return Array(cells.prefix(columnCount)) }
+        return cells + Array(repeating: "", count: columnCount - cells.count)
+    }
+}
+
+enum AppleMarkdownClipboard {
+    @discardableResult
+    static func copy(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+        #elseif canImport(UIKit)
+        UIPasteboard.general.string = text
+        return true
+        #else
+        return false
+        #endif
+    }
+}
+
+struct AppleMarkdownCodeBlockView<CodeContent: View>: View {
+    let language: String?
+    let source: String
+    let copyLabel: String
+    let copiedLabel: String
+    let cornerRadius: CGFloat
+    var onCopySuccess: (() -> Void)? = nil
+    @ViewBuilder let codeContent: () -> CodeContent
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var copied = false
+    @State private var copyFailed = false
+    @State private var copyResetTask: Task<Void, Never>?
+
+    private var badgeText: String {
+        let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "CODE" : trimmed.uppercased()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(badgeText)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                    .tracking(0.5)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                Spacer(minLength: 8)
+                Button {
+                    copySource()
+                } label: {
+                    Label(copied ? copiedLabel : copyLabel, systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(copied ? Color.green : (colorScheme == .dark ? Color.white.opacity(0.82) : Color.black.opacity(0.70)))
+                        .contentTransition(.symbolEffect(.replace))
+                        .padding(.horizontal, 8)
+                        #if os(iOS)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        #else
+                        .frame(height: 28)
+                        #endif
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(source.isEmpty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 3)
+            .frame(minHeight: 36)
+            .background(Color.primary.opacity(0.04))
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                codeContent()
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.035))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+        )
+        .onDisappear {
+            copyResetTask?.cancel()
+            copied = false
+        }
+        .onChange(of: source) { _, _ in
+            copyResetTask?.cancel()
+            copied = false
+        }
+        .alert(String(localized: "Nola could not update the clipboard."), isPresented: $copyFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func copySource() {
+        guard !source.isEmpty else { return }
+        guard AppleMarkdownClipboard.copy(source) else {
+            copied = false
+            copyFailed = true
+            return
+        }
+        onCopySuccess?()
+        copyResetTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { copied = true }
+        copyResetTask = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.16)) { copied = false }
+        }
+    }
+}
+
+struct AppleMermaidBlockView<FallbackContent: View>: View {
+    let source: String
+    var isStreaming = false
+    @ViewBuilder let fallback: () -> FallbackContent
+
+    var body: some View {
+        if isStreaming {
+            Label {
+                Text("Preparing diagram…", tableName: "Chat")
+            } icon: {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 190)
+            .accessibilityIdentifier("chat.diagram.preparing")
+        } else if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            fallback()
+        } else {
+            AppleMermaidV11DiagramView(source: source)
+        }
+    }
+}
+

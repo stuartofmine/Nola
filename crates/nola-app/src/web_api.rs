@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Clean v2 WebHost JSON projections and workspace/CRUD helpers shared across Web & Windows clients.
 
-use crate::json_args::{JsonValueExt};
+use crate::json_args::{copy_non_null_fields, JsonValueExt, KvExt};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -236,152 +236,70 @@ pub fn validate_permission_rules_payload(
     body: &Value,
     workspace: &Path,
 ) -> Result<(), (&'static str, String)> {
-    let items = body
-        .as_array()
-        .or_else(|| body.arr_any(&["rules"]))
-        .ok_or_else(|| {
-            (
-                "invalid_argument",
-                "permission_rules payload must be a JSON array or an object with a 'rules' array"
-                    .to_string(),
-            )
-        })?;
+    let inv = |msg: String| Err(("invalid_argument", msg));
+    let items = body.as_array().or_else(|| body.arr_any(&["rules"])).ok_or_else(|| {
+        ("invalid_argument", "permission_rules payload must be a JSON array or an object with a 'rules' array".into())
+    })?;
 
     for (idx, item) in items.iter().enumerate() {
         let Some(obj) = item.as_object() else {
-            return Err((
-                "invalid_argument",
-                format!("permission_rules[{idx}] must be a JSON object"),
-            ));
+            return inv(format!("permission_rules[{idx}] must be a JSON object"));
         };
         let Some(tool_pattern) = item.str_non_empty(&[
-            "tool_pattern",
-            "tool",
-            "tool_name",
-            "capability_pattern",
-            "capability_id",
-            "matcher",
+            "tool_pattern", "tool", "tool_name", "capability_pattern", "capability_id", "matcher",
         ]) else {
-            return Err((
-                "invalid_argument",
-                format!("permission_rules[{idx}] missing non-empty tool_pattern"),
-            ));
+            return inv(format!("permission_rules[{idx}] missing non-empty tool_pattern"));
         };
-        let raw_action = if let Some(val) = obj.get("action").or_else(|| obj.get("decision")) {
-            val.as_str().ok_or_else(|| {
-                (
-                    "invalid_argument",
-                    format!("permission_rules[{idx}] action must be a string"),
-                )
-            })?
-        } else {
-            "allow"
+        let raw_action = match obj.val_any(&["action", "decision"]) {
+            Some(val) => val.as_str().ok_or_else(|| ("invalid_argument", format!("permission_rules[{idx}] action must be a string")))?,
+            None => "allow",
         };
         let action = raw_action.trim().to_ascii_lowercase();
         if !matches!(action.as_str(), "allow" | "ask" | "deny") {
-            return Err((
-                "invalid_argument",
-                format!(
-                    "permission_rules[{idx}] invalid action '{raw_action}': expected allow, ask, or deny"
-                ),
-            ));
+            return inv(format!("permission_rules[{idx}] invalid action '{raw_action}': expected allow, ask, or deny"));
         }
-
         let mut resource_pattern: Option<&str> = None;
         for key in ["resource_pattern", "resource", "pattern"] {
-            if let Some(val) = obj.get(key) {
-                if !val.is_null() {
-                    let s = val.as_str().ok_or_else(|| {
-                        (
-                            "invalid_argument",
-                            format!("permission_rules[{idx}].{key} must be a string"),
-                        )
-                    })?;
-                    resource_pattern = Some(s.trim());
-                    break;
-                }
+            if let Some(val) = obj.get(key).filter(|v| !v.is_null()) {
+                let s = val.as_str().ok_or_else(|| ("invalid_argument", format!("permission_rules[{idx}].{key} must be a string")))?;
+                resource_pattern = Some(s.trim());
+                break;
             }
         }
-
         if action == "allow" && item.bool_any(&["enabled"]) != Some(false) {
             let trimmed_res = resource_pattern.filter(|s| !s.is_empty());
             if tool_pattern == "*" && trimmed_res.is_none_or(|r| r == "*") {
-                return Err((
-                    "invalid_argument",
-                    format!("permission_rules[{idx}] wildcard allow rule is not permitted"),
-                ));
+                return inv(format!("permission_rules[{idx}] wildcard allow rule is not permitted"));
             }
-            let is_shell = matches!(tool_pattern, "bash" | "pty_exec" | "bash_control")
-                || tool_pattern.starts_with("pty_");
+            let is_shell = matches!(tool_pattern, "bash" | "pty_exec" | "bash_control") || tool_pattern.starts_with("pty_");
             if let Some(res) = trimmed_res {
                 if is_shell || res.starts_with("bash_prefix:") {
                     if !res.starts_with("sandbox_escalate:") {
-                        let cmd = res
-                            .strip_prefix("bash_prefix:")
-                            .or_else(|| res.strip_prefix("exact:"))
-                            .unwrap_or(res)
-                            .trim();
+                        let cmd = res.strip_prefix("bash_prefix:").or_else(|| res.strip_prefix("exact:")).unwrap_or(res).trim();
                         if cmd.is_empty() || cmd == "*" {
-                            return Err((
-                                "invalid_argument",
-                                format!(
-                                    "permission_rules[{idx}] shell allow rule requires a concrete command or prefix"
-                                ),
-                            ));
+                            return inv(format!("permission_rules[{idx}] shell allow rule requires a concrete command or prefix"));
                         }
-                        if let Some(reason) = nola_engine::policy::bash_command_sensitive_reason(cmd)
-                        {
-                            return Err((
-                                "invalid_argument",
-                                format!(
-                                    "permission_rules[{idx}] sensitive shell command not permitted: {reason}"
-                                ),
-                            ));
+                        if let Some(reason) = nola_engine::policy::bash_command_sensitive_reason(cmd) {
+                            return inv(format!("permission_rules[{idx}] sensitive shell command not permitted: {reason}"));
                         }
-                        if let Some(reason) =
-                            nola_engine::policy::dangerous_shell_command_reason(cmd)
-                        {
-                            return Err((
-                                "invalid_argument",
-                                format!(
-                                    "permission_rules[{idx}] dangerous shell command not permitted: {reason}"
-                                ),
-                            ));
+                        if let Some(reason) = nola_engine::policy::dangerous_shell_command_reason(cmd) {
+                            return inv(format!("permission_rules[{idx}] dangerous shell command not permitted: {reason}"));
                         }
                     }
                 } else {
                     let raw_target = res.strip_prefix("exact:").unwrap_or(res);
                     if let Some(reason) = nola_engine::is_sensitive_path(raw_target) {
-                        return Err((
-                            "invalid_argument",
-                            format!(
-                                "permission_rules[{idx}] sensitive path not permitted: {reason}"
-                            ),
-                        ));
+                        return inv(format!("permission_rules[{idx}] sensitive path not permitted: {reason}"));
                     }
-                    if let Some(reason) = nola_engine::is_protected_workspace_meta_path(
-                        Path::new(raw_target),
-                        workspace,
-                    ) {
-                        return Err((
-                            "invalid_argument",
-                            format!(
-                                "permission_rules[{idx}] protected workspace metadata path not permitted: {reason}"
-                            ),
-                        ));
+                    if let Some(reason) = nola_engine::is_protected_workspace_meta_path(Path::new(raw_target), workspace) {
+                        return inv(format!("permission_rules[{idx}] protected workspace metadata path not permitted: {reason}"));
                     }
                 }
             } else if is_shell {
-                return Err((
-                    "invalid_argument",
-                    format!(
-                        "permission_rules[{idx}] unscoped shell allow rule is not permitted"
-                    ),
-                ));
+                return inv(format!("permission_rules[{idx}] unscoped shell allow rule is not permitted"));
             }
         }
     }
-
     Ok(())
 }
 
@@ -708,6 +626,13 @@ fn reconstruct_v2_messages_inner(
     project_events(store, conversation_id, &events, include_raw_events, hydrate_surfaces)
 }
 
+fn event_message_id(ev: &nola_store::StoredEvent) -> String {
+    ev.payload
+        .str_non_empty(&["id", "message_id"])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("msg-{}", ev.seq))
+}
+
 fn project_events(
     store: &Store,
     conversation_id: &str,
@@ -717,11 +642,7 @@ fn project_events(
 ) -> (Vec<Value>, Vec<Value>) {
     let mut live_surfaces_cache: Option<std::collections::HashMap<(String, u64), Value>> = None;
     let mut messages: Vec<Value> = Vec::new();
-    let mut raw_events: Vec<Value> = if include_raw_events {
-        Vec::with_capacity(events.len())
-    } else {
-        Vec::new()
-    };
+    let mut raw_events: Vec<Value> = if include_raw_events { Vec::with_capacity(events.len()) } else { Vec::new() };
     let mut last_was_turn_completed = false;
     let mut turn_tools = TurnToolHistory::default();
     for ev in events {
@@ -733,253 +654,134 @@ fn project_events(
             "user_message" | "chat_user" => {
                 turn_tools.take();
                 last_was_turn_completed = false;
-                let text = nola_engine::conversation_title::user_display_text(&ev.payload);
-                let attachments = ev
-                    .payload
-                    .get("attachments")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                let msg_id = ev
-                    .payload
-                    .get("id")
-                    .or_else(|| ev.payload.get("message_id"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("msg-{}", ev.seq));
                 let mut entry = json!({
-                    "id": msg_id,
-                    "seq": ev.seq,
-                    "role": "user",
-                    "content": text,
-                    "reasoning": "",
-                    "toolCalls": [],
-                    "attachments": attachments,
+                    "id": event_message_id(ev), "seq": ev.seq, "role": "user",
+                    "content": nola_engine::conversation_title::user_display_text(&ev.payload),
+                    "reasoning": "", "toolCalls": [],
+                    "attachments": ev.payload.get("attachments").cloned().unwrap_or_else(|| json!([])),
                     "createdAtMs": ev.created_at_ms
                 });
                 if let Some(payload) = ev.payload["attachment_payload"].as_str() {
                     entry["attachment_payload"] = json!(payload);
                 }
-                if let Some(run_id) = ev
-                    .payload.str_any(&["run_id"])
-                    .filter(|s| !s.trim().is_empty())
-                {
+                if let Some(run_id) = ev.payload.str_non_empty(&["run_id"]) {
                     entry["run_id"] = json!(run_id);
                 }
-                if let Some(mentions) = ev.payload.get("expertMentions").filter(|v| v.is_array()) {
-                    entry["expertMentions"] = mentions.clone();
-                }
-                if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) {
-                    entry["parts"] = parts.clone();
+                for key in ["expertMentions", "parts"] {
+                    if let Some(arr) = ev.payload.get(key).filter(|v| v.is_array()) {
+                        entry[key] = arr.clone();
+                    }
                 }
                 messages.push(entry);
             }
             "assistant_message" | "chat_assistant" | "turn_completed" => {
-                let text = ev
-                    .payload
-                    .get("content")
-                    .or_else(|| ev.payload.get("final_text"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let reasoning = ev
-                    .payload.str_or(&["reasoning"], "");
+                let text = ev.payload.str_or(&["content", "final_text"], "");
+                let reasoning = ev.payload.str_or(&["reasoning"], "");
                 let recorded = turn_tools.take();
                 let tool_calls = ev.payload.get("toolCalls")
                     .filter(|calls| calls.as_array().is_some_and(|items| !items.is_empty()))
-                    .cloned()
-                    .unwrap_or(Value::Array(recorded));
+                    .cloned().unwrap_or(Value::Array(recorded));
                 let ui_surfaces = match ev.payload.arr_any(&["uiSurfaces"]) {
                     Some(arr) if !arr.is_empty() && hydrate_surfaces => {
-                        let live_surfaces = live_surfaces_cache.get_or_insert_with(|| {
+                        let live = live_surfaces_cache.get_or_insert_with(|| {
                             nola_modules::a2ui::list_conversation_surfaces(store, conversation_id)
                                 .into_iter()
                                 .filter_map(|snap| {
-                                    let key = (
-                                        snap.identity.surface_id.clone(),
-                                        snap.identity.generation,
-                                    );
+                                    let key = (snap.identity.surface_id.clone(), snap.identity.generation);
                                     serde_json::to_value(snap).ok().map(|v| (key, v))
                                 })
                                 .collect()
                         });
-                        if live_surfaces.is_empty() {
+                        if live.is_empty() {
                             Value::Array(arr.clone())
                         } else {
-                            let hydrated: Vec<Value> = arr
-                                .iter()
-                                .map(|surf| {
-                                    let conv = surf
-                                        .pointer("/identity/owner/conversation_id")
-                                        .and_then(Value::as_str);
-                                    let sid = surf
-                                        .pointer("/identity/surface_id")
-                                        .and_then(Value::as_str);
-                                    let gen = surf
-                                        .pointer("/identity/generation")
-                                        .and_then(Value::as_u64);
-                                    if let (Some(c), Some(s), Some(g)) = (conv, sid, gen) {
-                                        if c == conversation_id {
-                                            if let Some(live) =
-                                                live_surfaces.get(&(s.to_string(), g))
-                                            {
-                                                return live.clone();
-                                            }
+                            Value::Array(arr.iter().map(|surf| {
+                                if let (Some(c), Some(s), Some(g)) = (
+                                    surf.ptr_str(&["/identity/owner/conversation_id"]),
+                                    surf.ptr_str(&["/identity/surface_id"]),
+                                    surf.ptr_u64(&["/identity/generation"]),
+                                ) {
+                                    if c == conversation_id {
+                                        if let Some(found) = live.get(&(s.to_string(), g)) {
+                                            return found.clone();
                                         }
                                     }
-                                    surf.clone()
-                                })
-                                .collect();
-                            Value::Array(hydrated)
+                                }
+                                surf.clone()
+                            }).collect())
                         }
                     }
                     Some(arr) => Value::Array(arr.clone()),
                     None => json!([]),
                 };
-                let expert_replies = ev
-                    .payload
-                    .get("expertReplies")
-                    .or_else(|| ev.payload.get("expert_replies"))
-                    .cloned();
-                let room_id = ev
-                    .payload
-                    .get("roomId")
-                    .or_else(|| ev.payload.get("room_id"))
-                    .cloned();
-                let usage = ev.payload.get("usage").cloned();
+                let expert_replies = ev.payload.val_any(&["expertReplies", "expert_replies"]).cloned();
+                let room_id = ev.payload.val_any(&["roomId", "room_id"]).cloned();
                 let has_tools = tool_calls.as_array().is_some_and(|a| !a.is_empty());
                 let has_surfaces = ui_surfaces.as_array().is_some_and(|a| !a.is_empty());
-                let has_expert_replies = expert_replies
-                    .as_ref()
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|a| !a.is_empty());
+                let has_expert_replies = expert_replies.as_ref().and_then(Value::as_array).is_some_and(|a| !a.is_empty());
                 let stop_reason = ev.payload["stop_reason"].as_str();
                 let status = ev.payload["status"].as_str()
                     .or_else(|| (ev.payload["cancelled"] == true).then_some("cancelled"))
                     .or_else(|| stop_reason.map(|_| "incomplete"));
-                let run_id = ev
-                    .payload.str_any(&["run_id"])
-                    .filter(|s| !s.trim().is_empty());
+                let run_id = ev.payload.str_non_empty(&["run_id"]);
                 if matches!(status, Some("failed" | "cancelled" | "incomplete"))
-                    || !text.is_empty()
-                    || !reasoning.is_empty()
-                    || has_surfaces
-                    || has_tools
-                    || has_expert_replies
-                    || (ev.kind == "assistant_message" && run_id.is_some())
+                    || !text.is_empty() || !reasoning.is_empty() || has_surfaces || has_tools
+                    || has_expert_replies || (ev.kind == "assistant_message" && run_id.is_some())
                 {
-                    let msg_id = ev
-                        .payload
-                        .get("id")
-                        .or_else(|| ev.payload.get("message_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("msg-{}", ev.seq));
                     let mut entry = json!({
-                        "id": msg_id,
-                        "seq": ev.seq,
-                        "role": "assistant",
-                        "content": text,
-                        "reasoning": reasoning,
-                        "toolCalls": tool_calls,
-                        "uiSurfaces": ui_surfaces,
-                        "createdAtMs": ev.created_at_ms
+                        "id": event_message_id(ev), "seq": ev.seq, "role": "assistant",
+                        "content": text, "reasoning": reasoning, "toolCalls": tool_calls,
+                        "uiSurfaces": ui_surfaces, "createdAtMs": ev.created_at_ms
                     });
-                    if let Some(run_id) = run_id {
-                        entry["run_id"] = json!(run_id);
-                    }
-                    if let Some(status) = status {
-                        entry["status"] = json!(status);
-                    }
-                    if let Some(reason) = stop_reason {
-                        entry["stop_reason"] = json!(reason);
-                    }
+                    if let Some(run_id) = run_id { entry["run_id"] = json!(run_id); }
+                    if let Some(status) = status { entry["status"] = json!(status); }
+                    if let Some(reason) = stop_reason { entry["stop_reason"] = json!(reason); }
                     if status == Some("failed") {
                         for field in ["error", "error_code"] {
-                            if let Some(value) = ev.payload[field].as_str() {
-                                entry[field] = json!(value);
-                            }
+                            if let Some(value) = ev.payload[field].as_str() { entry[field] = json!(value); }
                         }
                     }
-                    if let Some(er) = expert_replies.filter(|v| !v.is_null()) {
-                        entry["expertReplies"] = er;
-                    }
-                    if let Some(rid) = room_id.filter(|v| !v.is_null()) {
-                        entry["roomId"] = rid;
-                    }
-                    if let Some(u) = usage {
-                        entry["usage"] = u;
-                    }
-                    if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) {
-                        entry["parts"] = parts.clone();
-                    }
+                    if let Some(er) = expert_replies.filter(|v| !v.is_null()) { entry["expertReplies"] = er; }
+                    if let Some(rid) = room_id.filter(|v| !v.is_null()) { entry["roomId"] = rid; }
+                    copy_non_null_fields(&mut entry, &ev.payload, &["usage"]);
+                    if let Some(parts) = ev.payload.get("parts").filter(|v| v.is_array()) { entry["parts"] = parts.clone(); }
+
                     let persisted_expert_id = ev.payload.str_any(&["expert_id", "expertId"]);
                     let persisted_expert_name = ev.payload.str_any(&["expert_name", "expertName"]);
-                    let persisted_execution_backend = ev
-                        .payload
-                        .str_any(&["execution_backend", "executionBackend", "backend_id", "backendId"]);
+                    let persisted_execution_backend = ev.payload.str_any(&["execution_backend", "executionBackend", "backend_id", "backendId"]);
                     let persisted_model_id = ev.payload.str_any(&["model_id", "modelId", "model"]);
-                    if let Some(m) = persisted_model_id.filter(|s| !s.trim().is_empty()) {
-                        entry["model_id"] = json!(m);
+                    for (dst, val) in [
+                        ("model_id", persisted_model_id), ("execution_backend", persisted_execution_backend),
+                        ("expert_id", persisted_expert_id), ("expert_name", persisted_expert_name),
+                    ] {
+                        if let Some(v) = val.filter(|s| !s.trim().is_empty()) { entry[dst] = json!(v); }
                     }
-                    if let Some(b) = persisted_execution_backend.filter(|s| !s.trim().is_empty()) {
-                        entry["execution_backend"] = json!(b);
-                    }
-                    if let Some(eid) = persisted_expert_id.filter(|s| !s.trim().is_empty()) {
-                        entry["expert_id"] = json!(eid);
-                    }
-                    if let Some(ename) = persisted_expert_name.filter(|s| !s.trim().is_empty()) {
-                        entry["expert_name"] = json!(ename);
-                    }
-                    let attribution = ev
-                        .payload
-                        .get("reply_attribution")
-                        .or_else(|| ev.payload.get("replyAttribution"))
-                        .filter(|v| v.is_object())
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            let attr = nola_types::ReplyAttribution::resolve(
-                                persisted_expert_id,
-                                persisted_expert_name,
-                                persisted_execution_backend,
-                                persisted_model_id,
-                            );
-                            serde_json::to_value(attr).unwrap_or(Value::Null)
-                        });
+                    let attribution = ev.payload.val_any(&["reply_attribution", "replyAttribution"])
+                        .filter(|v| v.is_object()).cloned()
+                        .unwrap_or_else(|| serde_json::to_value(nola_types::ReplyAttribution::resolve(
+                            persisted_expert_id, persisted_expert_name, persisted_execution_backend, persisted_model_id,
+                        )).unwrap_or(Value::Null));
                     if attribution.str_any(&["kind"]).is_some_and(|k| k != "nola") {
                         entry["reply_attribution"] = attribution.clone();
                         entry["replyAttribution"] = attribution;
                     }
-                    // WebHost emits `chat_assistant` right after `AgentEngine`'s `turn_completed`
-                    // with richer `reasoning`, `toolCalls`, and `uiSurfaces`; upgrade in-place.
-                    let should_replace_prev = ev.kind == "chat_assistant"
-                        && (last_was_turn_completed
-                            || messages.last().is_some_and(|prev| {
-                                prev.str_any(&["role"]) == Some("assistant")
-                                    && prev.str_any(&["content"]) == Some(text)
-                                    && prev.str_or(&["reasoning"], "")
-                                        .is_empty()
-                            }));
+                    let should_replace_prev = ev.kind == "chat_assistant" && (last_was_turn_completed
+                        || messages.last().is_some_and(|prev| prev.str_any(&["role"]) == Some("assistant")
+                            && prev.str_any(&["content"]) == Some(text) && prev.str_or(&["reasoning"], "").is_empty()));
                     if should_replace_prev {
                         if let Some(last) = messages.last_mut() {
                             if text.is_empty() {
-                                if let Some(prev_text) = last.str_any(&["content"])
-                                    .filter(|s| !s.is_empty())
-                                {
+                                if let Some(prev_text) = last.str_any(&["content"]).filter(|s| !s.is_empty()) {
                                     entry["content"] = json!(prev_text);
                                 }
                             }
-                            if last_was_turn_completed && !has_tools {
-                                entry["toolCalls"] = last["toolCalls"].take();
-                            }
+                            if last_was_turn_completed && !has_tools { entry["toolCalls"] = last["toolCalls"].take(); }
                             if last_was_turn_completed && status.is_none() && last["status"] == "incomplete" {
                                 entry["status"] = last["status"].clone();
                                 entry["stop_reason"] = last["stop_reason"].clone();
                             }
                             if entry.get("run_id").is_none() {
-                                if let Some(prev_run) = last.get("run_id").filter(|v| v.is_string()) {
-                                    entry["run_id"] = prev_run.clone();
-                                }
+                                if let Some(prev_run) = last.get("run_id").filter(|v| v.is_string()) { entry["run_id"] = prev_run.clone(); }
                             }
                             *last = entry;
                         }
@@ -992,82 +794,33 @@ fn project_events(
             }
             "turn_failed" => {
                 let recorded = turn_tools.take();
-                let detail = ev
-                    .payload
-                    .get("error")
-                    .or_else(|| ev.payload.get("message"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let has_trailing_assistant = messages
-                    .last()
-                    .is_some_and(|m| m.str_any(&["role"]) == Some("assistant"));
-                if has_trailing_assistant {
+                let detail = ev.payload.str_or(&["error", "message"], "");
+                if messages.last().is_some_and(|m| m.str_any(&["role"]) == Some("assistant")) {
                     if let Some(last) = messages.last_mut() {
                         if !recorded.is_empty() && last["toolCalls"].as_array().is_none_or(Vec::is_empty) {
                             last["toolCalls"] = Value::Array(recorded);
                         }
-                        if last.str_any(&["status"]) != Some("failed") {
-                            last["status"] = json!("failed");
-                        }
-                        if last.str_or(&["error"], "")
-                            .is_empty()
-                            && !detail.is_empty()
-                        {
-                            last["error"] = json!(detail);
-                        }
+                        if last.str_any(&["status"]) != Some("failed") { last["status"] = json!("failed"); }
+                        if last.str_or(&["error"], "").is_empty() && !detail.is_empty() { last["error"] = json!(detail); }
                     }
                 } else {
-                    let msg_id = ev
-                        .payload
-                        .get("id")
-                        .or_else(|| ev.payload.get("message_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| format!("msg-{}", ev.seq));
                     let mut failed_entry = json!({
-                        "id": msg_id,
-                        "seq": ev.seq,
-                        "role": "assistant",
-                        "status": "failed",
-                        "content": detail,
-                        "reasoning": "",
-                        "toolCalls": recorded,
-                        "uiSurfaces": [],
-                        "error": detail,
-                        "createdAtMs": ev.created_at_ms
+                        "id": event_message_id(ev), "seq": ev.seq, "role": "assistant", "status": "failed",
+                        "content": detail, "reasoning": "", "toolCalls": recorded, "uiSurfaces": [],
+                        "error": detail, "createdAtMs": ev.created_at_ms
                     });
-                    if let Some(run_id) = ev
-                        .payload.str_any(&["run_id"])
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        failed_entry["run_id"] = json!(run_id);
-                    }
+                    if let Some(run_id) = ev.payload.str_non_empty(&["run_id"]) { failed_entry["run_id"] = json!(run_id); }
                     messages.push(failed_entry);
                 }
                 last_was_turn_completed = false;
             }
             "run_error" => {
-                let Some(run) = ev.payload["run_id"].as_str() else {
-                    continue;
-                };
-                let id = ev.payload["assistant_message_id"]
-                    .as_str()
-                    .map(ToOwned::to_owned)
-                    .unwrap_or_else(|| format!("{run}:assistant"));
+                let Some(run) = ev.payload["run_id"].as_str() else { continue };
+                let id = ev.payload["assistant_message_id"].as_str().map(ToOwned::to_owned).unwrap_or_else(|| format!("{run}:assistant"));
                 let detail = ev.payload["error"].as_str().unwrap_or_default();
-                let state = if ev.payload["status"] == "cancelled" {
-                    "cancelled"
-                } else {
-                    "failed"
-                };
+                let state = if ev.payload["status"] == "cancelled" { "cancelled" } else { "failed" };
                 let recorded = turn_tools.take();
-                let existing = messages
-                    .iter_mut()
-                    .rev()
-                    .take_while(|message| message["role"] != "user")
-                    .find(|message| message["id"] == id);
-                if let Some(message) = existing {
+                if let Some(message) = messages.iter_mut().rev().take_while(|m| m["role"] != "user").find(|m| m["id"] == id) {
                     if !recorded.is_empty() && message["toolCalls"].as_array().is_none_or(Vec::is_empty) {
                         message["toolCalls"] = Value::Array(recorded);
                     }
@@ -1088,18 +841,15 @@ fn project_events(
     if let Some(task_id) = conversation_id.strip_prefix("sub_") {
         if let Ok(Some(task)) = store.get_module_record::<Value>("durable_task", task_id) {
             if task["session_id"] == conversation_id && task["parent_session_id"].is_string() {
-                // Older worker runs stored the assignment only in engine history.
                 if !messages.iter().any(|m| m["role"] == "user") {
-                    let state = store.get_kv(&format!("session_state:{conversation_id}")).ok().flatten();
+                    let state = store.kv_opt(&format!("session_state:{conversation_id}"));
                     let first = state.as_ref().and_then(|v| v["history"].as_array())
                         .and_then(|history| history.iter().find(|m| m["role"] == "user"));
-                    if let Some(prompt) = first.and_then(|m| m["content"].as_str())
-                        .or_else(|| task["prompt_summary"].as_str()) {
+                    if let Some(prompt) = first.and_then(|m| m["content"].as_str()).or_else(|| task["prompt_summary"].as_str()) {
                         messages.insert(0, json!({
-                            "id": format!("{conversation_id}:assignment"),
-                            "seq": events.first().map(|e| e.seq).unwrap_or(0),
-                            "role": "user", "content": prompt, "reasoning": "",
-                            "toolCalls": [], "attachments": [], "createdAtMs": task["started_at_ms"]
+                            "id": format!("{conversation_id}:assignment"), "seq": events.first().map(|e| e.seq).unwrap_or(0),
+                            "role": "user", "content": prompt, "reasoning": "", "toolCalls": [],
+                            "attachments": [], "createdAtMs": task["started_at_ms"]
                         }));
                     }
                 }
@@ -1110,8 +860,7 @@ fn project_events(
                 } {
                     if messages.last().is_none_or(|m| m["role"] != "assistant") {
                         messages.push(json!({
-                            "id": format!("{conversation_id}:result"),
-                            "seq": events.last().map(|e| e.seq).unwrap_or(0),
+                            "id": format!("{conversation_id}:result"), "seq": events.last().map(|e| e.seq).unwrap_or(0),
                             "role": "assistant", "content": task["output"], "reasoning": "",
                             "toolCalls": [], "createdAtMs": task["ended_at_ms"]
                         }));
@@ -1441,56 +1190,18 @@ pub fn list_host_workspace_directories(
 }
 
 pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Value {
-    let saved = store
-        .get_kv("agent_settings")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({}));
+    let saved = store.kv_opt("agent_settings").unwrap_or_else(|| json!({}));
     let host_id = ensure_host_id(store);
     let source_store_epoch = ensure_source_store_epoch(store);
-    let host_name = saved.str_non_empty(&["host_name"])
-        .map(ToString::to_string)
-        .or_else(|| {
-            std::env::var("HOSTNAME")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            std::env::var("COMPUTERNAME")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
+    let env_non_empty = |k| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let host_name = saved.str_non_empty(&["host_name"]).map(ToString::to_string)
+        .or_else(|| env_non_empty("HOSTNAME")).or_else(|| env_non_empty("COMPUTERNAME"))
         .unwrap_or_else(|| "Nola Host".into());
-    let permission_profile =
-        normalize_permission_profile(saved.str_any(&["permission_profile"]));
-    let custom_system_prompt = saved.str_or(&["custom_system_prompt"], "");
-    let enable_local_dev_tools = saved.bool_any(&["enable_local_dev_tools"])
-        .unwrap_or(true);
-    let allowed_dirs = saved.arr_any(&["allowed_dirs"])
-        .cloned()
+    let allowed_dirs = saved.arr_any(&["allowed_dirs"]).cloned()
         .unwrap_or_else(|| vec![json!(suite.workspace_root.display().to_string())]);
-    let bash_prefixes = saved.arr_any(&["bash_prefixes"])
-        .cloned()
-        .unwrap_or_default();
-    let auto_recall_memory = saved.bool_any(&["auto_recall_memory"])
-        .unwrap_or(true);
-
     let skills = host_skills(store, suite);
-
-    let mcp_servers: Vec<_> = store.mcp_records().unwrap_or_default()
-        .iter().map(project_store_mcp_server).collect();
-
-    let uploaded_documents = saved.arr_any(&["uploaded_documents"])
-        .cloned()
-        .unwrap_or_default();
-
-    let worker_saved = store
-        .get_kv("messaging_channel_worker")
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| json!({}));
+    let mcp_servers: Vec<_> = store.mcp_records().unwrap_or_default().iter().map(project_store_mcp_server).collect();
+    let worker_saved = store.kv_opt("messaging_channel_worker").unwrap_or_else(|| json!({}));
     let messaging_worker = json!({
         "enabled": worker_saved.bool_any(&["enabled"]).unwrap_or(false),
         "backend_url": worker_saved.str_or(&["backend_url", "url"], ""),
@@ -1500,102 +1211,51 @@ pub fn build_agent_settings_snapshot(store: &Store, suite: &ModulesSuite) -> Val
         "poll_seconds": worker_saved.i64_any(&["poll_seconds"]).unwrap_or(5).clamp(1, 300),
         "project_root": worker_saved.str_any(&["project_root"]).filter(|s| !s.is_empty()).map(|s| json!(s)).unwrap_or(Value::Null)
     });
-    let messaging_channels: Vec<Value> = suite
-        .list_records::<Value>("messaging_channel")
-        .unwrap_or_default()
-        .into_iter()
-        .map(|mut ch| {
-            if let Some(obj) = ch.as_object_mut() {
-                obj.remove("webhook_secret");
-            }
-            ch
-        })
-        .collect();
+    let messaging_channels: Vec<Value> = suite.list_records::<Value>("messaging_channel").unwrap_or_default()
+        .into_iter().map(|mut ch| { if let Some(o) = ch.as_object_mut() { o.remove("webhook_secret"); } ch }).collect();
 
     let cfg = load_active_config(store);
     let model_profiles = projected_model_profiles(store, &cfg);
-    // Match chat admission, including implicit defaults and environment-only routes.
-    // Only publish model identities, never the resolved endpoint or credentials.
     let default_chat_model_resolution = match crate::config::resolve_model_route(&cfg) {
         Ok(route) => {
-            let profile_id = model_profiles.iter().find(|p| {
-                p["endpoint"]["id"] == route.connection_id && p["modelName"] == route.model
-            }).and_then(|p| p.str_any(&["id", "profile_id"])).map(str::to_owned)
+            let profile_id = model_profiles.iter()
+                .find(|p| p["endpoint"]["id"] == route.connection_id && p["modelName"] == route.model)
+                .and_then(|p| p.str_any(&["id", "profile_id"])).map(str::to_owned)
                 .unwrap_or_else(|| format!("{}:{}", route.connection_id, route.model));
-            json!({
-                "kind": "resolved", "origin": "default", "status": "resolved",
-                "connection_id": route.connection_id, "model_id": route.model, "profile_id": profile_id
-            })
+            json!({"kind": "resolved", "origin": "default", "status": "resolved",
+                "connection_id": route.connection_id, "model_id": route.model, "profile_id": profile_id})
         }
-        Err(_) => json!({
-            "kind": "no_automatic_candidate", "origin": "default", "status": "no_automatic_candidate",
-            "connection_id": null, "model_id": null, "profile_id": null
-        }),
+        Err(_) => json!({"kind": "no_automatic_candidate", "origin": "default", "status": "no_automatic_candidate",
+            "connection_id": null, "model_id": null, "profile_id": null}),
     };
-    let native_browser_token_configured = std::env::var("NOLA_NATIVE_BROWSER_TOKEN")
-        .ok()
-        .is_some_and(|s| !s.trim().is_empty())
-        || store
-            .get_kv("native_browser_token")
-            .ok()
-            .flatten()
-            .and_then(|v| v.as_str().map(|s| !s.trim().is_empty()))
-            .unwrap_or(false);
-
+    let native_browser_token_configured = env_non_empty("NOLA_NATIVE_BROWSER_TOKEN").is_some()
+        || store.kv_str("native_browser_token").is_some_and(|s| !s.trim().is_empty());
     let default_workspace_dir = host_effective_default_workspace(store, suite);
-    let shared_root_dirs: Vec<String> = host_shared_root_dirs(store, suite)
-        .into_iter()
-        .map(|p| p.display().to_string())
-        .collect();
-    let is_scratch_workspace = is_scratch_workspace_path(&default_workspace_dir);
-    let recent_workspaces = host_recent_workspaces(store, suite);
+    let default_ws_str = default_workspace_dir.display().to_string();
+    let shared_root_dirs: Vec<String> = host_shared_root_dirs(store, suite).into_iter().map(|p| p.display().to_string()).collect();
 
     json!({
         "source_store_epoch": source_store_epoch,
-        "host_identity": {
-            "id": host_id,
-            "name": host_name,
-            "display_name": host_name,
-            "source_store_epoch": source_store_epoch,
-            "permission_protocol_version": 1
-        },
-        "permission_profile": permission_profile,
-        "custom_system_prompt": custom_system_prompt,
-        "enable_local_dev_tools": enable_local_dev_tools,
-        "allowed_dirs": allowed_dirs,
-        "shared_root_dirs": shared_root_dirs,
-        "default_workspace_dir": default_workspace_dir.display().to_string(),
-        "workspace_root": default_workspace_dir.display().to_string(),
-        "workspaceRoot": default_workspace_dir.display().to_string(),
-        "is_scratch_workspace": is_scratch_workspace,
-        "recent_workspaces": recent_workspaces,
-        "bash_prefixes": bash_prefixes,
-        "auto_recall_memory": auto_recall_memory,
-        "skills": skills,
-        "uploaded_skills": skills,
-        "uploaded_documents": uploaded_documents,
+        "host_identity": {"id": host_id, "name": host_name, "display_name": host_name,
+            "source_store_epoch": source_store_epoch, "permission_protocol_version": 1},
+        "permission_profile": normalize_permission_profile(saved.str_any(&["permission_profile"])),
+        "custom_system_prompt": saved.str_or(&["custom_system_prompt"], ""),
+        "enable_local_dev_tools": saved.bool_any(&["enable_local_dev_tools"]).unwrap_or(true),
+        "allowed_dirs": allowed_dirs, "shared_root_dirs": shared_root_dirs,
+        "default_workspace_dir": default_ws_str, "workspace_root": default_ws_str, "workspaceRoot": default_ws_str,
+        "is_scratch_workspace": is_scratch_workspace_path(&default_workspace_dir),
+        "recent_workspaces": host_recent_workspaces(store, suite),
+        "bash_prefixes": saved.arr_any(&["bash_prefixes"]).cloned().unwrap_or_default(),
+        "auto_recall_memory": saved.bool_any(&["auto_recall_memory"]).unwrap_or(true),
+        "skills": skills, "uploaded_skills": skills,
+        "uploaded_documents": saved.arr_any(&["uploaded_documents"]).cloned().unwrap_or_default(),
         "mcp_servers": mcp_servers,
-        "messaging": {
-            "worker": messaging_worker,
-            "channels": messaging_channels,
-            "management_path": "/settings?section=messaging"
-        },
-        "computer_use": {
-            "feature_enabled": false,
-            "token_configured": false,
-            "connected": false,
-            "available": false
-        },
-        "native_browser": {
-            "feature_enabled": true,
-            "token_configured": native_browser_token_configured,
-            "connected": false,
-            "available": true
-        },
+        "messaging": {"worker": messaging_worker, "channels": messaging_channels, "management_path": "/settings?section=messaging"},
+        "computer_use": {"feature_enabled": false, "token_configured": false, "connected": false, "available": false},
+        "native_browser": {"feature_enabled": true, "token_configured": native_browser_token_configured, "connected": false, "available": true},
         "model_profiles": model_profiles,
         "default_chat_model_resolution": default_chat_model_resolution,
-        "default_chat_model_revision": 1,
-        "skill_settings_backup_key": Value::Null,
+        "default_chat_model_revision": 1, "skill_settings_backup_key": Value::Null,
         "execution_backends": crate::execution_backends::inventory(false)
     })
 }
@@ -1944,41 +1604,21 @@ pub fn build_model_profiles_response(store: &Store) -> Value {
 }
 
 fn ensure_profile_snake_case_aliases(p: &mut Value) {
-    let Some(obj) = p.as_object_mut() else {
-        return;
-    };
-    let id = obj.str_or(&["id", "profile_id"], "")
-        .to_string();
-    let model_name = obj.str_or(&["modelName", "model_name", "modelId"], "")
-        .to_string();
-    let display_name = obj.str_any(&["displayName", "display_name"])
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&model_name)
-        .to_string();
-    if !id.is_empty() {
-        obj.entry("profile_id".to_string())
-            .or_insert_with(|| json!(id));
-        obj.entry("id".to_string()).or_insert_with(|| json!(id));
+    let Some(obj) = p.as_object_mut() else { return };
+    let id = obj.str_or(&["id", "profile_id"], "").to_string();
+    let model_name = obj.str_or(&["modelName", "model_name", "modelId"], "").to_string();
+    let display_name = obj.str_non_empty(&["displayName", "display_name"]).unwrap_or(&model_name).to_string();
+    for (k1, k2, val) in [("profile_id", "id", id), ("model_name", "modelName", model_name), ("display_name", "displayName", display_name)] {
+        if !val.is_empty() {
+            obj.entry(k1.to_string()).or_insert_with(|| json!(val));
+            obj.entry(k2.to_string()).or_insert_with(|| json!(val));
+        }
     }
-    if !model_name.is_empty() {
-        obj.entry("model_name".to_string())
-            .or_insert_with(|| json!(model_name));
-        obj.entry("modelName".to_string())
-            .or_insert_with(|| json!(model_name));
-    }
-    if !display_name.is_empty() {
-        obj.entry("display_name".to_string())
-            .or_insert_with(|| json!(display_name));
-        obj.entry("displayName".to_string())
-            .or_insert_with(|| json!(display_name));
-    }
-    if let Some(reasoning) = obj.get_mut("reasoning").and_then(|v| v.as_object_mut()) {
-        let levels = reasoning.get("supportedLevels").cloned();
-        let efforts = reasoning.get("efforts").cloned();
-        if let (Some(l), None) = (levels.as_ref(), efforts.as_ref()) {
-            reasoning.insert("efforts".to_string(), l.clone());
-        } else if let (None, Some(e)) = (levels.as_ref(), efforts.as_ref()) {
-            reasoning.insert("supportedLevels".to_string(), e.clone());
+    if let Some(r) = obj.get_mut("reasoning").and_then(Value::as_object_mut) {
+        match (r.get("supportedLevels").cloned(), r.get("efforts").cloned()) {
+            (Some(l), None) => { r.insert("efforts".to_string(), l); }
+            (None, Some(e)) => { r.insert("supportedLevels".to_string(), e); }
+            _ => {}
         }
     }
 }
@@ -2081,149 +1721,73 @@ use nola_modules::automations_messaging::automation_capabilities;
 /// intentionally excluded so editing them never requires re-authorization.
 pub fn compute_automation_authorization_fingerprint(record: &Value) -> String {
     let format = canonical_automation_format(record.str_any(&["format"]));
-    let url = if format == "agent" || format == "script" {
-        ""
-    } else {
-        record.str_or(&["url", "sourceId", "path", "query"], "").trim()
-    };
-
-    let raw_prompt = record.str_or(&["userPrompt", "prompt"], "");
-    let (prompt_val, script_val, cwd_val): (String, String, String) = if format == "script" {
+    let url = if matches!(format.as_str(), "agent" | "script") { "" } else { record.str_or(&["url", "sourceId", "path", "query"], "").trim() };
+    let (prompt_val, script_val, cwd_val) = if format == "script" {
         let (script, cwd) = nola_modules::scheduler::automation_script(record);
         (String::new(), script, cwd)
     } else {
-        (raw_prompt.trim().to_string(), String::new(), String::new())
+        (record.str_or(&["userPrompt", "prompt"], "").trim().to_string(), String::new(), String::new())
     };
-
-    let workspace_root = record
-        .pointer("/executionSpec/spec/execution_scope/root")
-        .or_else(|| record.pointer("/execution_spec/spec/execution_scope/root"))
-        .and_then(Value::as_str)
-        .or_else(|| record.str_any(&["workspaceRoot", "workspace_root"]))
-        .map(str::trim)
-        .unwrap_or("");
-
-    let permission_profile = record
-        .pointer("/executionSpec/spec/permission_profile")
-        .or_else(|| record.pointer("/execution_spec/spec/permission_profile"))
-        .or_else(|| record.pointer("/executionSpec/spec/permissionProfile"))
-        .or_else(|| record.pointer("/execution_spec/spec/permissionProfile"))
-        .and_then(Value::as_str)
-        .or_else(|| record.str_any(&["permissionProfile", "permission_profile"]))
-        .map(str::trim)
-        .unwrap_or("");
-
+    let workspace_root = record.ptr_str(&["/executionSpec/spec/execution_scope/root", "/execution_spec/spec/execution_scope/root"])
+        .or_else(|| record.str_any(&["workspaceRoot", "workspace_root"])).map(str::trim).unwrap_or("");
+    let permission_profile = record.ptr_str(&["/executionSpec/spec/permission_profile", "/execution_spec/spec/permission_profile", "/executionSpec/spec/permissionProfile", "/execution_spec/spec/permissionProfile"])
+        .or_else(|| record.str_any(&["permissionProfile", "permission_profile"])).map(str::trim).unwrap_or("");
     let mut approved_capabilities = automation_capabilities(record, &format);
     approved_capabilities.sort_unstable();
-    let canonical = json!({
-        "format": format,
-        "prompt": prompt_val,
-        "script": script_val,
-        "cwd": cwd_val,
-        "url": url,
-        "workspaceRoot": workspace_root,
-        "permissionProfile": permission_profile,
+    nola_types::sha256_hex(json!({
+        "format": format, "prompt": prompt_val, "script": script_val, "cwd": cwd_val,
+        "url": url, "workspaceRoot": workspace_root, "permissionProfile": permission_profile,
         "approvedCapabilities": approved_capabilities,
-    });
-    nola_types::sha256_hex(canonical.to_string().as_bytes())
+    }).to_string().as_bytes())
 }
 
 pub fn normalize_automation_record(raw: &Value) -> Value {
-    let id = raw.str_non_empty(&["id"])
-        .map(ToString::to_string)
-        .unwrap_or_else(new_id);
-    let name = raw.str_non_empty(&["name", "title"])
-        .unwrap_or("Automation");
+    let id = raw.str_non_empty(&["id"]).map(ToString::to_string).unwrap_or_else(new_id);
     let format = canonical_automation_format(raw.str_any(&["format"]));
-    let url = if format == "agent" || format == "script" {
-        ""
-    } else {
-        raw.str_or(&["url", "sourceId", "path", "query"], "")
-    };
-    let mut prompt = raw.str_or(&["userPrompt", "prompt"], "")
-        .to_string();
+    let url = if matches!(format.as_str(), "agent" | "script") { "" } else { raw.str_or(&["url", "sourceId", "path", "query"], "") };
+    let mut prompt = raw.str_or(&["userPrompt", "prompt"], "").to_string();
     let approved = nola_modules::scheduler::authorized(raw);
-    let (script_approved, script_cwd, authorization_approved) = if format == "script" {
+    let (script_approved, script_cwd) = if format == "script" {
         let (script, cwd) = nola_modules::scheduler::automation_script(raw);
-        prompt = json!({"kind":"script_automation","runtime":"bash","script":script,"cwd":cwd}).to_string();
-        (json!(approved), json!(cwd), approved)
+        prompt = json!({"kind": "script_automation", "runtime": "bash", "script": script, "cwd": cwd}).to_string();
+        (json!(approved), json!(cwd))
     } else {
-        (Value::Null, Value::Null, approved)
+        (Value::Null, Value::Null)
     };
-    let approved_capabilities = automation_capabilities(raw, &format);
-    let authorized_at_ms = if authorization_approved {
-        let ts = raw
-            .i64_any(&["authorizedAtMs", "authorized_at_ms"])
-            .filter(|v| *v > 0)
-            .unwrap_or_else(now_ms);
-        json!(ts)
+    let authorized_at_ms = if approved {
+        json!(raw.i64_any(&["authorizedAtMs", "authorized_at_ms"]).filter(|&v| v > 0).unwrap_or_else(now_ms))
     } else {
         Value::Null
     };
-    let frequency = raw.str_non_empty(&["frequency"]).unwrap_or_else(|| {
-        if raw.str_non_empty(&["cron", "schedule"]).is_some() { "custom_cron" } else { "daily" }
-    });
-    let weekday = if frequency == "weekly" {
-        raw.get("weekday").cloned().unwrap_or(Value::Null)
-    } else {
-        Value::Null
-    };
-    let time = raw.str_non_empty(&["time"])
-        .unwrap_or("09:00");
-    let timezone = raw.str_non_empty(&["timezone"]).unwrap_or_else(|| {
-        if nola_modules::scheduler::should_use_local_timezone(raw) { "local" } else { "UTC" }
-    });
-    let enabled = raw.bool_any(&["enabled"]).unwrap_or(true);
-    // A read must not manufacture a new revision for tool-created jobs.
-    let updated_at = raw.str_non_empty(&["updatedAt"])
-        .map(ToString::to_string)
-        .or_else(|| raw.i64_any(&["updated_at_ms", "updatedAtMs"])
-            .and_then(chrono::DateTime::<Utc>::from_timestamp_millis)
-            .map(|ts| ts.to_rfc3339()))
+    let frequency = raw.str_non_empty(&["frequency"])
+        .unwrap_or_else(|| if raw.str_non_empty(&["cron", "schedule"]).is_some() { "custom_cron" } else { "daily" });
+    let weekday = if frequency == "weekly" { raw.get("weekday").cloned().unwrap_or(Value::Null) } else { Value::Null };
+    let timezone = raw.str_non_empty(&["timezone"])
+        .unwrap_or_else(|| if nola_modules::scheduler::should_use_local_timezone(raw) { "local" } else { "UTC" });
+    let updated_at = raw.str_non_empty(&["updatedAt"]).map(ToString::to_string)
+        .or_else(|| raw.i64_any(&["updated_at_ms", "updatedAtMs"]).and_then(chrono::DateTime::<Utc>::from_timestamp_millis).map(|ts| ts.to_rfc3339()))
         .unwrap_or_default();
-    let revision = raw.i64_any(&["revision"])
-        .unwrap_or(1)
-        .max(1);
-    let cron = raw
-        .str_non_empty(&["cron", "schedule"])
-        .filter(|s| nola_modules::scheduler::valid_cron_syntax(s))
-        .map(ToString::to_string);
-    let notify_channel_id = raw
-        .str_non_empty(&["notifyChannelId", "notify_channel_id"])
-        .map(ToString::to_string);
     let mut obj = json!({
-        "id": id,
-        "name": name,
-        "url": url,
-        "format": format,
-        "userPrompt": prompt,
-        "revision": revision,
-        "frequency": frequency,
-        "weekday": weekday,
-        "time": time,
-        "timezone": timezone,
-        "enabled": enabled,
-        "updatedAt": updated_at,
-        "scriptApproved": script_approved,
-        "scriptCwd": script_cwd,
-        "approvedCapabilities": approved_capabilities,
-        "authorizationApproved": authorization_approved,
-        "authorizedAtMs": authorized_at_ms,
+        "id": id, "name": raw.str_non_empty(&["name", "title"]).unwrap_or("Automation"),
+        "url": url, "format": format, "userPrompt": prompt,
+        "revision": raw.i64_any(&["revision"]).unwrap_or(1).max(1),
+        "frequency": frequency, "weekday": weekday, "time": raw.str_non_empty(&["time"]).unwrap_or("09:00"),
+        "timezone": timezone, "enabled": raw.bool_any(&["enabled"]).unwrap_or(true),
+        "updatedAt": updated_at, "scriptApproved": script_approved, "scriptCwd": script_cwd,
+        "approvedCapabilities": automation_capabilities(raw, &format),
+        "authorizationApproved": approved, "authorizedAtMs": authorized_at_ms,
         "latestResult": raw.get("latestResult").cloned().unwrap_or(Value::Null),
         "executionSpec": raw.get("executionSpec").cloned().unwrap_or(Value::Null)
     });
-    let authorization_fingerprint = match raw
-        .str_non_empty(&["authorizationFingerprint", "authorization_fingerprint"])
-    {
+    obj["authorizationFingerprint"] = match raw.str_non_empty(&["authorizationFingerprint", "authorization_fingerprint"]) {
         Some(fp) => json!(fp),
-        None if authorization_approved => json!(compute_automation_authorization_fingerprint(&obj)),
+        None if approved => json!(compute_automation_authorization_fingerprint(&obj)),
         None => Value::Null,
     };
-    obj["authorizationFingerprint"] = authorization_fingerprint;
-    if let Some(c) = cron {
+    if let Some(c) = raw.str_non_empty(&["cron", "schedule"]).filter(|s| nola_modules::scheduler::valid_cron_syntax(s)) {
         obj["cron"] = json!(c);
     }
-    if let Some(ch) = notify_channel_id {
+    if let Some(ch) = raw.str_non_empty(&["notifyChannelId", "notify_channel_id"]) {
         obj["notifyChannelId"] = json!(ch);
     }
     obj

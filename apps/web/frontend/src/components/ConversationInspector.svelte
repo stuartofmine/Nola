@@ -1098,6 +1098,33 @@
     }}
 />
 
+{#snippet taskMetaBadges(task: V2SubagentTask, showAgent = true)}
+    {#if showAgent && task.agent}
+        <span class="focus-agent-pill">@{task.agent}</span>
+    {/if}
+    {#if task.activeTool}
+        <span class="task-meta-badge task-tool-badge" title={task.activeTool}>{localizedToolName($locale, task.activeTool)}</span>
+    {/if}
+    {#if typeof task.steps === 'number' && task.steps > 0}
+        <span class="task-meta-badge task-steps-badge">#{task.steps}</span>
+    {/if}
+    {#if task.branch}
+        <span class="task-meta-badge task-branch-badge">
+            <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
+            {task.branch}
+        </span>
+    {/if}
+{/snippet}
+
+{#snippet emptySection(titleKey: string, bodyKey: string)}
+    <section class="inspector-section">
+        <h3>{t($locale, titleKey)}</h3>
+        <div class="inspector-empty-card">
+            <p class="inspector-muted">{t($locale, bodyKey)}</p>
+        </div>
+    </section>
+{/snippet}
+
 <div class="inspector-scrim" class:overlay aria-hidden="true" onclick={onclose}></div>
 
 <aside
@@ -1190,9 +1217,8 @@
             {/if}
         </div>
     {:else}
-    {#if overlay}
-        <header class="inspector-header">
-            <h2 class="inspector-title">{t($locale, 'chatPage.details')}</h2>
+        <header class="inspector-header" class:inspector-docked-header={!overlay}>
+            <h2 class="inspector-title">{overlay ? t($locale, 'chatPage.details') : t($locale, activeTabMeta.labelKey)}</h2>
             <div class="inspector-header-actions">
                 {#if conversationId}
                     <button
@@ -1214,63 +1240,36 @@
                     aria-label={t($locale, 'chatInspector.close')}
                     onclick={onclose}
                 >
-                    <PrototypeIcon name="close" size={16} />
+                    <PrototypeIcon name="close" size={overlay ? 16 : 15} />
                 </button>
             </div>
         </header>
 
-        <div class="inspector-tabs-wrap">
-            <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
-                {#each inspectorTabs as tab, idx (tab.id)}
-                    {@const fullLabel = t($locale, tab.labelKey)}
-                    <button
-                        type="button"
-                        role="tab"
-                        id={`inspector-tab-${tab.id}`}
-                        aria-controls={`inspector-panel-${tab.id}`}
-                        class="inspector-tab"
-                        class:active={activeTab === tab.id}
-                        title={fullLabel}
-                        aria-label={fullLabel}
-                        aria-selected={activeTab === tab.id}
-                        tabindex={activeTab === tab.id ? 0 : -1}
-                        onclick={() => setActiveTab(tab.id)}
-                        onkeydown={event => handleTabKeydown(event, idx)}
-                    >
-                        {t($locale, tab.shortLabelKey)}
-                    </button>
-                {/each}
+        {#if overlay}
+            <div class="inspector-tabs-wrap">
+                <div class="inspector-tabs" role="tablist" aria-label={t($locale, 'chatInspector.panel')}>
+                    {#each inspectorTabs as tab, idx (tab.id)}
+                        {@const fullLabel = t($locale, tab.labelKey)}
+                        <button
+                            type="button"
+                            role="tab"
+                            id={`inspector-tab-${tab.id}`}
+                            aria-controls={`inspector-panel-${tab.id}`}
+                            class="inspector-tab"
+                            class:active={activeTab === tab.id}
+                            title={fullLabel}
+                            aria-label={fullLabel}
+                            aria-selected={activeTab === tab.id}
+                            tabindex={activeTab === tab.id ? 0 : -1}
+                            onclick={() => setActiveTab(tab.id)}
+                            onkeydown={event => handleTabKeydown(event, idx)}
+                        >
+                            {t($locale, tab.shortLabelKey)}
+                        </button>
+                    {/each}
+                </div>
             </div>
-        </div>
-    {:else}
-        <header class="inspector-header inspector-docked-header">
-            <h2 class="inspector-title">{t($locale, activeTabMeta.labelKey)}</h2>
-            <div class="inspector-header-actions">
-                {#if conversationId}
-                    <button
-                        type="button"
-                        class="inspector-icon-btn"
-                        title={t($locale, 'chatConversations.refresh')}
-                        aria-label={t($locale, 'chatConversations.refresh')}
-                        onclick={refreshCurrentTab}
-                    >
-                        <svg class="inspector-refresh-icon" aria-hidden="true" viewBox="0 0 24 24">
-                            <path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5" />
-                        </svg>
-                    </button>
-                {/if}
-                <button
-                    type="button"
-                    class="inspector-icon-btn"
-                    title={t($locale, 'chatInspector.close')}
-                    aria-label={t($locale, 'chatInspector.close')}
-                    onclick={onclose}
-                >
-                    <PrototypeIcon name="close" size={15} />
-                </button>
-            </div>
-        </header>
-    {/if}
+        {/if}
 
     <div
         class="inspector-body"
@@ -1306,33 +1305,11 @@
                         <p class="delegation-empty inspector-muted">{t($locale, 'chatInspector.noLiveTasks')}</p>
                     </div>
                 </section>
-                <section class="inspector-section">
-                    <div class="section-row">
-                        <h3>{t($locale, 'chatInspector.goal')}</h3>
-                    </div>
-                    <div class="inspector-empty-card">
-                        <p class="inspector-muted">{t($locale, 'chatInspector.noGoal')}</p>
-                    </div>
-                </section>
+                {@render emptySection('chatInspector.goal', 'chatInspector.noGoal')}
             {:else if activeTab === 'artifacts'}
-                <section class="inspector-section">
-                    <h3>{t($locale, 'chatInspector.tabArtifacts')}</h3>
-                    <div class="inspector-empty-card">
-                        <p class="inspector-muted">{t($locale, 'chatInspector.noConversationSelected')}</p>
-                    </div>
-                </section>
-                <section class="inspector-section">
-                    <h3>{t($locale, 'chatInspector.review')}</h3>
-                    <div class="inspector-empty-card">
-                        <p class="inspector-muted">{t($locale, 'chatInspector.noChanges')}</p>
-                    </div>
-                </section>
-                <section class="inspector-section">
-                    <h3>{t($locale, 'chatInspector.checkpoints')}</h3>
-                    <div class="inspector-empty-card">
-                        <p class="inspector-muted">{t($locale, 'chatInspector.noCheckpoints')}</p>
-                    </div>
-                </section>
+                {@render emptySection('chatInspector.tabArtifacts', 'chatInspector.noConversationSelected')}
+                {@render emptySection('chatInspector.review', 'chatInspector.noChanges')}
+                {@render emptySection('chatInspector.checkpoints', 'chatInspector.noCheckpoints')}
             {:else}
                 <section class="inspector-section context-overview-section" data-testid="inspector-context-usage">
                     <div class="section-row">
@@ -1374,12 +1351,7 @@
                         </div>
                     </div>
                 </section>
-                <section class="inspector-section">
-                    <h3>{t($locale, 'chatInspector.tabKnowledge')}</h3>
-                    <div class="inspector-empty-card">
-                        <p class="inspector-muted">{t($locale, 'chatInspector.noConversationSelected')}</p>
-                    </div>
-                </section>
+                {@render emptySection('chatInspector.tabKnowledge', 'chatInspector.noConversationSelected')}
             {/if}
         {:else if activeTab === 'tasks'}
             <!-- 1. Current Focus Spotlight Card -->
@@ -1406,21 +1378,7 @@
                 <strong class="focus-title">{currentFocusHeadline}</strong>
                 {#if focusedTask && (focusedTask.agent || focusedTask.activeTool || focusedTask.branch || (typeof focusedTask.steps === 'number' && focusedTask.steps > 0) || selectedFocusTaskId)}
                     <div class="focus-meta-row">
-                        {#if focusedTask.agent}
-                            <span class="focus-agent-pill">@{focusedTask.agent}</span>
-                        {/if}
-                        {#if focusedTask.activeTool}
-                            <span class="task-meta-badge task-tool-badge" title={focusedTask.activeTool}>{localizedToolName($locale, focusedTask.activeTool)}</span>
-                        {/if}
-                        {#if typeof focusedTask.steps === 'number' && focusedTask.steps > 0}
-                            <span class="task-meta-badge task-steps-badge">#{focusedTask.steps}</span>
-                        {/if}
-                        {#if focusedTask.branch}
-                            <span class="task-meta-badge task-branch-badge">
-                                <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
-                                {focusedTask.branch}
-                            </span>
-                        {/if}
+                        {@render taskMetaBadges(focusedTask)}
                         {#if selectedFocusTaskId}
                             <button type="button" class="link-mini" onclick={() => (selectedFocusTaskId = null)}>
                                 {t($locale, 'chatInspector.autoFollow')}
@@ -1530,21 +1488,7 @@
                                                 </span>
                                             </div>
                                             <div class="node-meta-row">
-                                                {#if item.agent}
-                                                    <span class="focus-agent-pill">@{item.agent}</span>
-                                                {/if}
-                                                {#if item.activeTool}
-                                                    <span class="task-meta-badge task-tool-badge" title={item.activeTool}>{localizedToolName($locale, item.activeTool)}</span>
-                                                {/if}
-                                                {#if typeof item.steps === 'number' && item.steps > 0}
-                                                    <span class="task-meta-badge task-steps-badge">#{item.steps}</span>
-                                                {/if}
-                                                {#if item.branch}
-                                                    <span class="task-meta-badge task-branch-badge">
-                                                        <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
-                                                        {item.branch}
-                                                    </span>
-                                                {/if}
+                                                {@render taskMetaBadges(item)}
                                                 <span class="node-edge-tag">
                                                     {t($locale, 'chatInspector.delegatedFromMain')}
                                                 </span>
@@ -1590,18 +1534,7 @@
                                                             </div>
                                                             {#if child.activeTool || child.branch || (typeof child.steps === 'number' && child.steps > 0)}
                                                                 <div class="node-meta-row">
-                                                                    {#if child.activeTool}
-                                                                        <span class="task-meta-badge task-tool-badge" title={child.activeTool}>{localizedToolName($locale, child.activeTool)}</span>
-                                                                    {/if}
-                                                                    {#if typeof child.steps === 'number' && child.steps > 0}
-                                                                        <span class="task-meta-badge task-steps-badge">#{child.steps}</span>
-                                                                    {/if}
-                                                                    {#if child.branch}
-                                                                        <span class="task-meta-badge task-branch-badge">
-                                                                            <svg class="meta-inline-icon" viewBox="0 0 24 24" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></svg>
-                                                                            {child.branch}
-                                                                        </span>
-                                                                    {/if}
+                                                                    {@render taskMetaBadges(child, false)}
                                                                 </div>
                                                             {/if}
                                                             {#if child.detail}
@@ -2334,31 +2267,50 @@
 </aside>
 
 <style>
-    .preview-header-title {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
-        flex: 1;
-    }
-    .preview-title-stack {
+    /* Shared primitives: truncation, vertical stacks, flat lists, and surface cards */
+    .preview-title-stack .inspector-title,
+    .preview-subtitle,
+    .context-engine-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .preview-title-stack,
+    .inspector-section,
+    .inspector-form,
+    .task-copy,
+    .root-copy,
+    .participant-copy,
+    .wc-row { display: flex; flex-direction: column; }
+
+    .diff-file-list,
+    .checkpoint-list,
+    .source-list,
+    .participant-list,
+    .expert-history-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
         display: flex;
         flex-direction: column;
-        min-width: 0;
-        gap: 1px;
+        gap: 8px;
     }
-    .preview-title-stack .inspector-title {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+
+    .inspector-notice,
+    .plan-card,
+    .goal-active-card,
+    .diff-file-item,
+    .diff-details,
+    .checkpoint-item,
+    .focus-spotlight,
+    .main-session-root,
+    .delegation-node,
+    .participant-item,
+    .expert-history-item {
+        border: 1px solid var(--glass-rim);
+        background: var(--surface);
     }
-    .preview-subtitle {
-        font-size: 11px;
-        color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
+
+    .preview-header-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+    .preview-title-stack { min-width: 0; gap: 1px; }
+    .preview-subtitle { font-size: 11px; color: var(--muted); }
     .inspector-preview-body {
         display: flex;
         flex-direction: column;
@@ -2393,11 +2345,7 @@
         border-radius: 10px;
         box-shadow: 0 2px 12px rgb(0 0 0 / 0.14);
     }
-    .inspector-image-full.pixel-crisp {
-        min-width: 72px;
-        min-height: 72px;
-        image-rendering: pixelated;
-    }
+    .inspector-image-full.pixel-crisp { min-width: 72px; min-height: 72px; image-rendering: pixelated; }
     .image-dims-badge {
         position: absolute;
         right: 10px;
@@ -2412,11 +2360,7 @@
         color: var(--muted);
         font-variant-numeric: tabular-nums;
     }
-    .inspector-pdf-actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
+    .inspector-pdf-actions { display: flex; flex-wrap: wrap; gap: 8px; }
     .pdf-toolbar-pill {
         display: inline-flex;
         align-items: center;
@@ -2434,10 +2378,7 @@
         cursor: pointer;
         transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
     }
-    .pdf-toolbar-pill:hover {
-        background: var(--control-hover-bg);
-        border-color: var(--control-hover-border);
-    }
+    .pdf-toolbar-pill:hover { background: var(--control-hover-bg); border-color: var(--control-hover-border); }
     .inspector-pdf-frame {
         width: 100%;
         flex: 1;
@@ -2461,9 +2402,9 @@
         overflow-x: auto;
         user-select: text;
     }
-    .inspector-scrim {
-        display: none;
-    }
+
+    /* Drawer shell & header */
+    .inspector-scrim { display: none; }
     .inspector-drawer {
         width: 360px;
         flex-shrink: 0;
@@ -2483,26 +2424,10 @@
         border-bottom: 1px solid var(--hairline);
         gap: 8px;
     }
-    .inspector-docked-header {
-        padding: 6px 10px 6px 14px;
-        min-height: 40px;
-    }
-    .inspector-empty-card {
-        padding: 14px;
-        border-radius: 14px;
-        border: 1px solid var(--hairline);
-        background: var(--surface);
-    }
-    .inspector-title {
-        margin: 0;
-        font-size: 13px;
-        font-weight: 600;
-    }
-    .inspector-header-actions {
-        display: flex;
-        align-items: center;
-        gap: 4px;
-    }
+    .inspector-docked-header { padding: 6px 10px 6px 14px; min-height: 40px; }
+    .inspector-empty-card { padding: 14px; border-radius: 14px; border: 1px solid var(--hairline); background: var(--surface); }
+    .inspector-title { margin: 0; font-size: 13px; font-weight: 600; }
+    .inspector-header-actions { display: flex; align-items: center; gap: 4px; }
     .inspector-icon-btn,
     .inspector-icon-btn:not(:disabled) {
         display: grid;
@@ -2520,25 +2445,13 @@
         cursor: pointer;
         transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
     }
-    .inspector-icon-btn:not(:disabled):hover {
-        color: var(--content);
-        border-color: transparent;
-        background: var(--composer-pill-hover-bg);
-    }
-    .inspector-refresh-icon {
-        width: 16px;
-        height: 16px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.6;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-    }
-    .inspector-tabs-wrap {
-        padding: 8px 10px;
-        border-bottom: 1px solid var(--hairline);
-        background: var(--canvas);
-    }
+    .inspector-icon-btn:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
+    .inspector-refresh-icon,
+    .meta-inline-icon { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+    .inspector-refresh-icon { width: 16px; height: 16px; stroke-width: 1.6; }
+    .meta-inline-icon { width: 12px; height: 12px; flex: none; stroke-width: 1.75; }
+
+    .inspector-tabs-wrap { padding: 8px 10px; border-bottom: 1px solid var(--hairline); background: var(--canvas); }
     .inspector-tabs {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2565,11 +2478,7 @@
         text-overflow: ellipsis;
         cursor: pointer;
     }
-    .inspector-tab:not(:disabled):hover {
-        color: var(--content);
-        border-color: transparent;
-        background: var(--composer-pill-hover-bg);
-    }
+    .inspector-tab:not(:disabled):hover { color: var(--content); border-color: transparent; background: var(--composer-pill-hover-bg); }
     .inspector-tab.active,
     .inspector-tab.active:not(:disabled):hover {
         background: var(--glass-pill-bg);
@@ -2587,14 +2496,8 @@
         flex-direction: column;
         gap: 16px;
     }
-    .inspector-body > :global(*) {
-        flex-shrink: 0;
-    }
-    .inspector-section {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
+    .inspector-body > :global(*) { flex-shrink: 0; }
+    .inspector-section { gap: 8px; }
     .inspector-section h3 {
         margin: 0;
         font-size: 12px;
@@ -2603,6 +2506,8 @@
         letter-spacing: 0.03em;
         color: var(--muted);
     }
+
+    /* Collapsible sections */
     .inspector-collapsible {
         border: 1px solid var(--group-edge);
         border-radius: var(--radius-card);
@@ -2622,72 +2527,41 @@
         color: var(--muted);
         user-select: none;
     }
-    .inspector-collapsible[open] > .inspector-collapsible-summary {
-        color: var(--content);
-        border-bottom: 1px solid var(--hairline);
+    .inspector-collapsible-summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+    .inspector-collapsible-summary > span:first-child { flex: 1; overflow-wrap: anywhere; }
+    .inspector-collapsible-summary::after {
+        content: '';
+        flex: none;
+        width: 6px;
+        height: 6px;
+        border-right: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: rotate(-45deg);
     }
-    .inspector-collapsible-body {
-        padding: 12px 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-    .section-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-    }
-    .inspector-muted {
-        margin: 0;
-        font-size: 12px;
-        color: var(--muted);
-    }
-    .inspector-notice {
-        margin: 0;
-        padding: 10px 12px;
-        border-radius: 14px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-        font-size: 12px;
-    }
-    .inspector-error {
-        margin: 0;
-        padding: 10px 12px;
-        border-radius: 14px;
-        border: 1px solid var(--danger-border);
-        background: var(--danger-bg);
-        color: var(--danger);
-        font-size: 12px;
-    }
+    .inspector-collapsible[open] > .inspector-collapsible-summary { color: var(--content); border-bottom: 1px solid var(--hairline); }
+    .inspector-collapsible[open] > summary::after { transform: rotate(45deg); }
+    .inspector-collapsible-body { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+
+    .section-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .inspector-muted { margin: 0; font-size: 12px; color: var(--muted); }
+    .inspector-notice,
+    .inspector-error { margin: 0; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
+    .inspector-error { border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+
+    /* Plan, goal, forms & buttons */
     .plan-card,
     .goal-active-card {
         padding: 14px 16px;
-        border: 1px solid var(--glass-rim);
         border-radius: var(--radius-card);
-        background: var(--surface);
         display: flex;
         flex-direction: column;
         gap: 8px;
         font-size: 12px;
     }
-    .plan-card[data-status='awaiting_approval'] {
-        border-color: var(--primary);
-    }
-    .plan-steps {
-        margin: 0;
-        padding-inline-start: 18px;
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-    }
-    .plan-preview {
-        margin: 0;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        font-size: 11px;
-        color: var(--muted);
-    }
+    .plan-card[data-status='awaiting_approval'] { border-color: var(--primary); }
+    .plan-steps { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 3px; }
+    .plan-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: var(--muted); }
+
     .status-pill {
         padding: 1px 7px;
         border-radius: 999px;
@@ -2714,11 +2588,8 @@
         border-color: color-mix(in srgb, var(--info) 40%, var(--border));
         background: color-mix(in srgb, var(--info) 12%, transparent);
     }
-    .inspector-form {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
+
+    .inspector-form { gap: 6px; }
     .inspector-form input,
     .inspector-form textarea,
     .knowledge-textarea {
@@ -2730,17 +2601,11 @@
         color: var(--content);
         font-size: 12px;
     }
-    .inspector-form textarea {
-        resize: none;
-    }
-    .knowledge-textarea {
-        resize: vertical;
-    }
-    .inspector-btn-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
+    .inspector-form textarea { resize: none; }
+    .knowledge-textarea { resize: vertical; }
+    .knowledge-textarea.compact { min-height: 108px; border-radius: 13px; padding: 10px 12px; line-height: 1.55; font-size: 13px; }
+    .inspector-btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .knowledge-segmented-section .inspector-btn-row { justify-content: flex-end; }
     .compact-btn {
         min-height: 30px;
         min-width: 0;
@@ -2750,115 +2615,27 @@
         white-space: nowrap;
         flex-shrink: 0;
     }
-    .diff-file-list,
-    .checkpoint-list,
-    .source-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-    .task-title-row {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 5px;
-    }
-    .task-stop-btn {
-        margin-inline-start: auto;
-        min-height: 26px;
-        padding: 2px 10px;
-        font-size: 11px;
-        border-radius: 999px;
-        flex: none;
-    }
-    .task-dot {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: 700;
-        color: var(--muted);
-    }
-    .meta-inline-icon {
-        width: 12px;
-        height: 12px;
-        flex: none;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.75;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-    }
-    .delegation-node[data-status='completed'] .task-dot {
-        color: var(--success);
-    }
-    .delegation-node[data-status='failed'] .task-dot {
-        color: var(--danger);
-    }
-    .delegation-node[data-status='running'] .task-dot {
-        color: var(--info);
-    }
-    .task-copy {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        min-width: 0;
-        flex: 1;
-        overflow-wrap: anywhere;
-    }
-    .task-label {
-        font-family: var(--font-code, monospace);
-        font-size: 12px;
-    }
-    .diff-file-item {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 8px 10px;
-        border-radius: 12px;
-        background: var(--surface);
-        border: 1px solid var(--glass-rim);
-        font-size: 12px;
-    }
-    .diff-status {
-        font-size: 11px;
-        color: var(--info);
-        min-width: 18px;
-    }
-    .diff-path {
-        overflow-wrap: anywhere;
-        font-family: var(--font-code, monospace);
-    }
-    .diff-details {
-        border: 1px solid var(--glass-rim);
-        border-radius: 14px;
-        background: var(--surface);
-        padding: 8px 12px;
-        font-size: 12px;
-    }
-    .diff-details summary {
-        cursor: pointer;
-        color: var(--muted);
-    }
-    .diff-pre {
-        margin: 6px 0 0;
-        max-height: 240px;
-        overflow: auto;
-        font-size: 11px;
-        white-space: pre;
-    }
-    .checkpoint-item {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        padding: 10px 12px;
-        border-radius: 14px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-        font-size: 12px;
-    }
+
+    /* Tasks & delegation */
+    .task-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+    .task-stop-btn { margin-inline-start: auto; min-height: 26px; padding: 2px 10px; font-size: 11px; border-radius: 999px; flex: none; }
+    .task-dot { display: inline-flex; align-items: center; justify-content: center; font-weight: 700; color: var(--muted); }
+    .delegation-node[data-status='completed'] .task-dot { color: var(--success); }
+    .delegation-node[data-status='failed'] .task-dot { color: var(--danger); }
+    .delegation-node[data-status='running'] .task-dot { color: var(--info); }
+    .task-copy { gap: 2px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .task-label { font-family: var(--font-code, monospace); font-size: 12px; }
+
+    /* Diff & checkpoints */
+    .diff-file-item { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 12px; font-size: 12px; }
+    .diff-status { font-size: 11px; color: var(--info); min-width: 18px; }
+    .diff-path { overflow-wrap: anywhere; font-family: var(--font-code, monospace); }
+    .diff-details { border-radius: 14px; padding: 8px 12px; font-size: 12px; }
+    .diff-details summary { cursor: pointer; color: var(--muted); }
+    .diff-pre { margin: 6px 0 0; max-height: 240px; overflow: auto; font-size: 11px; white-space: pre; }
+    .checkpoint-item { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; font-size: 12px; }
+
+    /* Context panel & donut chart */
     .context-est-pill {
         display: inline-flex;
         align-items: center;
@@ -2870,10 +2647,7 @@
         font-size: 10.5px;
         font-weight: 500;
     }
-    .context-panel {
-        padding: 12px 16px 24px;
-        gap: 18px;
-    }
+    .context-panel { padding: 12px 16px 24px; gap: 18px; }
     .context-panel .inspector-section h3 {
         color: var(--content);
         text-transform: none;
@@ -2893,45 +2667,15 @@
         padding: 4px 6px;
         white-space: normal;
     }
-    .context-panel .context-action:hover:not(:disabled) {
-        background: var(--hairline);
-    }
-    .context-panel .source-list {
-        background: var(--surface);
-        padding: 0 12px;
-        border-radius: 12px;
-        gap: 0;
-    }
+    .context-panel .context-action:hover:not(:disabled) { background: var(--hairline); }
+    .context-panel .source-list { background: var(--surface); padding: 0 12px; border-radius: 12px; gap: 0; }
     .source-item:first-child { border-top: none; }
-    .context-visual-card {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-    .context-visual-row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-    }
-    .context-donut-wrap {
-        position: relative;
-        width: 104px;
-        height: 104px;
-        flex: none;
-        display: grid;
-        place-items: center;
-    }
-    .context-donut-svg {
-        display: block;
-        width: 104px;
-        height: 104px;
-    }
-    .context-donut-track {
-        stroke: color-mix(in srgb, var(--border) 65%, transparent);
-    }
-    .context-donut-seg {
-        transition: stroke-dasharray 240ms ease, stroke-dashoffset 240ms ease;
-    }
+    .context-visual-card { display: flex; flex-direction: column; gap: 12px; }
+    .context-visual-row { display: flex; align-items: center; gap: 12px; }
+    .context-donut-wrap { position: relative; width: 104px; height: 104px; flex: none; display: grid; place-items: center; }
+    .context-donut-svg { display: block; width: 104px; height: 104px; }
+    .context-donut-track { stroke: color-mix(in srgb, var(--border) 65%, transparent); }
+    .context-donut-seg { transition: stroke-dasharray 240ms ease, stroke-dashoffset 240ms ease; }
     .context-donut-center {
         position: absolute;
         inset: 0;
@@ -2943,20 +2687,8 @@
         pointer-events: none;
         padding: 0 10px;
     }
-    .context-donut-pct {
-        font-size: 16px;
-        font-weight: 700;
-        line-height: 1.15;
-        font-variant-numeric: tabular-nums;
-        color: var(--content);
-    }
-    .context-donut-ratio {
-        font-size: 10px;
-        line-height: 1.25;
-        color: var(--muted);
-        font-variant-numeric: tabular-nums;
-        margin-top: 2px;
-    }
+    .context-donut-pct { font-size: 16px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--content); }
+    .context-donut-ratio { font-size: 10px; line-height: 1.25; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: 2px; }
     .cache-hit-card {
         display: grid;
         grid-template-columns: 1fr auto;
@@ -2966,42 +2698,16 @@
         border-radius: 10px;
         background: color-mix(in srgb, var(--content) 4%, transparent);
     }
-    .cache-hit-head {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-    }
-    .cache-hit-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        flex: none;
-        background: var(--muted);
-    }
-    .cache-hit-card[data-tier='high'] .cache-hit-dot {
-        background: var(--success);
-    }
-    .cache-hit-card[data-tier='medium'] .cache-hit-dot {
-        background: var(--warning);
-    }
-    .cache-hit-label {
-        font-size: 11px;
-        font-weight: 550;
-        color: var(--muted);
-    }
-    .cache-hit-value {
-        font-size: 14px;
-        font-weight: 700;
-        line-height: 1.15;
-        font-variant-numeric: tabular-nums;
-        color: var(--content);
-    }
-    .cache-hit-card[data-tier='high'] .cache-hit-value {
-        color: var(--success);
-    }
-    .cache-hit-card[data-tier='medium'] .cache-hit-value {
-        color: var(--warning);
-    }
+    .cache-hit-head { display: flex; align-items: center; gap: 6px; }
+    .cache-hit-dot,
+    .context-legend-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .cache-hit-dot { background: var(--muted); }
+    .cache-hit-card[data-tier='high'] .cache-hit-dot { background: var(--success); }
+    .cache-hit-card[data-tier='medium'] .cache-hit-dot { background: var(--warning); }
+    .cache-hit-label { font-size: 11px; font-weight: 550; color: var(--muted); }
+    .cache-hit-value { font-size: 14px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; color: var(--content); }
+    .cache-hit-card[data-tier='high'] .cache-hit-value { color: var(--success); }
+    .cache-hit-card[data-tier='medium'] .cache-hit-value { color: var(--warning); }
     .cache-hit-card[data-tier='neutral'] { flex: 1; }
     .cache-hit-sub {
         grid-column: 1 / -1;
@@ -3011,72 +2717,23 @@
         font-variant-numeric: tabular-nums;
         overflow-wrap: anywhere;
     }
-    .context-legend {
-        flex: 1;
-        min-width: 0;
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: grid;
-        gap: 5px;
-    }
-    .context-legend-item {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        min-width: 0;
-        font-size: 11.5px;
-    }
-    .context-legend-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        flex: none;
-    }
-    .context-legend-name {
-        color: var(--muted);
-        overflow-wrap: anywhere;
-    }
-    .context-legend-val {
-        margin-inline-start: auto;
-        font-variant-numeric: tabular-nums;
-        font-weight: 600;
-        color: var(--content);
-        flex: none;
-    }
-    .source-item {
-        padding-block: 8px;
-        min-width: 0;
-        border-top: 1px solid var(--hairline);
-        overflow-wrap: anywhere;
-    }
+    .context-legend { flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+    .context-legend-item { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; }
+    .context-legend-name { color: var(--muted); overflow-wrap: anywhere; }
+    .context-legend-val { margin-inline-start: auto; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--content); flex: none; }
+
+    /* Data sources */
+    .source-item { padding-block: 8px; min-width: 0; border-top: 1px solid var(--hairline); overflow-wrap: anywhere; }
     .source-row,
-    .source-toggle {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        justify-content: space-between;
-    }
-    .source-toggle {
-        min-height: 44px;
-        padding: 0;
-        font-size: 13px;
-    }
+    .source-toggle { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+    .source-toggle { min-height: 44px; padding: 0; font-size: 13px; }
     .source-toggle strong { flex: 1; min-width: 0; }
     .source-toggle input { flex-shrink: 0; }
     .source-row { flex-wrap: wrap; }
     .source-location { flex: 1 1 110px; min-width: 0; }
     .source-location[open] { flex-basis: 100%; }
-    .source-location summary {
-        min-height: 34px;
-        padding-block: 8px;
-        cursor: pointer;
-    }
-    .index-btn {
-        min-height: 34px;
-        padding: 2px 10px;
-        font-size: 12px;
-    }
+    .source-location summary { min-height: 34px; padding-block: 8px; cursor: pointer; }
+    .index-btn { min-height: 34px; padding: 2px 10px; font-size: 12px; }
     .source-blocked-badge {
         display: inline-flex;
         align-items: center;
@@ -3089,57 +2746,26 @@
         font-weight: 600;
         line-height: 1.4;
     }
+
+    /* Focus spotlight & delegation graph */
     .focus-spotlight {
         display: flex;
         flex-direction: column;
         gap: 8px;
         padding: 14px 16px;
         border-radius: var(--radius-card);
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
         box-shadow: var(--surface-shadow);
     }
     .focus-spotlight[data-status='running'],
     .focus-spotlight[data-status='in_progress'],
-    .focus-spotlight[data-status='executing'] {
-        border-color: color-mix(in srgb, var(--action) 42%, var(--border));
-    }
-    .focus-eyebrow-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-    }
-    .focus-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 999px;
-        background: var(--muted);
-        flex-shrink: 0;
-    }
-    .focus-dot.live {
-        background: var(--success);
-        box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent);
-    }
-    .focus-eyebrow {
-        font-size: 10px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        color: var(--muted);
-        margin-inline-end: auto;
-    }
-    .focus-title {
-        font-size: 13.5px;
-        line-height: 1.35;
-        color: var(--content);
-        word-break: break-word;
-    }
+    .focus-spotlight[data-status='executing'] { border-color: color-mix(in srgb, var(--action) 42%, var(--border)); }
+    .focus-eyebrow-row { display: flex; align-items: center; gap: 6px; }
+    .focus-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--muted); flex-shrink: 0; }
+    .focus-dot.live { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent); }
+    .focus-eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); margin-inline-end: auto; }
+    .focus-title { font-size: 13.5px; line-height: 1.35; color: var(--content); word-break: break-word; }
     .focus-meta-row,
-    .node-meta-row {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
+    .node-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .focus-agent-pill {
         padding: 1px 7px;
         border-radius: 999px;
@@ -3166,109 +2792,53 @@
         color: var(--muted);
         border: 1px solid var(--glass-rim);
     }
-    .task-tool-badge {
-        color: var(--content);
-    }
-    .node-edge-tag {
-        font-size: 10.5px;
-        color: var(--muted);
-    }
-    .focus-sub {
-        margin: 0;
-        font-size: 12px;
-        line-height: 1.4;
-        color: var(--muted);
-    }
-    .focus-progress {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .focus-progress-track {
-        flex: 1;
-        height: 4px;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--content) 10%, transparent);
-        overflow: hidden;
-    }
-    .focus-progress-fill {
-        height: 100%;
-        border-radius: 999px;
-        background: var(--info);
-        transition: width 180ms ease;
-    }
-    .focus-progress-count {
-        font-size: 11px;
-        font-variant-numeric: tabular-nums;
-        color: var(--muted);
-    }
-    .link-mini {
-        background: none;
-        border: none;
-        padding: 0;
-        font-size: 11px;
-        color: var(--accent);
-        cursor: pointer;
-    }
-    .delegation-graph {
-        display: flex;
-        flex-direction: column;
-        gap: 0;
-    }
-    .main-session-root {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 12px 14px;
-        border-radius: var(--radius-card);
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-    }
-    .main-session-root.active {
-        border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim));
-    }
-    .root-monogram {
-        width: 28px;
-        height: 28px;
+    .task-tool-badge { color: var(--content); }
+    .node-edge-tag { font-size: 10.5px; color: var(--muted); }
+    .focus-sub { margin: 0; font-size: 12px; line-height: 1.4; color: var(--muted); }
+    .focus-progress { display: flex; align-items: center; gap: 8px; }
+    .focus-progress-track { flex: 1; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--content) 10%, transparent); overflow: hidden; }
+    .focus-progress-fill { height: 100%; border-radius: 999px; background: var(--info); transition: width 180ms ease; }
+    .focus-progress-count { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); }
+    .link-mini { background: none; border: none; padding: 0; font-size: 11px; color: var(--accent); cursor: pointer; }
+
+    .delegation-graph { display: flex; flex-direction: column; gap: 0; }
+    .main-session-root { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-card); }
+    .main-session-root.active { border-color: color-mix(in srgb, var(--accent) 38%, var(--glass-rim)); }
+    .root-monogram,
+    .node-avatar,
+    .participant-avatar {
         border-radius: 999px;
         display: inline-flex;
         align-items: center;
         justify-content: center;
+        flex-shrink: 0;
+    }
+    .root-monogram {
+        width: 28px;
+        height: 28px;
         font-size: 13px;
         font-weight: 700;
         background: var(--primary-bg);
         border: 1px solid var(--primary-border);
         color: var(--on-primary);
-        flex-shrink: 0;
     }
-    .root-copy {
-        display: flex;
-        flex-direction: column;
-        gap: 1px;
-        min-width: 0;
-        flex: 1;
-    }
-    .root-copy strong {
-        font-size: 12.5px;
-        color: var(--content);
-    }
-    .delegation-empty {
-        margin: 8px 0 0 14px;
-        padding-left: 12px;
-        border-left: 1.5px solid var(--border);
-    }
-    .delegation-branches {
+    .node-avatar,
+    .participant-avatar { width: 24px; height: 24px; font-size: 11px; background: var(--accent-subtle); color: var(--content); }
+    .node-avatar { font-weight: 700; border: 1px solid var(--glass-rim); margin-top: 1px; }
+    .participant-avatar { font-weight: 650; }
+    .root-copy { gap: 1px; min-width: 0; flex: 1; }
+    .root-copy strong { font-size: 12.5px; color: var(--content); }
+    .delegation-empty { margin: 8px 0 0 14px; padding-left: 12px; border-left: 1.5px solid var(--border); }
+    .delegation-branches,
+    .delegation-subbranches {
         list-style: none;
-        margin: 0 0 0 13px;
-        padding: 8px 0 0 14px;
         border-left: 1.5px solid var(--border);
         display: flex;
         flex-direction: column;
-        gap: 8px;
     }
-    .delegation-branch {
-        position: relative;
-    }
+    .delegation-branches { margin: 0 0 0 13px; padding: 8px 0 0 14px; gap: 8px; }
+    .delegation-subbranches { margin: 6px 0 0 12px; padding: 0 0 0 12px; gap: 6px; }
+    .delegation-branch { position: relative; }
     .delegation-branch::before {
         content: '';
         position: absolute;
@@ -3284,53 +2854,15 @@
         gap: 9px;
         padding: 12px 14px;
         border-radius: 16px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
         cursor: pointer;
         transition: border-color 140ms ease, background 140ms ease;
     }
-    .delegation-node:hover {
-        border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim));
-    }
-    .delegation-node.focused {
-        border-color: var(--action);
-        background: color-mix(in srgb, var(--action) 6%, var(--surface));
-    }
-    .delegation-node.sub {
-        cursor: default;
-        padding: 10px 12px;
-    }
-    .node-avatar {
-        width: 24px;
-        height: 24px;
-        border-radius: 999px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 11px;
-        font-weight: 700;
-        background: var(--accent-subtle);
-        border: 1px solid var(--glass-rim);
-        color: var(--content);
-        flex-shrink: 0;
-        margin-top: 1px;
-    }
-    .delegation-subbranches {
-        list-style: none;
-        margin: 6px 0 0 12px;
-        padding: 0 0 0 12px;
-        border-left: 1.5px solid var(--border);
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-    .inspector-scrim.overlay {
-        display: block;
-        position: fixed;
-        inset: 0;
-        z-index: 49;
-        background: rgb(0 0 0 / 0.42);
-    }
+    .delegation-node:hover { border-color: color-mix(in srgb, var(--action) 45%, var(--glass-rim)); }
+    .delegation-node.focused { border-color: var(--action); background: color-mix(in srgb, var(--action) 6%, var(--surface)); }
+    .delegation-node.sub { cursor: default; padding: 10px 12px; }
+
+    /* Overlay & responsive drawer */
+    .inspector-scrim.overlay { display: block; position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 0.42); }
     .inspector-drawer.overlay {
         position: fixed;
         inset: 0 0 0 auto;
@@ -3342,30 +2874,15 @@
         outline: none;
     }
     @media (max-width: 1024px) {
-        .inspector-drawer {
-            width: 300px;
-        }
+        .inspector-drawer { width: 300px; }
     }
-    @media (pointer: coarse) {
+    @media (pointer: coarse), (max-width: 760px) {
         .inspector-icon-btn,
-        .inspector-icon-btn:not(:disabled) {
-            width: 44px;
-            height: 44px;
-            min-width: 44px;
-            min-height: 44px;
-        }
-        .inspector-tab {
-            min-height: 34px;
-        }
+        .inspector-icon-btn:not(:disabled) { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+        .inspector-tab { min-height: 34px; }
     }
     @media (max-width: 760px) {
-        .inspector-scrim {
-            display: block;
-            position: fixed;
-            inset: 0;
-            z-index: 49;
-            background: rgb(0 0 0 / 0.42);
-        }
+        .inspector-scrim { display: block; position: fixed; inset: 0; z-index: 49; background: rgb(0 0 0 / 0.42); }
         .inspector-drawer {
             position: fixed;
             inset: 0 0 0 auto;
@@ -3375,35 +2892,15 @@
             z-index: 50;
             box-shadow: var(--dialog-shadow);
         }
-        .inspector-icon-btn,
-        .inspector-icon-btn:not(:disabled) {
-            width: 44px;
-            height: 44px;
-            min-width: 44px;
-            min-height: 44px;
-        }
-        .inspector-tab {
-            min-height: 34px;
-        }
     }
-    .session-access-card {
-        display: grid;
-        gap: 10px;
-    }
-    .access-pill-overridden {
-        background: color-mix(in srgb, var(--warning) 12%, transparent);
-        color: var(--warning);
-    }
+
+    /* Access, working context, segmented bars, participants & expert history */
+    .session-access-card { display: grid; gap: 10px; }
+    .access-pill-overridden { background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); }
     .session-access-card .section-row,
-    .source-settings .section-row {
-        flex-wrap: wrap;
-    }
+    .source-settings .section-row { flex-wrap: wrap; }
     .session-access-card .inspector-muted { flex: 1 1 150px; }
-    .access-options {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
-        column-gap: 18px;
-    }
+    .access-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); column-gap: 18px; }
     .access-option {
         display: flex;
         align-items: center;
@@ -3413,24 +2910,6 @@
         font-size: 13px;
         overflow-wrap: anywhere;
     }
-    .inspector-collapsible-summary:focus-visible {
-        outline: 2px solid var(--info);
-        outline-offset: -2px;
-    }
-    .inspector-collapsible-summary > span:first-child {
-        flex: 1;
-        overflow-wrap: anywhere;
-    }
-    .inspector-collapsible-summary::after {
-        content: '';
-        flex: none;
-        width: 6px;
-        height: 6px;
-        border-right: 1.5px solid currentColor;
-        border-bottom: 1.5px solid currentColor;
-        transform: rotate(-45deg);
-    }
-    .inspector-collapsible[open] > summary::after { transform: rotate(45deg); }
     .context-engine-row {
         display: flex;
         align-items: center;
@@ -3440,13 +2919,7 @@
         border-top: 1px solid var(--hairline);
         font-size: 12px;
     }
-    .context-engine-val {
-        font-weight: 600;
-        color: var(--content);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
+    .context-engine-val { font-weight: 600; color: var(--content); }
     .knowledge-segmented-bar,
     .wc-segmented {
         display: grid;
@@ -3457,13 +2930,8 @@
         border: 1px solid var(--glass-track-border);
         background: var(--glass-track-bg);
     }
-    .wc-segmented {
-        display: flex;
-    }
-    .wc-seg-btn {
-        flex: 1 1 auto;
-        overflow-wrap: anywhere;
-    }
+    .wc-segmented { display: flex; }
+    .wc-seg-btn { flex: 1 1 auto; overflow-wrap: anywhere; }
     .knowledge-seg-btn,
     .wc-seg-btn {
         min-height: 28px;
@@ -3480,26 +2948,9 @@
         transition: background-color 120ms ease, color 120ms ease;
     }
     .knowledge-seg-btn:hover,
-    .wc-seg-btn:hover {
-        color: var(--content);
-    }
+    .wc-seg-btn:hover { color: var(--content); }
     .knowledge-seg-btn.active,
-    .wc-seg-btn.active {
-        background: var(--glass-pill-bg);
-        color: var(--content);
-        font-weight: 600;
-        box-shadow: var(--glass-pill-shadow);
-    }
-    .knowledge-textarea.compact {
-        min-height: 108px;
-        border-radius: 13px;
-        padding: 10px 12px;
-        line-height: 1.55;
-        font-size: 13px;
-    }
-    .knowledge-segmented-section .inspector-btn-row {
-        justify-content: flex-end;
-    }
+    .wc-seg-btn.active { background: var(--glass-pill-bg); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow); }
     .working-context-controls {
         display: flex;
         flex-direction: column;
@@ -3510,73 +2961,11 @@
         background: var(--surface);
         box-shadow: var(--surface-shadow);
     }
-    .wc-row {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-    }
-    .wc-label {
-        font-size: 12px;
-        font-weight: 500;
-        color: var(--content);
-    }
-    .wc-toggle-row {
-        min-height: 32px;
-        padding: 2px 0;
-    }
-    .participant-list,
-    .expert-history-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-    .participant-item {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 8px 10px;
-        border-radius: 12px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-        font-size: 12px;
-    }
-    .participant-avatar {
-        width: 24px;
-        height: 24px;
-        border-radius: 999px;
-        display: grid;
-        place-items: center;
-        background: var(--accent-subtle);
-        color: var(--content);
-        font-size: 11px;
-        font-weight: 650;
-        flex: none;
-    }
-    .participant-copy {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        flex: 1;
-    }
-    .expert-history-item {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 10px 12px;
-        border-radius: 12px;
-        border: 1px solid var(--glass-rim);
-        background: var(--surface);
-        font-size: 12px;
-    }
-    .expert-history-excerpt {
-        margin: 0;
-        font-size: 11.5px;
-        line-height: 1.45;
-        color: var(--muted);
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-    }
+    .wc-row { gap: 6px; }
+    .wc-label { font-size: 12px; font-weight: 500; color: var(--content); }
+    .wc-toggle-row { min-height: 32px; padding: 2px 0; }
+    .participant-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px; font-size: 12px; }
+    .participant-copy { min-width: 0; flex: 1; }
+    .expert-history-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; font-size: 12px; }
+    .expert-history-excerpt { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

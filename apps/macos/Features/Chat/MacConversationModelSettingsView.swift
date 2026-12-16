@@ -393,23 +393,4 @@ struct MacConversationModelSettingsView: View {
     }
 }
 
-/// Keeps unfinished edits visible while making an invalid draft unsaveable.
-/// A value/format TextField otherwise leaves the previous valid budget in the
-/// binding when the user clears the field or enters non-numeric text.
-struct MacReasoningBudgetDraft {
-    private var textByIndex: [Int: String] = [:]
 
-    func text(at index: Int, value: Int) -> String {
-        guard let text = textByIndex[index], Self.value(text) == value else { return String(value) }
-        return text
-    }
-
-    mutating func update(_ text: String, at index: Int) -> Int {
-        textByIndex[index] = text
-        return Self.value(text)
-    }
-
-    private static func value(_ text: String) -> Int {
-        ModelParameterNumberParser.integer(text) ?? -1
-    }
-}

@@ -59,17 +59,10 @@ struct HostPermissionDecisionCard: View {
         let isMcp = request.originKind == "mcp"
         let isHost = request.hostId?.isEmpty == false || request.nonce?.isEmpty == false
         let toolLower = request.toolName.lowercased()
-        let rawReasonLower = (request.message.isEmpty ? request.reason : request.message).lowercased()
-        let isHighRisk = toolLower == "delete_file"
-            || toolLower == "messaging_manage"
-            || rawReasonLower.contains("sensitive")
-            || rawReasonLower.contains("credential")
-            || rawReasonLower.contains("secret")
-            || rawReasonLower.contains(".env")
-            || rawReasonLower.contains("outbound")
-            || rawReasonLower.contains("dangerous shell")
-            || rawReasonLower.contains("destructive git")
-            || rawReasonLower.contains("protected workspace metadata")
+        let isHighRisk = ApplePermissionRisk.isHighRisk(
+            toolName: request.toolName,
+            reason: request.message.isEmpty ? request.reason : request.message
+        )
         let tint = isHighRisk ? DesignTokens.dangerColor : DesignTokens.warningColor
         let locationLabel: String = isMcp
             ? String(localized: "mcp.permission.http_server")
@@ -124,54 +117,11 @@ struct HostPermissionDecisionCard: View {
                 Text(String(localized: "host.permission.review_missing")).foregroundStyle(.secondary)
             }
             if let targetPreview {
-                ZStack(alignment: .topTrailing) {
-                    let preview = HStack(alignment: .top, spacing: 6) {
-                        Text(toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"))
-                            .font(.caption.monospaced().weight(.medium))
-                            .foregroundStyle(isHighRisk ? DesignTokens.dangerColor : DesignTokens.secondaryContentColor)
-                        Text(targetPreview)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(DesignTokens.contentColor)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(.trailing, 30)
-                    ViewThatFits(in: .vertical) {
-                        preview
-                        ScrollView { preview }
-                    }
-                    .frame(maxHeight: 112)
-
-                    Button {
-                        UIPasteboard.general.string = targetPreview
-                        NolaHaptics.selection()
-                        copiedTarget = true
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .seconds(1.5))
-                            copiedTarget = false
-                        }
-                    } label: {
-                        Image(systemName: copiedTarget ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(copiedTarget ? DesignTokens.successColor : DesignTokens.secondaryContentColor)
-                            .frame(width: 24, height: 24)
-                            .background(DesignTokens.surfaceColor.opacity(0.9), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        copiedTarget
-                            ? NSLocalizedString("chat.permission.copied", value: "Copied", comment: "Copied target preview")
-                            : NSLocalizedString("chat.permission.copy", value: "Copy", comment: "Copy target preview")
-                    )
-                    .accessibilityIdentifier("chat.permission.copy_target")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(DesignTokens.rowFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(isHighRisk ? DesignTokens.dangerColor.opacity(0.26) : DesignTokens.borderColor, lineWidth: 0.75)
+                ApplePermissionTargetPreviewBox(
+                    prefix: toolLower == "bash" || toolLower == "pty_exec" ? "$" : (isHighRisk ? "!" : "→"),
+                    value: targetPreview,
+                    isHighRisk: isHighRisk,
+                    copied: $copiedTarget
                 )
             }
 
@@ -535,192 +485,5 @@ struct HostPermissionDecisionCard: View {
             .joined(separator: "\n\n")
     }
 
-}
-
-nonisolated enum IOSPermissionReasonLocalizer {
-    private static func localizedString(_ key: String, fallback: String, bundle: Bundle) -> String {
-        let value = bundle.localizedString(forKey: key, value: fallback, table: nil)
-        return value == key ? fallback : value
-    }
-
-    private static func format(_ key: String, fallback: String, _ arg: String, bundle: Bundle) -> String {
-        let template = localizedString(key, fallback: fallback, bundle: bundle)
-        return String(format: template, arg)
-    }
-
-    private static func localizedTool(_ rawTool: String, fallback: String, bundle: Bundle) -> String {
-        let trimmed = rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return fallback }
-        if bundle == .main {
-            return localizedHostToolDisplayName(trimmed)
-        }
-        return trimmed
-    }
-
-    static func localized(_ rawReason: String, fallbackTool: String, bundle: Bundle = .main) -> String {
-        let raw = rawReason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return "" }
-        let lower = raw.lowercased()
-
-        if lower == "computer control requires approval"
-            || lower == "workspace_auto profile requires approval for desktop control via computer" {
-            return localizedString(
-                "policy.reason.computer_control",
-                fallback: "Desktop control requires your explicit approval.",
-                bundle: bundle
-            )
-        }
-        if lower == "workspace_auto profile requires approval for delete_file" {
-            return localizedString(
-                "policy.reason.delete_file",
-                fallback: "Deleting files requires your explicit approval.",
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("cautious profile requires approval to overwrite existing file via ") {
-            let tool = String(raw.dropFirst("cautious profile requires approval to overwrite existing file via ".count))
-            return format(
-                "policy.reason.cautious_overwrite",
-                fallback: "Cautious mode requires your approval to overwrite an existing file via %@.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("cautious profile requires approval for ") {
-            let tool = String(raw.dropFirst("cautious profile requires approval for ".count))
-            return format(
-                "policy.reason.cautious_tool",
-                fallback: "Cautious mode requires your approval before running %@.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("approval required for ") {
-            let tool = String(raw.dropFirst("approval required for ".count))
-            return format(
-                "policy.reason.cautious_tool",
-                fallback: "Cautious mode requires your approval before running %@.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("workspace_auto profile requires approval for ") && lower.hasSuffix(" outside workspace") {
-            let inner = String(raw.dropFirst("workspace_auto profile requires approval for ".count).dropLast(" outside workspace".count))
-            return format(
-                "policy.reason.outside_workspace",
-                fallback: "Running %@ outside the current workspace requires your approval.",
-                localizedTool(inner, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("workspace_auto profile requires approval for mutating mcp tool ") {
-            let tool = String(raw.dropFirst("workspace_auto profile requires approval for mutating mcp tool ".count))
-            return format(
-                "policy.reason.mutating_mcp",
-                fallback: "Running the external MCP tool %@ requires your approval.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("workspace_auto profile requires approval for network tool ") {
-            let tool = String(raw.dropFirst("workspace_auto profile requires approval for network tool ".count))
-            return format(
-                "policy.reason.network_tool",
-                fallback: "Network access via %@ requires your approval.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("workspace_auto profile requires approval for destructive git action '") && raw.hasSuffix("'") {
-            let action = String(raw.dropFirst("workspace_auto profile requires approval for destructive git action '".count).dropLast())
-            return format(
-                "policy.reason.destructive_git",
-                fallback: "Destructive Git action (%@) requires your approval.",
-                action,
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("workspace_auto profile requires approval for ") {
-            let tool = String(raw.dropFirst("workspace_auto profile requires approval for ".count))
-            return format(
-                "policy.reason.cautious_tool",
-                fallback: "Cautious mode requires your approval before running %@.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("dangerous shell command (") && lower.hasSuffix(") requires approval") {
-            let detail = String(raw.dropFirst("dangerous shell command (".count).dropLast(") requires approval".count))
-            return format(
-                "policy.reason.dangerous_shell",
-                fallback: "Potentially dangerous shell command (%@) requires your approval.",
-                detail,
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("modifying protected workspace metadata '") && lower.hasSuffix("' requires approval") {
-            let detail = String(raw.dropFirst("modifying protected workspace metadata '".count).dropLast("' requires approval".count))
-            return format(
-                "policy.reason.protected_metadata",
-                fallback: "Modifying protected workspace metadata (%@) requires your approval.",
-                detail,
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("command failed inside workspace sandbox (") && lower.hasSuffix("). run outside sandbox?") {
-            let detail = String(raw.dropFirst("command failed inside workspace sandbox (".count).dropLast("). run outside sandbox?".count))
-            return format(
-                "policy.reason.sandbox_escalation",
-                fallback: "Command failed inside workspace sandbox (%@). Run outside sandbox?",
-                detail,
-                bundle: bundle
-            )
-        }
-        if lower == "command requested execution outside workspace sandbox" {
-            return bundle.localizedString(
-                forKey: "policy.reason.require_escalated",
-                value: "This command requested execution outside the workspace sandbox.",
-                table: nil
-            )
-        }
-        if lower.hasPrefix("sensitive file read requires confirmation: ") {
-            let detail = String(raw.dropFirst("sensitive file read requires confirmation: ".count))
-            return format(
-                "policy.reason.sensitive_file",
-                fallback: "Accessing sensitive file or secret (%@) requires your confirmation.",
-                detail,
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("sensitive file access requires confirmation: ") {
-            let detail = String(raw.dropFirst("sensitive file access requires confirmation: ".count))
-            return format(
-                "policy.reason.sensitive_file",
-                fallback: "Accessing sensitive file or secret (%@) requires your confirmation.",
-                detail,
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("outbound external send via '") && lower.hasSuffix("' requires confirmation") {
-            let tool = String(raw.dropFirst("outbound external send via '".count).dropLast("' requires confirmation".count))
-            return format(
-                "policy.reason.outbound_send",
-                fallback: "Sending data externally via %@ requires your confirmation.",
-                localizedTool(tool, fallback: fallbackTool, bundle: bundle),
-                bundle: bundle
-            )
-        }
-        if lower.hasPrefix("switch active workspace to '"),
-           let endQuote = raw.range(of: "'", range: raw.index(raw.startIndex, offsetBy: "switch active workspace to '".count)..<raw.endIndex) {
-            let path = String(raw[raw.index(raw.startIndex, offsetBy: "switch active workspace to '".count)..<endQuote.lowerBound])
-            return format(
-                "policy.reason.switch_workspace",
-                fallback: "Switch active workspace to %@ (grants read/write access inside this directory).",
-                path,
-                bundle: bundle
-            )
-        }
-        return raw
-    }
 }
 

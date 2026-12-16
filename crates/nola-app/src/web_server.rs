@@ -27,20 +27,18 @@ use nola_engine::{
 use nola_llm::LlmClient;
 use nola_mcp::McpManager;
 use nola_modules::a2ui::{
-    commit_ui_submission, list_conversation_surfaces, preview_ui_surface, read_ui_surface_changes,
-    read_ui_surface_revision, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity,
+    commit_ui_submission, UiDraftPreviewInput, UiInteraction, UiSurfaceIdentity,
     UiSurfaceRevisionRef,
 };
 use nola_modules::automations_messaging::handle_inbound_webhook_turn_with_secret;
 use nola_modules::{
-    cancel_managed_engine_setup, check_for_update,
+    cancel_managed_engine_setup,
     current_engine_setup_status, effective_mcp_servers,
-    install_plugin_package, list_data_source_usage, list_harness_plugins, list_plugin_pages,
-    parse_inbound_webhook_payload, patch_plugin_page_sidebar, plugin_storage_delete,
-    plugin_storage_get, plugin_storage_set, probe_engine_status, probe_hardware,
-    read_plugin_page_asset, read_plugin_page_document, reconcile_enabled_plugins, remove_managed_engine_runtime,
+    install_plugin_package, list_data_source_usage, list_harness_plugins,
+    parse_inbound_webhook_payload, probe_engine_status, probe_hardware,
+    read_plugin_page_asset, reconcile_enabled_plugins, remove_managed_engine_runtime,
     run_engine_setup_with_opt_in_and_variant, search_hub_models, spawn_background_goal_worker,
-    start_managed_engine_setup_async, test_plugin, verify_inbound_webhook_token,
+    start_managed_engine_setup_async, verify_inbound_webhook_token,
     AutomationScheduler, GoalWorker, LocalModelProcessManager, ModelDownloadManager, ModulesSuite,
     RoomRuntime,
 };
@@ -73,7 +71,7 @@ use crate::web_api::{
 };
 
 mod activity;
-pub(crate) use activity::build_conversation_task_projection_items;
+pub(crate) use activity::{build_conversation_task_projection_items, parse_message_boundary};
 mod attachments;
 mod auth;
 mod chat_sse;
@@ -83,9 +81,143 @@ mod helpers;
 mod interactions;
 mod model_inventory;
 mod network_guard;
-mod oauth;
 fn paired_ui_queue_key(conversation: &str, client: &str) -> String {
     format!("ui_queue:{}", json!([conversation, client]))
+}
+
+/// Dispatch a canonical daemon command over HTTP, mapping daemon error codes to HTTP status codes.
+fn dispatch_daemon_http(
+    store: &Store,
+    suite: &ModulesSuite,
+    command: &str,
+    args: &Value,
+) -> (u16, Value) {
+    match crate::daemon::dispatch_command(store, suite, command, args) {
+        Ok(result) => (200, result),
+        Err((code, message)) => {
+            let status = match code {
+                "not_found" | "conversation_not_found" => 404,
+                "invalid_params" | "invalid_argument" | "invalid_cron" | "invalid_request" => 400,
+                "revision_conflict" | "conversation_exists" => 409,
+                "orchestration_error" => match command {
+                    "orchestration_merge" => 409,
+                    "orchestration_discard" => 400,
+                    _ => 404,
+                },
+                _ => 500,
+            };
+            (status, json!({"ok": false, "error": message}))
+        }
+    }
+}
+
+/// Dispatch a canonical daemon command whose HTTP error envelope uses `{error: code, message}`.
+fn dispatch_daemon_err_msg(
+    store: &Store,
+    suite: &ModulesSuite,
+    command: &str,
+    args: &Value,
+) -> Result<Value, (u16, &'static str, String)> {
+    crate::daemon::dispatch_command(store, suite, command, args).map_err(|(code, message)| {
+        let status = match code {
+            "storage_error" | "internal_error" => 500,
+            "not_found" | "conversation_not_found" => 404,
+            "revision_conflict" | "conversation_exists" => 409,
+            _ => 400,
+        };
+        (status, code, message)
+    })
+}
+
+fn strip_id(path: &str, prefix: &str, suffix: &str) -> String {
+    percent_decode_path(path.trim_start_matches(prefix).trim_end_matches(suffix).trim_matches('/'))
+}
+
+fn conv_path_id(path: &str, suffix: &str) -> String {
+    strip_id(path, "/api/chat/conversations/", suffix)
+}
+
+fn workspace_err_status(code: &str) -> u16 {
+    match code {
+        "sensitive_workspace_path" | "workspace_outside_shared_roots" => 403,
+        "workspace_not_found" => 404,
+        _ => 400,
+    }
+}
+
+fn paired_inactive_perm_cfg(id: &str, rev: i64, perm: &str, settings: Value) -> Value {
+    json!({
+        "conversation_id": id,
+        "configuration_revision": rev,
+        "permission_profile": perm,
+        "settings": settings,
+        "active_run_id": Value::Null,
+        "active_policy": Value::Null,
+        "owner": {
+            "kind": "inactive",
+            "run_id": Value::Null,
+            "assistant_message_id": Value::Null,
+            "identity": Value::Null
+        },
+        "state": "inactive"
+    })
+}
+
+fn wrap_or_key(store: &Store, host_id: &str, paired: bool, key: &str, inner: Value) -> Value {
+    if paired {
+        wrap_paired_envelope(store, host_id, inner)
+    } else {
+        json!({ key: inner })
+    }
+}
+
+fn query_or_body_str(query: &str, body: &Value, key: &str) -> Option<String> {
+    parse_query_str(query, key)
+        .or_else(|| body.str_any(&[key]).map(ToString::to_string))
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn resolve_conversation_workspace(store: &Store, suite: &ModulesSuite, conv_id: &str) -> PathBuf {
+    store
+        .get_session(conv_id)
+        .ok()
+        .flatten()
+        .map(|s| PathBuf::from(s.workspace_root))
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| suite.workspace_root.clone())
+}
+
+fn run_git_stash_http(ws_root: &std::path::Path, args: &[&str]) -> (u16, Value) {
+    let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
+        .unwrap_or_else(|| PathBuf::from("git"));
+    match Command::new(&git_bin).args(args).current_dir(ws_root).output() {
+        Ok(o) if o.status.success() => (200, json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)})),
+        Ok(o) => (400, json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)})),
+        Err(e) => (500, json!({"ok": false, "error": e.to_string()})),
+    }
+}
+
+fn run_with_cautious_model_runner<T, F>(
+    store: &Store,
+    suite: &ModulesSuite,
+    f: F,
+) -> Result<T, String>
+where
+    F: FnOnce(Arc<dyn ModelCaller>, nola_types::ModelRouteConfig, EffectivePolicy) -> Result<T, String>,
+{
+    let cfg = load_active_config(store);
+    resolve_model_route(&cfg).and_then(|route| {
+        let caller: Arc<dyn ModelCaller> =
+            Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
+        let policy = EffectivePolicy::load(
+            &suite.workspace_root,
+            suite.user_home.as_deref(),
+            false,
+            Some(PermissionProfile::Cautious),
+            true,
+        );
+        f(caller, route, policy)
+    })
 }
 
 mod paired;
@@ -102,12 +234,8 @@ use chat_sse::*;
 use gateway::*;
 use helpers::*;
 use interactions::*;
-use crate::model_import::{
-    handle_web_model_import_commit, handle_web_model_import_plan,
-};
 use model_inventory::*;
 use network_guard::*;
-use oauth::*;
 use paired::*;
 use static_assets::*;
 use tailcat::*;
@@ -227,7 +355,6 @@ struct WebServerState {
     conversation_runtime: Arc<nola_engine::ConversationRuntime>,
     native_browser: Arc<NativeBrowserBridge>,
     browser_manager: Arc<BrowserManager>,
-    import_plans: crate::model_import::ImportPlans,
     tool_plans: ToolPlans,
     mcp_manager: Arc<McpManager>,
     pty_manager: Arc<PtyManager>,
@@ -236,7 +363,6 @@ struct WebServerState {
     tailcat: TailcatConfig,
     tailcat_leases: Arc<TailcatLeaseManager>,
     messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>>,
-    oauth_flows: Arc<Mutex<BTreeMap<String, OAuthFlowState>>>,
     self_lan_host: Option<crate::lan_discovery::DiscoveredLanHost>,
 }
 
@@ -605,8 +731,6 @@ pub fn run_web_server(
     )));
     let tailcat_leases = Arc::new(TailcatLeaseManager::default());
     let messaging_worker: Arc<Mutex<Option<Arc<AtomicBool>>>> = Arc::new(Mutex::new(None));
-    let oauth_flows: Arc<Mutex<BTreeMap<String, OAuthFlowState>>> =
-        Arc::new(Mutex::new(BTreeMap::new()));
 
     // Reconcile enabled harness plugins on startup so plugin MCP servers & skills are wired cleanly.
     let _ = reconcile_enabled_plugins(&store, &suite.workspace_root);
@@ -709,7 +833,6 @@ pub fn run_web_server(
         conversation_runtime,
         native_browser,
         browser_manager,
-        import_plans: Default::default(),
         tool_plans: ToolPlans::default(),
         mcp_manager,
         pty_manager,
@@ -718,7 +841,6 @@ pub fn run_web_server(
         tailcat,
         tailcat_leases: Arc::clone(&tailcat_leases),
         messaging_worker: Arc::clone(&messaging_worker),
-        oauth_flows,
         self_lan_host,
     });
     let request_limiter = RequestLimiter::default_limits();
@@ -803,7 +925,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
     let tailcat = &state.tailcat;
     let tailcat_leases = &state.tailcat_leases;
     let messaging_worker = &state.messaging_worker;
-    let oauth_flows = &state.oauth_flows;
 
     let full_url = req.url().to_string();
     let (raw_path, query) = full_url.split_once('?').unwrap_or((full_url.as_str(), ""));
@@ -951,22 +1072,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         let _ = respond_api_json(request, status, payload, crypto_tok);
     };
     let core_command = |request, command: &'static str, args: Value| {
-        match crate::daemon::dispatch_command(&store, &suite, command, &args) {
-            Ok(result) => reply(request, 200, &result),
-            Err((code, message)) => {
-                let status = match code {
-                    "not_found" => 404,
-                    "invalid_params" | "invalid_argument" | "invalid_cron" => 400,
-                    "revision_conflict" => 409,
-                    "orchestration_error" => match command {
-                        "orchestration_merge" => 409,
-                        "orchestration_discard" => 400,
-                        _ => 404,
-                    },
-                    _ => 500,
-                };
-                reply(request, status, &json!({"ok": false, "error": message}));
-            }
+        let (status, payload) = dispatch_daemon_http(&store, &suite, command, &args);
+        reply(request, status, &payload);
+    };
+    let core_err_msg = |request, command: &'static str, args: Value| {
+        match dispatch_daemon_err_msg(&store, &suite, command, &args) {
+            Ok(payload) => reply_ok(request, &payload, crypto_tok),
+            Err((status, code, message)) => reply_err_msg(request, status, code, message, crypto_tok),
         }
     };
     let save_source = |request, operation| {
@@ -1138,52 +1250,15 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             );
         }
         (Method::Get, "/api/software-update") => {
-            let snapshot = nola_modules::updater::UpdateSource::bundled().map(|source| {
-                json!({"status":"not_checked", "current_version":env!("CARGO_PKG_VERSION"),
-                       "current_build":source.build, "channel":source.channel,
-                       "target":nola_modules::current_update_target(), "update_available":false, "release":null})
-            });
-            match snapshot {
-                Ok(value) => {
-                    let cached = store.get_kv("latest_update_snapshot");
-                    match cached {
-                        Ok(item) => {
-                            let snapshot = item.filter(|item| {
-                                item["snapshot"]["current_version"] == value["current_version"]
-                                    && item["snapshot"]["current_build"] == value["current_build"]
-                                    && item["snapshot"]["channel"] == value["channel"]
-                                    && item["snapshot"]["target"] == value["target"]
-                                    && item["checked_at"].as_i64().is_some_and(|ts| (0..3600).contains(&(Utc::now().timestamp() - ts)))
-                            });
-                            let report = snapshot.as_ref().map(|item| &item["snapshot"]).unwrap_or(&value);
-                            reply(req, 200, report);
-                        }
-                        Err(error) => { reply(req, 500, &json!({"error":error.to_string()})); }
-                    }
-                }
-                Err(error) => { reply(req, 500, &json!({"error":error})); }
+            match crate::updater_control::get_cached_update_snapshot(&store) {
+                Ok(report) => reply(req, 200, &report),
+                Err(error) => reply(req, 500, &json!({"error": error})),
             }
         }
         (Method::Post, "/api/software-update/check") => {
-            match check_for_update("", env!("CARGO_PKG_VERSION")) {
-                Ok(res) => {
-                    let release = res.latest.map(|m| json!({
-                        "release_id":m.release_id, "version":m.version, "build":m.build,
-                        "notes":m.notes, "artifact":{"kind":m.kind, "url":m.download_url,
-                        "filename":m.filename, "size":m.size, "sha256":m.sha256}
-                    }));
-                    let snapshot = json!({"status":res.status, "current_version":res.current_version,
-                        "current_build":res.current_build, "channel":res.channel, "target":res.target,
-                        "update_available":res.update_available, "release":release});
-                    match store.set_kv("latest_update_snapshot", &json!({"snapshot":snapshot,"checked_at":Utc::now().timestamp()})) {
-                        Ok(()) => { reply_ok(req, &snapshot, crypto_tok); }
-                        Err(error) => { reply(req, 500, &json!({"error":error.to_string()})); }
-                    }
-                }
-                Err(error) => {
-                    let _ = store.delete_kv("latest_update_snapshot");
-                    reply(req, 502, &json!({"error":error}));
-                }
+            match crate::updater_control::check_and_cache_web_update(&store) {
+                Ok(snapshot) => reply_ok(req, &snapshot, crypto_tok),
+                Err((status, error)) => reply(req, status, &json!({"error": error})),
             }
         }
         (Method::Get, "/api/software-update/package") => {
@@ -1191,68 +1266,30 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 reply_err(req, 400, "missing_release_id", crypto_tok);
                 return;
             };
-            let checked = match check_for_update("", env!("CARGO_PKG_VERSION")) {
-                Ok(value) => value,
-                Err(error) => { reply(req, 502, &json!({"error":error})); return; }
-            };
-            let Some(offer) = checked.latest.filter(|m| checked.update_available &&
-                m.release_id.as_deref() == Some(release_id.as_str()) && m.kind != "store" && !m.sha256.is_empty()) else {
-                reply_err(req, 404, "release_not_found", crypto_tok);
-                return;
-            };
-            let pkg_url = offer.download_url;
-            let expected_sha = offer.sha256;
-            let mut filename = offer.filename.unwrap_or_default();
             let dest_dir = default_home_dir().join(".nola/updates");
-            match nola_modules::updater::download_update_package_with_size(&pkg_url, &expected_sha, offer.size, &dest_dir) {
-                Ok(receipt) => {
-                    let saved_path = receipt.str_any(&["path"])
-                        .map(PathBuf::from);
-                    let Some(file_path) = saved_path else {
-                        reply(req, 500, &json!({"ok": false, "error": "downloaded package path missing"}));
-                        return;
-                    };
-                    if filename.is_empty() {
-                        filename = file_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("nola-update.bin")
-                            .to_string();
+            match crate::updater_control::download_web_release_package(&release_id, &dest_dir) {
+                Ok((file_path, disp_name)) => match fs::File::open(&file_path) {
+                    Ok(file) => {
+                        let ct = Header::from_bytes(
+                            &b"Content-Type"[..],
+                            &b"application/octet-stream"[..],
+                        )
+                        .unwrap();
+                        let cd_val = format!("attachment; filename=\"{disp_name}\"");
+                        let cd =
+                            Header::from_bytes(&b"Content-Disposition"[..], cd_val.as_bytes())
+                                .unwrap();
+                        let resp = Response::from_file(file)
+                            .with_status_code(StatusCode(200))
+                            .with_header(ct)
+                            .with_header(cd);
+                        let _ = req.respond(resp);
                     }
-                    let safe_filename: String = filename
-                        .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-                        .collect();
-                    let disp_name = if safe_filename.is_empty() {
-                        "nola-update.bin".to_string()
-                    } else {
-                        safe_filename
-                    };
-                    match fs::File::open(&file_path) {
-                        Ok(file) => {
-                            let ct = Header::from_bytes(
-                                &b"Content-Type"[..],
-                                &b"application/octet-stream"[..],
-                            )
-                            .unwrap();
-                            let cd_val = format!("attachment; filename=\"{disp_name}\"");
-                            let cd =
-                                Header::from_bytes(&b"Content-Disposition"[..], cd_val.as_bytes())
-                                    .unwrap();
-                            let resp = Response::from_file(file)
-                                .with_status_code(StatusCode(200))
-                                .with_header(ct)
-                                .with_header(cd);
-                            let _ = req.respond(resp);
-                        }
-                        Err(e) => {
-                            reply(req, 500, &json!({"ok": false, "error": format!("failed opening downloaded package: {e}")}));
-                        }
+                    Err(e) => {
+                        reply(req, 500, &json!({"ok": false, "error": format!("failed opening downloaded package: {e}")}));
                     }
-                }
-                Err(e) => {
-                    reply(req, 400, &json!({"ok": false, "error": e}));
-                }
+                },
+                Err((status, payload)) => reply(req, status, &payload),
             }
         }
 
@@ -1473,99 +1510,46 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"checkpoints": checkpoints}));
         }
         (Method::Post, "/api/workspace/undo") => {
-            let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
-                .unwrap_or_else(|| std::path::PathBuf::from("git"));
-            let out = Command::new(&git_bin)
-                .args(["stash", "push", "-u", "-m", "nola-v2-undo"])
-                .current_dir(&suite.workspace_root)
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    reply(req, 200, &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}));
-                }
-                Ok(o) => {
-                    reply(req, 400, &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}));
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
-                }
-            }
+            let (status, payload) = run_git_stash_http(&suite.workspace_root, &["stash", "push", "-u", "-m", "nola-v2-undo"]);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/workspace/redo") => {
-            let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
-                .unwrap_or_else(|| std::path::PathBuf::from("git"));
-            let out = Command::new(&git_bin)
-                .args(["stash", "pop"])
-                .current_dir(&suite.workspace_root)
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    reply(req, 200, &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}));
-                }
-                Ok(o) => {
-                    reply(req, 400, &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}));
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
-                }
-            }
+            let (status, payload) = run_git_stash_http(&suite.workspace_root, &["stash", "pop"]);
+            reply(req, status, &payload);
         }
         (Method::Post, "/api/harness-plugins") | (Method::Post, "/api/harness/plugins") => {
-            let action = body.str_or(&["action"], "library")
-                .trim();
+            let action = body.str_or(&["action"], "library").trim();
             match action {
                 "install" => {
-                    let source = body.str_any(&["source", "path", "name"])
-                        .map(str::trim)
-                        .unwrap_or("");
+                    let source = body.str_any(&["source", "path", "name"]).map(str::trim).unwrap_or("");
                     if source.is_empty() {
-                        reply(req, 400, &json!({"ok": false, "error": "missing_plugin_source"}));
-                    } else {
-                        let runtime = body.str_or(&["runtime"], "dsh");
-                        let profile = body.str_or(&["profile"], "web");
-                        match install_plugin_package(
-                            &store,
-                            &suite.workspace_root,
-                            runtime,
-                            profile,
-                            source,
-                        ) {
-                            Ok(rec) => {
-                                let reconciled =
-                                    reconcile_enabled_plugins(&store, &suite.workspace_root);
-                                let mut catalog =
-                                    list_harness_plugins(Some(&store), &suite.workspace_root);
-                                if let Some(obj) = catalog.as_object_mut() {
-                                    obj.insert("ok".into(), json!(true));
-                                    obj.insert(
-                                        "installed".into(),
-                                        serde_json::to_value(&rec).unwrap_or(Value::Null),
-                                    );
-                                    obj.insert(
-                                        "reconciled".into(),
-                                        serde_json::to_value(&reconciled).unwrap_or(Value::Null),
-                                    );
-                                }
-                                reply_ok(req, &catalog, crypto_tok);
+                        return reply(req, 400, &json!({"ok": false, "error": "missing_plugin_source"}));
+                    }
+                    let (runtime, profile) = (body.str_or(&["runtime"], "dsh"), body.str_or(&["profile"], "web"));
+                    match install_plugin_package(&store, &suite.workspace_root, runtime, profile, source) {
+                        Ok(rec) => {
+                            let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
+                            let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
+                            if let Some(obj) = catalog.as_object_mut() {
+                                obj.insert("ok".into(), json!(true));
+                                obj.insert("installed".into(), serde_json::to_value(&rec).unwrap_or(Value::Null));
+                                obj.insert("reconciled".into(), serde_json::to_value(&reconciled).unwrap_or(Value::Null));
                             }
-                            Err(e) => {
-                                reply(req, 400, &json!({"ok": false, "error": e}));
-                            }
+                            reply_ok(req, &catalog, crypto_tok);
                         }
+                        Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
                     }
                 }
                 "enable" | "disable" | "toggle" | "remove" => {
                     let catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
-                    let target = body["id"].as_str().or_else(|| body["source"].as_str()).or_else(|| body["name"].as_str()).unwrap_or("");
+                    let target = body.str_or(&["id", "source", "name"], "");
                     let matches: Vec<_> = catalog["profiles"].as_array().into_iter().flatten()
                         .filter(|p| body["runtime"].as_str().is_none_or(|rt| p["runtime"] == rt)
                             && body["profile"].as_str().is_none_or(|profile| p["profile"] == profile))
                         .flat_map(|p| p["packages"].as_array().into_iter().flatten())
                         .filter(|pkg| pkg["id"] == target || pkg["source"] == target).collect();
                     let [package] = matches.as_slice() else {
-                        let status = if matches.is_empty() { 404 } else { 409 };
-                        reply(req, status, &json!({"error":"plugin_scope_mismatch"}));
-                        return;
+                        return reply(req, if matches.is_empty() { 404 } else { 409 }, &json!({"error": "plugin_scope_mismatch"}));
                     };
                     let id = package["id"].as_str().unwrap_or("");
                     let outcome = if action == "remove" {
@@ -1580,227 +1564,85 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     };
                     match outcome {
                         Ok(true) => (),
-                        Ok(false) => { reply_err(req, 404, "plugin_not_registered", crypto_tok); return; }
-                        Err(error) => { reply(req, 500, &json!({"error":error.to_string()})); return; }
+                        Ok(false) => return reply_err(req, 404, "plugin_not_registered", crypto_tok),
+                        Err(error) => return reply(req, 500, &json!({"error": error.to_string()})),
                     }
                     let reconciled = reconcile_enabled_plugins(&store, &suite.workspace_root);
                     let mut catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
                     if let Some(obj) = catalog.as_object_mut() {
                         obj.insert("ok".into(), json!(true));
-                        obj.insert(
-                            "reconciled".into(),
-                            serde_json::to_value(&reconciled).unwrap_or(Value::Null),
-                        );
+                        obj.insert("reconciled".into(), serde_json::to_value(&reconciled).unwrap_or(Value::Null));
                     }
                     reply_ok(req, &catalog, crypto_tok);
                 }
-                _ => {
-                    let catalog = list_harness_plugins(Some(&store), &suite.workspace_root);
-                    reply_ok(req, &catalog, crypto_tok);
-                }
+                _ => reply_ok(req, &list_harness_plugins(Some(&store), &suite.workspace_root), crypto_tok),
             }
         }
         (Method::Get, "/api/plugins/pages") => {
             if let Some(req_id) = parse_query_str(query, "id") {
-                match read_plugin_page_document(&store, &suite.workspace_root, &req_id) {
+                match crate::daemon::dispatch_command(&store, &suite, "plugin_page_read", &json!({"id": req_id})) {
                     Ok(doc) => reply_ok(req, &doc, crypto_tok),
-                    Err(err) => {
-                        let status = if err.starts_with("plugin_page_not_found") { 404 } else { 400 };
-                        reply(req, status, &json!({"error": "plugin_page_not_found", "message": err, "id": req_id}));
-                    }
+                    Err((code, err)) => reply(req, if code == "not_found" { 404 } else { 400 }, &json!({"error": "plugin_page_not_found", "message": err, "id": req_id})),
                 }
             } else {
-                let pages = list_plugin_pages(&store, &suite.workspace_root);
-                reply_ok(req, &json!({"ok": true, "pages": pages}), crypto_tok);
+                core_command(req, "plugin_pages_list", json!({}));
             }
         }
         (Method::Get, p)
             if p.starts_with("/api/plugins/") && p.contains("/pages/") && p.contains("/asset/") =>
         {
-            let rest = p.trim_start_matches("/api/plugins/");
-            let parsed = rest.split_once("/pages/").and_then(|(raw_pid, after_pages)| {
-                after_pages
-                    .split_once("/asset/")
-                    .map(|(raw_slug, raw_entry)| (raw_pid, raw_slug, raw_entry))
-            });
+            let parsed = p.trim_start_matches("/api/plugins/").split_once("/pages/")
+                .and_then(|(raw_pid, after)| after.split_once("/asset/").map(|(raw_slug, raw_entry)| (raw_pid, raw_slug, raw_entry)));
             let Some((raw_pid, raw_slug, raw_entry)) = parsed else {
-                reply(req, 400, &json!({"ok": false, "error": "invalid_plugin_asset_route"}));
-                return;
+                return reply(req, 400, &json!({"ok": false, "error": "invalid_plugin_asset_route"}));
             };
-            let plugin_id = percent_decode_path(raw_pid);
-            let page_slug = percent_decode_path(raw_slug);
-            let mut decoded_segments: Vec<String> = Vec::new();
-            let mut invalid_segment = false;
-            for seg in raw_entry.split('/') {
-                if seg.is_empty() {
-                    continue;
-                }
+            let decoded: Option<Vec<String>> = raw_entry.split('/').filter(|s| !s.is_empty()).map(|seg| {
                 let dec = percent_decode_path(seg);
-                if dec.is_empty()
-                    || dec == "."
-                    || dec == ".."
-                    || dec.contains('/')
-                    || dec.contains('\\')
-                    || dec.contains('\0')
-                {
-                    invalid_segment = true;
-                    break;
-                }
-                decoded_segments.push(dec);
-            }
-            if invalid_segment || decoded_segments.is_empty() {
-                reply(req, 400, &json!({"ok": false, "error": "invalid_plugin_asset_path"}));
-                return;
-            }
-            let entry_rel = decoded_segments.join("/");
-            match read_plugin_page_asset(
-                &store,
-                &suite.workspace_root,
-                &plugin_id,
-                &page_slug,
-                &entry_rel,
-            ) {
+                (!dec.is_empty() && dec != "." && dec != ".." && !dec.contains(['/', '\\', '\0'])).then_some(dec)
+            }).collect();
+            let Some(segments) = decoded.filter(|v| !v.is_empty()) else {
+                return reply(req, 400, &json!({"ok": false, "error": "invalid_plugin_asset_path"}));
+            };
+            match read_plugin_page_asset(&store, &suite.workspace_root, &percent_decode_path(raw_pid), &percent_decode_path(raw_slug), &segments.join("/")) {
                 Ok((bytes, content_type)) => {
                     let mut resp = Response::from_data(bytes).with_status_code(StatusCode(200));
-                    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes())
-                    {
-                        resp = resp.with_header(h);
-                    }
-                    if let Ok(h) = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..])
-                    {
-                        resp = resp.with_header(h);
-                    }
+                    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes()) { resp = resp.with_header(h); }
+                    if let Ok(h) = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]) { resp = resp.with_header(h); }
                     let _ = req.respond(resp);
                 }
-                Err((status, err)) => {
-                    reply(req, status, &json!({"ok": false, "error": err}));
-                }
+                Err((status, err)) => reply(req, status, &json!({"ok": false, "error": err})),
             }
         }
         (Method::Patch, p) if p.starts_with("/api/plugins/pages/") && p.ends_with("/sidebar") => {
-            let raw_id = p
-                .trim_start_matches("/api/plugins/pages/")
-                .trim_end_matches("/sidebar")
-                .trim_matches('/');
-            let page_id = percent_decode_path(raw_id);
-            let pinned = body.get("pinned").and_then(Value::as_bool);
-            let order = body.get("order").and_then(Value::as_i64);
-            match patch_plugin_page_sidebar(&store, &page_id, pinned, order) {
-                Ok(res) => reply_ok(req, &res, crypto_tok),
-                Err(e) => {
-                    reply(req, 400, &json!({"ok": false, "error": e}));
-                }
-            }
+            core_command(req, "plugin_page_sidebar_patch", json!({
+                "id": strip_id(p, "/api/plugins/pages/", "/sidebar"),
+                "pinned": body.get("pinned"), "order": body.get("order"),
+            }));
         }
         (Method::Post, p) if p.starts_with("/api/plugins/") && p.ends_with("/test") => {
-            let raw_id = p
-                .trim_start_matches("/api/plugins/")
-                .trim_end_matches("/test")
-                .trim_matches('/');
-            let plugin_id = percent_decode_path(raw_id);
-            let report = test_plugin(&store, &suite.workspace_root, &plugin_id);
-            reply_ok(req, &report, crypto_tok);
+            core_command(req, "plugin_test", json!({"id": strip_id(p, "/api/plugins/", "/test")}));
         }
         (Method::Post, p) if p.starts_with("/api/plugins/") && p.ends_with("/rpc") => {
-            let raw_id = p
-                .trim_start_matches("/api/plugins/")
-                .trim_end_matches("/rpc")
-                .trim_matches('/');
-            let plugin_id = percent_decode_path(raw_id);
-            let method = body
-                .str_any(&["method", "action"])
-                .unwrap_or("")
-                .trim();
+            let plugin_id = strip_id(p, "/api/plugins/", "/rpc");
+            let method = body.str_any(&["method", "action"]).unwrap_or("").trim();
             let params = body.get("params").unwrap_or(&body);
+            let key = params.str_any(&["key"]).or_else(|| body.str_any(&["key"])).unwrap_or("");
             match method {
-                "storage.get" => {
-                    let key = params
-                        .str_any(&["key"])
-                        .or_else(|| body.str_any(&["key"]))
-                        .unwrap_or("");
-                    match plugin_storage_get(&store, &plugin_id, key) {
-                        Ok(val) => reply_ok(
-                            req,
-                            &json!({"ok": true, "plugin_id": plugin_id, "key": key, "value": val}),
-                            crypto_tok,
-                        ),
-                        Err(e) => {
-                            reply(req, 400, &json!({"ok": false, "error": e}));
-                        }
-                    }
-                }
+                "storage.get" => core_command(req, "plugin_storage_get", json!({"plugin_id": plugin_id, "key": key})),
                 "storage.set" => {
-                    let key = params
-                        .str_any(&["key"])
-                        .or_else(|| body.str_any(&["key"]))
-                        .unwrap_or("");
-                    let value = params
-                        .get("value")
-                        .or_else(|| body.get("value"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    match plugin_storage_set(&store, &plugin_id, key, value) {
-                        Ok(saved) => reply_ok(
-                            req,
-                            &json!({"ok": true, "plugin_id": plugin_id, "key": key, "value": saved}),
-                            crypto_tok,
-                        ),
-                        Err(e) => {
-                            reply(req, 400, &json!({"ok": false, "error": e}));
-                        }
-                    }
+                    let value = params.get("value").or_else(|| body.get("value")).cloned().unwrap_or(Value::Null);
+                    core_command(req, "plugin_storage_set", json!({"plugin_id": plugin_id, "key": key, "value": value}));
                 }
-                "storage.delete" => {
-                    let key = params
-                        .str_any(&["key"])
-                        .or_else(|| body.str_any(&["key"]))
-                        .unwrap_or("");
-                    match plugin_storage_delete(&store, &plugin_id, key) {
-                        Ok(deleted) => reply_ok(
-                            req,
-                            &json!({"ok": true, "plugin_id": plugin_id, "key": key, "deleted": deleted}),
-                            crypto_tok,
-                        ),
-                        Err(e) => {
-                            reply(req, 400, &json!({"ok": false, "error": e}));
-                        }
-                    }
-                }
+                "storage.delete" => core_command(req, "plugin_storage_delete", json!({"plugin_id": plugin_id, "key": key})),
                 "context.get" => {
-                    let workspace_name = suite
-                        .workspace_root
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("workspace");
-                    let theme = store
-                        .get_kv("appearance")
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.as_str().map(ToString::to_string))
-                        .unwrap_or_else(|| "system".to_string());
-                    let locale = store
-                        .get_kv("locale")
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.as_str().map(ToString::to_string))
-                        .unwrap_or_else(|| "en".to_string());
-                    reply_ok(
-                        req,
-                        &json!({
-                            "ok": true,
-                            "context": {
-                                "plugin_id": plugin_id,
-                                "workspace_name": workspace_name,
-                                "theme": theme,
-                                "locale": locale
-                            }
-                        }),
-                        crypto_tok,
-                    );
+                    let kv_str = |k: &str, default: &str| store.get_kv(k).ok().flatten().and_then(|v| v.as_str().map(ToString::to_string)).unwrap_or_else(|| default.to_string());
+                    let workspace_name = suite.workspace_root.file_name().and_then(|s| s.to_str()).unwrap_or("workspace");
+                    reply_ok(req, &json!({
+                        "ok": true,
+                        "context": {"plugin_id": plugin_id, "workspace_name": workspace_name, "theme": kv_str("appearance", "system"), "locale": kv_str("locale", "en")}
+                    }), crypto_tok);
                 }
-                _ => {
-                    reply(req, 400, &json!({"ok": false, "error": "unsupported_plugin_rpc_method", "method": method}));
-                }
+                _ => reply(req, 400, &json!({"ok": false, "error": "unsupported_plugin_rpc_method", "method": method})),
             }
         }
 
@@ -1930,10 +1772,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/messages"),
-            );
+            let id = conv_path_id(p, "/messages");
             if parse_query_str(query, "preview_only").as_deref() == Some("true") {
                 reply_ok(req, &crate::web_api::conversation_preview(&store, &id), crypto_tok);
                 return;
@@ -1947,19 +1786,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 return;
             }
             let (messages, events) = reconstruct_v2_messages(&store, &id);
-            let latest_seq = events
-                .last()
-                .and_then(|e| e.i64_any(&["seq"]))
-                .unwrap_or(0);
-            let usage = session_usage_json(&store, &id);
+            let latest_seq = events.last().and_then(|e| e.i64_any(&["seq"])).unwrap_or(0);
             reply(req, 200, &json!({
-                "conversationId": id,
-                "messages": messages,
-                "events": events,
-                "usage": usage,
-                "hasMore": false,
-                "projectionRevision": 1,
-                "eventSequence": latest_seq
+                "conversationId": id, "messages": messages, "events": events,
+                "usage": session_usage_json(&store, &id), "hasMore": false,
+                "projectionRevision": 1, "eventSequence": latest_seq
             }));
         }
         (Method::Get, p) | (Method::Post, p)
@@ -1967,30 +1798,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 && p.ends_with("/events")
                 && !p.ends_with("/tasks/events") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/events"),
-            );
+            let id = conv_path_id(p, "/events");
             let after = parse_query_i64(query, "after_seq")
-                .or_else(|| {
-                    body.i64_any(&["after_seq", "afterSeq"])
-                })
+                .or_else(|| body.i64_any(&["after_seq", "afterSeq"]))
                 .unwrap_or(0);
             let paired_events = has_expected_host_id(&body)
                 || parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
             let is_ui_queue_query = paired_events
                 || (method == Method::Post
-                    && (body.get("expected_source_store_epoch").is_some()
-                        || body.get("client_id").is_some()));
+                    && (body.get("expected_source_store_epoch").is_some() || body.get("client_id").is_some()));
             if paired_events && method == Method::Post && body["expected_source_store_epoch"].is_string()
                 && body["client_id"].is_string() {
                 let client = body["client_id"].as_str().unwrap_or_default();
                 let key = paired_ui_queue_key(&id, client);
                 let state = store.with_kv_snapshot(|read| {
                     let queue = read(&key)?;
-                    let head = queue.as_ref().and_then(|q| q.get(0));
                     let mut view = json!({"head":null,"dispatch":null});
-                    if let Some(head) = head {
+                    if let Some(head) = queue.as_ref().and_then(|q| q.get(0)) {
                         view["head"] = json!({"command_id":head["command_id"],"kind":head["kind"],
                             "user_message_id":head["user_message_id"],"submission_text":head["submission_text"]});
                         if let Some(command) = head["command_id"].as_str() {
@@ -2001,130 +1825,59 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     Ok(view)
                 });
                 match state {
-                    Ok(state) => { reply(req, 200, &wrap_paired_envelope(&store, host_id, state)); }
-                    Err(e) => { reply(req, 500, &json!({"error":e.to_string()})); }
+                    Ok(state) => reply(req, 200, &wrap_paired_envelope(&store, host_id, state)),
+                    Err(e) => reply(req, 500, &json!({"error":e.to_string()})),
                 }
                 return;
             }
             match store.events_after(&id, after, 500) {
-                Ok(EventPage::Events(ev)) => {
-                    let inner = if is_ui_queue_query {
-                        json!({
-                            "status": "ok",
-                            "events": ev,
-                            "head": Value::Null,
-                            "dispatch": Value::Null
-                        })
-                    } else {
-                        json!({"status": "ok", "events": ev})
-                    };
-                    let payload = if paired_events {
-                        wrap_paired_envelope(&store, host_id, inner)
-                    } else {
-                        inner
-                    };
-                    reply_ok(req, &payload, crypto_tok);
-                }
-                Ok(EventPage::ResyncRequired {
-                    earliest_retained_seq,
-                    latest_seq,
-                }) => {
-                    let inner = if is_ui_queue_query {
-                        json!({
-                            "status": "resync_required",
-                            "earliest_retained_seq": earliest_retained_seq,
-                            "latest_seq": latest_seq,
-                            "head": Value::Null,
-                            "dispatch": Value::Null
-                        })
-                    } else {
-                        json!({
+                Ok(page) => {
+                    let mut inner = match page {
+                        EventPage::Events(ev) => json!({"status": "ok", "events": ev}),
+                        EventPage::ResyncRequired { earliest_retained_seq, latest_seq } => json!({
                             "status": "resync_required",
                             "earliest_retained_seq": earliest_retained_seq,
                             "latest_seq": latest_seq
-                        })
+                        }),
                     };
-                    let payload = if paired_events {
-                        wrap_paired_envelope(&store, host_id, inner)
-                    } else {
-                        inner
-                    };
+                    if is_ui_queue_query {
+                        inner["head"] = Value::Null;
+                        inner["dispatch"] = Value::Null;
+                    }
+                    let payload = if paired_events { wrap_paired_envelope(&store, host_id, inner) } else { inner };
                     reply_ok(req, &payload, crypto_tok);
                 }
-                Err(e) => {
-                    reply(req, 500, &json!({"error": e.to_string()}));
-                }
+                Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
             }
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/export") => {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/export"),
-            );
+            let id = conv_path_id(p, "/export");
             let sess = match store.get_session(&id) {
                 Ok(Some(s)) => s,
-                Ok(None) => {
-                    reply(req, 404, &json!({"error": "not_found", "message": format!("conversation '{id}' not found")}));
-                    return;
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"error": e.to_string()}));
-                    return;
-                }
+                Ok(None) => return reply(req, 404, &json!({"error": "not_found", "message": format!("conversation '{id}' not found")})),
+                Err(e) => return reply(req, 500, &json!({"error": e.to_string()})),
             };
             let title = sess.title;
             let (messages, _) = reconstruct_v2_messages(&store, &id);
-            let is_json = parse_query_str(query, "format")
-                .is_some_and(|f| f.trim().eq_ignore_ascii_case("json"));
-            let sanitized_id: String = id
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            let safe_id = if sanitized_id.is_empty() {
-                "conversation"
-            } else {
-                sanitized_id.as_str()
-            };
-            if is_json {
-                let payload = json!({
-                    "conversationId": id,
-                    "title": title,
-                    "messages": messages
-                });
-                reply(req, 200, &json!({
-                    "filename": format!("nola-{safe_id}.json"),
-                    "mimeType": "application/json; charset=utf-8",
-                    "content": serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into())
-                }));
+            let sanitized: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+            let safe_id = if sanitized.is_empty() { "conversation" } else { sanitized.as_str() };
+            let (ext, mime, content) = if parse_query_str(query, "format").is_some_and(|f| f.trim().eq_ignore_ascii_case("json")) {
+                let payload = json!({"conversationId": id, "title": title, "messages": messages});
+                ("json", "application/json; charset=utf-8", serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".into()))
             } else {
                 let mut md = format!("# {title}\n\n");
                 for m in &messages {
-                    let role = m.str_or(&["role"], "unknown");
-                    let content = m.str_or(&["content"], "");
-                    md.push_str(&format!("## {role}\n\n{content}\n\n"));
+                    md.push_str(&format!("## {}\n\n{}\n\n", m.str_or(&["role"], "unknown"), m.str_or(&["content"], "")));
                 }
-                reply(req, 200, &json!({
-                    "filename": format!("nola-{safe_id}.md"),
-                    "mimeType": "text/markdown; charset=utf-8",
-                    "content": md
-                }));
-            }
+                ("md", "text/markdown; charset=utf-8", md)
+            };
+            reply(req, 200, &json!({"filename": format!("nola-{safe_id}.{ext}"), "mimeType": mime, "content": content}));
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/configuration") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/configuration"),
-            );
-            let paired_q =
-                parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
+            let id = conv_path_id(p, "/configuration");
+            let paired_q = parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
             match store.get_session(&id) {
                 Ok(Some(sess)) => {
                     let conv = if !paired_q && parse_query_str(query, "header_only").as_deref() == Some("true") {
@@ -2132,19 +1885,11 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     } else {
                         conversation_configuration_json(&store, &sess)
                     };
-                    let payload = if paired_q {
-                        wrap_paired_envelope(&store, host_id, conv)
-                    } else {
-                        conv
-                    };
+                    let payload = if paired_q { wrap_paired_envelope(&store, host_id, conv) } else { conv };
                     reply_ok(req, &payload, crypto_tok);
                 }
-                Ok(None) => {
-                    reply_err(req, 404, "conversation_not_found", crypto_tok);
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"error": e.to_string()}));
-                }
+                Ok(None) => reply_err(req, 404, "conversation_not_found", crypto_tok),
+                Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
             }
         }
         (Method::Patch, p) | (Method::Post, p)
@@ -2387,62 +2132,22 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if is_post_read {
                 match store.get_session(&id) {
                     Ok(Some(sess)) => {
-                        if paired {
-                            let conv = conversation_configuration_json(&store, &sess);
-                            let rev = conv.i64_any(&["configurationRevision"])
-                                .unwrap_or(1)
-                                .max(1);
+                        let conv = conversation_configuration_json(&store, &sess);
+                        let payload = if paired {
+                            let rev = conv.i64_any(&["configurationRevision"]).unwrap_or(1).max(1);
                             let perm = conv.str_or(&["permissionProfile"], "workspace_auto");
-                            let settings_snap = build_agent_settings_snapshot(&store, &suite);
-                            let perm_cfg = json!({
-                                "conversation_id": id,
-                                "configuration_revision": rev,
-                                "permission_profile": perm,
-                                "settings": settings_snap,
-                                "active_run_id": Value::Null,
-                                "active_policy": Value::Null,
-                                "owner": {
-                                    "kind": "inactive",
-                                    "run_id": Value::Null,
-                                    "assistant_message_id": Value::Null,
-                                    "identity": Value::Null
-                                },
-                                "state": "inactive"
-                            });
-                            let payload = wrap_paired_result(&store, host_id, &body, perm_cfg);
-                            reply_ok(req, &payload, crypto_tok);
+                            wrap_paired_result(&store, host_id, &body, paired_inactive_perm_cfg(&id, rev, perm, build_agent_settings_snapshot(&store, &suite)))
                         } else {
-                            let conv = conversation_configuration_json(&store, &sess);
-                            reply_ok(req, &conv, crypto_tok);
-                        }
+                            conv
+                        };
+                        reply_ok(req, &payload, crypto_tok);
                     }
-                    Ok(None) => {
-                        if paired {
-                            let settings_snap = build_agent_settings_snapshot(&store, &suite);
-                            let perm_cfg = json!({
-                                "conversation_id": id,
-                                "configuration_revision": 1,
-                                "permission_profile": "workspace_auto",
-                                "settings": settings_snap,
-                                "active_run_id": Value::Null,
-                                "active_policy": Value::Null,
-                                "owner": {
-                                    "kind": "inactive",
-                                    "run_id": Value::Null,
-                                    "assistant_message_id": Value::Null,
-                                    "identity": Value::Null
-                                },
-                                "state": "inactive"
-                            });
-                            let payload = wrap_paired_result(&store, host_id, &body, perm_cfg);
-                            reply_ok(req, &payload, crypto_tok);
-                        } else {
-                            reply_err(req, 404, "conversation_not_found", crypto_tok);
-                        }
+                    Ok(None) if paired => {
+                        let payload = wrap_paired_result(&store, host_id, &body, paired_inactive_perm_cfg(&id, 1, "workspace_auto", build_agent_settings_snapshot(&store, &suite)));
+                        reply_ok(req, &payload, crypto_tok);
                     }
-                    Err(e) => {
-                        reply(req, 500, &json!({"error": e.to_string()}));
-                    }
+                    Ok(None) => reply_err(req, 404, "conversation_not_found", crypto_tok),
+                    Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
                 }
                 return;
             }
@@ -2472,27 +2177,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         }))
                     } else if paired {
                         let perm = snapshot.str_or(&["permissionProfile"], "workspace_auto");
-                        let settings_snap = build_agent_settings_snapshot(&store, &suite);
-                        wrap_paired_result(
-                            &store,
-                            host_id,
-                            &body,
-                            json!({
-                                "conversation_id": id,
-                                "configuration_revision": next_cfg_rev,
-                                "permission_profile": perm,
-                                "settings": settings_snap,
-                                "active_run_id": Value::Null,
-                                "active_policy": Value::Null,
-                                "owner": {
-                                    "kind": "inactive",
-                                    "run_id": Value::Null,
-                                    "assistant_message_id": Value::Null,
-                                    "identity": Value::Null
-                                },
-                                "state": "inactive"
-                            }),
-                        )
+                        wrap_paired_result(&store, host_id, &body, paired_inactive_perm_cfg(&id, next_cfg_rev, perm, build_agent_settings_snapshot(&store, &suite)))
                     } else {
                         json!({"status": "committed", "snapshot": snapshot})
                     };
@@ -2517,43 +2202,14 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/branch") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/branch"),
-            );
-            let now = now_ms();
-            let new_conv_id = new_id();
-            let parent = store.get_session(&id).ok().flatten();
-            let title = parent
-                .as_ref()
-                .map(|s| format!("{} (copy)", s.title))
-                .unwrap_or_else(|| "Branched conversation".into());
-            let sess = Session {
-                id: new_conv_id.clone(),
-                title,
-                workspace_root: parent
-                    .as_ref()
-                    .map(|s| s.workspace_root.clone())
-                    .unwrap_or_else(|| suite.workspace_root.display().to_string()),
-                model_connection: parent.as_ref().and_then(|s| s.model_connection.clone()),
-                model_id: parent.as_ref().and_then(|s| s.model_id.clone()),
-                created_at_ms: now,
-                updated_at_ms: now,
-            };
-            let through = match parse_message_boundary(&body) {
-                Ok(seq) => seq,
-                Err(error) => {
-                    reply(req, 400, &json!({"error": error}));
-                    return;
-                }
-            };
-            if let Err(e) = store.branch_session(&id, &sess, through) {
-                let status = if e.is_missing_row() { 404 } else { 500 };
-                reply(req, status, &json!({"error": e.to_string()}));
-                return;
+            let id = conv_path_id(p, "/branch");
+            let mut args = body.clone();
+            if let Some(obj) = args.as_object_mut() {
+                obj.insert("conversation_id".into(), json!(id));
+            } else {
+                args = json!({"conversation_id": id});
             }
-            let conv = session_to_conversation_json(&store, &sess);
-            reply(req, 200, &json!({"conversation": conv}));
+            core_command(req, "branch_conversation", args);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/")
@@ -2564,13 +2220,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     .trim_end_matches("/workspace-review")
                     .trim_end_matches("/workspace/diff"),
             );
-            let ws_root = store
-                .get_session(&id)
-                .ok()
-                .flatten()
-                .map(|s| PathBuf::from(s.workspace_root))
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| suite.workspace_root.clone());
+            let ws_root = resolve_conversation_workspace(&store, &suite, &id);
             let review = build_workspace_review(host_id, &id, &ws_root);
             reply_ok(req, &review, crypto_tok);
         }
@@ -2578,66 +2228,24 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             if p.starts_with("/api/chat/conversations/")
                 && p.ends_with("/workspace/checkpoints") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/workspace/checkpoints"),
-            );
-            let ws_root = store
-                .get_session(&id)
-                .ok()
-                .flatten()
-                .map(|s| PathBuf::from(s.workspace_root))
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| suite.workspace_root.clone());
+            let id = conv_path_id(p, "/workspace/checkpoints");
+            let ws_root = resolve_conversation_workspace(&store, &suite, &id);
             let checkpoints = list_workspace_checkpoints(&suite, &ws_root);
             reply(req, 200, &json!({"checkpoints": checkpoints}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace/undo") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/workspace/undo"),
-            );
-            let ws_root = store
-                .get_session(&id)
-                .ok()
-                .flatten()
-                .map(|s| PathBuf::from(s.workspace_root))
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| suite.workspace_root.clone());
-            let git_bin = nola_modules::local_models_plugins::find_binary_on_path("git")
-                .unwrap_or_else(|| std::path::PathBuf::from("git"));
-            let out = Command::new(&git_bin)
-                .args(["stash", "push", "-u", "-m", "nola-v2-undo"])
-                .current_dir(&ws_root)
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    reply(req, 200, &json!({"ok": true, "stdout": String::from_utf8_lossy(&o.stdout)}));
-                }
-                Ok(o) => {
-                    reply(req, 400, &json!({"ok": false, "error": String::from_utf8_lossy(&o.stderr)}));
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"ok": false, "error": e.to_string()}));
-                }
-            }
+            let id = conv_path_id(p, "/workspace/undo");
+            let ws_root = resolve_conversation_workspace(&store, &suite, &id);
+            let (status, payload) = run_git_stash_http(&ws_root, &["stash", "push", "-u", "-m", "nola-v2-undo"]);
+            reply(req, status, &payload);
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace/redo") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/workspace/redo"),
-            );
-            let ws_root = store
-                .get_session(&id)
-                .ok()
-                .flatten()
-                .map(|s| PathBuf::from(s.workspace_root))
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| suite.workspace_root.clone());
+            let id = conv_path_id(p, "/workspace/redo");
+            let ws_root = resolve_conversation_workspace(&store, &suite, &id);
             match safe_git_stash_pop_nola_undo(&ws_root) {
                 Ok(stdout) => {
                     reply(req, 200, &json!({"ok": true, "stdout": stdout}));
@@ -2737,25 +2345,13 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/execution-backends") => {
             let with_usage = parse_query_str(query, "with_usage")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            reply_ok(
-                req,
-                &json!({
-                    "backends": crate::execution_backends::inventory_with_usage(false, with_usage)
-                }),
-                crypto_tok,
-            );
+            core_command(req, "execution_backends_list", json!({"with_usage": with_usage}));
         }
         (Method::Get, "/api/execution-backends/usage") => {
             let force = parse_query_str(query, "refresh")
                 .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
             let backend = parse_query_str(query, "backend_id");
-            reply_ok(
-                req,
-                &json!({
-                    "backends": crate::execution_backends::query_usage(backend.as_deref(), force)
-                }),
-                crypto_tok,
-            );
+            core_command(req, "execution_backends_usage", json!({"backend_id": backend, "refresh": force}));
         }
         (Method::Get, "/api/notifications") => {
             let req_locale = parse_query_str(query, "locale").or_else(|| {
@@ -2831,78 +2427,36 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/runs/") && p.ends_with("/cancel") => {
-            let run_id = percent_decode_path(
-                p.trim_start_matches("/api/orchestration/runs/")
-                    .trim_end_matches("/cancel"),
-            );
-            core_command(req, "orchestration_cancel", json!({"run_id": run_id}));
+            core_command(req, "orchestration_cancel", json!({"run_id": strip_id(p, "/api/orchestration/runs/", "/cancel")}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/followup") => {
-            let work_id = percent_decode_path(
-                p.trim_start_matches("/api/orchestration/work/")
-                    .trim_end_matches("/followup"),
-            );
+            let work_id = strip_id(p, "/api/orchestration/work/", "/followup");
             let prompt = body.str_or(&["prompt", "message"], "");
-            if prompt.trim().is_empty() {
-                reply(req, 400, &json!({"ok": false, "error": "missing_prompt"}));
-                return;
-            }
-            match crate::orchestrator::ExternalAgentOrchestrator::global()
-                .send_followup(&store, &work_id, prompt)
-            {
+            if prompt.trim().is_empty() { return reply(req, 400, &json!({"ok": false, "error": "missing_prompt"})); }
+            match crate::orchestrator::ExternalAgentOrchestrator::global().send_followup(&store, &work_id, prompt) {
                 Ok(item) => reply_ok(req, &json!({"ok": true, "work_item": item}), crypto_tok),
-                Err(e) => {
-                    reply(req, 400, &json!({"ok": false, "error": e}));
-                }
+                Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
             }
         }
         (Method::Get, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/diff") => {
-            let work_id = percent_decode_path(
-                p.trim_start_matches("/api/orchestration/work/")
-                    .trim_end_matches("/diff"),
-            );
-            core_command(req, "orchestration_diff", json!({"work_id": work_id}));
+            core_command(req, "orchestration_diff", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/diff")}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/merge") => {
-            let work_id = percent_decode_path(
-                p.trim_start_matches("/api/orchestration/work/")
-                    .trim_end_matches("/merge"),
-            );
-            core_command(req, "orchestration_merge", json!({"work_id": work_id}));
+            core_command(req, "orchestration_merge", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/merge")}));
         }
         (Method::Post, p) if p.starts_with("/api/orchestration/work/") && p.ends_with("/discard") => {
-            let work_id = percent_decode_path(
-                p.trim_start_matches("/api/orchestration/work/")
-                    .trim_end_matches("/discard"),
-            );
-            core_command(req, "orchestration_discard", json!({"work_id": work_id}));
+            core_command(req, "orchestration_discard", json!({"work_id": strip_id(p, "/api/orchestration/work/", "/discard")}));
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/access"),
-            );
-            match crate::daemon::conversation_access::command(
-                &store,
-                &json!({"conversation_id": id}),
-                false,
-            ) {
-                Ok(val) => reply_ok(req, &val, crypto_tok),
-                Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
-                    reply_err_msg(req, status, code, message, crypto_tok);
-                }
-            }
+            let id = conv_path_id(p, "/access");
+            core_err_msg(req, "get_conversation_access", json!({"conversation_id": id}));
         }
         (Method::Patch, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/access") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/access"),
-            );
+            let id = conv_path_id(p, "/access");
             // The route owns the conversation even for an enveloped command.
             let mut merged = body.get("input").unwrap_or(&body).clone();
             if let Some(obj) = merged.as_object_mut() {
@@ -2911,62 +2465,25 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             } else {
                 merged = json!({"conversation_id": id});
             }
-            match crate::daemon::conversation_access::command(&store, &merged, true) {
-                Ok(val) => reply_ok(req, &val, crypto_tok),
-                Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
-                    reply_err_msg(req, status, code, message, crypto_tok);
-                }
-            }
+            core_err_msg(req, "set_conversation_access", merged);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-snapshot") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/runtime-snapshot"),
-            );
-            let snap = crate::runtime_state::hydrated_conversation_snapshot(
-                &store,
-                conversation_runtime,
-                &id,
-            );
-            let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-            reply_ok(req, &val, crypto_tok);
+            let id = conv_path_id(p, "/runtime-snapshot");
+            core_command(req, "conversation_runtime_snapshot", json!({"conversation_id": id}));
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/runtime-state"),
-            );
-            let control = crate::runtime_state::load_conversation_control_state(&store, &id);
-            let val = serde_json::to_value(&control).unwrap_or_else(|_| json!({}));
-            reply_ok(req, &val, crypto_tok);
+            let id = conv_path_id(p, "/runtime-state");
+            core_command(req, "conversation_control_get", json!({"conversation_id": id}));
         }
         (Method::Patch, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/runtime-state") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/runtime-state"),
-            );
-            match crate::runtime_state::patch_conversation_control_state(
-                &store,
-                conversation_runtime,
-                &id,
-                &body,
-            ) {
-                Ok(snap) => {
-                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-                    reply_ok(req, &val, crypto_tok);
-                }
-                Err((code, message)) => {
-                    let status = match code { "storage_error" => 500, "conversation_not_found" => 404, _ => 400 };
-                    reply(req, status, &json!({"error": code, "message": message}));
-                }
-            }
+            let id = conv_path_id(p, "/runtime-state");
+            core_err_msg(req, "conversation_control_patch", json!({"conversation_id": id, "patch": body}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/permission") =>
@@ -2974,352 +2491,193 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let req_id = body.val_any(&["request_id", "requestId"])
                 .or_else(|| body.pointer("/resolution/request_id"))
                 .or_else(|| body.get("id"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+                .and_then(Value::as_str).unwrap_or("");
             if body.pointer("/resolution/type") == Some(&json!("intervention")) {
-                reply_err(req, 422, "unsupported_permission_intervention", crypto_tok);
-                return;
+                return reply_err(req, 422, "unsupported_permission_intervention", crypto_tok);
             }
             let Some((allow, scope)) = parse_permission_resolution(&body) else {
-                reply_err(req, 422, "invalid_permission_decision", crypto_tok);
-                return;
+                return reply_err(req, 422, "invalid_permission_decision", crypto_tok);
             };
-            let conversation_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/permission"),
-            );
-            if body.get("nonce").is_some_and(|value| value != req_id)
-                || body.get("session_id").is_some_and(|value| value != &conversation_id)
-                || body.get("host_id").is_some_and(|value| value != host_id.as_str())
+            let conversation_id = conv_path_id(p, "/permission");
+            if body.get("nonce").is_some_and(|v| v != req_id)
+                || body.get("session_id").is_some_and(|v| v != &conversation_id)
+                || body.get("host_id").is_some_and(|v| v != host_id.as_str())
             {
-                reply_err(req, 409, "permission_owner_mismatch", crypto_tok);
-                return;
+                return reply_err(req, 409, "permission_owner_mismatch", crypto_tok);
             }
-            let pending_info = if allow && scope == "always" {
-                pending_interactions.peek_approval_with_reason(&conversation_id, req_id)
-            } else {
-                None
-            };
-            let resolved =
-                pending_interactions.resolve_approval(
-                    &conversation_id, req_id, nola_engine::ApprovalResolution::from_allow_and_scope(allow, scope),
-                );
+            let pending_info = (allow && scope == "always")
+                .then(|| pending_interactions.peek_approval_with_reason(&conversation_id, req_id)).flatten();
+            let resolved = pending_interactions.resolve_approval(
+                &conversation_id, req_id, nola_engine::ApprovalResolution::from_allow_and_scope(allow, scope),
+            );
             if resolved {
                 if let Some((tool_name, args, reason, true)) = pending_info {
-                    let ws = store
-                        .get_session(&conversation_id)
-                        .ok()
-                        .flatten()
-                        .map(|s| PathBuf::from(&s.workspace_root))
-                        .filter(|p| p.is_dir())
-                        .unwrap_or_else(|| suite.workspace_root.clone());
-                    let active_profile = crate::web_api::effective_conversation_permission_profile(
-                        &store,
-                        &conversation_id,
-                    );
-                    crate::web_api::persist_always_allow_rule_with_context(
-                        &store,
-                        &ws,
-                        &tool_name,
-                        &args,
-                        &reason,
-                        active_profile,
-                    );
-                    let _ = nola_engine::policy::persist_session_target_approval(
-                        &store,
-                        &conversation_id,
-                        &ws,
-                        &tool_name,
-                        &args,
-                    );
+                    let ws = resolve_conversation_workspace(&store, &suite, &conversation_id);
+                    let active_profile = crate::web_api::effective_conversation_permission_profile(&store, &conversation_id);
+                    crate::web_api::persist_always_allow_rule_with_context(&store, &ws, &tool_name, &args, &reason, active_profile);
+                    let _ = nola_engine::policy::persist_session_target_approval(&store, &conversation_id, &ws, &tool_name, &args);
                 }
             }
-            reply(req, if resolved { 200 } else { 409 },
-            &json!({"ok": resolved, "resolved": resolved, "allow": allow, "scope": scope}));
+            reply(req, if resolved { 200 } else { 409 }, &json!({"ok": resolved, "resolved": resolved, "allow": allow, "scope": scope}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/user-input") =>
         {
-            let conversation_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/user-input"),
-            );
+            let conversation_id = conv_path_id(p, "/user-input");
             let req_id = body.str_or(&["request_id", "requestId"], "");
-            let answer = body.str_any(&["answer", "text"])
-                .map(ToString::to_string);
-            let resolved =
-                pending_interactions.resolve_question(Some(&conversation_id), req_id, answer);
-            reply(req, if resolved { 200 } else { 409 },
-            &json!({"ok": resolved, "resolved": resolved}));
+            let answer = body.str_any(&["answer", "text"]).map(ToString::to_string);
+            let resolved = pending_interactions.resolve_question(Some(&conversation_id), req_id, answer);
+            reply(req, if resolved { 200 } else { 409 }, &json!({"ok": resolved, "resolved": resolved}));
         }
         (Method::Get, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-surfaces") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/ui-surfaces"),
-            );
-            let surfaces: Vec<_> = list_conversation_surfaces(&store, &conv_id)
-                .into_iter()
-                .filter(|s| s.phase != "deleted")
-                .collect();
-            let is_mobile = raw_path.starts_with("/api/mobile/");
-            let paired = is_mobile
+            let conv_id = conv_path_id(p, "/ui-surfaces");
+            let surfaces: Vec<Value> = crate::daemon::dispatch_command(
+                &store, &suite, "list_ui_surfaces", &json!({"conversation_id": conv_id}),
+            )
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s["phase"] != "deleted")
+            .collect();
+            let paired = raw_path.starts_with("/api/mobile/")
                 || has_expected_host_id(&body)
                 || parse_query_str(query, "expected_host_id").is_some_and(|s| !s.trim().is_empty());
-            let resp_val = if paired {
-                wrap_paired_envelope(
-                    &store,
-                    host_id,
-                    serde_json::to_value(&surfaces).unwrap_or_else(|_| json!([])),
-                )
-            } else {
-                json!({"surfaces": surfaces})
-            };
-            reply_ok(req, &resp_val, crypto_tok);
+            reply_ok(req, &wrap_or_key(&store, host_id, paired, "surfaces", Value::Array(surfaces)), crypto_tok);
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-surface-revision") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/ui-surface-revision"),
-            );
-            let is_mobile = raw_path.starts_with("/api/mobile/");
-            let paired = is_mobile || has_expected_host_id(&body);
+            let conv_id = conv_path_id(p, "/ui-surface-revision");
+            let paired = raw_path.starts_with("/api/mobile/") || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
             match serde_json::from_value::<UiSurfaceRevisionRef>(payload) {
                 Ok(reference) if reference.identity.owner.conversation_id == conv_id => {
-                    match read_ui_surface_revision(&store, &reference) {
-                        Ok(snapshot) => {
-                            let resp_val = if paired {
-                                wrap_paired_envelope(
-                                    &store,
-                                    host_id,
-                                    serde_json::to_value(&snapshot).unwrap_or(Value::Null),
-                                )
-                            } else {
-                                json!({"snapshot": snapshot})
-                            };
-                            reply_ok(req, &resp_val, crypto_tok);
-                        }
-                        Err(e) => {
-                            reply(req, 409, &json!({"error": e}));
-                        }
+                    match crate::daemon::dispatch_command(
+                        &store, &suite, "read_ui_surface_revision",
+                        &json!({"identity": reference.identity, "revision": reference.revision}),
+                    ) {
+                        Ok(snap) => reply_ok(req, &wrap_or_key(&store, host_id, paired, "snapshot", snap), crypto_tok),
+                        Err((_, e)) => reply(req, 409, &json!({"error": e})),
                     }
                 }
-                _ => {
-                    reply_err(req, 400, "invalid_ui_revision_ref", crypto_tok);
-                }
+                _ => reply_err(req, 400, "invalid_ui_revision_ref", crypto_tok),
             }
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-surface-changes") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/ui-surface-changes"),
-            );
-            let is_mobile = raw_path.starts_with("/api/mobile/");
-            let paired = is_mobile || has_expected_host_id(&body);
+            let conv_id = conv_path_id(p, "/ui-surface-changes");
+            let paired = raw_path.starts_with("/api/mobile/") || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
-            let identity = payload
-                .get("identity")
-                .cloned()
+            let identity = payload.get("identity").cloned()
                 .and_then(|v| serde_json::from_value::<UiSurfaceIdentity>(v).ok());
-            let base_rev = payload.u64_any(&["base_revision"]);
             match identity {
                 Some(id) if id.owner.conversation_id == conv_id => {
-                    match read_ui_surface_changes(&store, &id, base_rev) {
-                        Ok(update) => {
-                            let resp_val = if paired {
-                                wrap_paired_envelope(&store, host_id, update)
-                            } else {
-                                json!({"update": update})
-                            };
-                            reply_ok(req, &resp_val, crypto_tok);
-                        }
-                        Err(e) => {
-                            reply(req, 409, &json!({"error": e}));
-                        }
+                    match crate::daemon::dispatch_command(
+                        &store, &suite, "read_ui_surface_changes",
+                        &json!({"identity": id, "base_revision": payload.u64_any(&["base_revision"])}),
+                    ) {
+                        Ok(update) => reply_ok(req, &wrap_or_key(&store, host_id, paired, "update", update), crypto_tok),
+                        Err((_, e)) => reply(req, 409, &json!({"error": e})),
                     }
                 }
-                _ => {
-                    reply_err(req, 400, "invalid_ui_changes_query", crypto_tok);
-                }
+                _ => reply_err(req, 400, "invalid_ui_changes_query", crypto_tok),
             }
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-surface-preview") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/ui-surface-preview"),
-            );
-            let is_mobile = raw_path.starts_with("/api/mobile/");
-            let paired = is_mobile || has_expected_host_id(&body);
+            let conv_id = conv_path_id(p, "/ui-surface-preview");
+            let paired = raw_path.starts_with("/api/mobile/") || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
-            match serde_json::from_value::<UiDraftPreviewInput>(payload) {
+            match serde_json::from_value::<UiDraftPreviewInput>(payload.clone()) {
                 Ok(input) if input.identity.owner.conversation_id == conv_id => {
-                    match preview_ui_surface(&store, &input) {
-                        Ok(preview) => {
-                            let resp_val = if paired {
-                                wrap_paired_envelope(
-                                    &store,
-                                    host_id,
-                                    serde_json::to_value(&preview).unwrap_or(Value::Null),
-                                )
-                            } else {
-                                json!({"preview": preview})
-                            };
-                            reply_ok(req, &resp_val, crypto_tok);
-                        }
-                        Err(e) => {
-                            reply(req, 409, &json!({"error": e}));
-                        }
+                    match crate::daemon::dispatch_command(&store, &suite, "preview_ui_surface", &payload) {
+                        Ok(preview) => reply_ok(req, &wrap_or_key(&store, host_id, paired, "preview", preview), crypto_tok),
+                        Err((_, e)) => reply(req, 409, &json!({"error": e})),
                     }
                 }
-                _ => {
-                    reply_err(req, 400, "invalid_ui_preview_input", crypto_tok);
-                }
+                _ => reply_err(req, 400, "invalid_ui_preview_input", crypto_tok),
             }
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/ui-interactions") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/ui-interactions"),
-            );
-            let is_mobile = raw_path.starts_with("/api/mobile/");
-            let paired = is_mobile || has_expected_host_id(&body);
+            let conv_id = conv_path_id(p, "/ui-interactions");
+            let paired = raw_path.starts_with("/api/mobile/") || has_expected_host_id(&body);
             let payload = unwrap_input_envelope(&body);
-            let queued_submission_id = payload.str_any(&["submission_id", "submissionId", "request_id", "requestId"])
-                .filter(|s| !s.trim().is_empty())
+            let queued_submission_id = payload
+                .str_non_empty(&["submission_id", "submissionId", "request_id", "requestId"])
                 .map(ToString::to_string)
                 .unwrap_or_else(new_id);
-            // Unwrap single or double-nested `interaction.interaction` when present!
-            let interaction_val = payload
-                .get("interaction")
-                .filter(|v| v.is_object())
-                .map(|inner| {
-                    inner
-                        .get("interaction")
-                        .filter(|v| v.is_object())
-                        .cloned()
-                        .unwrap_or_else(|| inner.clone())
-                })
+            let interaction_val = payload.get("interaction").filter(|v| v.is_object())
+                .map(|inner| inner.get("interaction").filter(|v| v.is_object()).cloned().unwrap_or_else(|| inner.clone()))
                 .unwrap_or(payload);
+            let reply_ui_err = |request, status: u16, status_str: &str, msg: &str| {
+                let err_payload = json!({"status": status_str, "message": msg, "error": msg});
+                if paired {
+                    reply_ok(request, &wrap_paired_envelope(&store, host_id, err_payload), crypto_tok);
+                } else {
+                    reply(request, status, &err_payload);
+                }
+            };
             match serde_json::from_value::<UiInteraction>(interaction_val) {
                 Ok(interaction) if interaction.identity.owner.conversation_id == conv_id => {
                     let queue_key = body["client_id"].as_str().filter(|c| paired && !c.is_empty())
                         .map(|client| paired_ui_queue_key(&conv_id, client));
                     match commit_ui_submission(&store, &interaction, queue_key.as_deref().map(|key| (key, queued_submission_id.as_str()))) {
                         Ok(committed) => {
-                            let receipt_sub_id = if committed.action_id.is_some() {
-                                Some(queued_submission_id)
-                            } else {
-                                None
-                            };
+                            let receipt_sub_id = committed.action_id.as_ref().map(|_| queued_submission_id);
                             let mut inner = json!({
-                                "status": "committed",
-                                "uiAction": committed.model_action(),
-                                "snapshot": committed.snapshot,
-                                "dataModel": committed.data_model,
-                                "actionId": committed.action_id,
-                                "summary": committed.summary,
+                                "status": "committed", "uiAction": committed.model_action(),
+                                "snapshot": committed.snapshot, "dataModel": committed.data_model,
+                                "actionId": committed.action_id, "summary": committed.summary,
                                 "receipt": {
-                                    "snapshot": committed.snapshot,
-                                    "submission_text": committed.submission_text,
-                                    "queued_submission_id": receipt_sub_id,
-                                    "action_id": committed.action_id
+                                    "snapshot": committed.snapshot, "submission_text": committed.submission_text,
+                                    "queued_submission_id": receipt_sub_id, "action_id": committed.action_id
                                 }
                             });
                             if let Some(ref client_dm) = committed.a2ui_client_data_model {
                                 inner["a2uiClientDataModel"] = client_dm.clone();
                             }
-                            let resp_val = if paired {
-                                wrap_paired_envelope(&store, host_id, inner)
-                            } else {
-                                inner
-                            };
+                            let resp_val = if paired { wrap_paired_envelope(&store, host_id, inner) } else { inner };
                             reply_ok(req, &resp_val, crypto_tok);
                         }
                         Err(e) => {
-                            let is_conflict = e.contains("revision conflict")
-                                || e.contains("generation conflict");
-                            let status_str = if is_conflict { "conflict" } else { "rejected" };
-                            let err_payload = json!({
-                                "status": status_str,
-                                "message": e,
-                                "error": e
-                            });
-                            if paired {
-                                let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
-                                reply_ok(req, &resp_val, crypto_tok);
-                            } else {
-                                let http_status = if is_conflict { 409 } else { 422 };
-                                reply(req, http_status, &err_payload);
-                            }
+                            let is_conflict = e.contains("revision conflict") || e.contains("generation conflict");
+                            reply_ui_err(req, if is_conflict { 409 } else { 422 }, if is_conflict { "conflict" } else { "rejected" }, &e);
                         }
                     }
                 }
-                _ => {
-                    let err_payload = json!({
-                        "status": "rejected",
-                        "message": "invalid_ui_interaction",
-                        "error": "invalid_ui_interaction"
-                    });
-                    if paired {
-                        let resp_val = wrap_paired_envelope(&store, host_id, err_payload);
-                        reply_ok(req, &resp_val, crypto_tok);
-                    } else {
-                        reply(req, 400, &err_payload);
-                    }
-                }
+                _ => reply_ui_err(req, 400, "rejected", "invalid_ui_interaction"),
             }
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/truncate") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/truncate"),
-            );
+            let conv_id = conv_path_id(p, "/truncate");
             if conversation_runtime.is_conversation_active(&conv_id) {
-                reply_err_msg(req, 409, "active_run_in_progress", "cannot truncate while a run is active", crypto_tok);
-                return;
+                return reply_err_msg(req, 409, "active_run_in_progress", "cannot truncate while a run is active", crypto_tok);
             }
             let boundary = match parse_message_boundary(&body) {
                 Ok(Some(seq)) => seq,
-                outcome => {
-                    let error = outcome.err().unwrap_or("missing_message_boundary");
-                    reply(req, 400, &json!({"error": error}));
-                    return;
-                }
+                outcome => return reply(req, 400, &json!({"error": outcome.err().unwrap_or("missing_message_boundary")})),
             };
-            let keep_message = body.bool_any(&["keepMessage", "keep_message"])
-                .unwrap_or(false);
+            let keep_message = body.bool_any(&["keepMessage", "keep_message"]).unwrap_or(false);
             match store.truncate_at(&conv_id, boundary, keep_message) {
-                Ok((from_seq, deleted)) => {
-                    reply(req, 200, &json!({"ok": true, "deletedEvents": deleted, "fromSeq": from_seq}));
-                }
-                Err(e) => {
-                    let status = if e.is_missing_row() { 404 } else { 500 };
-                    reply(req, status, &json!({"error": e.to_string()}));
-                }
+                Ok((from_seq, deleted)) => reply(req, 200, &json!({"ok": true, "deletedEvents": deleted, "fromSeq": from_seq})),
+                Err(e) => reply(req, if e.is_missing_row() { 404 } else { 500 }, &json!({"error": e.to_string()})),
             }
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/compact") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/compact"),
-            );
+            let conv_id = conv_path_id(p, "/compact");
             if conversation_runtime.is_conversation_active(&conv_id) {
-                reply_err_msg(req, 409, "active_run_in_progress", "cannot compact while a run is active", crypto_tok);
-                return;
+                return reply_err_msg(req, 409, "active_run_in_progress", "cannot compact while a run is active", crypto_tok);
             }
             let cfg = load_active_config(&store);
             let llm = LlmClient::new(120).ok();
@@ -3332,67 +2690,44 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         &store, &conv_id, report["checkpoint_revision"].as_i64().unwrap_or_default(),
                     );
                     report["context"] = json!({
-                        "used_tokens": ctx["used_tokens"],
-                        "context_window_tokens": ctx["context_window_tokens"],
+                        "used_tokens": ctx["used_tokens"], "context_window_tokens": ctx["context_window_tokens"],
                         "usage_percent": ctx["usage_percent"],
-                        "replaced_item_count": before.saturating_sub(after),
-                        "remaining_item_count": after,
+                        "replaced_item_count": before.saturating_sub(after), "remaining_item_count": after,
                     });
-                    let payload = wrap_paired_result(&store, host_id, &body, report);
-                    reply_ok(req, &payload, crypto_tok);
+                    reply_ok(req, &wrap_paired_result(&store, host_id, &body, report), crypto_tok);
                 }
-                Err(e) => {
-                    reply(req, 500, &json!({"error": e}));
-                }
+                Err(e) => reply(req, 500, &json!({"error": e})),
             }
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/goal") => {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/goal"),
-            );
-            let goal = match current_conversation_goal(&store, &conv_id) {
-                Ok(goal) => goal,
-                Err(err) => {
-                    reply(req, 500, &json!({"error": err.to_string()}));
-                    return;
-                }
-            };
-            let epoch = ensure_source_store_epoch(&store);
-            reply(req, 200, &json!({
-                "ok": true,
-                "source_host_id": host_id,
-                "source_store_epoch": epoch,
-                "goal": goal
-            }));
+            let conv_id = conv_path_id(p, "/goal");
+            match current_conversation_goal(&store, &conv_id) {
+                Ok(goal) => reply(req, 200, &json!({
+                    "ok": true, "source_host_id": host_id,
+                    "source_store_epoch": ensure_source_store_epoch(&store), "goal": goal
+                })),
+                Err(err) => reply(req, 500, &json!({"error": err.to_string()})),
+            }
         }
         (Method::Post, p) | (Method::Put, p)
             if (p.starts_with("/api/chat/conversations/") && p.ends_with("/goal"))
                 || p == "/api/chat/agent/v2/goal" =>
         {
             let conv_id = if p == "/api/chat/agent/v2/goal" {
-                body.str_or(&["conversation_id", "conversationId"], "default")
-                    .to_string()
+                body.str_or(&["conversation_id", "conversationId"], "default").to_string()
             } else {
-                percent_decode_path(
-                    p.trim_start_matches("/api/chat/conversations/")
-                        .trim_end_matches("/goal"),
-                )
+                conv_path_id(p, "/goal")
             };
-            let (status, payload) =
-                handle_conversation_goal_control(&store, &suite, host_id, &conv_id, &body);
+            let (status, payload) = handle_conversation_goal_control(&store, &suite, host_id, &conv_id, &body);
             reply(req, status, &payload);
         }
         (Method::Delete, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/goal") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/goal"),
-            );
+            let conv_id = conv_path_id(p, "/goal");
             match clear_conversation_goal(&store, &conv_id) {
-                Ok(()) => { reply(req, 200, &json!({"ok": true, "deleted": true})); }
-                Err(err) => { reply(req, 500, &json!({"error":err.to_string()})); }
+                Ok(()) => reply(req, 200, &json!({"ok": true, "deleted": true})),
+                Err(err) => reply(req, 500, &json!({"error": err.to_string()})),
             }
         }
         (Method::Post, p)
@@ -3400,75 +2735,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || p == "/api/chat/agent/v2/device-tool" =>
         {
             let conv_id = if p == "/api/chat/agent/v2/device-tool" {
-                body.str_or(&["conversation_id", "conversationId", "session_id"], "default")
-                    .to_string()
+                body.str_or(&["conversation_id", "conversationId", "session_id"], "default").to_string()
             } else {
-                percent_decode_path(
-                    p.trim_start_matches("/api/chat/conversations/")
-                        .trim_end_matches("/device-tool"),
-                )
+                conv_path_id(p, "/device-tool")
             };
-            let req_id = body.str_any(&["request_id", "requestId", "call_id", "callId", "tool_call_id"])
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let resolved = if req_id.is_empty() {
-                false
-            } else {
-                pending_interactions.resolve_device_tool(Some(&conv_id), &req_id, body.clone())
-            };
-            let _ = store.append_event(
-                    &conv_id,
-                    "device_tool_result",
-                    json!({
-                        "request_id": req_id,
-                        "resolved": resolved,
-                        "ok": body.bool_any(&["ok"]).unwrap_or(true),
-                        "tool": body.val_any(&["tool", "name"]).cloned().unwrap_or(Value::Null)
-                    }),
-                    50_000,
-                );
-            reply(req, 200, &json!({
-                "ok": true,
-                "resolved": resolved,
-                "request_id": req_id,
-                "conversation_id": conv_id,
-                "source_host_id": host_id
-            }));
+            let req_id = body.str_any(&["request_id", "requestId", "call_id", "callId", "tool_call_id"]).map(str::trim).unwrap_or("").to_string();
+            let resolved = !req_id.is_empty() && pending_interactions.resolve_device_tool(Some(&conv_id), &req_id, body.clone());
+            let _ = store.append_event(&conv_id, "device_tool_result", json!({
+                "request_id": req_id, "resolved": resolved, "ok": body.bool_any(&["ok"]).unwrap_or(true),
+                "tool": body.val_any(&["tool", "name"]).cloned().unwrap_or(Value::Null)
+            }), 50_000);
+            reply(req, 200, &json!({"ok": true, "resolved": resolved, "request_id": req_id, "conversation_id": conv_id, "source_host_id": host_id}));
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/tasks/events") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/tasks/events"),
-            );
-            let has_after_cursor = parse_query_str(query, "afterCursor").is_some()
-                || parse_query_str(query, "after_cursor").is_some();
+            let conv_id = conv_path_id(p, "/tasks/events");
+            let has_after_cursor = parse_query_str(query, "afterCursor").is_some() || parse_query_str(query, "after_cursor").is_some();
             let after_cursor = parse_query_i64(query, "after")
                 .or_else(|| parse_query_i64(query, "afterCursor"))
                 .or_else(|| parse_query_i64(query, "after_cursor"))
                 .or_else(|| parse_query_i64(query, "after_seq"))
-                .or_else(|| {
-                    header_value(&req, "last-event-id").and_then(|s| s.trim().parse::<i64>().ok())
-                })
+                .or_else(|| header_value(&req, "last-event-id").and_then(|s| s.trim().parse::<i64>().ok()))
                 .unwrap_or(0);
-            let timeout_ms = parse_query_i64(query, "timeoutMs")
-                .or_else(|| parse_query_i64(query, "timeout_ms"))
-                .map(|v| v.clamp(50, 30_000) as u64);
-            let oneshot = parse_query_str(query, "oneshot")
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            let emit_task_projection = raw_path.starts_with("/api/mobile/") || has_after_cursor;
-            stream_conversation_task_events(
-                req,
-                store.clone(),
-                conv_id,
-                after_cursor,
-                oneshot,
-                timeout_ms,
-                emit_task_projection,
-                crypto_tok.map(ToString::to_string),
-            );
+            let timeout_ms = parse_query_i64(query, "timeoutMs").or_else(|| parse_query_i64(query, "timeout_ms")).map(|v| v.clamp(50, 30_000) as u64);
+            let oneshot = parse_query_str(query, "oneshot").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            stream_conversation_task_events(req, store.clone(), conv_id, after_cursor, oneshot, timeout_ms, raw_path.starts_with("/api/mobile/") || has_after_cursor, crypto_tok.map(ToString::to_string));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/")
@@ -3510,63 +2802,30 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/progress") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/progress"),
-            );
-            let active = conversation_runtime.is_conversation_active(&conv_id);
+            let conv_id = conv_path_id(p, "/progress");
             let todos = load_session_todos(&store, &conv_id);
-            let plan = load_session_plan(&store, &conv_id);
-            let plan_mode = is_plan_mode(&store, &conv_id);
             let goal = current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null);
             let goal_projection = build_goal_projection(&store, &conv_id, &goal);
-            let expected_host_q = parse_query_str(query, "expected_host_id")
-                .or_else(|| {
-                    body.str_any(&["expected_host_id"])
-                        .map(ToString::to_string)
-                })
-                .filter(|s| !s.trim().is_empty());
-            if expected_host_q.is_some() {
-                let paired_todos: Vec<Value> = todos
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                        .map(|(idx, t)| {
-                            json!({
-                                "id": t.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("todo-{idx}")),
-                                "content": t.str_or(&["content", "title"], ""),
-                                "status": t.str_or(&["status"], "pending")
-                            })
-                        })
-                        .collect();
+            if query_or_body_str(query, &body, "expected_host_id").is_some() {
+                let paired_todos: Vec<Value> = todos.as_array().into_iter().flatten().enumerate().map(|(idx, t)| json!({
+                    "id": t.str_any(&["id"]).map(ToString::to_string).unwrap_or_else(|| format!("todo-{idx}")),
+                    "content": t.str_or(&["content", "title"], ""), "status": t.str_or(&["status"], "pending")
+                })).collect();
                 reply(req, 200, &json!({
-                    "source_host_id": host_id,
-                    "conversation_id": conv_id,
+                    "source_host_id": host_id, "conversation_id": conv_id,
                     "goal_projection": goal_projection,
-                    "plan": {
-                        "conversation_id": conv_id,
-                        "todos": paired_todos
-                    }
+                    "plan": {"conversation_id": conv_id, "todos": paired_todos}
                 }));
             } else {
-                let usage = session_usage_json(&store, &conv_id);
                 let (_, raw_events) = reconstruct_v2_messages(&store, &conv_id);
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
                 reply(req, 200, &json!({
-                    "ok": true,
-                    "conversationId": conv_id,
-                    "source_host_id": host_id,
-                    "active": active,
-                    "needsResponse": needs_resp,
-                    "pendingPermission": pending_perm,
-                    "pendingQuestion": pending_q,
-                    "todos": todos,
-                    "plan": plan,
-                    "planMode": plan_mode,
-                    "goal": goal,
-                    "goal_projection": goal_projection,
-                    "usage": usage,
+                    "ok": true, "conversationId": conv_id, "source_host_id": host_id,
+                    "active": conversation_runtime.is_conversation_active(&conv_id),
+                    "needsResponse": needs_resp, "pendingPermission": pending_perm, "pendingQuestion": pending_q,
+                    "todos": todos, "plan": load_session_plan(&store, &conv_id),
+                    "planMode": is_plan_mode(&store, &conv_id), "goal": goal,
+                    "goal_projection": goal_projection, "usage": session_usage_json(&store, &conv_id),
                     "eventCount": raw_events.len()
                 }));
             }
@@ -3574,146 +2833,70 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/observe") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/observe"),
-            );
-            let active = conversation_runtime.is_conversation_active(&conv_id);
-            let expected_host_q = parse_query_str(query, "expected_host_id")
-                .or_else(|| {
-                    body.str_any(&["expected_host_id"])
-                        .map(ToString::to_string)
-                })
-                .filter(|s| !s.trim().is_empty());
-            let client_id_q = parse_query_str(query, "client_id")
-                .or_else(|| {
-                    body.str_any(&["client_id"])
-                        .map(ToString::to_string)
-                })
-                .filter(|s| !s.trim().is_empty());
+            let conv_id = conv_path_id(p, "/observe");
+            let expected_host_q = query_or_body_str(query, &body, "expected_host_id");
+            let client_id_q = query_or_body_str(query, &body, "client_id");
             if expected_host_q.is_some() || client_id_q.is_some() {
-                let client_id = client_id_q.unwrap_or_else(|| "nola-client".into());
-                let expected_run_id = parse_query_str(query, "expected_run_id")
-                    .or_else(|| {
-                        body.str_any(&["expected_run_id"])
-                            .map(ToString::to_string)
-                    })
-                    .filter(|s| !s.trim().is_empty());
-                let expected_asst_id = parse_query_str(query, "assistant_message_id")
-                    .or_else(|| {
-                        body.str_any(&["assistant_message_id"])
-                            .map(ToString::to_string)
-                    })
-                    .filter(|s| !s.trim().is_empty());
                 if expected_host_q.as_deref().is_some_and(|h| h != host_id) {
                     reply_err(req, 409, "host_mismatch", crypto_tok);
                 } else {
-                    match paired_run_observation(&store,host_id,&conv_id,&client_id,expected_run_id.as_deref(),expected_asst_id.as_deref(),conversation_runtime) {
-                        Ok(observation) => { reply_ok(req, &observation, crypto_tok); }
-                        Err(error) => { reply(req, 409,&json!({"error":error})); }
+                    let client_id = client_id_q.unwrap_or_else(|| "nola-client".into());
+                    let expected_run_id = query_or_body_str(query, &body, "expected_run_id");
+                    let expected_asst_id = query_or_body_str(query, &body, "assistant_message_id");
+                    match paired_run_observation(&store, host_id, &conv_id, &client_id, expected_run_id.as_deref(), expected_asst_id.as_deref(), conversation_runtime) {
+                        Ok(observation) => reply_ok(req, &observation, crypto_tok),
+                        Err(error) => reply(req, 409, &json!({"error": error})),
                     }
                 }
             } else {
-                let events = match store.events_after(&conv_id, 0, 500) {
-                    Ok(EventPage::Events(ev)) => ev,
-                    _ => Vec::new(),
-                };
+                let events = match store.events_after(&conv_id, 0, 500) { Ok(EventPage::Events(ev)) => ev, _ => Vec::new() };
                 let latest_seq = events.last().map(|e| e.seq).unwrap_or(0);
-                let recent: Vec<Value> = events
-                    .iter()
-                    .rev()
-                    .take(50)
-                    .rev()
-                    .filter_map(|e| serde_json::to_value(e).ok())
-                    .collect();
-                let todos = load_session_todos(&store, &conv_id);
-                let plan = load_session_plan(&store, &conv_id);
-                let plan_mode = is_plan_mode(&store, &conv_id);
-                let goal = current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null);
+                let recent: Vec<Value> = events.iter().rev().take(50).rev().filter_map(|e| serde_json::to_value(e).ok()).collect();
                 let (needs_resp, pending_perm, pending_q) = pending_prompts(&pending_interactions, &conv_id);
-                let inner = json!({
-                    "ok": true,
-                    "conversationId": conv_id,
-                    "source_host_id": host_id,
+                reply_ok(req, &json!({
+                    "ok": true, "conversationId": conv_id, "source_host_id": host_id,
                     "source_store_epoch": ensure_source_store_epoch(&store),
-                    "active": active,
-                    "needsResponse": needs_resp,
-                    "pendingPermission": pending_perm,
-                    "pendingQuestion": pending_q,
-                    "latestSeq": latest_seq,
-                    "eventCount": events.len(),
-                    "todos": todos,
-                    "plan": plan,
-                    "planMode": plan_mode,
-                    "goal": goal,
+                    "active": conversation_runtime.is_conversation_active(&conv_id),
+                    "needsResponse": needs_resp, "pendingPermission": pending_perm, "pendingQuestion": pending_q,
+                    "latestSeq": latest_seq, "eventCount": events.len(),
+                    "todos": load_session_todos(&store, &conv_id), "plan": load_session_plan(&store, &conv_id),
+                    "planMode": is_plan_mode(&store, &conv_id),
+                    "goal": current_conversation_goal(&store, &conv_id).unwrap_or(Value::Null),
                     "recentEvents": recent
-                });
-                reply_ok(req, &inner, crypto_tok);
+                }), crypto_tok);
             }
         }
         (Method::Get, p) | (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/recall") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/recall"),
-            );
+            let conv_id = conv_path_id(p, "/recall");
             let recall_body = if method == Method::Get {
                 let mut m = serde_json::Map::new();
-                if let Some(q) =
-                    parse_query_str(query, "q").or_else(|| parse_query_str(query, "query"))
-                {
-                    m.insert("query".into(), json!(q));
-                }
-                if let Some(lim) = parse_query_i64(query, "limit") {
-                    m.insert("limit".into(), json!(lim));
-                }
-                if let Some(fs) =
-                    parse_query_i64(query, "from_seq").or_else(|| parse_query_i64(query, "fromSeq"))
-                {
-                    m.insert("from_seq".into(), json!(fs));
-                }
+                if let Some(q) = parse_query_str(query, "q").or_else(|| parse_query_str(query, "query")) { m.insert("query".into(), json!(q)); }
+                if let Some(lim) = parse_query_i64(query, "limit") { m.insert("limit".into(), json!(lim)); }
+                if let Some(fs) = parse_query_i64(query, "from_seq").or_else(|| parse_query_i64(query, "fromSeq")) { m.insert("from_seq".into(), json!(fs)); }
                 Value::Object(m)
             } else {
                 body.clone()
             };
-            let res = handle_conversation_recall(&store, &conv_id, &recall_body);
-            reply_ok(req, &res, crypto_tok);
+            reply_ok(req, &handle_conversation_recall(&store, &conv_id, &recall_body), crypto_tok);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/artifacts") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/artifacts"),
-            );
+            let conv_id = conv_path_id(p, "/artifacts");
             let artifacts = collect_conversation_artifacts(&store, &conv_id);
-            let count = artifacts.len();
-            reply(req, 200, &json!({
-                "ok": true,
-                "conversationId": conv_id,
-                "artifacts": artifacts,
-                "count": count
-            }));
+            reply(req, 200, &json!({"ok": true, "conversationId": conv_id, "count": artifacts.len(), "artifacts": artifacts}));
         }
         (Method::Get, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/plan") => {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/plan"),
-            );
+            let conv_id = conv_path_id(p, "/plan");
             reply(req, 200, &json!({
-                "ok": true,
-                "conversationId": conv_id,
-                "planMode": is_plan_mode(&store, &conv_id),
-                "plan": load_session_plan(&store, &conv_id),
-                "todos": load_session_todos(&store, &conv_id)
+                "ok": true, "conversationId": conv_id, "planMode": is_plan_mode(&store, &conv_id),
+                "plan": load_session_plan(&store, &conv_id), "todos": load_session_todos(&store, &conv_id)
             }));
         }
         (Method::Post, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/plan") => {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/plan"),
-            );
+            let conv_id = conv_path_id(p, "/plan");
             let (status, payload) = handle_conversation_plan(&store, &conv_id, &body);
             reply(req, status, &payload);
         }
@@ -3722,348 +2905,184 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         | (Method::Post, "/api/auxiliary/invoke")
         | (Method::Post, "/api/auxiliary/inspect")
         | (Method::Post, "/api/auxiliary/cancel") => {
-            let op = path.trim_start_matches("/api/auxiliary/");
-            let (status, payload) =
-                handle_auxiliary_dispatch(&store, &suite, host_id, op, &body);
+            let (status, payload) = handle_auxiliary_dispatch(&store, &suite, host_id, path.trim_start_matches("/api/auxiliary/"), &body);
             reply(req, status, &payload);
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/data-sources"),
-            );
+            let conv_id = conv_path_id(p, "/data-sources");
             match conversation_source_projection(&store, &suite, &conv_id) {
-                Ok(payload) => { reply_ok(req, &payload, crypto_tok); }
+                Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((code, message)) => {
-                    let status = if code == "not_found" {
-                        404
-                    } else if code.starts_with("invalid_") {
-                        400
-                    } else {
-                        500
-                    };
-                    reply(req, status, &json!({"error":code,"message":message}));
+                    let status = if code == "not_found" { 404 } else if code.starts_with("invalid_") { 400 } else { 500 };
+                    reply(req, status, &json!({"error": code, "message": message}));
                 }
             }
         }
         (Method::Get, "/api/workspace/directories") => {
             let requested = parse_query_str(query, "path");
             match crate::web_api::list_host_workspace_directories(&store, &suite, requested.as_deref()) {
-                Ok(payload) => {
-                    reply_ok(req, &payload, crypto_tok);
-                }
-                Err((code, message)) => {
-                    let status = if code == "sensitive_workspace_path"
-                        || code == "workspace_outside_shared_roots"
-                    {
-                        403
-                    } else if code == "workspace_not_found" {
-                        404
-                    } else {
-                        400
-                    };
-                    reply(req, status, &json!({"error": code, "message": message}));
-                }
+                Ok(payload) => reply_ok(req, &payload, crypto_tok),
+                Err((code, message)) => reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
             }
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/workspace") => {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/workspace"),
-            );
+            let conv_id = conv_path_id(p, "/workspace");
             let Some(mut sess) = store.get_session(&conv_id).ok().flatten() else {
-                reply_err_msg(req, 404, "conversation_not_found", "Conversation not found", crypto_tok);
-                return;
+                return reply_err_msg(req, 404, "conversation_not_found", "Conversation not found", crypto_tok);
             };
-            let raw_ws = body.str_any(&["workspace_root", "workspaceRoot", "path"])
-                .map(str::trim)
-                .unwrap_or("");
+            let raw_ws = body.str_any(&["workspace_root", "workspaceRoot", "path"]).map(str::trim).unwrap_or("");
             let resolved = if raw_ws.is_empty() || raw_ws.eq_ignore_ascii_case("default") {
                 crate::web_api::host_effective_default_workspace(&store, &suite)
             } else {
                 match crate::web_api::validate_host_workspace_directory(&store, &suite, raw_ws) {
                     Ok(path) => path,
-                    Err((code, message)) => {
-                        let status = if code == "sensitive_workspace_path"
-                            || code == "workspace_outside_shared_roots"
-                        {
-                            403
-                        } else if code == "workspace_not_found" {
-                            404
-                        } else {
-                            400
-                        };
-                        reply(req, status, &json!({"error": code, "message": message}));
-                        return;
-                    }
+                    Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
                 }
             };
             sess.workspace_root = resolved.display().to_string();
             sess.updated_at_ms = now_ms();
             if let Err(e) = store.upsert_session(&sess) {
-                reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
-                return;
+                return reply_err_msg(req, 500, "storage_error", e.to_string(), crypto_tok);
             }
             reply(req, 200, &json!({
-                "ok": true,
-                "conversation_id": conv_id,
-                "workspace_root": sess.workspace_root,
+                "ok": true, "conversation_id": conv_id, "workspace_root": sess.workspace_root,
                 "is_scratch_workspace": crate::web_api::is_scratch_workspace_path(&resolved)
             }));
         }
         (Method::Patch, p) if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") => {
-            let owner = percent_decode_path(p.trim_start_matches("/api/chat/conversations/").trim_end_matches("/data-sources"));
+            let owner = conv_path_id(p, "/data-sources");
             let result = match (body["sourceId"].as_str().filter(|id| !id.is_empty()), body["enabled"].as_bool()) {
                 (Some(id), Some(enabled)) => crate::set_conversation_source(&store, &suite, &owner, id, enabled),
                 _ => Err(("invalid_argument", "Expected sourceId and enabled".to_string())),
             };
             match result {
-                Ok(_) => { reply(req, 200, &json!({"ok":true})); }
+                Ok(_) => reply(req, 200, &json!({"ok": true})),
                 Err((code, message)) => {
-                    let status = match code {
-                        "storage_error" => 500,
-                        "not_found" => 404,
-                        _ => 400,
-                    };
-                    reply(req, status, &json!({"error":code,"message":message}));
+                    let status = match code { "storage_error" => 500, "not_found" => 404, _ => 400 };
+                    reply(req, status, &json!({"error": code, "message": message}));
                 }
             }
         }
         (Method::Post, p) | (Method::Put, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/data-sources") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/data-sources"),
-            );
+            let conv_id = conv_path_id(p, "/data-sources");
             match nola_modules::source_access::replace_conversation_bindings(&store, &conv_id, &body) {
-                Ok(()) => { reply(req, 200, &json!({"ok":true,"sources":body})); }
+                Ok(()) => reply(req, 200, &json!({"ok": true, "sources": body})),
                 Err((code, message)) => {
                     let status = match code { "storage_error" => 500, "not_found" => 404, _ => 400 };
-                    reply(req, status, &json!({"error":code,"message":message}));
+                    reply(req, status, &json!({"error": code, "message": message}));
                 }
             }
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/resources") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/resources"),
-            );
-            let resources = collect_conversation_resources(&store, &conv_id);
-            reply(req, 200, &json!({"conversationId": conv_id, "resources": resources}));
+            let conv_id = conv_path_id(p, "/resources");
+            reply(req, 200, &json!({"conversationId": conv_id, "resources": collect_conversation_resources(&store, &conv_id)}));
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/resources") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/resources"),
-            );
+            let conv_id = conv_path_id(p, "/resources");
             match store_conversation_resource_upload(&store, &conv_id, &body) {
-                Ok(meta) => {
-                    reply_ok(req, &meta, crypto_tok);
-                }
-                Err(msg) => {
-                    reply_err_msg(req, 400, "invalid_resource", msg, crypto_tok);
-                }
+                Ok(meta) => reply_ok(req, &meta, crypto_tok),
+                Err(msg) => reply_err_msg(req, 400, "invalid_resource", msg, crypto_tok),
             }
         }
         (Method::Get, p)
             if p.starts_with("/api/chat/conversations/") && p.contains("/resources/") =>
         {
-            let rest = p.trim_start_matches("/api/chat/conversations/");
-            if let Some((raw_conv, raw_res)) = rest.split_once("/resources/") {
-                let conv_id = percent_decode_path(raw_conv);
-                let resource_id = percent_decode_path(raw_res);
-                let resources = collect_conversation_resources_raw(&store, &conv_id);
-                if let Some(found) = resources.into_iter().find(|r| {
-                    let candidates = [
-                        r.str_any(&["resourceId"]),
-                        r.str_any(&["id"]),
-                        r.str_any(&["resource_id"]),
-                        r.str_any(&["displayName"]),
-                        r.str_any(&["name"]),
-                    ];
-                    candidates.into_iter().flatten().any(|c| c == resource_id)
-                }) {
-                    let mime = found.str_any(&["mimeType", "mime_type"])
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("application/pdf");
-                    let display_name = found.str_any(&["displayName", "filename", "name"])
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or("document.pdf");
-                    if let Some(raw_bytes) = extract_resource_raw_bytes(&found) {
-                        let safe_name: String = display_name
-                            .chars()
-                            .filter(|c| *c != '"' && *c != '\\' && !c.is_control())
-                            .take(200)
-                            .collect();
-                        let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes())
-                            .unwrap_or_else(|_| {
-                                Header::from_bytes(
-                                    &b"Content-Type"[..],
-                                    &b"application/octet-stream"[..],
-                                )
-                                .unwrap()
-                            });
-                        let cd_val = format!("inline; filename=\"{safe_name}\"");
-                        let cd = Header::from_bytes(&b"Content-Disposition"[..], cd_val.as_bytes())
-                            .unwrap();
-                        let nosniff =
-                            Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..])
-                                .unwrap();
-                        let resp = Response::from_data(raw_bytes)
-                            .with_status_code(StatusCode(200))
-                            .with_header(ct)
-                            .with_header(cd)
-                            .with_header(nosniff);
-                        let _ = req.respond(resp);
-                    } else {
-                        reply_ok(req, &found, crypto_tok);
-                    }
-                } else {
-                    reply(req, 404, &json!({"error": "resource_not_found", "resource_id": resource_id}));
-                }
+            let Some((raw_conv, raw_res)) = p.trim_start_matches("/api/chat/conversations/").split_once("/resources/") else {
+                return reply_err(req, 404, "resource_not_found", crypto_tok);
+            };
+            let (conv_id, resource_id) = (percent_decode_path(raw_conv), percent_decode_path(raw_res));
+            let Some(found) = collect_conversation_resources_raw(&store, &conv_id).into_iter().find(|r| {
+                ["resourceId", "id", "resource_id", "displayName", "name"].iter().any(|k| r.str_any(&[*k]) == Some(resource_id.as_str()))
+            }) else {
+                return reply(req, 404, &json!({"error": "resource_not_found", "resource_id": resource_id}));
+            };
+            let mime = found.str_non_empty(&["mimeType", "mime_type"]).unwrap_or("application/pdf");
+            let display_name = found.str_non_empty(&["displayName", "filename", "name"]).unwrap_or("document.pdf");
+            if let Some(raw_bytes) = extract_resource_raw_bytes(&found) {
+                let safe_name: String = display_name.chars().filter(|c| *c != '"' && *c != '\\' && !c.is_control()).take(200).collect();
+                let ct = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes())
+                    .unwrap_or_else(|_| Header::from_bytes(&b"Content-Type"[..], &b"application/octet-stream"[..]).unwrap());
+                let cd = Header::from_bytes(&b"Content-Disposition"[..], format!("inline; filename=\"{safe_name}\"").as_bytes()).unwrap();
+                let nosniff = Header::from_bytes(&b"X-Content-Type-Options"[..], &b"nosniff"[..]).unwrap();
+                let _ = req.respond(Response::from_data(raw_bytes).with_status_code(StatusCode(200)).with_header(ct).with_header(cd).with_header(nosniff));
             } else {
-                reply_err(req, 404, "resource_not_found", crypto_tok);
+                reply_ok(req, &found, crypto_tok);
             }
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages/receipt") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/messages/receipt"),
-            );
-            let resp = handle_task_guidance_http(&store, host_id, &conv_id, &body, true);
-            reply_ok(req, &resp, crypto_tok);
+            let conv_id = conv_path_id(p, "/messages/receipt");
+            reply_ok(req, &handle_task_guidance_http(&store, host_id, &conv_id, &body, true), crypto_tok);
         }
         (Method::Post, p)
             if p.starts_with("/api/chat/conversations/") && p.ends_with("/messages") =>
         {
-            let conv_id = percent_decode_path(
-                p.trim_start_matches("/api/chat/conversations/")
-                    .trim_end_matches("/messages"),
-            );
-            let accepts_sse = header_value(&req, "accept")
-                .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+            let conv_id = conv_path_id(p, "/messages");
+            let accepts_sse = header_value(&req, "accept").is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
             let is_mobile = raw_path.starts_with("/api/mobile/");
             if is_assistant_journal_operation(&body) {
-                match handle_assistant_journal_http(&store, &suite, host_id, &body, is_mobile) {
-                    Ok(payload) => {
-                        reply_ok(req, &payload, crypto_tok);
-                    }
-                    Err((code, msg)) => {
-                        reply(req, 400, &json!({"error": code, "message": msg}));
-                    }
-                }
-                return;
+                return match handle_assistant_journal_http(&store, &suite, host_id, &body, is_mobile) {
+                    Ok(payload) => reply_ok(req, &payload, crypto_tok),
+                    Err((code, msg)) => reply(req, 400, &json!({"error": code, "message": msg})),
+                };
             }
             if body.str_any(&["operation"]) == Some("task_child_window") {
-                let child_conv_id = body
-                    .pointer("/destination/child_conversation_id")
+                let child_conv_id = body.pointer("/destination/child_conversation_id")
                     .or_else(|| body.pointer("/destination/childConversationID"))
                     .or_else(|| body.get("child_conversation_id"))
                     .or_else(|| body.get("conversation_id"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or(&conv_id);
+                    .and_then(Value::as_str).filter(|s| !s.trim().is_empty()).unwrap_or(&conv_id);
                 let query_args = json!({
                     "conversation_id": child_conv_id,
                     "before_ordinal": body.get("before_ordinal").cloned().unwrap_or(Value::Null),
                     "limit": body.get("limit").cloned().unwrap_or_else(|| json!(80))
                 });
-                match crate::daemon::dispatch_command(
-                    &store,
-                    &suite,
-                    "load_conversation_projection_window_v1",
-                    &query_args,
-                ) {
+                return match crate::daemon::dispatch_command(&store, &suite, "load_conversation_projection_window_v1", &query_args) {
                     Ok(window) => {
-                        let payload = if is_mobile
-                            || has_expected_host_id(&body)
-                            || is_paired_journal_operation(&body)
-                        {
+                        let payload = if is_mobile || has_expected_host_id(&body) || is_paired_journal_operation(&body) {
                             wrap_paired_envelope(&store, host_id, window)
-                        } else {
-                            window
-                        };
+                        } else { window };
                         reply_ok(req, &payload, crypto_tok);
                     }
-                    Err((code, msg)) => {
-                        reply(req, 400, &json!({"error": code, "message": msg}));
-                    }
-                }
-                return;
+                    Err((code, msg)) => reply(req, 400, &json!({"error": code, "message": msg})),
+                };
             }
             if is_task_guidance_post(&body, accepts_sse) {
-                let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"])
-                    .unwrap_or(false);
-                let resp =
-                    handle_task_guidance_http(&store, host_id, &conv_id, &body, receipt_only);
-                reply_ok(req, &resp, crypto_tok);
-                return;
+                let receipt_only = body.bool_any(&["receipt_only", "receiptOnly"]).unwrap_or(false);
+                return reply_ok(req, &handle_task_guidance_http(&store, host_id, &conv_id, &body, receipt_only), crypto_tok);
             }
             if is_messages_read_post_with_accept(&body, accepts_sse) {
                 let (messages, events) = reconstruct_v2_messages(&store, &conv_id);
-                let latest_seq = events
-                    .last()
-                    .and_then(|e| e.i64_any(&["seq"]))
-                    .unwrap_or(0);
-                let usage = session_usage_json(&store, &conv_id);
+                let latest_seq = events.last().and_then(|e| e.i64_any(&["seq"])).unwrap_or(0);
                 let inner = json!({
-                    "conversationId": conv_id,
-                    "messages": messages,
-                    "events": events,
-                    "usage": usage,
-                    "hasMore": false,
-                    "projectionRevision": 1,
-                    "eventSequence": latest_seq
+                    "conversationId": conv_id, "messages": messages, "events": events,
+                    "usage": session_usage_json(&store, &conv_id), "hasMore": false,
+                    "projectionRevision": 1, "eventSequence": latest_seq
                 });
-                let payload = wrap_paired_result(&store, host_id, &body, inner);
-                reply_ok(req, &payload, crypto_tok);
-                return;
+                return reply_ok(req, &wrap_paired_result(&store, host_id, &body, inner), crypto_tok);
             }
-            if let Some(perm) = body.str_any(&["permissionProfile", "permission_profile"])
-            {
+            if let Some(perm) = body.str_any(&["permissionProfile", "permission_profile"]) {
                 if let Err(err) = PermissionProfile::parse_strict(perm) {
-                    reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
-                    return;
+                    return reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                 }
             }
-            let store_c = store.clone();
-            let suite_c = Arc::clone(&suite);
-            let runtime_c = Arc::clone(conversation_runtime);
-            let browser_c = Arc::clone(browser_manager);
-            let mcp_c = Arc::clone(mcp_manager);
-            let pty_c = Arc::clone(pty_manager);
-            let shell_c = Arc::clone(shell_pipeline);
-            let subagent_c = Arc::clone(subagent_manager);
-            let host_id_c = host_id.clone();
-            let crypto_tok_owned = crypto_tok.map(ToString::to_string);
             // Native clients sign both the canonical and the /mobile alias routes.
             // A detached observer must not cancel a paired, Host-owned generation.
             let paired_mobile = req_authenticated && header_value(&req, "x-nola-mobile-auth").is_some();
             handle_sse_chat_turn(
-                req,
-                store_c,
-                suite_c,
-                runtime_c,
-                browser_c,
-                mcp_c,
-                pty_c,
-                shell_c,
-                subagent_c,
-                host_id_c,
-                conv_id,
-                body,
-                crypto_tok_owned,
-                paired_mobile,
-                plan_local_trust,
+                req, store.clone(), Arc::clone(&suite), Arc::clone(conversation_runtime),
+                Arc::clone(browser_manager), Arc::clone(mcp_manager), Arc::clone(pty_manager),
+                Arc::clone(shell_pipeline), Arc::clone(subagent_manager), host_id.clone(),
+                conv_id, body, crypto_tok.map(ToString::to_string), paired_mobile, plan_local_trust,
             );
         }
         (Method::Get, p)
@@ -4257,190 +3276,103 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Local Models (Real Hardware, Engine Probe, Process Lifecycle & Recommendations) ---
         (Method::Get, "/api/local-models") => {
-            let snapshot = crate::model_control::local::list_local_models_snapshot(&store, &suite);
-            reply(req, 200, &snapshot);
+            reply(req, 200, &crate::model_control::local::list_local_models_snapshot(&store, &suite));
         }
         (Method::Get, "/api/local-models/search") => {
-            let q = parse_query_str(query, "q")
-                .or_else(|| parse_query_str(query, "query"))
-                .unwrap_or_default();
+            let q = parse_query_str(query, "q").or_else(|| parse_query_str(query, "query")).unwrap_or_default();
             let eng = parse_query_str(query, "engine").unwrap_or_else(|| "llama.cpp".into());
             let mirror = parse_query_str(query, "mirror");
             match search_hub_models(&q, &eng, mirror.as_deref()) {
-                Ok(results) => {
-                    reply(req, 200,
-                    &json!({"ok": true, "query": q, "engine": eng, "results": results, "models": results}));
-                }
-                Err(e) => {
-                    reply(req, 400, &json!({"ok": false, "error": e}));
-                }
+                Ok(results) => reply(req, 200, &json!({"ok": true, "query": q, "engine": eng, "results": results, "models": results})),
+                Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
             }
         }
         (Method::Post, "/api/local-models/search") => {
-            let q = body.str_or(&["query", "q"], "");
-            let eng = body.str_or(&["engine"], "llama.cpp");
-            let src = body.str_or(&["source"], "huggingface");
-            let mirror = body.str_any(&["mirror", "mirror_base"]);
-            match crate::model_control::local::search_local_models_response(q, eng, src, mirror) {
-                Ok(payload) => {
-                    reply(req, 200, &payload);
-                }
-                Err(e) => {
-                    reply(req, 400, &json!({"ok": false, "error": e}));
-                }
+            let (q, eng, src) = (body.str_or(&["query", "q"], ""), body.str_or(&["engine"], "llama.cpp"), body.str_or(&["source"], "huggingface"));
+            match crate::model_control::local::search_local_models_response(q, eng, src, body.str_any(&["mirror", "mirror_base"])) {
+                Ok(payload) => reply(req, 200, &payload),
+                Err(e) => reply(req, 400, &json!({"ok": false, "error": e})),
             }
         }
         (Method::Get, "/api/local-models/hardware") => {
             let hw = probe_hardware();
-            reply(req, 200, &json!({
-                "hardware": hw,
-                "os": hw["os"],
-                "arch": hw["arch"],
-                "cpu": hw["cpu"],
-                "cores": hw["cores"],
-                "cpu_cores": hw["cpu_cores"],
-                "memoryBytes": hw["memoryBytes"],
-                "availableMemoryBytes": hw["availableMemoryBytes"],
-                "freeDiskBytes": hw["freeDiskBytes"],
-                "gpu": hw["gpu"],
-                "gpuMemoryBytes": hw["gpuMemoryBytes"],
-                "unifiedMemory": hw["unifiedMemory"]
-            }));
+            let mut out = hw.as_object().cloned().unwrap_or_default();
+            out.insert("hardware".into(), hw);
+            reply(req, 200, &Value::Object(out));
         }
         (Method::Get, "/api/local-models/engine-status") => {
             let eng = parse_query_str(query, "engine").unwrap_or_else(|| "llama.cpp".into());
             let st = probe_engine_status(&eng);
-            let ready = st.bool_any(&["ready"]).unwrap_or(false);
             reply(req, 200, &json!({
-                "engineStatus": st,
-                "ready": ready,
+                "engineStatus": st, "ready": st.bool_any(&["ready"]).unwrap_or(false),
                 "engines": ["llama.cpp", "ollama", "vllm", "mlx"]
             }));
         }
         (Method::Get, "/api/local-models/setup-engine/status") => {
             let setup_state = current_engine_setup_status();
-            let eng = parse_query_str(query, "engine")
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if setup_state.engine.trim().is_empty() {
-                        "llama.cpp".into()
-                    } else {
-                        setup_state.engine.clone()
-                    }
-                });
+            let eng = parse_query_str(query, "engine").filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| if setup_state.engine.trim().is_empty() { "llama.cpp".into() } else { setup_state.engine.clone() });
             let engine_status = probe_engine_status(&eng);
-            let ready = engine_status.bool_any(&["ready"]).unwrap_or(false);
             reply(req, 200, &json!({
-                "ok": true,
-                "ready": ready,
-                "engineSetup": setup_state,
-                "engineStatus": engine_status
+                "ok": true, "ready": engine_status.bool_any(&["ready"]).unwrap_or(false),
+                "engineSetup": setup_state, "engineStatus": engine_status
             }));
         }
         (Method::Post, "/api/local-models/setup-engine/cancel") => {
-            if !local_trust {
-                reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}));
-                return;
-            }
-            let setup_state = cancel_managed_engine_setup();
-            reply(req, 200, &json!({
-                "ok": true,
-                "cancelled": true,
-                "engineSetup": setup_state
-            }));
+            if !local_trust { return reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"})); }
+            reply(req, 200, &json!({"ok": true, "cancelled": true, "engineSetup": cancel_managed_engine_setup()}));
         }
         (Method::Post, "/api/local-models/setup-engine") => {
-            if !local_trust {
-                reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}));
-                return;
-            }
-            let eng = body.str_non_empty(&["engine"])
-                .unwrap_or("llama.cpp");
-            let opt_in = body.bool_any(&["opt_in_install", "optInInstall", "autoInstall"])
-                .unwrap_or(true);
-            let async_mode = body.bool_any(&["async", "asyncMode", "async_mode"])
-                .unwrap_or(true);
-            let variant = body
-                .str_non_empty(&["variant", "runtimeVariant", "runtime_variant"])
-                .map(ToString::to_string);
+            if !local_trust { return reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"})); }
+            let eng = body.str_non_empty(&["engine"]).unwrap_or("llama.cpp");
+            let opt_in = body.bool_any(&["opt_in_install", "optInInstall", "autoInstall"]).unwrap_or(true);
+            let async_mode = body.bool_any(&["async", "asyncMode", "async_mode"]).unwrap_or(true);
+            let variant = body.str_non_empty(&["variant", "runtimeVariant", "runtime_variant"]);
             if opt_in && async_mode {
-                let engine_setup = start_managed_engine_setup_async(eng, true, variant.as_deref());
+                let engine_setup = start_managed_engine_setup_async(eng, true, variant);
                 let engine_status = probe_engine_status(eng);
                 let ready = engine_status.bool_any(&["ready"]).unwrap_or(false);
                 let failed = engine_setup.status == "failed";
-                let status_code = if failed { 500 } else { 200 };
-                reply(req, status_code, &json!({
-                    "ok": !failed,
-                    "async": true,
-                    "ready": ready,
-                    "installed": ready,
-                    "error": engine_setup.error,
-                    "message": engine_setup.message,
-                    "engineSetup": engine_setup,
-                    "engineStatus": engine_status
+                return reply(req, if failed { 500 } else { 200 }, &json!({
+                    "ok": !failed, "async": true, "ready": ready, "installed": ready,
+                    "error": engine_setup.error, "message": engine_setup.message,
+                    "engineSetup": engine_setup, "engineStatus": engine_status
                 }));
-                return;
             }
-            let setup = run_engine_setup_with_opt_in_and_variant(eng, opt_in, variant.as_deref());
+            let setup = run_engine_setup_with_opt_in_and_variant(eng, opt_in, variant);
             let ready = setup.bool_any(&["ready"]).unwrap_or(false);
             let err_opt = setup.str_non_empty(&["error"]).map(ToString::to_string);
             let ok = err_opt.is_none() && (!opt_in || ready);
-            let status_code = if ok { 200 } else { 500 };
-            reply(req, status_code, &json!({
-                "ok": ok,
-                "ready": ready,
-                "installed": setup.bool_any(&["installed"]).unwrap_or(ready),
-                "error": err_opt,
-                "engineStatus": setup.get("status").cloned().unwrap_or(Value::Null),
+            reply(req, if ok { 200 } else { 500 }, &json!({
+                "ok": ok, "ready": ready, "installed": setup.bool_any(&["installed"]).unwrap_or(ready),
+                "error": err_opt, "engineStatus": setup.get("status").cloned().unwrap_or(Value::Null),
                 "engineSetup": current_engine_setup_status(),
                 "steps": setup.get("steps").cloned().unwrap_or_else(|| json!([])),
-                "message": setup.get("message").cloned().unwrap_or(Value::Null),
-                "setup": setup
+                "message": setup.get("message").cloned().unwrap_or(Value::Null), "setup": setup
             }));
         }
         (Method::Delete, "/api/local-models/engine-runtime") => {
-            if !local_trust {
-                reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"}));
-                return;
-            }
+            if !local_trust { return reply(req, 403, &json!({"ok": false, "code": "install_on_host", "error": "install_on_host"})); }
             let eng = parse_query_str(query, "engine")
                 .or_else(|| body.str_non_empty(&["engine"]).map(ToString::to_string))
                 .unwrap_or_else(|| "llama.cpp".into());
             match remove_managed_engine_runtime(&eng) {
-                Ok(status) => {
-                    let ready = status.bool_any(&["ready"]).unwrap_or(false);
-                    reply(req, 200, &json!({
-                        "ok": true,
-                        "removed": true,
-                        "engine": status.get("engine").cloned().unwrap_or_else(|| json!(eng)),
-                        "ready": ready,
-                        "engineStatus": status
-                    }));
-                }
-                Err(err) => {
-                    reply(req, 400, &json!({
-                        "ok": false,
-                        "removed": false,
-                        "error": err
-                    }));
-                }
+                Ok(status) => reply(req, 200, &json!({
+                    "ok": true, "removed": true, "engine": status.get("engine").cloned().unwrap_or_else(|| json!(eng)),
+                    "ready": status.bool_any(&["ready"]).unwrap_or(false), "engineStatus": status
+                })),
+                Err(err) => reply(req, 400, &json!({"ok": false, "removed": false, "error": err})),
             }
         }
         (Method::Post, "/api/local-models/install-plan") => {
-            match crate::model_control::local::start_local_model_install_plan(&store, &suite, &body) {
-                Ok(payload) => {
-                    reply(req, 200, &payload);
-                }
-                Err((status, payload)) => {
-                    reply(req, status, &payload);
-                }
-            }
+            let (s, p) = match crate::model_control::local::start_local_model_install_plan(&store, &suite, &body) {
+                Ok(p) => (200, p), Err(e) => e,
+            };
+            reply(req, s, &p);
         }
         (Method::Post, "/api/local-models/cancel") => {
-            let dl_id = body
-                .str_non_empty(&["id", "downloadId", "download_id"])
-                .map(ToString::to_string);
-            match ModelDownloadManager::global().cancel_download(&store, dl_id.as_deref()) {
+            let dl_id = body.str_non_empty(&["id", "downloadId", "download_id"]);
+            match ModelDownloadManager::global().cancel_download(&store, dl_id) {
                 Ok(res) => {
                     let mut updated = ModelDownloadManager::global().current_status(&store);
                     enrich_download_status_json(&store, &mut updated);
@@ -4448,95 +3380,45 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
                 Err(e) => {
                     let lower = e.to_ascii_lowercase();
-                    let status = if lower.contains("not found")
-                        || lower.contains("invalid")
-                        || lower.contains("no active")
-                    {
-                        400
-                    } else {
-                        500
-                    };
+                    let status = if lower.contains("not found") || lower.contains("invalid") || lower.contains("no active") { 400 } else { 500 };
                     reply(req, status, &json!({"ok": false, "cancelled": false, "error": e}));
                 }
             }
         }
         (Method::Post, "/api/local-models/recommend") => {
-            let rec = crate::model_control::local::recommend_local_models_response(&body);
-            reply_ok(req, &rec, crypto_tok);
+            reply_ok(req, &crate::model_control::local::recommend_local_models_response(&body), crypto_tok);
         }
         (Method::Post, p) if p.starts_with("/api/local-models/") && p.ends_with("/start") => {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/local-models/")
-                    .trim_end_matches("/start"),
-            );
-            match crate::model_control::local::start_local_model(&suite, &id, &body) {
-                Ok(payload) => {
-                    reply(req, 200, &payload);
-                }
-                Err((status, payload)) => {
-                    reply(req, status, &payload);
-                }
-            }
+            let id = strip_id(p, "/api/local-models/", "/start");
+            let (s, p) = match crate::model_control::local::start_local_model(&suite, &id, &body) { Ok(p) => (200, p), Err(e) => e };
+            reply(req, s, &p);
         }
         (Method::Post, p) if p.starts_with("/api/local-models/") && p.ends_with("/stop") => {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/local-models/")
-                    .trim_end_matches("/stop"),
-            );
+            let id = strip_id(p, "/api/local-models/", "/stop");
             match LocalModelProcessManager::global().stop_local_model(&id) {
-                Ok(res) => {
-                    reply(req, 200, &json!({"ok": true, "result": res}));
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"ok": false, "error": e}));
-                }
+                Ok(res) => reply(req, 200, &json!({"ok": true, "result": res})),
+                Err(e) => reply(req, 500, &json!({"ok": false, "error": e})),
             }
         }
         (Method::Post, p) if p.starts_with("/api/local-models/") && p.ends_with("/select") => {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/local-models/")
-                    .trim_end_matches("/select"),
-            );
-            match crate::model_control::local::select_local_model(&store, &suite, &id, &body) {
-                Ok(payload) => {
-                    reply(req, 200, &payload);
-                }
-                Err((status, payload)) => {
-                    reply(req, status, &payload);
-                }
-            }
+            let id = strip_id(p, "/api/local-models/", "/select");
+            let (s, p) = match crate::model_control::local::select_local_model(&store, &suite, &id, &body) { Ok(p) => (200, p), Err(e) => e };
+            reply(req, s, &p);
         }
         (Method::Post, p) | (Method::Patch, p)
             if p.starts_with("/api/local-models/") && p.ends_with("/configuration") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/local-models/")
-                    .trim_end_matches("/configuration"),
-            );
-            match crate::model_control::local::update_local_model_configuration(
-                &store, &suite, &id, &body,
-            ) {
-                Ok(updated) => {
-                    reply(req, 200, &json!({"ok": true, "model": updated}));
-                }
-                Err((status, payload)) => {
-                    reply(req, status, &payload);
-                }
+            let id = strip_id(p, "/api/local-models/", "/configuration");
+            match crate::model_control::local::update_local_model_configuration(&store, &suite, &id, &body) {
+                Ok(updated) => reply(req, 200, &json!({"ok": true, "model": updated})),
+                Err((s, p)) => reply(req, s, &p),
             }
         }
         (Method::Delete, p)
             if p.starts_with("/api/local-models/") && p.ends_with("/installation") =>
         {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/local-models/")
-                    .trim_end_matches("/installation"),
-            );
-            let deleted = delete_local_model_installation(
-                &store,
-                &suite,
-                &id,
-                &managed_local_models_dir(),
-            );
+            let id = strip_id(p, "/api/local-models/", "/installation");
+            let deleted = delete_local_model_installation(&store, &suite, &id, &managed_local_models_dir());
             reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
 
@@ -4544,48 +3426,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Get, "/api/model-connections") => {
             let inventory = build_model_connections_inventory(&store, &suite);
             reply_ok(req, &inventory, crypto_tok);
-        }
-        (Method::Post, "/api/model-connections/discover") => {
-            let conn_id = body.str_or(&["connection_id", "connectionId"], "");
-            let cfg = load_active_config(&store);
-            let allow_meta_refresh = cfg.network_policy.as_deref() != Some("deny");
-            if let Some(conn) = cfg.llm.connections.iter().find(|c| c.id == conn_id) {
-                match crate::model_control::discovery::discover(conn, allow_meta_refresh) {
-                    Ok((_, rows)) => {
-                        let models: Vec<_> = rows.iter().map(|row| &row["model_id"]).collect();
-                        if let Err(err) = crate::model_control::discovery::save_discovered(&store, conn, &rows) {
-                            if err == "revision_conflict" { reply_err(req, 409, "revision_conflict", crypto_tok); }
-                            else { reply_err(req, 500, "storage_error", crypto_tok); }
-                            return;
-                        }
-                        let inventory = build_model_connections_inventory(&store, &suite);
-                        reply(req, 200, &json!({
-                            "ok": true,
-                            "connection_id": conn_id,
-                            "models": models,
-                            "inventory": inventory
-                        }));
-                    }
-                    Err(err) => {
-                        let status = if err.contains("empty") || err.contains("invalid") {
-                            400
-                        } else {
-                            502
-                        };
-                        reply(req, status, &json!({
-                            "ok": false,
-                            "error": "model_discovery_failed",
-                            "message": err,
-                            "connection_id": conn_id
-                        }));
-                    }
-                }
-            } else {
-                reply(req, 404, &json!({"error": "connection_not_found", "connection_id": conn_id}));
-            }
-        }
-        (Method::Post, "/api/model-connections/discover/cancel") => {
-            reply(req, 200, &json!({"cancelled": true}));
         }
         (Method::Post, "/api/model-connections") => {
             let cmd_type = body.str_or(&["type"], "");
@@ -4633,30 +3473,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             let inventory = build_model_connections_inventory(&store, &suite);
             reply_ok(req, &inventory, crypto_tok);
         }
-        (Method::Post, "/api/model-connections/kimi-login/owners")
-        | (Method::Post, "/api/model-connections/opencode-login/owners")
-        | (Method::Get, "/api/model-connections/source-login/status")
-        | (Method::Post, "/api/model-connections/source-login/start")
-        | (Method::Post, "/api/model-connections/source-login/status")
-        | (Method::Post, "/api/model-connections/source-login/cancel")
-        | (Method::Post, "/api/model-connections/source-accounts/bind")
-        | (Method::Post, "/api/model-connections/source-accounts/refresh")
-        | (Method::Get, "/api/model-connections/kimi-login/status")
-        | (Method::Post, "/api/model-connections/kimi-login/connect")
-        | (Method::Post, "/api/model-connections/kimi-login/start")
-        | (Method::Post, "/api/model-connections/kimi-login/status")
-        | (Method::Post, "/api/model-connections/kimi-login/cancel")
-        | (Method::Get, "/api/model-connections/opencode-login/inspect")
-        | (Method::Get, "/api/model-connections/opencode-login/callback")
-        | (Method::Post, "/api/model-connections/opencode-login/connect")
-        | (Method::Post, "/api/model-connections/opencode-login/inspect")
-        | (Method::Post, "/api/model-connections/opencode-login/authorize")
-        | (Method::Post, "/api/model-connections/opencode-login/callback")
-        | (Method::Post, "/api/model-connections/opencode-login/forget") => {
-            let (status, payload) =
-                handle_source_oauth_route(&store, &suite, oauth_flows, path, query, &body);
-            reply(req, status, &payload);
-        }
         (Method::Post, "/api/model-connections/probe") => {
             let probe_res = run_real_model_connection_probe(&store, &suite, &body);
             let ok = probe_res.get("ok").and_then(Value::as_bool).unwrap_or(false);
@@ -4680,20 +3496,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 }
             };
             reply(req, status, &probe_res);
-        }
-        (Method::Post, "/api/model-import/plan") => {
-            let (status, payload) =
-                handle_web_model_import_plan(&store, &state.import_plans, &body, is_sensitive_local_path);
-            reply(req, status, &payload);
-        }
-        (Method::Post, "/api/model-import/commit") => {
-            let (status, payload) = handle_web_model_import_commit(
-                &store,
-                &state.import_plans,
-                &body,
-                sync_web_model_profiles_cache,
-            );
-            reply(req, status, &payload);
         }
         (Method::Post, p) if p.starts_with("/api/model-endpoints/") && p.ends_with("/discover") => {
             let ep_id = percent_decode_path(
@@ -4748,73 +3550,6 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((status, payload)) => reply(req, status, &payload),
             }
-        }
-        (Method::Get, "/api/model-gateway/clients") => {
-            let clients = store
-                .get_kv("model_gateway_clients")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| json!([]));
-            reply_ok(req, &clients, crypto_tok);
-        }
-        (Method::Post, "/api/model-gateway/clients/plan") => {
-            let source = body.str_or(&["source"], "open_code");
-            let path_str = body.str_or(&["path"], "")
-                .trim();
-            let model_id = body.str_or(&["model_id"], "");
-            let plan_id = new_id();
-            let expires_at_ms = now_ms().saturating_add(300_000);
-            let plan = json!({
-                "plan_id": plan_id,
-                "source": source,
-                "path": path_str,
-                "model_id": model_id,
-                "owned_fields": ["base_url", "api_key", "model"],
-                "expires_at_ms": expires_at_ms
-            });
-            let _ = store.set_kv(&format!("gateway_client_plan:{plan_id}"), &plan);
-            reply_ok(req, &plan, crypto_tok);
-        }
-        (Method::Post, "/api/model-gateway/clients/commit") => {
-            let plan_id = body.str_or(&["plan_id"], "");
-            let Some(plan) = store
-                .get_kv(&format!("gateway_client_plan:{plan_id}"))
-                .ok()
-                .flatten()
-            else {
-                reply_err(req, 404, "gateway_client_plan_not_found", crypto_tok);
-                return;
-            };
-            let receipt = json!({
-                "receipt_id": new_id(),
-                "source": plan.get("source").cloned().unwrap_or_else(|| json!("open_code")),
-                "path": plan.get("path").cloned().unwrap_or_else(|| json!("")),
-                "model_id": plan.get("model_id").cloned().unwrap_or_else(|| json!("")),
-                "owned_fields": plan.get("owned_fields").cloned().unwrap_or_else(|| json!(["base_url", "api_key", "model"]))
-            });
-            let mut clients: Vec<Value> = store
-                .get_kv("model_gateway_clients")
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            clients.push(receipt.clone());
-            let _ = store.set_kv("model_gateway_clients", &Value::Array(clients));
-            reply_ok(req, &receipt, crypto_tok);
-        }
-        (Method::Post, "/api/model-gateway/clients/disconnect") => {
-            let receipt_id = body.str_or(&["receipt_id"], "");
-            let mut clients: Vec<Value> = store
-                .get_kv("model_gateway_clients")
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            let before = clients.len();
-            clients.retain(|c| c.str_any(&["receipt_id"]) != Some(receipt_id));
-            let removed = clients.len() < before;
-            let _ = store.set_kv("model_gateway_clients", &Value::Array(clients));
-            reply(req, 200, &json!({"ok": true, "disconnected": removed, "receipt_id": receipt_id}));
         }
         (Method::Get, "/api/model-gateway/access") => {
             let access = store
@@ -4881,74 +3616,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
 
         // --- Agent Settings, Tools, Defaults & Permission Rules ---
-        (Method::Get, "/api/agent/settings") => {
+        (Method::Get, "/api/agent/settings") | (Method::Post, "/api/agent/settings") => {
             let expected_host = header_value(&req, "x-nola-expected-host-id")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| {
-                    parse_query_str(query, "expected_host_id")
-                        .or_else(|| parse_query_str(query, "expectedHostId"))
-                        .filter(|s| !s.trim().is_empty())
-                });
-            if let Some(exp) = expected_host {
-                if exp != host_id.as_str() {
-                    reply(req, 403, &json!({
-                        "error": "host_identity_mismatch",
-                        "source_host_id": host_id
-                    }));
-                    return;
-                }
+                .map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string)
+                .or_else(|| parse_query_str(query, "expected_host_id").or_else(|| parse_query_str(query, "expectedHostId")).filter(|s| !s.trim().is_empty()))
+                .or_else(|| (method == Method::Post).then(|| body.str_non_empty(&["expected_host_id", "expectedHostId"]).map(ToString::to_string)).flatten());
+            if expected_host.as_deref().is_some_and(|exp| exp != host_id.as_str()) {
+                return reply(req, 403, &json!({"error": "host_identity_mismatch", "source_host_id": host_id}));
             }
-            let force_refresh = parse_query_str(query, "refresh")
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-            reply(req, 200, &cached_agent_settings_snapshot(&store, &suite, force_refresh));
-        }
-        (Method::Post, "/api/agent/settings") => {
-            let expected_host = header_value(&req, "x-nola-expected-host-id")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .or_else(|| {
-                    parse_query_str(query, "expected_host_id")
-                        .or_else(|| parse_query_str(query, "expectedHostId"))
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .or_else(|| {
-                    body.str_non_empty(&["expected_host_id", "expectedHostId"])
-                        .map(ToString::to_string)
-                });
-            if let Some(exp) = expected_host {
-                if exp != host_id.as_str() {
-                    reply(req, 403, &json!({
-                        "error": "host_identity_mismatch",
-                        "source_host_id": host_id
-                    }));
-                    return;
-                }
+            if method == Method::Get {
+                let force_refresh = parse_query_str(query, "refresh").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                return reply(req, 200, &cached_agent_settings_snapshot(&store, &suite, force_refresh));
             }
             for key in ["permission_profile", "permissionProfile"] {
                 if let Some(raw_val) = body.get(key) {
                     let Some(perm) = raw_val.as_str() else {
-                        reply(req, 400, &json!({
-                            "error": "invalid_permission_profile",
-                            "message": format!("{key} must be a string ('workspace_auto', 'cautious', or 'allow_all')")
-                        }));
-                        return;
+                        return reply(req, 400, &json!({"error": "invalid_permission_profile", "message": format!("{key} must be a string ('workspace_auto', 'cautious', or 'allow_all')")}));
                     };
                     if let Err(err) = PermissionProfile::parse_strict(perm) {
-                        reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
-                        return;
+                        return reply_err_msg(req, 400, "invalid_permission_profile", err, crypto_tok);
                     }
                 }
             }
             let skill_changes = if body.get("skills").is_some() || body.get("disabled_skills").is_some() {
                 match nola_modules::skills::SkillChanges::prepare(&suite, &body) {
                     Ok(changes) => Some(changes),
-                    Err(code) => {
-                        reply(req, if code == "skill_settings_conflict" { 409 } else { 400 }, &json!({"error":code}));
-                        return;
-                    }
+                    Err(code) => return reply(req, if code == "skill_settings_conflict" { 409 } else { 400 }, &json!({"error": code})),
                 }
             } else { None };
             let mut mcp = match body.get("mcp_servers") {
@@ -4959,64 +3652,41 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         let row = crate::mcp_control::parse_mcp_record(v, None).ok()?;
                         seen.insert(row.config.id.clone()).then_some(row)
                     }).collect::<Option<Vec<_>>>());
-                    if parsed.is_none() {
-                        reply_err(req, 400, "invalid_mcp_servers", crypto_tok);
-                        return;
-                    }
+                    if parsed.is_none() { return reply_err(req, 400, "invalid_mcp_servers", crypto_tok); }
                     parsed
                 }
             };
             if let Some(raw_default) = body.get("default_workspace_dir") {
                 if let Some(s) = raw_default.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     if let Err((code, message)) = crate::web_api::validate_host_shared_root_candidate(s) {
-                        let status = if code == "sensitive_workspace_path" { 403 } else { 400 };
-                        reply(req, status, &json!({"error": code, "message": message}));
-                        return;
+                        return reply(req, workspace_err_status(code), &json!({"error": code, "message": message}));
                     }
                 } else if !raw_default.is_null() && !raw_default.is_string() {
-                    reply_err_msg(req, 400, "invalid_workspace_path", "default_workspace_dir must be a string or null", crypto_tok);
-                    return;
+                    return reply_err_msg(req, 400, "invalid_workspace_path", "default_workspace_dir must be a string or null", crypto_tok);
                 }
             }
-            let validated_shared_roots: Option<Vec<String>> = if let Some(raw_roots) =
-                body.val_any(&["shared_root_dirs", "allowed_dirs"])
-            {
+            let validated_shared_roots: Option<Vec<String>> = if let Some(raw_roots) = body.val_any(&["shared_root_dirs", "allowed_dirs"]) {
                 let Some(arr) = raw_roots.as_array() else {
-                    reply_err_msg(req, 400, "invalid_shared_root_dirs", "shared_root_dirs must be an array of directory paths", crypto_tok);
-                    return;
+                    return reply_err_msg(req, 400, "invalid_shared_root_dirs", "shared_root_dirs must be an array of directory paths", crypto_tok);
                 };
                 let mut out = Vec::new();
-                for item in arr {
-                    let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
+                for s in arr.iter().filter_map(|item| item.as_str().map(str::trim).filter(|s| !s.is_empty())) {
                     match crate::web_api::validate_host_shared_root_candidate(s) {
                         Ok(canon) => {
                             let p = canon.display().to_string();
-                            if !out.contains(&p) {
-                                out.push(p);
-                            }
+                            if !out.contains(&p) { out.push(p); }
                         }
-                        Err((code, message)) => {
-                            let status = if code == "sensitive_workspace_path" { 403 } else { 400 };
-                            reply(req, status, &json!({"error": code, "message": message}));
-                            return;
-                        }
+                        Err((code, message)) => return reply(req, workspace_err_status(code), &json!({"error": code, "message": message})),
                     }
                 }
                 Some(out)
-            } else {
-                None
-            };
-            let mut changed_servers = Vec::new();
-            let mut removed_servers = Vec::new();
+            } else { None };
+            let (mut changed_servers, mut removed_servers) = (Vec::new(), Vec::new());
             let saved = store.with_write_tx(|tx| {
                 let mut merged = tx.get_kv("agent_settings")?.unwrap_or_else(|| json!({}));
                 if let (Some(dst), Some(src)) = (merged.as_object_mut(), body.as_object()) {
                     for (key, value) in src {
-                        if !key.ends_with("_baseline")
-                            && !matches!(key.as_str(), "mcp_servers" | "skills" | "expected_host_id")
-                        {
+                        if !key.ends_with("_baseline") && !matches!(key.as_str(), "mcp_servers" | "skills" | "expected_host_id") {
                             dst.insert(key.clone(), value.clone());
                         }
                     }
@@ -5025,46 +3695,27 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                         dst.insert("allowed_dirs".into(), json!(roots));
                     }
                 }
-                let current = if mcp.is_some() || body.get("mcp_baseline").is_some() {
-                    tx.mcp_records()?
-                } else { Vec::new() };
-                if let Some(baseline) = body.get("mcp_baseline") {
-                    if !mcp_baseline_matches(baseline, &current) {
-                        return Ok(Some("mcp_settings_conflict"));
-                    }
+                let current = if mcp.is_some() || body.get("mcp_baseline").is_some() { tx.mcp_records()? } else { Vec::new() };
+                if body.get("mcp_baseline").is_some_and(|b| !mcp_baseline_matches(b, &current)) {
+                    return Ok(Some("mcp_settings_conflict"));
                 }
                 if let Some(entries) = &mcp {
                     for row in entries {
-                        if tx.mcp_deleted(&row.config.id)? {
-                            return Ok(Some("mcp_settings_conflict"));
-                        }
+                        if tx.mcp_deleted(&row.config.id)? { return Ok(Some("mcp_settings_conflict")); }
                     }
                 }
                 if let Some(changes) = skill_changes {
-                    if !changes.apply(tx, &mut merged)? {
-                        return Ok(Some("skill_settings_conflict"));
-                    }
+                    if !changes.apply(tx, &mut merged)? { return Ok(Some("skill_settings_conflict")); }
                 }
                 if let Some(entries) = &mut mcp {
                     (changed_servers, removed_servers) = replace_settings_mcp_servers(tx, entries, &current)?;
                 }
-                if let Some(obj) = merged.as_object_mut() {
-                    obj.remove("uploaded_skills");
-                }
-                let auto_recall_sync = body
-                    .bool_any(&[
-                        "auto_recall_memory",
-                        "auto_recall_memory_default",
-                        "memory_auto_recall",
-                    ]);
-                if let Some(enabled) = auto_recall_sync {
+                if let Some(obj) = merged.as_object_mut() { obj.remove("uploaded_skills"); }
+                if let Some(enabled) = body.bool_any(&["auto_recall_memory", "auto_recall_memory_default", "memory_auto_recall"]) {
                     merged["auto_recall_memory"] = json!(enabled);
                     tx.set_kv("assistant_memory_default", &json!({"enabled": enabled}))?;
                 }
-                if let Some(ret_val) = body
-                    .get("retrieval_default")
-                    .or_else(|| body.get("retrieval_enabled"))
-                {
+                if let Some(ret_val) = body.get("retrieval_default").or_else(|| body.get("retrieval_enabled")) {
                     if let Some(enabled) = ret_val.as_bool() {
                         tx.set_kv("assistant_retrieval_default", &json!({"enabled": enabled}))?;
                     } else if ret_val.is_object() {
@@ -5079,65 +3730,28 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 tx.set_kv("agent_settings", &merged)?;
                 Ok(None)
             });
-            if let Ok(Some(code)) = saved {
-                reply(req, 409, &json!({"error":code}));
-                return;
+            match saved {
+                Ok(Some(code)) => return reply(req, 409, &json!({"error": code})),
+                Err(e) => return reply_err_msg(req, 500, "settings_write_failed", e.to_string(), crypto_tok),
+                Ok(None) => {}
             }
-            if let Err(e) = saved {
-                reply_err_msg(req, 500, "settings_write_failed", e.to_string(), crypto_tok);
-                return;
-            }
-            for id in removed_servers {
-                mcp_manager.disconnect(&id);
-            }
-            for id in changed_servers {
-                mcp_manager.evict(&id);
-            }
+            for id in removed_servers { mcp_manager.disconnect(&id); }
+            for id in changed_servers { mcp_manager.evict(&id); }
             invalidate_agent_settings_cache(&store, &suite.workspace_root);
             reply(req, 200, &build_agent_settings_snapshot(&store, &suite));
         }
         (Method::Get, "/api/security/policy") => {
-            let cfg = load_active_config(&store);
-            let snap = crate::security_policy::load_security_policy(&store, &cfg);
-            let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-            reply_ok(req, &val, crypto_tok);
+            core_err_msg(req, "security_policy_get", json!({}));
         }
         (Method::Patch, "/api/security/policy") | (Method::Post, "/api/security/policy") => {
-            match crate::security_policy::patch_security_policy(&store, &body) {
-                Ok(snap) => {
-                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-                    reply_ok(req, &val, crypto_tok);
-                }
-                Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
-                    reply_err_msg(req, status, code, message, crypto_tok);
-                }
-            }
+            core_err_msg(req, "security_policy_patch", body);
         }
         (Method::Delete, "/api/security/policy/rules") => {
-            match crate::security_policy::revoke_permission_rule(&store, None) {
-                Ok(snap) => {
-                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-                    reply_ok(req, &val, crypto_tok);
-                }
-                Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
-                    reply_err_msg(req, status, code, message, crypto_tok);
-                }
-            }
+            core_err_msg(req, "security_policy_revoke_rule", json!({}));
         }
         (Method::Delete, p) if p.starts_with("/api/security/policy/rules/") => {
             let rule_id = percent_decode_path(p.trim_start_matches("/api/security/policy/rules/"));
-            match crate::security_policy::revoke_permission_rule(&store, Some(&rule_id)) {
-                Ok(snap) => {
-                    let val = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
-                    reply_ok(req, &val, crypto_tok);
-                }
-                Err((code, message)) => {
-                    let status = if code == "storage_error" { 500 } else { 400 };
-                    reply_err_msg(req, status, code, message, crypto_tok);
-                }
-            }
+            core_err_msg(req, "security_policy_revoke_rule", json!({"rule_id": rule_id}));
         }
         (Method::Get, "/api/agent/permission_rules") => {
             let rules = store
@@ -5220,44 +3834,31 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"skills": skills}));
         }
         (Method::Get, "/api/skills/github/search") => {
-            let q = parse_query_str(query, "q")
-                .or_else(|| parse_query_str(query, "query"))
-                .unwrap_or_default();
+            let q = parse_query_str(query, "q").or_else(|| parse_query_str(query, "query")).unwrap_or_default();
             let trimmed_q = q.trim();
             if trimmed_q.is_empty() {
-                let _ = respond_api_json(req, 400, &json!({"ok": false, "error": "invalid_argument", "message": "query parameter 'q' must not be empty"}), crypto_tok);
-                return;
+                return reply(req, 400, &json!({"ok": false, "error": "invalid_argument", "message": "query parameter 'q' must not be empty"}));
             }
             let limit = parse_query_str(query, "limit").and_then(|s| s.parse::<usize>().ok());
             match crate::daemon::github_skills_search(&store, trimmed_q, limit) {
                 Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((code, message)) => {
-                    let status = match code {
-                        "invalid_argument" => 400,
-                        "network_denied" => 403,
-                        _ => 502,
-                    };
+                    let status = match code { "invalid_argument" => 400, "network_denied" => 403, _ => 502 };
                     reply(req, status, &json!({"ok": false, "error": code, "message": message}));
                 }
             }
         }
         (Method::Post, "/api/skills/github/install") => {
             let Some(source) = body.str_non_empty(&["source", "repo", "url"]) else {
-                let _ = respond_api_json(req, 400, &json!({"ok": false, "error": "invalid_source", "message": "missing 'source' (owner/repo or https://github.com/...)"}), crypto_tok);
-                return;
+                return reply(req, 400, &json!({"ok": false, "error": "invalid_source", "message": "missing 'source' (owner/repo or https://github.com/...)"}));
             };
-            let skill_path = body.str_any(&["skill_path", "skillPath"]);
-            let git_ref = body.str_any(&["ref", "branch"]);
-            let name = body.str_any(&["name"]);
-            match crate::daemon::github_skills_install(&store, &suite, source, skill_path, git_ref, name) {
+            match crate::daemon::github_skills_install(&store, &suite, source, body.str_any(&["skill_path", "skillPath"]), body.str_any(&["ref", "branch"]), body.str_any(&["name"])) {
                 Ok(payload) => reply_ok(req, &payload, crypto_tok),
                 Err((code, message)) => {
                     let status = match code {
                         "invalid_source" | "invalid_path" | "invalid_ref" | "invalid_name"
                         | "invalid_manifest_json" | "invalid_manifest_files" | "symlink_rejected" => 400,
-                        "network_denied" => 403,
-                        "write_error" => 500,
-                        _ => 502,
+                        "network_denied" => 403, "write_error" => 500, _ => 502,
                     };
                     reply(req, status, &json!({"ok": false, "error": code, "message": message}));
                 }
@@ -5328,83 +3929,46 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             }
         }
         (Method::Get, "/api/memory/core-profile") => {
-            let built = nola_modules::memory::build_core_profile_block(&store, None, false, 400);
-            let (profile_text, items) = match built {
-                Some((text, recs)) => (text, recs),
-                None => (String::new(), Vec::new()),
-            };
-            reply(req, 200, &json!({
-                "ok": true,
-                "profileText": profile_text,
-                "count": items.len(),
-                "items": items
-            }));
+            let (profile_text, items) = nola_modules::memory::build_core_profile_block(&store, None, false, 400)
+                .unwrap_or_else(|| (String::new(), Vec::new()));
+            reply(req, 200, &json!({"ok": true, "profileText": profile_text, "count": items.len(), "items": items}));
         }
         (Method::Post, "/api/memory/consolidate") => {
             match nola_modules::memory::MemoryWorker::run_sleep_consolidation(&store) {
-                Ok(report) => {
-                    reply(req, 200, &json!({
-                        "ok": true,
-                        "backfilledEmbeddings": report.backfilled_embeddings,
-                        "mergedDuplicates": report.merged_duplicates,
-                        "promotedCoreProfile": report.promoted_core_profile
-                    }));
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"error": e}));
-                }
+                Ok(r) => reply(req, 200, &json!({
+                    "ok": true, "backfilledEmbeddings": r.backfilled_embeddings,
+                    "mergedDuplicates": r.merged_duplicates, "promotedCoreProfile": r.promoted_core_profile
+                })),
+                Err(e) => reply(req, 500, &json!({"error": e})),
             }
         }
         (Method::Get, p) if p.starts_with("/api/memory/") && p.ends_with("/history") => {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/memory/")
-                    .trim_end_matches("/history"),
-            );
+            let id = strip_id(p, "/api/memory/", "/history");
             let history = nola_modules::memory::get_memory_history_chain(&store, &id);
-            reply(req, 200, &json!({
-                "ok": true,
-                "id": id,
-                "count": history.len(),
-                "history": history
-            }));
+            reply(req, 200, &json!({"ok": true, "id": id, "count": history.len(), "history": history}));
         }
         (Method::Get, "/api/memory") => {
             let q = parse_query_str(query, "q").unwrap_or_default();
-            let (records, items) = match crate::memory_control::active_memories(&store, &q) {
-                Ok(projected) => projected,
-                Err(error) => return reply(req, 500, &json!({"error":error.to_string()})),
-            };
-            reply(req, 200, &json!({
-                "type": "memory_records",
-                "limit": records.len().max(2000),
-                "records": records,
-                "items": items
-            }));
+            match crate::memory_control::active_memories(&store, &q) {
+                Ok((records, items)) => reply(req, 200, &json!({"type": "memory_records", "limit": records.len().max(2000), "records": records, "items": items})),
+                Err(error) => reply(req, 500, &json!({"error": error.to_string()})),
+            }
         }
         (Method::Post, "/api/memory") => {
             let op = body.str_or(&["operation"], "create");
             let kind = match op {
-                "create" => "memory_created",
-                "promote" => "memory_promoted",
-                "revise" => "memory_revised",
+                "create" => "memory_created", "promote" => "memory_promoted", "revise" => "memory_revised",
                 _ => return reply_err(req, 400, "invalid_argument", crypto_tok),
             };
             match crate::memory_control::edit(&store, op, &body, &Value::Null, None) {
                 Ok((item, meta)) => {
                     let record = crate::memory_control::memory_record(&item, meta.as_ref());
-                    let mut result = json!({"type":kind,"record":record,"ok":true,"item":item});
-                    if op == "revise" {
-                        result["previous_id"] = body.get("id").unwrap_or(&body["draft"]["id"]).clone();
-                    }
+                    let mut result = json!({"type": kind, "record": record, "ok": true, "item": item});
+                    if op == "revise" { result["previous_id"] = body.get("id").unwrap_or(&body["draft"]["id"]).clone(); }
                     reply(req, 200, &result);
                 }
                 Err((code, message)) => {
-                    let status = match code {
-                        "memory_snapshot_conflict" => 409,
-                        "memory_not_found" => 404,
-                        "invalid_argument" => 400,
-                        _ => 500,
-                    };
+                    let status = match code { "memory_snapshot_conflict" => 409, "memory_not_found" => 404, "invalid_argument" => 400, _ => 500 };
                     reply_err_msg(req, status, code, message, crypto_tok);
                 }
             }
@@ -5412,14 +3976,10 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         (Method::Delete, p) if p.starts_with("/api/memory/") => {
             let id = percent_decode_path(p.trim_start_matches("/api/memory/"));
             let expected = parse_query_str(query, "expected_updated_at");
-            match crate::memory_control::delete(&store, &id, &[&json!({"expected_updated_at":expected})]) {
-                Ok(deleted) => reply(req, 200, &json!({"type":"memory_deleted","ok":true,"deleted":deleted,"id":id})),
+            match crate::memory_control::delete(&store, &id, &[&json!({"expected_updated_at": expected})]) {
+                Ok(deleted) => reply(req, 200, &json!({"type": "memory_deleted", "ok": true, "deleted": deleted, "id": id})),
                 Err((code, message)) => {
-                    let status = match code {
-                        "memory_snapshot_conflict" => 409,
-                        "invalid_argument" => 400,
-                        _ => 500,
-                    };
+                    let status = match code { "memory_snapshot_conflict" => 409, "invalid_argument" => 400, _ => 500 };
                     reply_err_msg(req, status, code, message, crypto_tok);
                 }
             }
@@ -5502,6 +4062,7 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 .collect();
             reply(req, 200, &json!({
                 "actions": actions,
+                "automations": actions,
                 "executionCapabilities": {
                     "manualRun": true,
                     "scheduledDispatch": true,
@@ -5535,135 +4096,63 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || (p.starts_with("/api/automations/") && p.ends_with("/trigger")) =>
         {
             let action_id = if p.starts_with("/api/automations/") {
-                percent_decode_path(
-                    p.trim_start_matches("/api/automations/")
-                        .trim_end_matches("/trigger"),
-                )
+                strip_id(p, "/api/automations/", "/trigger")
             } else {
-                percent_decode_path(
-                    p.trim_start_matches("/api/scheduled-actions/")
-                        .trim_end_matches("/run-now"),
-                )
+                strip_id(p, "/api/scheduled-actions/", "/run-now")
             };
-            let crypto_tok_owned = crypto_tok.map(ToString::to_string);
             let action = match suite.get_record::<Value>("automation", &action_id) {
                 Ok(Some(record)) => record,
-                Ok(None) => {
-                    reply(req, 404, &json!({"error":"action_not_found"}));
-                    return;
-                }
-                Err(e) => {
-                    reply(req, 500, &json!({"error":e.to_string()}));
-                    return;
-                }
+                Ok(None) => return reply(req, 404, &json!({"error": "action_not_found"})),
+                Err(e) => return reply(req, 500, &json!({"error": e.to_string()})),
             };
-            let rev = action.i64_any(&["revision"])
-                .unwrap_or(1)
-                .max(1);
-            if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"])
-            {
-                if expected_rev != rev {
-                    let _ = respond_api_json(
-                        req,
-                        409,
-                        &json!({
-                            "error": "revision_conflict",
-                            "code": "automation_revision_conflict",
-                            "expectedRevision": expected_rev,
-                            "actualRevision": rev
-                        }),
-                        crypto_tok_owned.as_deref(),
-                    );
-                    return;
-                }
+            let rev = action.i64_any(&["revision"]).unwrap_or(1).max(1);
+            if let Some(expected_rev) = body.i64_any(&["expectedRevision", "expected_revision"]).filter(|&e| e != rev) {
+                return reply(req, 409, &json!({
+                    "error": "revision_conflict", "code": "automation_revision_conflict",
+                    "expectedRevision": expected_rev, "actualRevision": rev
+                }));
             }
-            let format = action.str_or(&["format"], "agent")
-                .to_string();
+            let format = action.str_or(&["format"], "agent").to_string();
             if !nola_modules::scheduler::authorized(&action) {
-                let code = if format == "script" { "script_not_approved" } else { "approval_required" };
-                reply(req, 403, &json!({"error":code}));
-                return;
+                return reply(req, 403, &json!({"error": if format == "script" { "script_not_approved" } else { "approval_required" }}));
             }
-            let active_caps = nola_modules::automations_messaging::active_automation_approved_capabilities(
-                &store,
-                &action_id,
-                &action,
-            );
-            let name = action.str_any(&["name"])
-                .unwrap_or(&action_id)
-                .to_string();
+            let active_caps = nola_modules::automations_messaging::active_automation_approved_capabilities(&store, &action_id, &action);
+            let name = action.str_any(&["name"]).unwrap_or(&action_id).to_string();
             let exec_spec = action.pointer("/executionSpec/spec");
-            let ws_root_path = exec_spec
-                .and_then(|s| s.pointer("/execution_scope/root"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
+            let ws_root_path = exec_spec.and_then(|s| s.pointer("/execution_scope/root")).and_then(Value::as_str)
+                .map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).filter(|p| p.is_dir())
                 .unwrap_or_else(|| suite.workspace_root.clone());
-            let spec_perm = exec_spec
-                .and_then(|s| s.get("permission_profile"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| PermissionProfile::parse_strict(s).ok())
-                .unwrap_or(PermissionProfile::WorkspaceAuto);
-            let base_prompt = body
-                .str_any(&["promptOverride", "prompt_override"])
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    exec_spec
-                        .and_then(|s| s.get("prompt"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .or_else(|| {
-                    action.str_any(&["userPrompt", "prompt"])
-                        .filter(|s| !s.trim().is_empty())
-                })
-                .unwrap_or("Run scheduled automation check")
-                .to_string();
-            let prompt = if let Some(trigger_payload) = body.get("payload").filter(|v| !v.is_null()) {
-                format!("{base_prompt}\n\nTrigger payload:\n{trigger_payload}")
-            } else {
-                base_prompt
+            let spec_perm = exec_spec.and_then(|s| s.get("permission_profile")).and_then(Value::as_str)
+                .and_then(|s| PermissionProfile::parse_strict(s).ok()).unwrap_or(PermissionProfile::WorkspaceAuto);
+            let base_prompt = body.str_any(&["promptOverride", "prompt_override"]).filter(|s| !s.trim().is_empty())
+                .or_else(|| exec_spec.and_then(|s| s.get("prompt")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
+                .or_else(|| action.str_any(&["userPrompt", "prompt"]).filter(|s| !s.trim().is_empty()))
+                .unwrap_or("Run scheduled automation check");
+            let prompt = match body.get("payload").filter(|v| !v.is_null()) {
+                Some(trigger_payload) => format!("{base_prompt}\n\nTrigger payload:\n{trigger_payload}"),
+                None => base_prompt.to_string(),
             };
             let schedule = nola_modules::scheduler::parse_automation_value(&action, &ws_root_path)
-                .map(|r| r.schedule)
-                .unwrap_or_else(|| "0 9 * * *".into());
+                .map(|r| r.schedule).unwrap_or_else(|| "0 9 * * *".into());
             let run_id = new_id();
             let occ_id = body.str_non_empty(&["occurrenceKey", "occurrence_key"])
-                .map(ToString::to_string)
-                .unwrap_or_else(|| format!("occ-{run_id}"));
+                .map(ToString::to_string).unwrap_or_else(|| format!("occ-{run_id}"));
             let conv_id = format!("auto-{run_id}");
-            let now_ts = now_ms();
-            let now_dt = Utc::now();
+            let (now_ts, now_dt) = (now_ms(), Utc::now());
             let now_iso = now_dt.to_rfc3339();
             let cfg = load_active_config(&store);
-            let turn_policy = crate::turn_context::resolve_turn_policy(
-                &store, &cfg, Some(&conv_id), None, Some(spec_perm),
-            );
+            let turn_policy = crate::turn_context::resolve_turn_policy(&store, &cfg, Some(&conv_id), None, Some(spec_perm));
             let network_allowed = turn_policy.network_allowed && active_caps.iter().any(|c| c == "network");
-            if format == "script" && !turn_policy.security_policy.tool_policy.domain_policies
-                .script_allowed(turn_policy.enable_local_dev_tools, &active_caps) {
-                reply(req, 403, &json!({"error":"approval_required"}));
-                return;
+            if format == "script" && !turn_policy.security_policy.tool_policy.domain_policies.script_allowed(turn_policy.enable_local_dev_tools, &active_caps) {
+                return reply(req, 403, &json!({"error": "approval_required"}));
             }
             // Upsert conversation Session BEFORE running so `/chat?conversation=auto-...` never 404s!
             let _ = store.upsert_session(&Session {
-                id: conv_id.clone(),
-                title: format!("Automation: {name}"),
+                id: conv_id.clone(), title: format!("Automation: {name}"),
                 workspace_root: ws_root_path.display().to_string(),
-                model_connection: None,
-                model_id: None,
-                created_at_ms: now_ts,
-                updated_at_ms: now_ts,
+                model_connection: None, model_id: None, created_at_ms: now_ts, updated_at_ms: now_ts,
             });
-            let display_prompt = if format == "script" { &name } else { &prompt };
-            let _ = store.append_event(
-                &conv_id,
-                "chat_user",
-                json!({"content": display_prompt, "attachments": []}),
-                50_000,
-            );
+            let _ = store.append_event(&conv_id, "chat_user", json!({"content": if format == "script" { &name } else { &prompt }, "attachments": []}), 50_000);
 
             let exec_result: Result<(String, &'static str), String> = if format == "script" {
                 nola_modules::scheduler::execute_script(&action, &suite.workspace_root, &ws_root_path,
@@ -5680,69 +4169,32 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                     let ds_id = action.str_or(&["url"], "").trim();
                     if !ds_id.is_empty() {
                         match nola_modules::data_sources::index_data_source(&store, ds_id) {
-                            Ok(chunks) => {
-                                effective_prompt.push_str(&format!(
-                                    "\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]"
-                                ));
-                            }
-                            Err(e) => {
-                                effective_prompt.push_str(&format!(
-                                    "\n\n[DataSource '{ds_id}' refresh note: {e}]"
-                                ));
-                            }
+                            Ok(chunks) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refreshed: {chunks} chunk(s) indexed. Use document_search with source_id='{ds_id}' to inspect the latest content.]")),
+                            Err(e) => effective_prompt.push_str(&format!("\n\n[DataSource '{ds_id}' refresh note: {e}]")),
                         }
                     }
                 }
                 resolve_model_route(&cfg).and_then(|route| {
-                    let caller: Arc<dyn ModelCaller> =
-                        Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-                    let effective_profile = turn_policy.effective_permission_profile;
-                    let trusted = effective_profile == PermissionProfile::AllowAll;
-                    let mut policy = EffectivePolicy::load(
-                        &ws_root_path,
-                        suite.user_home.as_deref(),
-                        trusted,
-                        Some(effective_profile),
-                        network_allowed,
+                    let caller: Arc<dyn ModelCaller> = Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
+                    let mut policy = crate::turn_context::hydrate_effective_policy(
+                        &store, &ws_root_path, suite.user_home.as_deref(), &turn_policy, network_allowed, false,
                     );
-                    crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
                     nola_modules::tool_policy::apply_grants(&mut policy, &active_caps);
-                    crate::turn_context::apply_local_dev_tools_policy(
-                        &mut policy,
-                        turn_policy.enable_local_dev_tools,
-                    );
-                    crate::turn_context::apply_security_domain_policies(&mut policy, &turn_policy);
-                    let hooks =
-                        HookRunner::load(&ws_root_path, suite.user_home.as_deref(), trusted);
-                    let reg = suite.tool_registry();
-                    let engine = AgentEngine::new(store.clone(), Arc::new(reg), caller);
+                    let trusted = turn_policy.effective_permission_profile == PermissionProfile::AllowAll;
+                    let hooks = HookRunner::load(&ws_root_path, suite.user_home.as_deref(), trusted);
+                    let engine = AgentEngine::new(store.clone(), Arc::new(suite.tool_registry()), caller);
                     let mut ctx = ToolContext::new(&ws_root_path);
                     ctx.permission_profile = policy.profile;
                     ctx.network_allowed = network_allowed;
                     let run_cfg = AgentRunConfig {
-                        session_id: Some(conv_id.clone()),
-                        resume: false,
-                        route,
+                        session_id: Some(conv_id.clone()), resume: false, route,
                         frozen_system_blocks: build_frozen_system_blocks(&ws_root_path, &cfg),
-                        host_capabilities: HostCapabilities {
-                            interactive_user_input: false,
-                            network_allowed,
-                        },
-                        policy,
-                        hooks,
-                        approval: None,
-                        max_steps: 12,
-                        force_tool_set: ForceToolSet::Auto,
-                        stream: false,
-                        json_schema: None,
-                        cancel: Arc::new(AtomicBool::new(false)),
-                        auto_recall_memory: turn_policy.auto_recall_memory,
-                        inbox: None,
+                        host_capabilities: HostCapabilities { interactive_user_input: false, network_allowed },
+                        policy, hooks, approval: None, max_steps: 12, force_tool_set: ForceToolSet::Auto,
+                        stream: false, json_schema: None, cancel: Arc::new(AtomicBool::new(false)),
+                        auto_recall_memory: turn_policy.auto_recall_memory, inbox: None,
                     };
-                    let res = engine
-                        .run(&ctx, &effective_prompt, run_cfg, |_| {})
-                        .map_err(|e| e.to_string())?;
-                    Ok((res.final_text, "answered"))
+                    engine.run(&ctx, &effective_prompt, run_cfg, |_| {}).map(|res| (res.final_text, "answered")).map_err(|e| e.to_string())
                 })
             };
 
@@ -5752,49 +4204,29 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             };
             let _ = store.append_event(&conv_id, "chat_assistant",
                 json!({"content": &summary, "reasoning": "", "toolCalls": [], "uiSurfaces": []}), 50_000);
-            let result_id = new_id();
             let mut rec = json!({
-                "resultId": result_id,
-                "sourceId": action_id,
-                "sourceName": name,
-                "sourceUrl": action.str_or(&["url"], ""),
-                "sourceFormat": format,
-                "conversationId": conv_id,
-                "runId": run_id,
-                "status": terminal_kind,
-                "scheduledAt": now_iso,
-                "createdAt": now_iso,
-                "fetchedAt": now_iso,
+                "resultId": new_id(), "sourceId": action_id, "sourceName": name,
+                "sourceUrl": action.str_or(&["url"], ""), "sourceFormat": format,
+                "conversationId": conv_id, "runId": run_id, "status": terminal_kind,
+                "scheduledAt": now_iso, "createdAt": now_iso, "fetchedAt": now_iso,
                 "previewText": summary.chars().take(240).collect::<String>(),
-                "llmSummaryText": summary,
-                "ackCount": 0,
-                "expired": false,
-                "events": []
+                "llmSummaryText": summary, "ackCount": 0, "expired": false, "events": []
             });
             if let Some(reason) = &failure { rec["failureReason"] = json!(reason); }
             if let Err(err) = store.with_write_tx(|tx| {
                 nola_modules::scheduler::save_automation_result(tx, &action_id, &rec, &schedule, now_dt, failure.as_deref())
             }) {
-                reply(req, 500, &json!({"error":err.to_string()}));
-                return;
+                return reply(req, 500, &json!({"error": err.to_string()}));
             }
             if let Some(ch_id) = action.str_non_empty(&["notifyChannelId", "notify_channel_id"]) {
-                if suite.get_record::<Value>("automation", &action_id).ok().flatten()
-                    .is_some_and(|v| v["revision"].as_i64() == Some(rev)) {
+                if suite.get_record::<Value>("automation", &action_id).ok().flatten().is_some_and(|v| v["revision"].as_i64() == Some(rev)) {
                     nola_modules::scheduler::notify_result(&suite, ch_id, &name, &summary, failure.is_some());
                 }
             }
-            if let Some(error) = failure {
-                reply(req, 400, &json!({"error":error}));
-                return;
-            }
-            let binding = json!({
-                "occurrence_id": occ_id, "definition_revision": rev,
-                "conversation_id": conv_id, "run_id": run_id
-            });
+            if let Some(error) = failure { return reply(req, 400, &json!({"error": error})); }
+            let binding = json!({"occurrence_id": occ_id, "definition_revision": rev, "conversation_id": conv_id, "run_id": run_id});
             reply(req, 200, &json!({
-                "success": true, "ok": true, "occurrenceId": occ_id,
-                "execution": { "binding": binding },
+                "success": true, "ok": true, "occurrenceId": occ_id, "execution": { "binding": binding },
                 "receipt": { "binding": binding, "terminal": { "result": { "value": { "kind": terminal_kind } } } },
                 "result": rec
             }));
@@ -5802,66 +4234,30 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Data Sources (Real Usage + Real Connection Probing + Connector Presets) ---
         (Method::Get, "/api/data-sources/presets") => {
-            let _ = respond_api_json(
-                req,
-                200,
-                &json!({"presets": nola_modules::imap_source::builtin_connector_presets()}),
-                crypto_tok,
-            );
+            reply(req, 200, &json!({"presets": nola_modules::imap_source::builtin_connector_presets()}));
         }
         (Method::Get, "/api/data-sources/usage") => {
             let sources: Vec<Value> = suite.list_records("data_source").unwrap_or_default();
-            let title_by_id: BTreeMap<String, String> = sources
-                .iter()
-                .filter_map(|s| {
-                    let sid = s.str_any(&["id"])?.to_string();
-                    let title = s.str_any(&["title", "name"])
-                        .filter(|t| !t.trim().is_empty())
-                        .unwrap_or(&sid)
-                        .to_string();
-                    Some((sid, title))
+            let title_by_id: BTreeMap<String, String> = sources.iter().filter_map(|s| {
+                let sid = s.str_any(&["id"])?.to_string();
+                let title = s.str_any(&["title", "name"]).filter(|t| !t.trim().is_empty()).unwrap_or(&sid).to_string();
+                Some((sid, title))
+            }).collect();
+            let usage: Vec<Value> = list_data_source_usage(&store).into_iter().map(|r| {
+                let source_id = r.str_or(&["source_id", "sourceId"], "");
+                let used_at = r.i64_any(&["used_at_ms"]).map(ms_to_rfc3339)
+                    .or_else(|| r.str_any(&["usedAt"]).map(ToString::to_string))
+                    .unwrap_or_else(|| Utc::now().to_rfc3339());
+                json!({
+                    "id": r.str_or(&["id"], ""), "sourceId": source_id,
+                    "sourceTitle": title_by_id.get(source_id).map(String::as_str).unwrap_or(source_id),
+                    "consumer": r.str_non_empty(&["consumer"]).unwrap_or("agent"),
+                    "purpose": r.str_or(&["summary", "purpose"], ""),
+                    "conversationId": r.str_or(&["conversation_id", "conversationId"], ""),
+                    "usedAt": used_at,
+                    "disclosedToCloud": r.get("disclosed_to_cloud").or_else(|| r.get("disclosedToCloud")).cloned().unwrap_or(Value::Null)
                 })
-                .collect();
-            let usage: Vec<Value> = list_data_source_usage(&store)
-                .into_iter()
-                .map(|r| {
-                    let rec_id = r.str_or(&["id"], "")
-                        .to_string();
-                    let source_id = r.str_or(&["source_id", "sourceId"], "")
-                        .to_string();
-                    let summary = r.str_or(&["summary", "purpose"], "")
-                        .to_string();
-                    let conv_id = r.str_or(&["conversation_id", "conversationId"], "")
-                        .to_string();
-                    let used_at = r.i64_any(&["used_at_ms"])
-                        .map(ms_to_rfc3339)
-                        .or_else(|| {
-                            r.str_any(&["usedAt"])
-                                .map(ToString::to_string)
-                        })
-                        .unwrap_or_else(|| Utc::now().to_rfc3339());
-                    let title = title_by_id
-                        .get(&source_id)
-                        .cloned()
-                        .unwrap_or_else(|| source_id.clone());
-                    let consumer = r.str_non_empty(&["consumer"]).unwrap_or("agent");
-                    let disclosed_to_cloud = r
-                        .get("disclosed_to_cloud")
-                        .or_else(|| r.get("disclosedToCloud"))
-                        .cloned()
-                        .unwrap_or(Value::Null);
-                    json!({
-                        "id": rec_id,
-                        "sourceId": source_id,
-                        "sourceTitle": title,
-                        "consumer": consumer,
-                        "purpose": summary,
-                        "conversationId": conv_id,
-                        "usedAt": used_at,
-                        "disclosedToCloud": disclosed_to_cloud
-                    })
-                })
-                .collect();
+            }).collect();
             reply(req, 200, &json!({"usageRecords": usage}));
         }
         (Method::Get, "/api/data-sources") => {
@@ -5924,196 +4320,84 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
 
         // --- Messaging Channels & Worker (Full Schema + Fail-Closed Inbound Webhook) ---
         (Method::Get, "/api/messaging-channels") => {
-            let items: Vec<Value> = suite
-                .list_records::<Value>("messaging_channel")
-                .unwrap_or_default()
-                .into_iter()
-                .map(|c| normalize_messaging_channel(&store, &c))
-                .collect();
+            let items: Vec<Value> = suite.list_records::<Value>("messaging_channel").unwrap_or_default()
+                .into_iter().map(|c| normalize_messaging_channel(&store, &c)).collect();
             reply(req, 200, &json!({"channels": items, "items": items}));
         }
         (Method::Put, "/api/messaging-channels") => {
+            let save_one = |ch: &Value| {
+                let norm = persist_channel_secret_and_normalize(&store, ch);
+                let id = norm["connection_id"].as_str().filter(|s| !s.is_empty()).map(ToString::to_string).unwrap_or_else(new_id);
+                (id, norm)
+            };
             if let Some(arr) = body.arr_any(&["channels"]) {
                 for ch in arr {
-                    let norm = persist_channel_secret_and_normalize(&store, ch);
-                    let id = norm["connection_id"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(ToString::to_string)
-                        .unwrap_or_else(new_id);
+                    let (id, norm) = save_one(ch);
                     let _ = suite.upsert_record("messaging_channel", &id, &norm);
                 }
-                let items: Vec<Value> = suite
-                    .list_records::<Value>("messaging_channel")
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|c| normalize_messaging_channel(&store, &c))
-                    .collect();
+                let items: Vec<Value> = suite.list_records::<Value>("messaging_channel").unwrap_or_default()
+                    .into_iter().map(|c| normalize_messaging_channel(&store, &c)).collect();
                 reply(req, 200, &json!({"channels": items, "ok": true}));
             } else {
-                // Single channel draft object (matching `MessagingSettings.svelte` `channelReceipt`)
-                let norm = persist_channel_secret_and_normalize(&store, &body);
-                let id = norm["connection_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(new_id);
-                if let Err(e) = suite.upsert_record("messaging_channel", &id, &norm) {
-                    reply(req, 500, &json!({"error": e.to_string()}));
-                } else {
-                    reply_ok(req, &norm, crypto_tok);
+                let (id, norm) = save_one(&body);
+                match suite.upsert_record("messaging_channel", &id, &norm) {
+                    Ok(()) => reply_ok(req, &norm, crypto_tok),
+                    Err(e) => reply(req, 500, &json!({"error": e.to_string()})),
                 }
             }
         }
         (Method::Delete, p)
-            if p.starts_with("/api/messaging-channels/")
-                && !p
-                    .trim_start_matches("/api/messaging-channels/")
-                    .contains('/') =>
+            if p.starts_with("/api/messaging-channels/") && !p.trim_start_matches("/api/messaging-channels/").contains('/') =>
         {
-            let id = percent_decode_path(p.trim_start_matches("/api/messaging-channels/"));
+            let id = strip_id(p, "/api/messaging-channels/", "");
             if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
                 for key in nola_modules::automations_messaging::channel_secret_vault_keys(&id) {
                     let _ = vault.delete_secret(&key);
                 }
             }
-            let deleted = suite
-                .delete_record("messaging_channel", &id)
-                .unwrap_or(false);
+            let deleted = suite.delete_record("messaging_channel", &id).unwrap_or(false);
             reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
         (Method::Post, p) if p.starts_with("/api/messaging-channels/") && p.ends_with("/test") => {
-            let id = percent_decode_path(
-                p.trim_start_matches("/api/messaging-channels/")
-                    .trim_end_matches("/test"),
-            );
-            let Some(ch) = suite
-                .get_record::<Value>("messaging_channel", &id)
-                .ok()
-                .flatten()
-            else {
-                reply(req, 404, &json!({"ok": false, "error": "channel_not_found", "id": id}));
-                return;
+            let id = strip_id(p, "/api/messaging-channels/", "/test");
+            let Some(ch) = suite.get_record::<Value>("messaging_channel", &id).ok().flatten() else {
+                return reply(req, 404, &json!({"ok": false, "error": "channel_not_found", "id": id}));
             };
             let norm = normalize_messaging_channel(&store, &ch);
-            let has_secret = norm.bool_any(&["has_webhook_secret"])
-                .unwrap_or(false)
-                || !resolve_channel_webhook_secret(&store, &ch)
-                    .trim()
-                    .is_empty();
-            let has_ref = [
-                "credential_ref",
-                "webhook_secret_ref",
-                "verify_token_ref",
-                "account_id",
-            ]
-            .iter()
-            .any(|k| {
-                norm.get(*k)
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
-            });
-            let has_provider_cfg = norm
-                .get("provider_config")
-                .and_then(|v| v.as_object())
-                .is_some_and(|m| {
-                    m.values()
-                        .any(|val| val.as_str().is_some_and(|s| !s.trim().is_empty()))
-                });
-            let endpoint_url = norm
-                .str_non_empty(&["endpoint"])
-                .or_else(|| {
-                    norm.get("provider_config").and_then(|pc| {
-                        pc.str_non_empty(&[
-                            "endpoint",
-                            "webhook_url",
-                            "webhookUrl",
-                            "url",
-                            "base_url",
-                        ])
-                    })
-                })
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let has_secret = norm.bool_any(&["has_webhook_secret"]).unwrap_or(false)
+                || !resolve_channel_webhook_secret(&store, &ch).trim().is_empty();
+            let has_ref = ["credential_ref", "webhook_secret_ref", "verify_token_ref", "account_id"]
+                .iter().any(|k| norm.get(*k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()));
+            let has_provider_cfg = norm.get("provider_config").and_then(Value::as_object)
+                .is_some_and(|m| m.values().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())));
+            let endpoint_url = norm.str_non_empty(&["endpoint"])
+                .or_else(|| norm.get("provider_config").and_then(|pc| pc.str_non_empty(&["endpoint", "webhook_url", "webhookUrl", "url", "base_url"])))
+                .map(str::trim).filter(|s| !s.is_empty());
             if let Some(url_str) = endpoint_url {
                 use crate::model_control::endpoint::{http_client, Scope};
-                let builder = match http_client(url_str, Scope::ChannelProbe, std::time::Duration::from_secs(8)) {
-                    Ok(builder) => builder,
-                    Err(ssrf_err) => {
-                        reply(req, 400, &json!({
-                            "ok": false,
-                            "status": "invalid",
-                            "connectivity_checked": false,
-                            "error": ssrf_err,
-                            "channelId": id
-                        }));
-                        return;
-                    }
+                let client = match http_client(url_str, Scope::ChannelProbe, std::time::Duration::from_secs(8)) {
+                    Err(err) => return reply(req, 400, &json!({"ok": false, "status": "invalid", "connectivity_checked": false, "error": err, "channelId": id})),
+                    Ok(builder) => match builder.build() {
+                        Ok(c) => c,
+                        Err(e) => return reply(req, 500, &json!({"ok": false, "status": "unreachable", "connectivity_checked": false, "error": e.to_string(), "channelId": id})),
+                    },
                 };
-                let client = match builder.build() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        reply(req, 500, &json!({
-                            "ok": false,
-                            "status": "unreachable",
-                            "connectivity_checked": false,
-                            "error": e.to_string(),
-                            "channelId": id
-                        }));
-                        return;
-                    }
-                };
+                let now = Utc::now().to_rfc3339();
                 match client.head(url_str).send() {
                     Ok(resp) => {
                         let code = resp.status().as_u16();
-                        let reachable = resp.status().is_success()
-                            || resp.status().is_redirection()
-                            || code == 405;
-                        if reachable {
-                            reply(req, 200, &json!({
-                                "ok": true,
-                                "status": "verified",
-                                "connectivity_checked": true,
-                                "httpStatus": code,
-                                "channelId": id,
-                                "testedAt": Utc::now().to_rfc3339()
-                            }));
-                        } else {
-                            reply(req, 502, &json!({
-                                "ok": false,
-                                "status": "unreachable",
-                                "connectivity_checked": true,
-                                "httpStatus": code,
-                                "error": format!("endpoint returned HTTP {code}"),
-                                "channelId": id,
-                                "testedAt": Utc::now().to_rfc3339()
-                            }));
-                        }
+                        let reachable = resp.status().is_success() || resp.status().is_redirection() || code == 405;
+                        let mut out = json!({"ok": reachable, "status": if reachable { "verified" } else { "unreachable" }, "connectivity_checked": true, "httpStatus": code, "channelId": id, "testedAt": now});
+                        if !reachable { out["error"] = json!(format!("endpoint returned HTTP {code}")); }
+                        reply(req, if reachable { 200 } else { 502 }, &out);
                     }
-                    Err(e) => {
-                        reply(req, 502, &json!({
-                            "ok": false,
-                            "status": "unreachable",
-                            "connectivity_checked": true,
-                            "error": e.to_string(),
-                            "channelId": id,
-                            "testedAt": Utc::now().to_rfc3339()
-                        }));
-                    }
+                    Err(e) => reply(req, 502, &json!({"ok": false, "status": "unreachable", "connectivity_checked": true, "error": e.to_string(), "channelId": id, "testedAt": now})),
                 }
             } else if has_secret || has_ref || has_provider_cfg {
-                reply(req, 200, &json!({
-                    "ok": true,
-                    "status": "configured",
-                    "connectivity_checked": false,
-                    "channelId": id,
-                    "testedAt": Utc::now().to_rfc3339()
-                }));
+                reply(req, 200, &json!({"ok": true, "status": "configured", "connectivity_checked": false, "channelId": id, "testedAt": Utc::now().to_rfc3339()}));
             } else {
                 reply(req, 400, &json!({
-                    "ok": false,
-                    "status": "invalid",
-                    "connectivity_checked": false,
+                    "ok": false, "status": "invalid", "connectivity_checked": false,
                     "error": "missing_channel_configuration",
                     "message": "Configure a webhook secret, credential, token, or endpoint URL before testing this messaging channel."
                 }));
@@ -6126,42 +4410,16 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 || p.starts_with("/api/v1/channels/webhook/") =>
         {
             let (id, kind_override) = if p.starts_with("/api/messaging-channels/") {
-                (
-                    percent_decode_path(
-                        p.trim_start_matches("/api/messaging-channels/")
-                            .trim_end_matches("/inbound"),
-                    ),
-                    None,
-                )
+                (strip_id(p, "/api/messaging-channels/", "/inbound"), None)
             } else if p.starts_with("/api/messaging/webhooks/") {
-                (
-                    percent_decode_path(
-                        p.trim_start_matches("/api/messaging/webhooks/")
-                            .trim_end_matches('/'),
-                    ),
-                    None,
-                )
+                (strip_id(p, "/api/messaging/webhooks/", ""), None)
             } else {
-                let rest = p
-                    .trim_start_matches("/api")
-                    .trim_start_matches("/v1/channels/webhook/");
-                match rest.split_once('/') {
-                    Some((k, cid)) => (
-                        percent_decode_path(cid.trim_end_matches('/')),
-                        Some(percent_decode_path(k)),
-                    ),
+                match p.trim_start_matches("/api").trim_start_matches("/v1/channels/webhook/").split_once('/') {
+                    Some((k, cid)) => (percent_decode_path(cid.trim_end_matches('/')), Some(percent_decode_path(k))),
                     None => (String::new(), None),
                 }
             };
-            if id.is_empty() {
-                let _ = respond_json(req, 404, &json!({"error": "channel_not_found"}));
-                return;
-            }
-            let channel = suite
-                .get_record::<Value>("messaging_channel", &id)
-                .ok()
-                .flatten();
-            let Some(ch) = channel else {
+            let Some(ch) = (!id.is_empty()).then(|| suite.get_record::<Value>("messaging_channel", &id).ok().flatten()).flatten() else {
                 let _ = respond_json(req, 404, &json!({"error": "channel_not_found"}));
                 return;
             };
@@ -6181,121 +4439,61 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
                 let _ = respond_json(req, 401, &json!({"error": "invalid_webhook_token"}));
                 return;
             }
-            let kind = ch.str_or(&["kind"], "webhook");
-            match parse_inbound_webhook_payload(kind, &body) {
+            match parse_inbound_webhook_payload(ch.str_or(&["kind"], "webhook"), &body) {
                 Ok(parsed) => {
                     let mut updated = normalize_messaging_channel(&store, &ch);
                     updated["last_received_at"] = json!(Utc::now().to_rfc3339());
                     let _ = suite.upsert_record("messaging_channel", &id, &updated);
-                    let _ = store.append_event(
-                        &format!("channel:{id}"),
-                        "inbound_webhook",
-                        parsed.clone(),
-                        10_000,
-                    );
-                    // Spawn background AgentEngine turn so inbound messages trigger real replies.
-                    let cfg = load_active_config(&store);
-                    let turn_scheduled = if let Ok(route) = resolve_model_route(&cfg) {
-                        let store_bg = store.clone();
-                        let ws_bg = suite.workspace_root.clone();
-                        let id_bg = id.clone();
-                        let body_bg = body.clone();
-                        let secret_bg =
-                            (!expected_secret.trim().is_empty()).then(|| expected_secret.clone());
+                    let _ = store.append_event(&format!("channel:{id}"), "inbound_webhook", parsed.clone(), 10_000);
+                    let turn_scheduled = if let Ok(route) = resolve_model_route(&load_active_config(&store)) {
+                        let (store_bg, ws_bg, id_bg, body_bg) = (store.clone(), suite.workspace_root.clone(), id.clone(), body.clone());
+                        let secret_bg = (!expected_secret.trim().is_empty()).then(|| expected_secret.clone());
                         let _ = std::thread::Builder::new()
                             .name(format!("nola-webhook-{}", id_bg.chars().take(8).collect::<String>()))
-                            .spawn(move || {
-                                let _ = handle_inbound_webhook_turn_with_secret(
-                                    &store_bg,
-                                    route,
-                                    &ws_bg,
-                                    &id_bg,
-                                    &body_bg,
-                                    secret_bg.as_deref(),
-                                );
-                            });
+                            .spawn(move || { let _ = handle_inbound_webhook_turn_with_secret(&store_bg, route, &ws_bg, &id_bg, &body_bg, secret_bg.as_deref()); });
                         true
-                    } else {
-                        false
-                    };
-                    let _ = respond_json(
-                        req,
-                        200,
-                        &json!({"ok": true, "event": parsed, "turnScheduled": turn_scheduled}),
-                    );
+                    } else { false };
+                    let _ = respond_json(req, 200, &json!({"ok": true, "event": parsed, "turnScheduled": turn_scheduled}));
                 }
-                Err(e) => {
-                    let _ = respond_json(req, 400, &json!({"error": e}));
-                }
+                Err(e) => { let _ = respond_json(req, 400, &json!({"error": e})); }
             }
         }
         (Method::Get, "/api/messaging-channel-worker") => {
             let mut val = load_messaging_worker_snapshot(&store);
-            let running = messaging_worker
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some();
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("running".into(), json!(running));
-            }
+            val["running"] = json!(messaging_worker.lock().unwrap_or_else(|e| e.into_inner()).is_some());
             reply_ok(req, &val, crypto_tok);
         }
         (Method::Put, "/api/messaging-channel-worker") => {
             let mut current = load_messaging_worker_snapshot(&store);
-            let has_token = if body.bool_any(&["clear_access_token"])
-                .unwrap_or(false)
-            {
-                if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
-                    let _ = vault.delete_secret("messaging_worker_access_token");
-                }
+            let has_token = if body.bool_any(&["clear_access_token"]).unwrap_or(false) {
+                if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) { let _ = vault.delete_secret("messaging_worker_access_token"); }
                 false
-            } else if let Some(tok) = body.str_non_empty(&["access_token"])
-            {
-                if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) {
-                    let _ = vault.set_secret("messaging_worker_access_token", tok);
-                }
+            } else if let Some(tok) = body.str_non_empty(&["access_token"]) {
+                if let Ok(vault) = Vault::open(resolve_vault_path_for_store(&store)) { let _ = vault.set_secret("messaging_worker_access_token", tok); }
                 true
             } else {
-                current.bool_any(&["has_access_token"])
-                    .unwrap_or(false)
+                current.bool_any(&["has_access_token"]).unwrap_or(false)
             };
             if let Some(dst) = current.as_object_mut() {
-                if let Some(v) = body.bool_any(&["enabled"]) {
-                    dst.insert("enabled".into(), json!(v));
+                if let Some(v) = body.bool_any(&["enabled"]) { dst.insert("enabled".into(), json!(v)); }
+                for k in ["backend_url", "execution_backend"] {
+                    if let Some(v) = body.str_any(&[k]) { dst.insert(k.into(), json!(v)); }
                 }
-                if let Some(v) = body.str_any(&["backend_url"]) {
-                    dst.insert("backend_url".into(), json!(v));
-                }
-                if let Some(v) = body.str_any(&["execution_backend"]) {
-                    dst.insert("execution_backend".into(), json!(v));
-                }
-                if let Some(v) = body.i64_any(&["turn_timeout_seconds"]) {
-                    dst.insert("turn_timeout_seconds".into(), json!(v.clamp(30, 14400)));
-                }
-                if let Some(v) = body.i64_any(&["poll_seconds", "poll_interval_secs"])
-                {
+                if let Some(v) = body.i64_any(&["turn_timeout_seconds"]) { dst.insert("turn_timeout_seconds".into(), json!(v.clamp(30, 14400))); }
+                if let Some(v) = body.i64_any(&["poll_seconds", "poll_interval_secs"]) {
                     let clamped = v.clamp(1, 300);
                     dst.insert("poll_seconds".into(), json!(clamped));
                     dst.insert("poll_interval_secs".into(), json!(clamped));
                 }
                 if body.get("project_root").is_some() {
-                    let pr = body.str_non_empty(&["project_root"])
-                        .map(|s| json!(s))
-                        .unwrap_or(Value::Null);
-                    dst.insert("project_root".into(), pr);
+                    dst.insert("project_root".into(), body.str_non_empty(&["project_root"]).map(|s| json!(s)).unwrap_or(Value::Null));
                 }
                 dst.insert("has_access_token".into(), json!(has_token));
                 dst.remove("access_token");
             }
             let _ = store.set_kv("messaging_channel_worker", &current);
-            let worker_root = current.str_any(&["project_root"])
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| suite.workspace_root.clone());
-            let running = reconcile_messaging_worker(messaging_worker, &store, &worker_root);
-            if let Some(dst) = current.as_object_mut() {
-                dst.insert("running".into(), json!(running));
-            }
+            let worker_root = current.str_any(&["project_root"]).map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| suite.workspace_root.clone());
+            current["running"] = json!(reconcile_messaging_worker(messaging_worker, &store, &worker_root));
             reply_ok(req, &current, crypto_tok);
         }
 
@@ -6361,134 +4559,31 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
             reply(req, 200, &json!({"ok": true, "deleted": deleted, "id": id}));
         }
         (Method::Post, p) if p.starts_with("/api/agent-rooms/") && p.ends_with("/messages") => {
-            let room_id = percent_decode_path(
-                p.trim_start_matches("/api/agent-rooms/")
-                    .trim_end_matches("/messages"),
-            );
-            let msg = body.str_or(&["content"], "")
-                .to_string();
-            let target_recipient = body.str_non_empty(&["to", "recipient", "target_recipient"])
-                .map(ToString::to_string);
-            let crypto_tok_owned = crypto_tok.map(ToString::to_string);
-            let cfg = load_active_config(&store);
-            match resolve_model_route(&cfg).and_then(|route| {
-                let caller: Arc<dyn ModelCaller> =
-                    Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-                let policy = EffectivePolicy::load(
-                    &suite.workspace_root,
-                    suite.user_home.as_deref(),
-                    false,
-                    Some(PermissionProfile::Cautious),
-                    true,
-                );
-                RoomRuntime::send_message_to(
-                    &suite,
-                    caller,
-                    route,
-                    policy,
-                    &room_id,
-                    &msg,
-                    target_recipient.as_deref(),
-                )
+            let room_id = strip_id(p, "/api/agent-rooms/", "/messages");
+            let msg = body.str_or(&["content"], "").to_string();
+            let target = body.str_non_empty(&["to", "recipient", "target_recipient"]).map(ToString::to_string);
+            match run_with_cautious_model_runner(&store, &suite, |caller, route, policy| {
+                RoomRuntime::send_message_to(&suite, caller, route, policy, &room_id, &msg, target.as_deref())
             }) {
-                Ok(replies) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"replies": replies}),
-                        crypto_tok_owned.as_deref(),
-                    );
-                }
-                Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": e}),
-                        crypto_tok_owned.as_deref(),
-                    );
-                }
+                Ok(replies) => reply(req, 200, &json!({"replies": replies})),
+                Err(e) => reply(req, 400, &json!({"error": e})),
             }
         }
         (Method::Post, p) if p.starts_with("/api/goals/") && p.ends_with("/run") => {
-            let goal_id =
-                percent_decode_path(p.trim_start_matches("/api/goals/").trim_end_matches("/run"));
-            let crypto_tok_owned = crypto_tok.map(ToString::to_string);
-            let cfg = load_active_config(&store);
-            match resolve_model_route(&cfg).and_then(|route| {
-                let caller: Arc<dyn ModelCaller> =
-                    Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-                let policy = EffectivePolicy::load(
-                    &suite.workspace_root,
-                    suite.user_home.as_deref(),
-                    false,
-                    Some(PermissionProfile::Cautious),
-                    true,
-                );
-                GoalWorker::execute_goal(
-                    &suite,
-                    caller,
-                    route,
-                    policy,
-                    &goal_id,
-                    32,
-                    Arc::new(AtomicBool::new(false)),
-                )
+            let goal_id = strip_id(p, "/api/goals/", "/run");
+            match run_with_cautious_model_runner(&store, &suite, |caller, route, policy| {
+                GoalWorker::execute_goal(&suite, caller, route, policy, &goal_id, 32, Arc::new(AtomicBool::new(false)))
             }) {
-                Ok(goal) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"goal": goal}),
-                        crypto_tok_owned.as_deref(),
-                    );
-                }
-                Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": e}),
-                        crypto_tok_owned.as_deref(),
-                    );
-                }
+                Ok(goal) => reply(req, 200, &json!({"goal": goal})),
+                Err(e) => reply(req, 400, &json!({"error": e})),
             }
         }
         (Method::Post, "/api/automations/tick") => {
-            let crypto_tok_owned = crypto_tok.map(ToString::to_string);
-            let cfg = load_active_config(&store);
-            match resolve_model_route(&cfg).and_then(|route| {
-                let caller: Arc<dyn ModelCaller> =
-                    Arc::new(crate::config::http_model_caller(300).map_err(|e| e.to_string())?);
-                let policy = EffectivePolicy::load(
-                    &suite.workspace_root,
-                    suite.user_home.as_deref(),
-                    false,
-                    Some(PermissionProfile::Cautious),
-                    true,
-                );
-                Ok(AutomationScheduler::run_due(
-                    &suite,
-                    caller,
-                    route,
-                    policy,
-                    Utc::now(),
-                ))
+            match run_with_cautious_model_runner(&store, &suite, |caller, route, policy| {
+                Ok(AutomationScheduler::run_due(&suite, caller, route, policy, Utc::now()))
             }) {
-                Ok(results) => {
-                    let _ = respond_api_json(
-                        req,
-                        200,
-                        &json!({"triggered": results.len()}),
-                        crypto_tok_owned.as_deref(),
-                    );
-                }
-                Err(e) => {
-                    let _ = respond_api_json(
-                        req,
-                        400,
-                        &json!({"error": e}),
-                        crypto_tok_owned.as_deref(),
-                    );
-                }
+                Ok(results) => reply(req, 200, &json!({"triggered": results.len()})),
+                Err(e) => reply(req, 400, &json!({"error": e})),
             }
         }
 
@@ -6519,32 +4614,23 @@ fn handle_http_request(mut req: Request, state: Arc<WebServerState>) {
         }
 
         // --- Generic Unified Module CRUD (/api/modules/<kind>) with SEC-7 Allowlist ---
-        (Method::Get, p) if p.starts_with("/api/modules/") => {
-            let kind = p.trim_start_matches("/api/modules/");
-            if !is_allowed_module_kind(kind) {
-                reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
-                return;
-            }
-            core_command(req, "module_list", json!({"kind":kind}));
-        }
-        (Method::Post, p) if p.starts_with("/api/modules/") => {
-            let kind = p.trim_start_matches("/api/modules/").to_string();
-            if !is_allowed_module_kind(&kind) {
-                reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
-                return;
-            }
-            core_command(req, "module_upsert", json!({"kind":kind, "record":body}));
-        }
-        (Method::Delete, p) if p.starts_with("/api/modules/") => {
+        (Method::Get | Method::Post | Method::Delete, p) if p.starts_with("/api/modules/") => {
             let rest = p.trim_start_matches("/api/modules/");
-            if let Some((kind, id)) = rest.split_once('/') {
-                if !is_allowed_module_kind(kind) {
-                    reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
-                    return;
-                }
-                core_command(req, "module_delete", json!({"kind":kind, "id":percent_decode_path(id)}));
+            let (kind, id) = if method == Method::Delete {
+                let Some((k, i)) = rest.split_once('/') else {
+                    return reply(req, 400, &json!({"error": "missing module id"}));
+                };
+                (k, Some(percent_decode_path(i)))
             } else {
-                reply(req, 400, &json!({"error": "missing module id"}));
+                (rest, None)
+            };
+            if !is_allowed_module_kind(kind) {
+                return reply(req, 403, &json!({"error": "module_kind_forbidden", "kind": kind}));
+            }
+            match method {
+                Method::Get => core_command(req, "module_list", json!({"kind": kind})),
+                Method::Post => core_command(req, "module_upsert", json!({"kind": kind, "record": body})),
+                _ => core_command(req, "module_delete", json!({"kind": kind, "id": id.unwrap_or_default()})),
             }
         }
 

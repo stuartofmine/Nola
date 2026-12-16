@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use nola_engine::{
     register_planning_tools, AgentEngine, AgentEvent, AgentRunConfig, ApprovalCallback,
-    EffectivePolicy, ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState,
+    ForceToolSet, HookRunner, HttpModelCaller, ModelCaller, PlanningState,
     UserInputCallback,
 };
 use nola_engine::runtime::ApprovalResolution;
@@ -176,34 +176,15 @@ impl CoreAgentTurnPump {
             let resolved = interactions.resolve_approval(&self.conversation_id, req_id, decision);
             if resolved {
                 if let Some((tool_name, args, reason, true)) = pending_info {
-                    let ws = self
-                        .store
-                        .get_session(&self.conversation_id)
-                        .ok()
-                        .flatten()
-                        .map(|s| PathBuf::from(&s.workspace_root))
-                        .filter(|p| p.is_dir())
-                        .unwrap_or_else(|| self.workspace_root.clone());
-                    if decision == ApprovalResolution::AllowAlways {
-                        let active_profile = crate::web_api::effective_conversation_permission_profile(
-                            &self.store,
-                            &self.conversation_id,
-                        );
-                        crate::web_api::persist_always_allow_rule_with_context(
-                            &self.store,
-                            &ws,
-                            &tool_name,
-                            &args,
-                            &reason,
-                            active_profile,
-                        );
-                    }
-                    let _ = nola_engine::policy::persist_session_target_approval(
+                    crate::turn_context::persist_approval_grants(
                         &self.store,
                         &self.conversation_id,
-                        &ws,
+                        &self.workspace_root,
                         &tool_name,
                         &args,
+                        &reason,
+                        decision == ApprovalResolution::AllowAlways,
+                        true,
                     );
                 }
             }
@@ -400,6 +381,22 @@ impl ModelCaller for LocalHostModelCaller {
         let mut accumulated_text = String::new();
         let mut accumulated_reasoning = String::new();
         let mut tool_call_filter = nola_llm::adapter::InlineToolCallStreamFilter::new();
+        fn emit_segments(
+            on_delta: &mut dyn FnMut(ModelStreamDelta),
+            segments: Vec<nola_llm::adapter::InlineStreamSegment>,
+        ) {
+            for seg in segments {
+                match seg {
+                    nola_llm::adapter::InlineStreamSegment::Text(t) if !t.is_empty() => {
+                        on_delta(ModelStreamDelta::Text(t));
+                    }
+                    nola_llm::adapter::InlineStreamSegment::Reasoning(r) if !r.is_empty() => {
+                        on_delta(ModelStreamDelta::Reasoning(r));
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         let outcome = loop {
             if is_cancelled() {
@@ -415,61 +412,40 @@ impl ModelCaller for LocalHostModelCaller {
                     let kind = msg.str_or(&["kind"], "completed");
                     match kind {
                         "text_delta" => {
-                            if let Some(delta) = msg.str_any(&["delta"]) {
-                                if !delta.is_empty() {
-                                    accumulated_text.push_str(delta);
-                                    for seg in tool_call_filter.push_segments(delta) {
-                                        match seg {
-                                            nola_llm::adapter::InlineStreamSegment::Text(t)
-                                                if !t.is_empty() =>
-                                            {
-                                                on_delta(ModelStreamDelta::Text(t));
-                                            }
-                                            nola_llm::adapter::InlineStreamSegment::Reasoning(r)
-                                                if !r.is_empty() =>
-                                            {
-                                                on_delta(ModelStreamDelta::Reasoning(r));
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                }
+                            if let Some(delta) = msg.str_any(&["delta"]).filter(|s| !s.is_empty()) {
+                                accumulated_text.push_str(delta);
+                                emit_segments(on_delta, tool_call_filter.push_segments(delta));
                             }
                         }
                         "reasoning_delta" => {
-                            if let Some(delta) = msg.str_any(&["delta"]) {
-                                if !delta.is_empty() {
-                                    accumulated_reasoning.push_str(delta);
-                                    on_delta(ModelStreamDelta::Reasoning(delta.to_string()));
-                                }
+                            if let Some(delta) = msg.str_any(&["delta"]).filter(|s| !s.is_empty()) {
+                                accumulated_reasoning.push_str(delta);
+                                on_delta(ModelStreamDelta::Reasoning(delta.to_string()));
                             }
                         }
                         "error" => {
-                            let err_text = msg.str_or(&["error"], "local model failed");
-                            if msg.bool_any(&["cancelled"])
-                                .unwrap_or(false)
-                            {
+                            if msg.bool_any(&["cancelled"]).unwrap_or(false) {
                                 break Err(LlmError::Cancelled);
                             }
-                            break Err(LlmError::Http(err_text.to_string()));
+                            break Err(LlmError::Http(
+                                msg.str_or(&["error"], "local model failed").to_string(),
+                            ));
                         }
                         "completed" | _ => {
-                            let content = msg.str_any(&["content"])
+                            let content = msg
+                                .str_any(&["content"])
                                 .map(ToString::to_string)
                                 .unwrap_or_else(|| accumulated_text.clone());
-                            let reasoning = msg.str_any(&["reasoning"])
+                            let reasoning = msg
+                                .str_any(&["reasoning"])
                                 .filter(|s| !s.is_empty())
                                 .map(ToString::to_string)
                                 .or_else(|| {
-                                    if accumulated_reasoning.is_empty() {
-                                        None
-                                    } else {
-                                        Some(accumulated_reasoning.clone())
-                                    }
+                                    (!accumulated_reasoning.is_empty())
+                                        .then(|| accumulated_reasoning.clone())
                                 });
                             let tool_calls = parse_local_tool_calls(msg.get("tool_calls"));
-                            let stop_reason = match msg.str_or(&["stop_reason"], "")
-                            {
+                            let stop_reason = match msg.str_or(&["stop_reason"], "") {
                                 "tool_calls" | "tool_use" => ModelStopReason::ToolCalls,
                                 "output_limit" | "max_tokens" | "length" => {
                                     ModelStopReason::OutputLimit
@@ -478,21 +454,7 @@ impl ModelCaller for LocalHostModelCaller {
                                 _ if !tool_calls.is_empty() => ModelStopReason::ToolCalls,
                                 _ => ModelStopReason::Stop,
                             };
-                            for seg in tool_call_filter.finish_segments() {
-                                match seg {
-                                    nola_llm::adapter::InlineStreamSegment::Text(t)
-                                        if !t.is_empty() =>
-                                    {
-                                        on_delta(ModelStreamDelta::Text(t));
-                                    }
-                                    nola_llm::adapter::InlineStreamSegment::Reasoning(r)
-                                        if !r.is_empty() =>
-                                    {
-                                        on_delta(ModelStreamDelta::Reasoning(r));
-                                    }
-                                    _ => {}
-                                }
-                            }
+                            emit_segments(on_delta, tool_call_filter.finish_segments());
                             let usage = parse_token_usage(msg.get("usage"));
                             break Ok(nola_llm::adapter::finalize_response(
                                 msg.str_any(&["response_id"]).map(ToString::to_string),
@@ -599,7 +561,6 @@ struct ParsedTurnRequest {
     enable_approval_callback: bool,
     enable_user_input_callback: bool,
     network_allowed: bool,
-    enable_local_dev_tools: bool,
     json_schema: Option<Value>,
     execution_backend: Option<String>,
     expert_id: Option<String>,
@@ -778,7 +739,6 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         .unwrap_or(true);
     let req_network_allowed = obj.bool_any(&["network_allowed"]).unwrap_or(true);
     let network_allowed = turn_policy.network_allowed && req_network_allowed;
-    let enable_local_dev_tools = turn_policy.enable_local_dev_tools;
     let json_schema = obj.get("json_schema").cloned().filter(|v| !v.is_null());
     let execution_backend = obj
         .str_non_empty(&["execution_backend", "executionBackend"])
@@ -825,7 +785,6 @@ fn parse_turn_request(store: &Store, req: &Value) -> Result<ParsedTurnRequest, S
         enable_approval_callback,
         enable_user_input_callback,
         network_allowed,
-        enable_local_dev_tools,
         json_schema,
         execution_backend,
         expert_id,
@@ -985,83 +944,33 @@ fn run_agent_turn_worker(
     nola_modules::custom_tools::apply_active_toolsets(&store, &mut reg, &control.active_toolset_ids);
 
     let approval_cb: Option<ApprovalCallback> = if req.enable_approval_callback {
-        let hub = crate::shared_conversation_runtime().interactions();
         let owner = req.conversation_id.clone();
         let run = req.run_id.clone();
-        let workspace = workspace_root.clone();
-        let approval_store = store.clone();
         let events = ev_tx.clone();
-        let stopped = cancel.clone();
-        // Pair FIFO admission with native publication, never hold this lock while waiting.
-        let admission = Mutex::new(());
-        Some(Arc::new(move |spec: &ToolSpec, args: &Value, reason: &str| {
-            let name = &spec.schema.name;
-            let profile = crate::web_api::effective_conversation_permission_profile(
-                &approval_store,
-                &owner,
-            );
-            let meta = nola_engine::classify_approval_metadata_for_profile(name, args, reason, profile);
-            let target = nola_engine::approval_target_key_for_workspace(name, args, &workspace);
-            let request = format!("{approval_prefix}{}", new_id());
-            let expires = now_ms() + 300_000;
-            let rx = {
-                let _guard = admission.lock().unwrap();
-                if stopped.load(Ordering::Acquire) {
-                    return false;
-                }
-                if meta.allow_session_grant && hub.has_session_grant(&owner, name, &target) {
-                    return true;
-                }
-                let rx = hub.register_approval_for_run_with_profile(
-                    request.clone(), owner.clone(), Some(run.clone()), name.clone(),
-                    target.clone(), reason.to_owned(), args.clone(), expires, profile,
-                );
-                // A parallel approval can land between lookup and registration.
-                if meta.allow_session_grant && hub.has_session_grant(&owner, name, &target) {
-                    hub.remove_interaction(&owner, &request);
-                    return !stopped.load(Ordering::Acquire);
-                }
-                let mut review = args.clone();
-                nola_llm::PrivacyRedactor::redact_json_value(&mut review);
+        Some(crate::turn_context::build_hub_approval_callback(
+            store.clone(),
+            crate::shared_conversation_runtime().interactions(),
+            req.conversation_id.clone(),
+            Some(req.run_id.clone()),
+            workspace_root.clone(),
+            false,
+            approval_prefix,
+            Duration::from_secs(300),
+            Arc::clone(&cancel),
+            None,
+            move |p| {
                 let event = json!({
-                    "kind": "approval_request", "request_id": request,
-                    "conversation_id": owner, "run_id": run, "tool": name,
-                    "arguments": review, "reason": nola_llm::PrivacyRedactor::redact_text(reason),
-                    "allow_session_grant": meta.allow_session_grant,
-                    "risk_level": meta.risk_level, "target_preview": meta.target_preview,
-                    "expires_at_ms": expires,
+                    "kind": "approval_request", "request_id": p.request_id,
+                    "conversation_id": owner, "run_id": run, "tool": p.tool_name,
+                    "arguments": p.review_args, "reason": nola_llm::PrivacyRedactor::redact_text(p.reason),
+                    "allow_session_grant": p.meta.allow_session_grant,
+                    "risk_level": p.meta.risk_level, "target_preview": p.meta.target_preview,
+                    "expires_at_ms": p.expires_at_ms,
                 });
-                if events.send(event).is_err() {
-                    hub.remove_interaction(&owner, &request);
-                    return false;
-                }
-                rx
-            };
-            while !stopped.load(Ordering::Acquire) && now_ms() < expires {
-                match rx.recv_timeout(Duration::from_millis(40)) {
-                    Ok(approved) => {
-                        let allowed = approved && !stopped.load(Ordering::Acquire);
-                        if allowed
-                            && meta.allow_session_grant
-                            && hub.has_session_grant(&owner, name, &target)
-                        {
-                            let _ = nola_engine::policy::persist_session_target_approval(
-                                &approval_store,
-                                &owner,
-                                &workspace,
-                                name,
-                                args,
-                            );
-                        }
-                        return allowed;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-            hub.remove_interaction(&owner, &request);
-            false
-        }))
+                events.send(event).is_ok()
+            },
+            |_, _, _, _| {},
+        ))
     } else {
         None
     };
@@ -1082,19 +991,17 @@ fn run_agent_turn_worker(
         .user_home
         .clone()
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-    let workspace_trusted = req.permission_profile == PermissionProfile::AllowAll;
-    let mut policy = EffectivePolicy::load(
+    let mut policy = crate::turn_context::hydrate_effective_policy(
+        &store,
         &workspace_root,
         user_home.as_deref(),
-        workspace_trusted,
-        Some(req.permission_profile),
+        &req.turn_policy,
         req.network_allowed,
-    )
-    .with_plan_mode(effective_plan_mode);
-    policy.network_allowed = req.network_allowed;
-    crate::web_api::apply_store_user_permission_rules(&store, &mut policy);
-    crate::turn_context::apply_local_dev_tools_policy(&mut policy, req.enable_local_dev_tools);
-    crate::turn_context::apply_security_domain_policies(&mut policy, &req.turn_policy);
+        effective_plan_mode,
+    );
+    if policy.profile != req.permission_profile {
+        policy.profile = req.permission_profile;
+    }
 
     let run_cfg = AgentRunConfig {
         session_id: Some(req.conversation_id.clone()),
@@ -1125,20 +1032,18 @@ fn run_agent_turn_worker(
     ctx.interactive_user_input = req.enable_user_input_callback;
 
     let runtime = crate::shared_conversation_runtime();
-    let fail_storage = |error: nola_store::StoreError| {
-        let canon = CanonicalError::from(&error);
+    let emit_turn_failed = |canon: CanonicalError, cancelled: bool| {
         let _ = ev_tx.send(json!({
-            "kind":"turn_failed", "session_id":req.conversation_id, "run_id":req.run_id,
-            "error":canon.user_message, "canonical_error":canon, "error_detail":canon, "cancelled":false,
+            "kind": "turn_failed", "session_id": req.conversation_id, "run_id": req.run_id,
+            "error": canon.user_message, "canonical_error": canon, "error_detail": canon, "cancelled": cancelled,
         }));
     };
     let admission = crate::runtime_state::conversation_commit_guard();
     if !runtime.try_reserve_turn(&req.conversation_id, Arc::clone(&cancel)) {
-        let canon = CanonicalError::from_code("conversation_busy", "Conversation already has an active turn");
-        let _ = ev_tx.send(json!({
-            "kind":"turn_failed", "session_id":req.conversation_id, "run_id":req.run_id,
-            "error":canon.user_message, "canonical_error":canon, "error_detail":canon, "cancelled":false,
-        }));
+        emit_turn_failed(
+            CanonicalError::from_code("conversation_busy", "Conversation already has an active turn"),
+            false,
+        );
         return;
     }
     // A durable owner requires a platform where we can establish process death.
@@ -1238,7 +1143,7 @@ fn run_agent_turn_worker(
             Ok(())
         });
         if let Err(error) = admitted {
-            fail_storage(error);
+            emit_turn_failed(CanonicalError::from(&error), false);
             return;
         }
         let _ = ev_tx.send(json!({
@@ -1349,12 +1254,6 @@ fn run_agent_turn_worker(
     if req.persist_user_message {
         let tools: Vec<_> = artifact.tool_calls.iter().map(|t| t.to_legacy_web_json()).collect();
         let model_id = (!req.route.model.trim().is_empty()).then_some(req.route.model.as_str());
-        let turn_reply_attribution = nola_types::ReplyAttribution::resolve(
-            req.expert_id.as_deref(),
-            req.expert_name.as_deref(),
-            req.execution_backend.as_deref(),
-            model_id,
-        );
         let mut event = json!({
             "id": req.assistant_message_id,
             "run_id": req.run_id,
@@ -1368,22 +1267,14 @@ fn run_agent_turn_worker(
             "usage": artifact.usage,
             "created_at_ms": now_ms(),
         });
-        if let Some(m) = model_id {
-            event["model_id"] = json!(m);
-            event["model"] = json!(m);
-        }
-        if let Some(ref backend) = req.execution_backend {
-            event["execution_backend"] = json!(backend);
-        }
-        if let Some(ref exp_id) = req.expert_id {
-            event["expert_id"] = json!(exp_id);
-        }
-        if let Some(ref exp_name) = req.expert_name {
-            event["expert_name"] = json!(exp_name);
-        }
-        if turn_reply_attribution.kind != nola_types::ReplyAttributionKind::Nola {
-            event["reply_attribution"] = json!(turn_reply_attribution);
-        }
+        crate::turn_context::apply_reply_attribution_fields(
+            &mut event,
+            model_id,
+            true,
+            req.execution_backend.as_deref(),
+            req.expert_id.as_deref(),
+            req.expert_name.as_deref(),
+        );
         if let Err(error) = &result {
             event["error"] = json!(error.user_friendly_message());
         }
@@ -1401,7 +1292,7 @@ fn run_agent_turn_worker(
             tx.append_event(&req.conversation_id, "chat_assistant", event, 50_000)?;
             Ok(())
         }) {
-            fail_storage(error);
+            emit_turn_failed(CanonicalError::from(&error), false);
             return;
         }
         turn_guard.checkpoint_key = None;
@@ -1432,94 +1323,34 @@ fn run_agent_turn_worker(
 }
 
 fn normalize_agent_event(ev: &AgentEvent, run_id: &str) -> Value {
+    let tool_meta = |name: &str| {
+        let meta = tool_presentation_meta(name);
+        json!({"display_category": meta.display_category, "is_plumbing": meta.is_plumbing})
+    };
     match ev {
         AgentEvent::SessionStarted { session_id, model } => json!({
-            "kind": "session_started",
-            "session_id": session_id,
-            "run_id": run_id,
-            "model": model,
+            "kind": "session_started", "session_id": session_id, "run_id": run_id, "model": model,
         }),
-        AgentEvent::TextDelta { delta } => json!({
-            "kind": "text_delta",
-            "delta": delta,
+        AgentEvent::TextDelta { delta } => json!({"kind": "text_delta", "delta": delta}),
+        AgentEvent::ReasoningDelta { delta } => json!({"kind": "reasoning_delta", "delta": delta}),
+        AgentEvent::StreamReset => json!({"kind": "stream_reset"}),
+        AgentEvent::ToolStarted { call_id, name, arguments } => json!({
+            "kind": "tool_started", "call_id": call_id, "name": name, "arguments": arguments,
+            "meta": tool_meta(name),
         }),
-        AgentEvent::ReasoningDelta { delta } => json!({
-            "kind": "reasoning_delta",
-            "delta": delta,
+        AgentEvent::ToolFinished { call_id, name, is_error, summary, effects, full_output_ref } => json!({
+            "kind": "tool_finished", "call_id": call_id, "name": name, "is_error": is_error,
+            "summary": summary, "effects": effects, "full_output_ref": full_output_ref,
+            "meta": tool_meta(name),
         }),
-        AgentEvent::StreamReset => json!({
-            "kind": "stream_reset",
+        AgentEvent::Compacted { tokens_before, tokens_after, micro_tools, summary_messages } => json!({
+            "kind": "compacted", "tokens_before": tokens_before, "tokens_after": tokens_after,
+            "micro_tools": micro_tools, "summary_messages": summary_messages,
         }),
-        AgentEvent::ToolStarted {
-            call_id,
-            name,
-            arguments,
-        } => {
-            let meta = tool_presentation_meta(name);
-            json!({
-                "kind": "tool_started",
-                "call_id": call_id,
-                "name": name,
-                "arguments": arguments,
-                "meta": {
-                    "display_category": meta.display_category,
-                    "is_plumbing": meta.is_plumbing,
-                },
-            })
-        }
-        AgentEvent::ToolFinished {
-            call_id,
-            name,
-            is_error,
-            summary,
-            effects,
-            full_output_ref,
-        } => {
-            let meta = tool_presentation_meta(name);
-            json!({
-                "kind": "tool_finished",
-                "call_id": call_id,
-                "name": name,
-                "is_error": is_error,
-                "summary": summary,
-                "effects": effects,
-                "full_output_ref": full_output_ref,
-                "meta": {
-                    "display_category": meta.display_category,
-                    "is_plumbing": meta.is_plumbing,
-                },
-            })
-        }
-        AgentEvent::Compacted {
-            tokens_before,
-            tokens_after,
-            micro_tools,
-            summary_messages,
-        } => json!({
-            "kind": "compacted",
-            "tokens_before": tokens_before,
-            "tokens_after": tokens_after,
-            "micro_tools": micro_tools,
-            "summary_messages": summary_messages,
-        }),
-        AgentEvent::TurnCompleted {
-            session_id,
-            steps,
-            usage,
-            final_text,
-            stop_reason,
-            cancelled,
-            status,
-        } => json!({
-            "kind": "engine_turn_completed",
-            "session_id": session_id,
-            "run_id": run_id,
-            "steps": steps,
-            "usage": usage,
-            "final_text": final_text,
-            "stop_reason": stop_reason,
-            "cancelled": cancelled,
-            "status": status,
+        AgentEvent::TurnCompleted { session_id, steps, usage, final_text, stop_reason, cancelled, status } => json!({
+            "kind": "engine_turn_completed", "session_id": session_id, "run_id": run_id, "steps": steps,
+            "usage": usage, "final_text": final_text, "stop_reason": stop_reason,
+            "cancelled": cancelled, "status": status,
         }),
     }
 }
