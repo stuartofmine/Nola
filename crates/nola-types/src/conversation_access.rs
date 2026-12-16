@@ -4,6 +4,9 @@
 use crate::{CapabilityDomain, ToolSpec};
 use std::collections::BTreeSet;
 
+/// Model-only guidance. The permission gates independently enforce tool access.
+pub const WEB_DISABLED_GUIDANCE: &str = "Web search and browsing are disabled for this conversation. Do not use other tools to bypass this restriction. If asked to look something up or verify it online, say in the user's language that web access is off and you cannot verify it live. Distinguish prior knowledge or earlier sources from a fresh lookup. Never present a remembered URL as a verified source.";
+
 pub struct Group {
     pub id: &'static str,
     pub tools: &'static [&'static str],

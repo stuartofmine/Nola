@@ -2868,6 +2868,14 @@ impl TuiApp {
                 let mut route = self.route_snapshot();
                 if let Some((conn, model)) = self.cfg.model_selection(&target) {
                     route = self.cfg.configured_route(conn, model);
+                } else if sess.model_connection.as_deref() == Some(route.connection_id.as_str()) {
+                    // Environment routes aren't in the configured connection catalog.
+                    // The provider expects the stored model ID without the route prefix.
+                    // Failed resumes could have persisted the qualified name again.
+                    let prefix = format!("{}:", route.connection_id);
+                    if mid.trim_start_matches(prefix.as_str()) != route.model {
+                        route.model = mid.to_owned();
+                    }
                 } else {
                     route.model = target.to_owned();
                 }

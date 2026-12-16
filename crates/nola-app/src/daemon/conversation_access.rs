@@ -418,6 +418,15 @@ pub(super) fn prepare_delivery(
             }
             accepted.push(message);
         }
+        if groups.contains("web") {
+            let guidance = nola_types::conversation_access::WEB_DISABLED_GUIDANCE;
+            let index = accepted.iter().take_while(|m| m["role"] == "system").count();
+            if !accepted[..index].iter().any(|m| m["content"] == guidance) {
+                accepted.insert(index, json!({
+                    "type": "message", "role": "system", "content": guidance
+                }));
+            }
+        }
         *messages = accepted;
     }
     if let Some(tools) = request
