@@ -205,22 +205,22 @@
         busy = false;
     }
     function discardCatalog() { savedCatalog = copyRemoteCatalog(profiles); draftCatalog = copyRemoteCatalog(profiles); pendingCredentials = {}; selectionError = ''; }
+    async function confirmDiscardCatalogDraft(): Promise<boolean> {
+        return !catalogDirty || confirmation.ask({
+            title: t($locale, 'remote.discard_title'), description: t($locale, 'remote.discard_body'),
+            confirmLabel: t($locale, 'models.discard'), destructive: true,
+        });
+    }
     async function confirmDiscardCatalog() {
-        if (busy) return;
-        if (catalogDirty && !await confirmation.ask({ title: t($locale, 'remote.discard_title'),
-            description: t($locale, 'remote.discard_body'), confirmLabel: t($locale, 'models.discard'), destructive: true })) return;
+        if (busy || !(await confirmDiscardCatalogDraft())) return;
         discardCatalog();
     }
     function closeMenu(target: EventTarget | null) {
         const details = target instanceof Element ? target.closest('details') : null;
-        if (details) {
-            details.open = false;
-            details.querySelector('summary')?.focus({preventScroll: true});
-        }
+        if (details) { details.open = false; details.querySelector('summary')?.focus({ preventScroll: true }); }
     }
     async function reloadCatalog() {
-        if (catalogDirty && !await confirmation.ask({ title: t($locale, 'remote.discard_title'),
-            description: t($locale, 'remote.discard_body'), confirmLabel: t($locale, 'models.discard'), destructive: true })) return;
+        if (!(await confirmDiscardCatalogDraft())) return;
         discardCatalog();
         await reload();
     }
@@ -548,51 +548,11 @@
     .endpoint-card[open] > .endpoint-summary::after { transform: rotate(180deg); }
     .endpoint-card[open] > summary { margin-bottom: 6px; }
     .catalog-actions { display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:16px 0 }
-    .sticky-save-bar {
-        position: sticky;
-        bottom: max(12px, env(safe-area-inset-bottom, 0px));
-        z-index: 20;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        margin-top: 20px;
-        padding: 12px 18px;
-        border-radius: 16px;
-        border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--glass-rim));
-        background: var(--dialog-bg, var(--surface));
-        box-shadow: var(--dialog-shadow);
-    }
-    .sticky-save-label {
-        font-size: 0.9rem;
-        font-weight: 550;
-        color: var(--content);
-    }
-    .sticky-save-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-inline-start: auto;
-    }
-    .default-badge {
-        display: inline-flex;
-        align-items: center;
-        padding: 3px 10px;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--success) 14%, transparent);
-        border: 1px solid color-mix(in srgb, var(--success) 32%, transparent);
-        color: var(--success);
-        font-size: 12px;
-        font-weight: 600;
-        white-space: nowrap;
-    }
-    .model .wide-actions .use-default-btn {
-        border: 1px solid var(--border);
-        border-radius: 999px;
-        padding: 4px 12px;
-        font-size: 12.5px;
-    }
+    .sticky-save-bar { position: sticky; bottom: max(12px, env(safe-area-inset-bottom, 0px)); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; padding: 12px 18px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--warning) 42%, var(--glass-rim)); background: var(--dialog-bg, var(--surface)); box-shadow: var(--dialog-shadow); }
+    .sticky-save-label { font-size: 0.9rem; font-weight: 550; color: var(--content); }
+    .sticky-save-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+    .default-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; background: color-mix(in srgb, var(--success) 14%, transparent); border: 1px solid color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .model .wide-actions .use-default-btn { border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; }
     .empty-catalog-card { background: var(--surface); border: 1px solid var(--glass-rim); border-radius: var(--radius-card); padding: 24px 20px; text-align: center; }
     .empty-catalog { margin: 0; padding: 0; color: var(--muted); line-height: 1.6; text-align: center; }
     .routing-policy { padding: 12px 0; color: var(--muted); line-height: 1.6; }

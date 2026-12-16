@@ -1031,32 +1031,23 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         return nil
     }
 
-    public static func searchHostGitHubSkills(
-        query: String,
-        limit: Int = 10
-    ) async throws -> [IOSHostGitHubSkillSearchResult] {
+    private static func requirePairedHostForGitHubSkills() throws -> ActivePairedHostCredentials {
         guard let host = activePairedHostCredentials() else {
             throw NolaError.llm(.providerFailure(
                 code: "no_paired_host",
-                message: localized(
-                    "personal.capabilities.github.no_host",
-                    value: "Connect a desktop Host to search and install skills from GitHub."
-                ),
+                message: localized("personal.capabilities.github.no_host", value: "Connect a desktop Host to search and install skills from GitHub."),
                 retryable: false
             ))
         }
-        return try await searchHostGitHubSkills(
-            baseURL: host.baseURL,
-            token: host.token,
-            query: query,
-            limit: limit,
-            pinnedCertificateSHA256: host.pinnedCertificateSHA256
-        )
+        return host
     }
 
-    public static func searchHostGitHubSkills(
-        baseURL: URL, token: String, query: String, limit: Int = 10, pinnedCertificateSHA256: String? = nil
-    ) async throws -> [IOSHostGitHubSkillSearchResult] {
+    public static func searchHostGitHubSkills(query: String, limit: Int = 10) async throws -> [IOSHostGitHubSkillSearchResult] {
+        let host = try requirePairedHostForGitHubSkills()
+        return try await searchHostGitHubSkills(baseURL: host.baseURL, token: host.token, query: query, limit: limit, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
+    }
+
+    public static func searchHostGitHubSkills(baseURL: URL, token: String, query: String, limit: Int = 10, pinnedCertificateSHA256: String? = nil) async throws -> [IOSHostGitHubSkillSearchResult] {
         let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedQuery.isEmpty else { return [] }
@@ -1067,70 +1058,33 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         do {
             let decoded = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: ep, url: url, method: "GET", timeout: 30)
             if (decoded["ok"] as? Bool) == false {
-                throw NolaError.llm(.providerFailure(
-                    code: (decoded["error"] as? String) ?? "github_error",
-                    message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill search failed",
-                    retryable: false
-                ))
+                throw NolaError.llm(.providerFailure(code: (decoded["error"] as? String) ?? "github_error", message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill search failed", retryable: false))
             }
             guard let resultsObj = decoded["results"] else { return [] }
             return try JSONDecoder().decode([IOSHostGitHubSkillSearchResult].self, from: JSONSerialization.data(withJSONObject: resultsObj))
-        } catch {
-            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
-        }
+        } catch { throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true) }
     }
 
-    public static func installHostGitHubSkill(
-        source: String,
-        skillPath: String? = nil
-    ) async throws -> IOSHostGitHubSkillInstallResult {
-        guard let host = activePairedHostCredentials() else {
-            throw NolaError.llm(.providerFailure(
-                code: "no_paired_host",
-                message: localized(
-                    "personal.capabilities.github.no_host",
-                    value: "Connect a desktop Host to search and install skills from GitHub."
-                ),
-                retryable: false
-            ))
-        }
-        return try await installHostGitHubSkill(
-            baseURL: host.baseURL,
-            token: host.token,
-            source: source,
-            skillPath: skillPath,
-            pinnedCertificateSHA256: host.pinnedCertificateSHA256
-        )
+    public static func installHostGitHubSkill(source: String, skillPath: String? = nil) async throws -> IOSHostGitHubSkillInstallResult {
+        let host = try requirePairedHostForGitHubSkills()
+        return try await installHostGitHubSkill(baseURL: host.baseURL, token: host.token, source: source, skillPath: skillPath, pinnedCertificateSHA256: host.pinnedCertificateSHA256)
     }
 
-    public static func installHostGitHubSkill(
-        baseURL: URL, token: String, source: String, skillPath: String? = nil, pinnedCertificateSHA256: String? = nil
-    ) async throws -> IOSHostGitHubSkillInstallResult {
+    public static func installHostGitHubSkill(baseURL: URL, token: String, source: String, skillPath: String? = nil, pinnedCertificateSHA256: String? = nil) async throws -> IOSHostGitHubSkillInstallResult {
         let ep = try makeEndpoint(baseURL: baseURL, token: token, pinnedCertificateSHA256: pinnedCertificateSHA256)
         let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSource.isEmpty else {
             throw NolaError.llm(.providerFailure(code: "invalid_source", message: "missing 'source' (owner/repo or https://github.com/...)", retryable: false))
         }
         var payload: [String: Any] = ["source": trimmedSource]
-        if let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedPath.isEmpty {
-            payload["skill_path"] = trimmedPath
-        }
+        if let trimmedPath = skillPath?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedPath.isEmpty { payload["skill_path"] = trimmedPath }
         do {
-            let decoded = try await AppleRemoteHostHTTP.sendJSONObject(
-                endpoint: ep, url: ep.url(path: "mobile/skills/github/install"), method: "POST", timeout: 60, jsonBody: payload, encryptBody: true
-            )
+            let decoded = try await AppleRemoteHostHTTP.sendJSONObject(endpoint: ep, url: ep.url(path: "mobile/skills/github/install"), method: "POST", timeout: 60, jsonBody: payload, encryptBody: true)
             if (decoded["ok"] as? Bool) == false {
-                throw NolaError.llm(.providerFailure(
-                    code: (decoded["error"] as? String) ?? "install_error",
-                    message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill install failed",
-                    retryable: false
-                ))
+                throw NolaError.llm(.providerFailure(code: (decoded["error"] as? String) ?? "install_error", message: (decoded["message"] as? String) ?? (decoded["error"] as? String) ?? "GitHub skill install failed", retryable: false))
             }
-            let installedObj = decoded["installed"] ?? decoded
-            return try JSONDecoder().decode(IOSHostGitHubSkillInstallResult.self, from: JSONSerialization.data(withJSONObject: installedObj))
-        } catch {
-            throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true)
-        }
+            return try JSONDecoder().decode(IOSHostGitHubSkillInstallResult.self, from: JSONSerialization.data(withJSONObject: decoded["installed"] ?? decoded))
+        } catch { throw mapClientError(error, baseURL: baseURL, useMobileProviderFailure: true) }
     }
 
     private var frozenAuxiliaryProfile:(String,AgentCoreJSONValue)?
@@ -1865,24 +1819,13 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     func submitUIInteraction(_ input: AppleUISubmission<AgentCoreJSONValue>) async -> AppleUISubmissionOutcome<AgentCoreJSONValue> {
         guard let source = config.expectedHostId else { return .rejected("UI interaction requires a paired Host") }
-        struct Request: Encodable {
-            let expected_host_id: String
-            let client_id: String
-            let input: AppleUISubmission<AgentCoreJSONValue>
-        }
-        nonisolated struct Response: Decodable, Sendable {
-            let status: String
-            let receipt: AppleUIInteractionReceipt<AgentCoreJSONValue>?
-            let message: String?
-        }
         do {
-            let result: Response = try await pairedReadRequest(Request(expected_host_id: source, client_id: config.clientId, input: input),
-                path: "chat/conversations/\(input.interaction.identity.owner.conversation_id)/ui-interactions", responseByteLimit: 2 * 1024 * 1024,
-                requestByteLimit: 128 * 1024)
+            let result: AppleUISubmissionWireResponse<AgentCoreJSONValue> = try await pairedReadRequest(
+                ApplePairedUIRequests.SubmitInteraction(expected_host_id: source, client_id: config.clientId, input: input),
+                path: "chat/conversations/\(input.interaction.identity.owner.conversation_id)/ui-interactions", responseByteLimit: 2 * 1024 * 1024, requestByteLimit: 128 * 1024)
             return AppleRemoteHostAPI.evaluateUISubmissionResponse(
                 status: result.status, receipt: result.receipt, message: result.message, input: input,
-                mismatchMessage: "UI receipt identity or revision changed",
-                rejectedDefault: "UI interaction was rejected",
+                mismatchMessage: "UI receipt identity or revision changed", rejectedDefault: "UI interaction was rejected",
                 unknownDefault: result.status == "unknown" ? "UI interaction outcome is unknown" : "Invalid UI interaction outcome"
             )
         } catch { return .unknown(error.localizedDescription) }
@@ -1917,58 +1860,41 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     func idleUIQueueHead(conversationID: String, expectedSourceStoreEpoch: String) async throws -> UIQueueState {
-        guard let source = config.expectedHostId else {
-            throw IOSApplicationRuntimeError.rejected("UI queue requires a paired Host")
-        }
+        guard let source = config.expectedHostId else { throw IOSApplicationRuntimeError.rejected("UI queue requires a paired Host") }
         guard !expectedSourceStoreEpoch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-        struct Query: Encodable { let expected_host_id: String; let expected_source_store_epoch: String; let conversation_id: String; let client_id: String }
         let state: UIQueueState = try await pairedReadRequest(
-            Query(expected_host_id: source, expected_source_store_epoch: expectedSourceStoreEpoch, conversation_id: conversationID, client_id: config.clientId),
+            ApplePairedUIRequests.QueueHead(expected_host_id: source, expected_source_store_epoch: expectedSourceStoreEpoch, conversation_id: conversationID, client_id: config.clientId),
             path: "chat/conversations/\(conversationID)/events", responseByteLimit: 64 * 1024)
         try state.validate(hostID: source, clientID: config.clientId, conversationID: conversationID)
         return state
     }
 
     func cancelQueuedUIInput(conversationID: String, expectedSourceStoreEpoch: String, commandID: String, requestDigest: String) async throws {
-        guard !expectedSourceStoreEpoch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-        struct Query: Encodable { let expected_host_id: String; let expected_source_store_epoch: String; let conversation_id: String; let client_id: String; let command_id: String; let request_digest: String }
-        nonisolated struct Result: Decodable, Sendable { let cancelled: Bool; let command_id: String }
-        guard let source = config.expectedHostId else { throw IOSApplicationRuntimeError.invalidResponse }
-        let result: Result = try await pairedReadRequest(Query(expected_host_id: source, expected_source_store_epoch: expectedSourceStoreEpoch, conversation_id: conversationID,
-            client_id: config.clientId, command_id: commandID, request_digest: requestDigest), path: "chat/conversations/\(conversationID)/cancel")
+        guard let source = config.expectedHostId, !expectedSourceStoreEpoch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
+        let result: AppleCancelQueuedUIResult = try await pairedReadRequest(
+            ApplePairedUIRequests.CancelQueue(expected_host_id: source, expected_source_store_epoch: expectedSourceStoreEpoch, conversation_id: conversationID, client_id: config.clientId, command_id: commandID, request_digest: requestDigest),
+            path: "chat/conversations/\(conversationID)/cancel")
         guard result.cancelled, result.command_id == commandID else { throw IOSApplicationRuntimeError.invalidResponse }
     }
 
     func previewUISurface(_ input: AppleUIPreviewInput<AgentCoreJSONValue>) async throws -> AppleUIPreviewResult<AgentCoreJSONValue> {
-        struct Request: Encodable {
-            let expected_host_id: String
-            let identity: AppleUISurfaceIdentity
-            let expected_surface_revision: UInt64
-            let edits: [AppleUIEdit<AgentCoreJSONValue>]
-            let draft_generation: UInt64
-        }
         guard let source = config.expectedHostId else { throw IOSApplicationRuntimeError.invalidResponse }
-        return try await pairedReadRequest(Request(expected_host_id: source, identity: input.identity,
-            expected_surface_revision: input.expected_surface_revision, edits: input.edits, draft_generation: input.draft_generation),
+        return try await pairedReadRequest(
+            ApplePairedUIRequests.PreviewSurface(expected_host_id: source, identity: input.identity, expected_surface_revision: input.expected_surface_revision, edits: input.edits, draft_generation: input.draft_generation),
             path: "chat/conversations/\(input.identity.owner.conversation_id)/ui-surface-preview", responseByteLimit: 2 * 1024 * 1024)
     }
 
     func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?) async throws -> AppleUISurfaceUpdate<AgentCoreJSONValue> {
-        struct Request: Encodable { let expected_host_id: String; let identity: AppleUISurfaceIdentity; let base_revision: UInt64? }
         guard let source = config.expectedHostId else { throw IOSApplicationRuntimeError.invalidResponse }
-        return try await pairedReadRequest(Request(expected_host_id: source, identity: identity, base_revision: baseRevision),
+        return try await pairedReadRequest(
+            ApplePairedUIRequests.SurfaceChanges(expected_host_id: source, identity: identity, base_revision: baseRevision),
             path: "chat/conversations/\(identity.owner.conversation_id)/ui-surface-changes", responseByteLimit: 2 * 1024 * 1024)
     }
 
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference) async throws -> AppleUISnapshot<AgentCoreJSONValue>? {
-        struct Request: Encodable {
-            let expected_host_id: String
-            let identity: AppleUISurfaceIdentity
-            let revision: UInt64
-        }
         guard let source = config.expectedHostId, !source.isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
         let snapshot: AppleUISnapshot<AgentCoreJSONValue>? = try await pairedReadRequest(
-            Request(expected_host_id: source, identity: reference.identity, revision: reference.revision),
+            ApplePairedUIRequests.SurfaceRevision(expected_host_id: source, identity: reference.identity, revision: reference.revision),
             path: "chat/conversations/\(reference.identity.owner.conversation_id)/ui-surface-revision", responseByteLimit: 2 * 1024 * 1024)
         guard snapshot == nil || (snapshot?.identity == reference.identity && snapshot?.revision == reference.revision
             && (snapshot?.phase == .readOnly || snapshot?.phase == .deleted)) else { throw IOSApplicationRuntimeError.invalidResponse }
@@ -1976,13 +1902,10 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     func listUISurfaces(conversationID: String, expectedSourceStoreEpoch: String) async throws -> [AppleUISnapshot<AgentCoreJSONValue>] {
-        guard let source = config.expectedHostId else {
-            throw IOSApplicationRuntimeError.rejected("UI projection requires a paired Host")
-        }
+        guard let source = config.expectedHostId else { throw IOSApplicationRuntimeError.rejected("UI projection requires a paired Host") }
         guard !expectedSourceStoreEpoch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IOSApplicationRuntimeError.invalidResponse }
-        struct Query: Encodable { let expected_host_id: String; let expected_source_store_epoch: String; let conversation_id: String }
         let surfaces: [AppleUISnapshot<AgentCoreJSONValue>] = try await pairedReadRequest(
-            Query(expected_host_id: source, expected_source_store_epoch: expectedSourceStoreEpoch, conversation_id: conversationID),
+            ApplePairedUIRequests.ListSurfaces(expected_host_id: source, expected_source_store_epoch: expectedSourceStoreEpoch, conversation_id: conversationID),
             path: "chat/conversations/\(conversationID)/ui-surfaces", responseByteLimit: 16 * 1024 * 1024)
         guard surfaces.count <= 8,
               surfaces.allSatisfy({ $0.identity.owner.conversation_id == conversationID && $0.identity.owner.authority_id == expectedSourceStoreEpoch }) else {
@@ -2177,9 +2100,8 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
 
     func expertRooms(command: AgentCoreJSONValue, expectedEpoch: String?) async throws -> AppleExpertRoomHostResponse<AgentCoreJSONValue> {
         guard let host = config.expectedHostId else { throw IOSApplicationRuntimeError.rejected("Reconnect the conversation's Host before choosing an expert.") }
-        struct Query: Encodable { let expected_host_id: String; let expected_source_store_epoch: String?; let command: AgentCoreJSONValue }
         let value: AppleExpertRoomHostResponse<AgentCoreJSONValue> = try await pairedReadRequest(
-            Query(expected_host_id: host, expected_source_store_epoch: expectedEpoch, command: command),
+            ApplePairedUIRequests.ExpertRooms(expected_host_id: host, expected_source_store_epoch: expectedEpoch, command: command),
             path: "agent-rooms", envelope: .agentRooms)
         try value.validate(hostID: host, expectedEpoch: expectedEpoch)
         return value
@@ -2367,8 +2289,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     private static let errorResponseByteLimit = 64 * 1024
 
     private func consumeEvents<Bytes: AsyncSequence>(
-        bytes: Bytes,
-        response: URLResponse,
+        bytes: Bytes, response: URLResponse,
         continuation: AsyncThrowingStream<WebAgentStreamEvent, Error>.Continuation
     ) async throws where Bytes.Element == UInt8, Bytes.AsyncIterator: SendableMetatype {
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
@@ -2381,57 +2302,28 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
             }
             try Self.validateHTTP(response: http, data: body)
         }
-
         var dataLines: [String] = []
+        var lineFramer = AppleSSELineFramer()
         func flushFrame() throws -> Bool {
-            guard let raw = Self.sseFramePayload(from: dataLines) else {
-                dataLines.removeAll()
-                return false
-            }
-            dataLines.removeAll()
-            if raw == "[DONE]" {
-                return true
-            }
-            guard let event = try Self.parseSSEPayload(raw, token: config.token) else {
-                return false
-            }
-            continuation.yield(event)
+            defer { dataLines.removeAll(keepingCapacity: true) }
+            guard let raw = AppleSSEFrameParser.framePayload(from: dataLines) else { return false }
+            if raw == "[DONE]" { return true }
+            if let event = try Self.parseSSEPayload(raw, token: config.token) { continuation.yield(event) }
             return false
         }
-
         func consumeLine(_ line: String) throws -> Bool {
-            if Task.isCancelled {
-                throw CancellationError()
-            }
-            if line.trimmingCharacters(in: .newlines).isEmpty {
-                if try flushFrame() {
-                    return true
-                }
-                return false
-            }
-            if let value = Self.sseDataLineValue(line) {
-                dataLines.append(value)
-            }
+            try Task.checkCancellation()
+            if line.trimmingCharacters(in: .newlines).isEmpty { return try flushFrame() }
+            if let value = AppleSSEFrameParser.dataLineValue(line) { dataLines.append(value) }
             return false
         }
-
-        var lineFramer = WebAgentSSELineFramer()
         var reachedDone = false
         var iterator = bytes.makeAsyncIterator()
         while let byte = try await IOSHTTPByteIterator.next(&iterator) {
-            if let line = lineFramer.append(byte) {
-                if try consumeLine(line) {
-                    reachedDone = true
-                    break
-                }
-            }
+            if let line = lineFramer.append(byte), try consumeLine(line) { reachedDone = true; break }
         }
-        if !reachedDone, let line = lineFramer.finish() {
-            reachedDone = try consumeLine(line)
-        }
-        if !reachedDone, !dataLines.isEmpty {
-            _ = try flushFrame()
-        }
+        if !reachedDone, let line = lineFramer.finish() { reachedDone = try consumeLine(line) }
+        if !reachedDone, !dataLines.isEmpty { _ = try flushFrame() }
     }
 
     private static func isLoopbackHost(_ host: String) -> Bool {
@@ -2735,69 +2627,29 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
            let terminal = AgentCoreTurnTerminalEnvelope.decodeHost(from: object) {
             return .coreTurnTerminal(terminal, trace: AgentTraceAdapter.decodeNestedTrace(from: object))
         }
+        if let v2 = AppleV2StreamEventPayload.decode(object) {
+            switch v2 {
+            case .sessionStarted(let sessionId, _): return .v2SessionStarted(sessionId: sessionId)
+            case .textDelta(let delta): return .v2TextDelta(delta)
+            case .streamReset: return .v2StreamReset
+            case .reasoningDelta(let delta): return .v2ReasoningDelta(delta)
+            case .toolStarted(let callID, let name): return .v2ToolStarted(callID: callID, name: name)
+            case .toolFinished(let callID, let name, let isError, let summary): return .v2ToolFinished(callID: callID, name: name, isError: isError, summary: summary)
+            case .compacted(let summary): return .v2Compacted(summary: summary)
+            case .uiSurface(let snap):
+                if let snap, let val = coreJSONValue(from: snap) { return .v2UiSurface(val) }
+            case .permissionRequested(let requestID, let tool, let reason, let allowSessionGrant, _, let preview, let target, let suggestedPrefix):
+                return .v2PermissionRequested(requestID: requestID, tool: tool, reason: reason, allowSessionGrant: allowSessionGrant, preview: preview, target: target, suggestedPrefix: suggestedPrefix)
+            case .userQuestion(let requestID, let question, let options):
+                return .v2UserQuestion(requestID: requestID, question: question, options: options)
+            case .turnCompleted(let sessionID, let finalText):
+                return .v2TurnCompleted(sessionID: sessionID, finalText: finalText)
+            case .expertReply:
+                if object["type"] as? String == "expert_reply" { return nil }
+            }
+        }
         if let type = object["type"] as? String {
             switch type {
-            case "session_started":
-                return .v2SessionStarted(sessionId: object["session_id"] as? String ?? "")
-            case "text_delta":
-                return .v2TextDelta(object["delta"] as? String ?? "")
-            case "stream_reset":
-                return .v2StreamReset
-            case "reasoning_delta":
-                return .v2ReasoningDelta(object["delta"] as? String ?? "")
-            case "tool_started":
-                return .v2ToolStarted(
-                    callID: object["call_id"] as? String ?? "",
-                    name: object["name"] as? String ?? "tool"
-                )
-            case "tool_finished":
-                return .v2ToolFinished(
-                    callID: object["call_id"] as? String ?? "",
-                    name: object["name"] as? String ?? "tool",
-                    isError: (object["is_error"] as? Bool) ?? false,
-                    summary: object["summary"] as? String ?? ""
-                )
-            case "compacted":
-                let explicitSummary = (object["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let summary: String
-                if let explicitSummary, !explicitSummary.isEmpty {
-                    summary = explicitSummary
-                } else if let before = object["tokens_before"], let after = object["tokens_after"] {
-                    summary = "Context compacted (\(before) → \(after) tokens)"
-                } else if let after = object["tokens_after"] {
-                    summary = "Context compacted (\(after) tokens)"
-                } else {
-                    summary = "Context compacted"
-                }
-                return .v2Compacted(summary: summary)
-            case "ui_surface":
-                if let snap = object["snapshot"], let val = coreJSONValue(from: snap) {
-                    return .v2UiSurface(val)
-                }
-            case "permission_requested":
-                let suggestedPrefix = (object["suggested_prefix"] as? String)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .flatMap { $0.isEmpty ? nil : $0 }
-                return .v2PermissionRequested(
-                    requestID: object["request_id"] as? String ?? "",
-                    tool: object["tool"] as? String ?? "tool",
-                    reason: object["reason"] as? String ?? "",
-                    allowSessionGrant: object["allow_session_grant"] as? Bool == true,
-                    preview: Self.reviewText(object),
-                    target: object["target_preview"] as? String ?? "",
-                    suggestedPrefix: suggestedPrefix
-                )
-            case "user_question":
-                return .v2UserQuestion(
-                    requestID: object["request_id"] as? String ?? "",
-                    question: object["question"] as? String ?? "",
-                    options: (object["options"] as? [String]) ?? []
-                )
-            case "turn_completed" where object["protocol_version"] == nil:
-                return .v2TurnCompleted(
-                    sessionID: object["session_id"] as? String ?? "",
-                    finalText: object["final_text"] as? String ?? ""
-                )
             case "core_task_updated":
                 guard let value = coreJSONValue(from: object),
                       let envelope = AgentCoreTaskEventEnvelope.decodeHost(from: value) else {
@@ -2936,28 +2788,15 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     static func parseSSEPayload(_ raw: String, token: String) throws -> WebAgentStreamEvent? {
-        guard raw != "[DONE]",
-              let data = raw.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let object = try? AppleSSEFrameParser.decodeJSONFrame(raw, token: token) else {
+            if raw != "[DONE]", let data = raw.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               parsed["type"] as? String == "encrypted" {
+                throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge event"))
+            }
             return nil
         }
-        let object: [String: Any]
-        if parsed["type"] as? String == "encrypted" {
-            object = try decryptMobileJSON(parsed, token: token)
-        } else {
-            object = parsed
-        }
         return parseSSEObject(object)
-    }
-
-    static func isNonFatalAgentErrorMessage(_ message: String) -> Bool {
-        let lowered = message.lowercased()
-        return lowered.contains("reached max iterations") || lowered.contains("max iterations")
-    }
-
-    private static func reviewText(_ object: [String: Any]) -> String {
-        guard let text = object["safe_review_text"] as? String, text.utf8.count <= 32_768 else { return "" }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func permissionRequest(from object: [String: Any]) -> HostAgentPermissionRequest? {
@@ -2965,7 +2804,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         guard let instructions = AgentPermissionInstruction.decode(object["permission_instructions"]) else { return nil }
         guard let id = object["id"] as? String, !id.isEmpty else { return nil }
         let toolName = (object["tool_name"] as? String) ?? (object["name"] as? String) ?? "tool"
-        let argsPreview = reviewText(object)
+        let argsPreview = AppleRemoteHostHTTP.safeReviewText(from: object)
         let taskID = (object["task_id"] as? String)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -3032,12 +2871,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
         )
     }
 
-    private static func hasUnsafeURLCharacters(_ value: String) -> Bool {
-        value.unicodeScalars.contains { scalar in
-            scalar.value <= 0x20 || scalar.value == 0x7F
-        }
-    }
-
     private static func boolish(_ value: Any?) -> Bool? {
         AppleLossyDecoding.boolish(from: value)
     }
@@ -3051,17 +2884,7 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 
     nonisolated static func encryptMobileJSON(_ payload: [String: Any], token: String) throws -> [String: Any] {
-        let plaintext = try JSONSerialization.data(withJSONObject: payload)
-        return try encryptMobileJSONData(plaintext, token: token)
-    }
-
-    nonisolated static func encryptMobileJSONData(_ plaintext: Data, token: String) throws -> [String: Any] {
-        try AppleMobileBridgeCrypto.encryptData(plaintext, token: token)
-    }
-
-    nonisolated static func unwrapMobileResponseData(_ data: Data, token: String) throws -> Data {
-        do { return try AppleMobileBridgeCrypto.unwrapResponseData(data, token: token) }
-        catch { throw NolaError.llm(.invalidResponse(reason: "Invalid host runtime response")) }
+        try AppleMobileBridgeCrypto.encryptJSON(payload, token: token)
     }
 
     nonisolated static func decryptMobileJSON(_ envelope: [String: Any], token: String) throws -> [String: Any] {
@@ -3072,15 +2895,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     static func applyMobileAuth(to request: inout URLRequest, token: String) {
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         AppleMobileBridgeCrypto.applyAuthentication(to: &request, token: token, clientName: "nola-ios")
-    }
-
-    nonisolated private static func base64URLEncode(_ data: Data) -> String {
-        AppleMobileBridgeCrypto.base64URLEncode(data)
-    }
-
-    nonisolated private static func base64URLDecode(_ text: String) throws -> Data {
-        do { return try AppleMobileBridgeCrypto.base64URLDecode(text) }
-        catch { throw NolaError.llm(.invalidResponse(reason: "Invalid encrypted Web bridge base64")) }
     }
 
     private final class PinnedSessionCache: @unchecked Sendable {
@@ -3207,7 +3021,6 @@ public struct WebAgentProvider: LLMClient, LLMRemoteAuxiliaryInvocationProviding
     }
 }
 
-public typealias IOSHostWorkspaceDirectoryEntry = AppleRemoteWorkspaceDirectoryEntry
 public typealias IOSHostWorkspaceDirectoryListing = AppleRemoteWorkspaceDirectoryListing
 
 nonisolated public struct IOSHostGitHubSkillSearchResult: Decodable, Equatable, Identifiable, Sendable {

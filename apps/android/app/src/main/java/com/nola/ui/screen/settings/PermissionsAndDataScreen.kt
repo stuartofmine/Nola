@@ -2,8 +2,6 @@
 package com.nola.ui.screen.settings
 
 import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,13 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Memory
@@ -33,7 +29,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,9 +73,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 enum class AndroidDataTrustTier(
@@ -607,12 +599,8 @@ private fun DataBoundaryTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 AndroidPiiRedactionMode.entries.forEach { mode ->
-                    val selected = policy.piiRedactionMode == mode
-                    FilterChip(
-                        selected = selected,
-                        shape = CircleShape,
-                        colors = com.nola.ui.components.nolaChoiceChipColors(),
-                        border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
+                    com.nola.ui.components.NolaChoiceFilterChip(
+                        selected = policy.piiRedactionMode == mode,
                         onClick = { onSelectPiiMode(mode) },
                         label = { Text(stringResource(mode.titleRes), maxLines = 1) },
                     )
@@ -677,12 +665,8 @@ private fun DataBoundaryTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AndroidDataTrustTier.entries.forEach { tier ->
-                            val selected = entry.trustTier == tier
-                            FilterChip(
-                                selected = selected,
-                                shape = CircleShape,
-                                colors = com.nola.ui.components.nolaChoiceChipColors(),
-                                border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
+                            com.nola.ui.components.NolaChoiceFilterChip(
+                                selected = entry.trustTier == tier,
                                 onClick = { onSelectConnectionTier(entry.id, tier) },
                                 label = { Text(stringResource(tier.titleRes), maxLines = 1) },
                             )
@@ -745,12 +729,8 @@ private fun ToolPermissionsTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AndroidUnifiedPermissionProfile.entries.forEach { profile ->
-                    val selected = policy.defaultPermissionProfile == profile
-                    FilterChip(
-                        selected = selected,
-                        shape = CircleShape,
-                        colors = com.nola.ui.components.nolaChoiceChipColors(),
-                        border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
+                    com.nola.ui.components.NolaChoiceFilterChip(
+                        selected = policy.defaultPermissionProfile == profile,
                         onClick = { onSelectProfile(profile) },
                         label = { Text(stringResource(profile.titleRes), maxLines = 1) },
                     )
@@ -815,12 +795,8 @@ private fun ToolPermissionsTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         AndroidToolDomainDecision.entries.forEach { decision ->
-                            val selected = currentDecision == decision
-                            FilterChip(
-                                selected = selected,
-                                shape = CircleShape,
-                                colors = com.nola.ui.components.nolaChoiceChipColors(),
-                                border = com.nola.ui.components.nolaChoiceChipBorder(enabled = true, selected = selected),
+                            com.nola.ui.components.NolaChoiceFilterChip(
+                                selected = currentDecision == decision,
                                 onClick = { onSelectDomainDecision(domain, decision) },
                                 label = { Text(stringResource(decision.titleRes), maxLines = 1) },
                                 modifier = Modifier.weight(1f),

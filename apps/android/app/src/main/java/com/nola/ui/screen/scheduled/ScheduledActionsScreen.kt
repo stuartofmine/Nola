@@ -1,6 +1,5 @@
 package com.nola.ui.screen.scheduled
 
-import com.nola.ui.components.dismissImeOnBlankTap
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -48,20 +47,16 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -200,19 +195,11 @@ fun ScheduledActionsScreen(
             title = { Text(stringResource(R.string.scheduled_delete_confirm_title)) },
             text = { Text(stringResource(R.string.scheduled_delete_confirm_message, action.name)) },
             confirmButton = {
-                androidx.compose.material3.Button(
-                    onClick = {
-                        viewModel.delete(action.id)
-                        pendingDeleteId = null
-                    },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                com.nola.ui.components.NolaActionButton(
+                    onClick = { viewModel.delete(action.id); pendingDeleteId = null },
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.common_delete))
-                }
+                ) { Text(stringResource(R.string.common_delete)) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteId = null }) {
@@ -459,16 +446,8 @@ fun ScheduledActionsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            androidx.compose.material3.Button(
-                                onClick = {
-                                    viewModel.beginEditing()
-                                    editingActionId = null
-                                    creatingAction = true
-                                },
-                                shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                                colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                                border = com.nola.ui.components.nolaPrimaryButtonBorder(),
-                                elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                            com.nola.ui.components.NolaActionButton(
+                                onClick = { viewModel.beginEditing(); editingActionId = null; creatingAction = true },
                                 modifier = Modifier.heightIn(min = 44.dp),
                             ) { Text(stringResource(R.string.scheduled_action_editor_new)) }
                             TextButton(onClick = onCreateInChat) { Text(stringResource(R.string.scheduled_create_in_chat)) }
@@ -638,14 +617,10 @@ private fun ScheduledActionsFilterBar(
                     ScheduledActionFilter.PAUSED -> R.string.scheduled_filter_paused
                     ScheduledActionFilter.ATTENTION -> R.string.scheduled_filter_attention
                 }
-                val isSelected = selectedFilter == filter
-                FilterChip(
-                    selected = isSelected,
+                com.nola.ui.components.NolaChoiceFilterChip(
+                    selected = selectedFilter == filter,
                     onClick = { onFilterChange(filter) },
-                    shape = CircleShape,
-                    colors = com.nola.ui.components.nolaChoiceChipColors(),
-                    border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
-                    label = { Text("${stringResource(label)} ($count)") }
+                    label = { Text("${stringResource(label)} ($count)") },
                 )
             }
         }
@@ -673,241 +648,89 @@ fun ScheduledActionCard(
     Box(modifier = Modifier.testTag("scheduled.card.${action.id}")) {
     NolaCard {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                        .background(
-                            (if (action.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                .copy(alpha = 0.1f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (action.enabled) Icons.Filled.Schedule else Icons.Filled.Pause,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = if (action.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val iconTint = if (action.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                Box(Modifier.size(38.dp).clip(MaterialTheme.shapes.medium).background(iconTint.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
+                    Icon(if (action.enabled) Icons.Filled.Schedule else Icons.Filled.Pause, contentDescription = null, modifier = Modifier.size(18.dp), tint = iconTint)
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        action.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        scheduleDescription(action),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(action.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(scheduleDescription(action), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Box {
                     IconButton(onClick = { showMenu = true }, enabled = !isBusy && !isRunning) {
-                        Icon(
-                            Icons.Filled.MoreHoriz,
-                            stringResource(R.string.scheduled_more_options),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Icon(Icons.Filled.MoreHoriz, stringResource(R.string.scheduled_more_options), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
                             leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = {
-                                showMenu = false
-                                onRequestDelete()
-                            }
+                            onClick = { showMenu = false; onRequestDelete() },
                         )
                     }
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {
-                    isRunning || needsAttention -> NolaBadge(
-                        resultStatusLabel(latestResult.status),
-                        tint = resultStatusColor(latestResult.status)
-                    )
-                    !action.enabled -> NolaBadge(
-                        stringResource(R.string.scheduled_paused),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    else -> NolaBadge(
-                        stringResource(R.string.scheduled_filter_enabled),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    isRunning || needsAttention -> NolaBadge(resultStatusLabel(latestResult.status), tint = resultStatusColor(latestResult.status))
+                    !action.enabled -> NolaBadge(stringResource(R.string.scheduled_paused), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> NolaBadge(stringResource(R.string.scheduled_filter_enabled), tint = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.weight(1f))
-                Box(
-                    modifier = Modifier.size(width = 52.dp, height = 48.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        NolaSwitch(
-                            checked = action.enabled,
-                            onCheckedChange = onToggle,
-                            modifier = Modifier.testTag("scheduled.toggle.${action.id}")
-                        )
-                    }
+                Box(Modifier.size(width = 52.dp, height = 48.dp), contentAlignment = Alignment.Center) {
+                    if (isBusy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    else NolaSwitch(checked = action.enabled, onCheckedChange = onToggle, modifier = Modifier.testTag("scheduled.toggle.${action.id}"))
                 }
             }
-
             if (isRunning) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, NolaColors.glassBorder),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(17.dp), strokeWidth = 2.dp)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                stringResource(R.string.scheduled_result_running),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                action.url,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                Surface(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, NolaColors.glassBorder), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(stringResource(R.string.scheduled_result_running), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            Text(action.url, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
             }
-
             action.userPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { prompt ->
-                Text(
-                    prompt,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(prompt, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    action.format.uppercase(Locale.getDefault()),
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    action.url,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(action.format.uppercase(Locale.getDefault()),
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .border(1.dp, NolaColors.glassBorder, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(action.url, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 nextTime?.let { timestamp ->
-                    Text(
-                        "${stringResource(R.string.scheduled_next_title)} · ${dateFormat.format(Date(timestamp))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Medium,
-                        color = if (action.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Text("${stringResource(R.string.scheduled_next_title)} · ${dateFormat.format(Date(timestamp))}",
+                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium,
+                        color = if (action.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 latestResult?.let { result ->
                     val detail = result.failureReason?.takeUnless { it == "permission_required" } ?: result.llmSummaryText
                     Surface(
-                        onClick = onResultClick,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("scheduled.result.${action.id}"),
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, NolaColors.glassBorder),
-                        color = resultStatusColor(result.status).copy(alpha = 0.08f)
+                        onClick = onResultClick, modifier = Modifier.fillMaxWidth().testTag("scheduled.result.${action.id}"),
+                        shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, NolaColors.glassBorder), color = resultStatusColor(result.status).copy(alpha = 0.08f),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(resultStatusColor(result.status))
-                                )
-                                Text(
-                                    stringResource(R.string.scheduled_recent_results),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    stringResource(
-                                        R.string.scheduled_last_run_status_format,
-                                        dateFormat.format(Date(result.createdAt)),
-                                        resultStatusLabel(result.status)
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(resultStatusColor(result.status)))
+                                Text(stringResource(R.string.scheduled_recent_results), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(stringResource(R.string.scheduled_last_run_status_format, dateFormat.format(Date(result.createdAt)), resultStatusLabel(result.status)),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (!detail.isNullOrBlank()) {
-                                Text(
-                                    detail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(
-                    onClick = onRequestEdit,
-                    enabled = !isBusy && !isRunning,
-                    modifier = Modifier.testTag("scheduled.edit.${action.id}")
-                ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onRequestEdit, enabled = !isBusy && !isRunning, modifier = Modifier.testTag("scheduled.edit.${action.id}")) {
                     Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.scheduled_edit))
@@ -921,47 +744,19 @@ fun ScheduledActionCard(
 @Composable
 fun ExecutionResultRow(result: ExecutionResultEntity, onClick: () -> Unit = {}) {
     val dateFormat = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(resultStatusColor(result.status))
-            )
+            Box(Modifier.size(7.dp).clip(CircleShape).background(resultStatusColor(result.status)))
             Spacer(Modifier.width(9.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    result.sourceName ?: stringResource(R.string.scheduled_action_default),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    dateFormat.format(Date(result.createdAt)),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Column(Modifier.weight(1f)) {
+                Text(result.sourceName ?: stringResource(R.string.scheduled_action_default), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(dateFormat.format(Date(result.createdAt)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             NolaBadge(resultStatusLabel(result.status), tint = resultStatusColor(result.status))
         }
         val detail = result.failureReason?.takeUnless { it == "permission_required" } ?: result.llmSummaryText?.take(180)
         if (!detail.isNullOrBlank()) {
-            Text(
-                detail,
-                modifier = Modifier.padding(start = 16.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(detail, Modifier.padding(start = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -979,62 +774,28 @@ internal fun ExecutionResultDetailSheet(
     val hasTechnicalDetails = result.backendResultId?.isNotBlank() == true
         || result.eventsJson.trim() !in setOf("", "[]", "{}")
 
-    ModalBottomSheet(
-        modifier = Modifier.dismissImeOnBlankTap(),
-        onDismissRequest = onDismiss,
-        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
+    com.nola.ui.components.NolaModalBottomSheet(onDismissRequest = onDismiss) {
         LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .navigationBarsPadding()
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().navigationBarsPadding()
                 .padding(horizontal = NolaSpacing.lg, vertical = NolaSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(NolaSpacing.md)
+            verticalArrangement = Arrangement.spacedBy(NolaSpacing.md),
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(resultStatusColor(result.status).copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Filled.Schedule,
-                            contentDescription = null,
-                            tint = resultStatusColor(result.status)
-                        )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(42.dp).clip(CircleShape).background(resultStatusColor(result.status).copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Schedule, contentDescription = null, tint = resultStatusColor(result.status))
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            result.sourceName ?: stringResource(R.string.scheduled_action_default),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            stringResource(R.string.scheduled_result_detail_title),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(result.sourceName ?: stringResource(R.string.scheduled_action_default), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.scheduled_result_detail_title), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     NolaBadge(resultStatusLabel(result.status), tint = resultStatusColor(result.status))
                 }
             }
-
             val sessionId = result.journalSessionId
             if (sessionId != null && onOpenConversation != null) {
                 item {
-                    TextButton(onClick = { onDismiss(); onOpenConversation(sessionId) },
-                        modifier = Modifier.testTag("scheduled.result.openConversation")) {
+                    TextButton(onClick = { onDismiss(); onOpenConversation(sessionId) }, modifier = Modifier.testTag("scheduled.result.openConversation")) {
                         Text(stringResource(R.string.activity_open_source))
                     }
                 }
@@ -1042,131 +803,65 @@ internal fun ExecutionResultDetailSheet(
             result.failureReason?.takeIf { it.isNotBlank() && it != "permission_required" }?.let { failure ->
                 item {
                     NolaCard {
-                        Text(
-                            stringResource(R.string.scheduled_result_failure_reason),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        SelectionContainer {
-                            Text(failure, style = MaterialTheme.typography.bodyMedium)
-                        }
+                        Text(stringResource(R.string.scheduled_result_failure_reason), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                        SelectionContainer { Text(failure, style = MaterialTheme.typography.bodyMedium) }
                     }
                 }
             }
-
             result.llmSummaryText?.takeIf { it.isNotBlank() }?.let { summary ->
                 item {
                     NolaCard {
-                        Text(
-                            stringResource(R.string.scheduled_result_summary),
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        SelectionContainer {
-                            com.nola.ui.components.MarkdownRenderer(summary)
-                        }
+                        Text(stringResource(R.string.scheduled_result_summary), style = MaterialTheme.typography.titleSmall)
+                        SelectionContainer { com.nola.ui.components.MarkdownRenderer(summary) }
                     }
                 }
             }
-
             item {
                 NolaCard {
-                    Text(
-                        stringResource(R.string.scheduled_result_run_information),
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    ExecutionResultInfoRow(
-                        stringResource(R.string.scheduled_result_source),
-                        result.sourceName ?: stringResource(R.string.scheduled_action_default)
-                    )
-                    result.sourceFormat?.takeIf { it.isNotBlank() }?.let {
-                        ExecutionResultInfoRow(stringResource(R.string.scheduled_result_format), resultFormatLabel(it))
-                    }
-                    result.scheduledAt?.let {
-                        ExecutionResultInfoRow(stringResource(R.string.scheduled_result_scheduled_at), dateFormat.format(Date(it)))
-                    }
-                    result.journalCompletedAt?.let { completedAt ->
-                        ExecutionResultInfoRow(stringResource(R.string.scheduled_result_completed_at),
-                            dateFormat.format(Date(completedAt)))
-                    }
+                    Text(stringResource(R.string.scheduled_result_run_information), style = MaterialTheme.typography.titleSmall)
+                    ExecutionResultInfoRow(stringResource(R.string.scheduled_result_source), result.sourceName ?: stringResource(R.string.scheduled_action_default))
+                    result.sourceFormat?.takeIf { it.isNotBlank() }?.let { ExecutionResultInfoRow(stringResource(R.string.scheduled_result_format), resultFormatLabel(it)) }
+                    result.scheduledAt?.let { ExecutionResultInfoRow(stringResource(R.string.scheduled_result_scheduled_at), dateFormat.format(Date(it))) }
+                    result.journalCompletedAt?.let { ExecutionResultInfoRow(stringResource(R.string.scheduled_result_completed_at), dateFormat.format(Date(it))) }
                     result.sourceUrl?.takeIf { it.isNotBlank() }?.let { url ->
                         if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
                             val linkContext = LocalContext.current
                             TextButton(onClick = {
                                 runCatching { uriHandler.openUri(url) }.onFailure {
-                                    android.widget.Toast.makeText(
-                                        linkContext,
-                                        linkContext.getString(R.string.common_open_link_failed),
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
+                                    android.widget.Toast.makeText(linkContext, linkContext.getString(R.string.common_open_link_failed), android.widget.Toast.LENGTH_SHORT).show()
                                 }
-                            }) {
-                                Text(stringResource(R.string.scheduled_result_open_source))
-                            }
+                            }) { Text(stringResource(R.string.scheduled_result_open_source)) }
                         } else {
-                            ExecutionResultInfoRow(
-                                stringResource(R.string.scheduled_result_local_location),
-                                url
-                            )
+                            ExecutionResultInfoRow(stringResource(R.string.scheduled_result_local_location), url)
                         }
                     }
                 }
             }
-
             if (hasTechnicalDetails) {
                 item {
                     NolaCard {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button) {
-                                    showsTechnicalDetails = !showsTechnicalDetails
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { showsTechnicalDetails = !showsTechnicalDetails }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                stringResource(R.string.scheduled_result_technical_details),
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                if (showsTechnicalDetails) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                contentDescription = stringResource(
-                                    if (showsTechnicalDetails) R.string.scheduled_result_hide_technical
-                                    else R.string.scheduled_result_show_technical
-                                )
-                            )
+                            Text(stringResource(R.string.scheduled_result_technical_details), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Icon(if (showsTechnicalDetails) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = stringResource(if (showsTechnicalDetails) R.string.scheduled_result_hide_technical else R.string.scheduled_result_show_technical))
                         }
                         if (showsTechnicalDetails) {
                             ExecutionResultInfoRow(stringResource(R.string.scheduled_result_id), result.id)
-                            result.backendResultId?.takeIf { it.isNotBlank() }?.let {
-                                ExecutionResultInfoRow(stringResource(R.string.scheduled_result_backend_id), it)
-                            }
+                            result.backendResultId?.takeIf { it.isNotBlank() }?.let { ExecutionResultInfoRow(stringResource(R.string.scheduled_result_backend_id), it) }
                             if (result.eventsJson.trim() !in setOf("", "[]", "{}")) {
-                                Text(
-                                    stringResource(R.string.scheduled_result_raw_events),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                SelectionContainer {
-                                    Text(
-                                        result.eventsJson,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(stringResource(R.string.scheduled_result_raw_events), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                SelectionContainer { Text(result.eventsJson, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
                         }
                     }
                 }
             }
-
             item {
-                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.common_close))
-                }
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_close)) }
                 Spacer(Modifier.height(NolaSpacing.xl))
             }
         }
@@ -1330,198 +1025,112 @@ fun ScheduledActionEditorSheet(
             title = { Text(stringResource(R.string.scheduled_discard_title)) },
             text = { Text(stringResource(R.string.scheduled_discard_message)) },
             confirmButton = {
-                androidx.compose.material3.Button(
-                    onClick = {
-                        showDiscardConfirmation = false
-                        onDismiss()
-                    },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                com.nola.ui.components.NolaActionButton(
+                    onClick = { showDiscardConfirmation = false; onDismiss() },
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.scheduled_discard_changes))
-                }
+                ) { Text(stringResource(R.string.scheduled_discard_changes)) }
             },
-            dismissButton = {
-                TextButton(onClick = { showDiscardConfirmation = false }) {
-                    Text(stringResource(R.string.scheduled_keep_editing))
-                }
-            }
+            dismissButton = { TextButton(onClick = { showDiscardConfirmation = false }) { Text(stringResource(R.string.scheduled_keep_editing)) } },
         )
     }
 
-    androidx.compose.material3.ModalBottomSheet(
-        modifier = Modifier.dismissImeOnBlankTap(),
+    com.nola.ui.components.NolaModalBottomSheet(
         onDismissRequest = requestDismiss,
-        containerColor = com.nola.ui.components.NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = com.nola.ui.components.NolaDialogTokens.sheetShape,
         sheetState = com.nola.ui.components.rememberGuardedEditorSheetState(isSaving, isDirty) { showDiscardConfirmation = true },
     ) {
         LazyColumn(modifier = Modifier.imePadding().navigationBarsPadding().padding(24.dp).testTag("scheduled.editor")) {
             item {
-                Text(
-                    if (existing != null) stringResource(R.string.scheduled_action_editor_edit) else stringResource(R.string.scheduled_action_editor_new),
-                    style = MaterialTheme.typography.titleLarge
-                )
+                Text(stringResource(if (existing != null) R.string.scheduled_action_editor_edit else R.string.scheduled_action_editor_new), style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(16.dp))
             }
-
             item {
                 androidx.compose.material3.OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    enabled = !isSaving,
+                    value = name, onValueChange = { name = it }, enabled = !isSaving,
                     label = { Text(stringResource(R.string.scheduled_name)) },
                     placeholder = { Text(stringResource(R.string.scheduled_name_placeholder)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() })
+                    keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                 )
                 Spacer(Modifier.height(8.dp))
             }
-
             item {
                 androidx.compose.material3.OutlinedTextField(
-                    value = userPrompt,
-                    onValueChange = { userPrompt = it },
-                    enabled = !isSaving,
+                    value = userPrompt, onValueChange = { userPrompt = it }, enabled = !isSaving,
                     label = { Text(stringResource(R.string.scheduled_task_instruction)) },
                     supportingText = { Text(stringResource(R.string.scheduled_task_instruction_help)) },
-                    modifier = Modifier.fillMaxWidth().testTag("scheduled-task-instruction"),
-                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("scheduled-task-instruction"), minLines = 3,
                 )
                 Spacer(Modifier.height(8.dp))
             }
-
             item {
                 Text(stringResource(R.string.scheduled_result_format), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("url", "agent", "data_source", "webhook", "rss", "json").forEach { candidate ->
-                        val selected = format.equals(candidate, ignoreCase = true)
-                        FilterChip(
-                            selected = selected,
+                        com.nola.ui.components.NolaChoiceFilterChip(
+                            selected = format.equals(candidate, ignoreCase = true),
                             enabled = !isSaving,
-                            shape = CircleShape,
-                            colors = com.nola.ui.components.nolaChoiceChipColors(),
-                            border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = selected),
                             onClick = { format = candidate },
-                            label = { Text(resultFormatLabel(candidate)) }
+                            label = { Text(resultFormatLabel(candidate)) },
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
             }
-
             item {
                 val isDataSourceFormat = format.equals("data_source", ignoreCase = true)
                 val isWebhookFormat = format.equals("webhook", ignoreCase = true)
                 androidx.compose.material3.OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    enabled = !isSaving,
-                    isError = !isUrlValid,
+                    value = url, onValueChange = { url = it }, enabled = !isSaving, isError = !isUrlValid,
                     supportingText = when {
                         !isUrlValid && !isDataSourceFormat -> { { Text(stringResource(R.string.models_endpoint_invalid_url)) } }
                         isWebhookFormat -> { { Text(stringResource(R.string.scheduled_webhook_trigger_hint)) } }
                         else -> null
                     },
-                    label = {
-                        Text(
-                            stringResource(
-                                if (isDataSourceFormat) R.string.scheduled_data_source_id
-                                else R.string.scheduled_url
-                            )
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            stringResource(
-                                if (isDataSourceFormat) R.string.scheduled_data_source_id_placeholder
-                                else R.string.scheduled_url_placeholder
-                            )
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    label = { Text(stringResource(if (isDataSourceFormat) R.string.scheduled_data_source_id else R.string.scheduled_url)) },
+                    placeholder = { Text(stringResource(if (isDataSourceFormat) R.string.scheduled_data_source_id_placeholder else R.string.scheduled_url_placeholder)) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
                 )
                 Spacer(Modifier.height(8.dp))
             }
-
             item {
                 Text(stringResource(R.string.scheduled_schedule), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        "once" to stringResource(R.string.scheduled_once),
-                        "daily" to stringResource(R.string.scheduled_daily),
-                        "weekdays" to stringResource(R.string.scheduled_weekdays),
-                        "weekly" to stringResource(R.string.scheduled_weekly),
-                        "monthly" to stringResource(R.string.scheduled_monthly),
-                        "hourly" to stringResource(R.string.scheduled_hourly),
-                        "every_30m" to stringResource(R.string.scheduled_every_30m),
-                        "every_15m" to stringResource(R.string.scheduled_every_15m),
-                        "every_5m" to stringResource(R.string.scheduled_every_5m),
-                        "custom_cron" to stringResource(R.string.scheduled_custom_cron),
-                        "manual" to stringResource(R.string.scheduled_manual),
-                    ).forEach { (value, label) ->
-                        val freqSelected = scheduleFrequency == value
-                        FilterChip(
-                            selected = freqSelected,
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("once", "daily", "weekdays", "weekly", "monthly", "hourly", "every_30m", "every_15m", "every_5m", "custom_cron", "manual").forEach { value ->
+                        com.nola.ui.components.NolaChoiceFilterChip(
+                            selected = scheduleFrequency == value,
                             enabled = !isSaving,
-                            shape = CircleShape,
-                            colors = com.nola.ui.components.nolaChoiceChipColors(),
-                            border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = freqSelected),
                             onClick = {
                                 if (scheduleFrequency != value) {
-                                    scheduledTimeIso = if (value == "once") {
-                                        val time = scheduleLocalTime(scheduledTimeIso, timezone)
-                                        time?.let { java.time.LocalDate.now(runCatching { java.time.ZoneId.of(timezone) }
-                                            .getOrDefault(java.time.ZoneId.systemDefault())).atTime(it).toString() }.orEmpty()
-                                    } else if (automationFrequencyNeedsTime(value)) {
-                                        scheduleLocalTime(scheduledTimeIso, timezone)
+                                    scheduledTimeIso = when {
+                                        value == "once" -> scheduleLocalTime(scheduledTimeIso, timezone)?.let { localTime ->
+                                            java.time.LocalDate.now(runCatching { java.time.ZoneId.of(timezone) }.getOrDefault(java.time.ZoneId.systemDefault())).atTime(localTime).toString()
+                                        }.orEmpty()
+                                        automationFrequencyNeedsTime(value) -> scheduleLocalTime(scheduledTimeIso, timezone)
                                             ?.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")).orEmpty()
-                                    } else {
-                                        ""
+                                        else -> ""
                                     }
                                     scheduleFrequency = value
                                 }
                             },
-                            label = { Text(label) }
+                            label = { Text(scheduleFrequencyLabel(value)) },
                         )
                     }
                 }
                 if (scheduleFrequency in SUPPORTED_AUTOMATION_FREQUENCIES) {
                     Spacer(Modifier.height(8.dp))
                     if (scheduleFrequency == "weekly") {
-                        Text(
-                            stringResource(R.string.scheduled_weekday_label),
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Text(stringResource(R.string.scheduled_weekday_label), style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             weekdayLabels.forEach { (day, label) ->
-                                val daySelected = scheduledWeekday == day.toString()
-                                FilterChip(
-                                    selected = daySelected,
+                                com.nola.ui.components.NolaChoiceFilterChip(
+                                    selected = scheduledWeekday == day.toString(),
                                     enabled = !isSaving,
-                                    shape = CircleShape,
-                                    colors = com.nola.ui.components.nolaChoiceChipColors(),
-                                    border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !isSaving, selected = daySelected),
                                     onClick = { scheduledWeekday = day.toString() },
-                                    label = { Text(label) }
+                                    label = { Text(label) },
                                 )
                             }
                         }
@@ -1529,103 +1138,62 @@ fun ScheduledActionEditorSheet(
                     }
                     if (scheduleFrequency == "custom_cron") {
                         androidx.compose.material3.OutlinedTextField(
-                            value = cron,
-                            onValueChange = { cron = it },
-                            enabled = !isSaving,
-                            isError = cron.isNotBlank() && !isCronValid,
+                            value = cron, onValueChange = { cron = it }, enabled = !isSaving, isError = cron.isNotBlank() && !isCronValid,
                             label = { Text(stringResource(R.string.scheduled_cron_label)) },
                             placeholder = { Text("0 */2 * * 1-5") },
-                            supportingText = if (cron.isNotBlank() && !isCronValid) {
-                                { Text(stringResource(R.string.scheduled_cron_invalid)) }
-                            } else null,
-                            modifier = Modifier.fillMaxWidth().testTag("schedule-cron"),
-                            singleLine = true
+                            supportingText = if (cron.isNotBlank() && !isCronValid) { { Text(stringResource(R.string.scheduled_cron_invalid)) } } else null,
+                            modifier = Modifier.fillMaxWidth().testTag("schedule-cron"), singleLine = true,
                         )
                         Spacer(Modifier.height(8.dp))
                     }
                     if (scheduleFrequency == "manual") {
-                        Text(
-                            stringResource(R.string.scheduled_webhook_trigger_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(stringResource(R.string.scheduled_webhook_trigger_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         ScheduleTimeFields(scheduleFrequency, scheduledTimeIso, timezone, enabled = !isSaving) { time, zone ->
-                            scheduledTimeIso = time
-                            timezone = zone
+                            scheduledTimeIso = time; timezone = zone
                         }
                     }
                 } else {
-                    Text(stringResource(R.string.scheduled_frequency_unsupported, scheduleFrequency),
-                        color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.scheduled_frequency_unsupported, scheduleFrequency), color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(12.dp))
                 androidx.compose.material3.OutlinedTextField(
-                    value = notifyChannelId,
-                    onValueChange = { notifyChannelId = it },
-                    enabled = !isSaving,
+                    value = notifyChannelId, onValueChange = { notifyChannelId = it }, enabled = !isSaving,
                     label = { Text(stringResource(R.string.scheduled_notify_channel_id)) },
                     placeholder = { Text(stringResource(R.string.scheduled_notify_channel_id_placeholder)) },
-                    modifier = Modifier.fillMaxWidth().testTag("schedule-notify-channel"),
-                    singleLine = true
+                    modifier = Modifier.fillMaxWidth().testTag("schedule-notify-channel"), singleLine = true,
                 )
                 Spacer(Modifier.height(16.dp))
             }
-
             item {
                 saveErrorMessage?.let { message ->
                     Text(stringResource(if (savePersistedBeforeFailure) R.string.scheduled_save_partial else R.string.scheduled_save_failed),
                         color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("schedule-save-error"))
-                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
+                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(8.dp))
                 }
-                val canSave = !isSaving && name.isNotBlank()
-                    && userPrompt.isNotBlank()
-                    && isUrlValid
-                    && isTimeValid
-                    && isCronValid
-                    && isTimezoneValid
-                    && (scheduleFrequency != "weekly" || scheduledWeekday.toIntOrNull() in 1..7)
+                val canSave = !isSaving && name.isNotBlank() && userPrompt.isNotBlank() && isUrlValid && isTimeValid && isCronValid && isTimezoneValid &&
+                    (scheduleFrequency != "weekly" || scheduledWeekday.toIntOrNull() in 1..7)
                 if (!canSave && !isSaving) {
-                    Text(
-                        stringResource(R.string.scheduled_required_fields_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(stringResource(R.string.scheduled_required_fields_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
                 }
-                androidx.compose.material3.Button(
+                com.nola.ui.components.NolaActionButton(
                     onClick = {
-                        val action = ScheduledActionEntity(
-                            id = draftId,
-                            localUserId = existing?.localUserId ?: "local",
-                            name = name,
-                            url = url.trim(),
-                            format = format,
-                            userPrompt = userPrompt.trim().takeIf { it.isNotBlank() },
-                            scheduleFrequency = scheduleFrequency,
+                        onSave(ScheduledActionEntity(
+                            id = draftId, localUserId = existing?.localUserId ?: "local", name = name, url = url.trim(), format = format,
+                            userPrompt = userPrompt.trim().takeIf { it.isNotBlank() }, scheduleFrequency = scheduleFrequency,
                             scheduledWeekday = scheduledWeekday.toIntOrNull(),
                             scheduledTimeIso = (timeValidation as? ScheduleTimeValidation.Valid)?.wireValue?.takeIf { it.isNotBlank() },
-                            timezone = timezone,
-                            cron = cron.trim().takeIf { scheduleFrequency == "custom_cron" && it.isNotEmpty() },
-                            notifyChannelId = notifyChannelId.trim().takeIf { it.isNotEmpty() },
-                            enabled = existing?.enabled ?: true,
-                            backendSourceId = existing?.backendSourceId,
-                            createdAt = existing?.createdAt ?: System.currentTimeMillis()
-                        )
-                        onSave(action)
+                            timezone = timezone, cron = cron.trim().takeIf { scheduleFrequency == "custom_cron" && it.isNotEmpty() },
+                            notifyChannelId = notifyChannelId.trim().takeIf { it.isNotEmpty() }, enabled = existing?.enabled ?: true,
+                            backendSourceId = existing?.backendSourceId, createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                        ))
                     },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = canSave),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    enabled = canSave,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("schedule-save"),
-                    enabled = canSave
                 ) { Text(stringResource(if (isSaving) R.string.scheduled_saving else R.string.common_save)) }
-                TextButton(onClick = requestDismiss, enabled = !isSaving, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+                TextButton(onClick = requestDismiss, enabled = !isSaving, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
                 Spacer(Modifier.height(32.dp))
             }
         }
@@ -1633,9 +1201,6 @@ fun ScheduledActionEditorSheet(
 }
 
 private fun isoWeekdayToCalendarWeekday(isoWeekday: Int): Int = (isoWeekday % 7) + 1
-
-private fun calendarWeekdayToIso(calendarWeekday: Int): Int =
-    if (calendarWeekday == Calendar.SUNDAY) 7 else calendarWeekday - 1
 
 internal fun scheduleFrequencyLabelRes(value: String): Int =
     when (value) {

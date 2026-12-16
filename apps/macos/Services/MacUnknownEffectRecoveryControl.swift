@@ -4,98 +4,20 @@ import Foundation
 import CryptoKit
 import Darwin
 
-nonisolated struct MacUnknownEffectRecoveryTarget: Codable, Equatable, Sendable {
-    let effectID: String
-    let requestID: String
-    let attemptID: String
-    let workerGeneration: String
-    let leaseOwner: String
-    let leaseToken: String
-    let expectedAttemptRevision: Int64
-    enum CodingKeys: String, CodingKey {
-        case effectID = "effect_id", requestID = "request_id", attemptID = "attempt_id"
-        case workerGeneration = "worker_generation", leaseOwner = "lease_owner", leaseToken = "lease_token"
-        case expectedAttemptRevision = "expected_attempt_revision"
-    }
-}
+typealias MacUnknownEffectRecoveryTarget = AppleUnknownEffectRecoveryTarget
+typealias MacUnknownEffectRecoveryInspection = AppleUnknownEffectRecoveryInspection
+typealias MacUnknownEffectRecoveryDecision = AppleUnknownEffectRecoveryDecision
+typealias MacUnknownEffectRecoveryReply = AppleUnknownEffectRecoveryReply
 
-nonisolated struct MacUnknownEffectRecoveryInspection: Codable, Equatable, Sendable {
-    let conversationID: String
-    let runID: String
-    let assistantMessageID: String
-    let invocationConfigDigest: String
-    let targets: [MacUnknownEffectRecoveryTarget]
-    let retryAllowed: Bool
-    let independentPendingEffects: UInt64
-    enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", runID = "run_id", assistantMessageID = "assistant_message_id"
-        case invocationConfigDigest = "invocation_config_digest", targets
-        case independentPendingEffects = "independent_pending_effects", retryAllowed = "retry_allowed"
-    }
-}
-
-nonisolated struct MacUnknownEffectRecoveryDecision: Codable, Equatable, Sendable {
-    struct Choice: Codable, Equatable, Sendable {
-        enum Kind: String, Codable, Sendable { case authorizeRiskRetry = "authorize_risk_retry", keepUnknownBlocked = "keep_unknown_blocked" }
-        let kind: Kind
-        let reason: String
-    }
-    let conversationID: String
-    let runID: String
-    let invocationConfigDigest: String
-    let resolutionID: String
-    let targets: [MacUnknownEffectRecoveryTarget]
-    let choice: Choice
-    let resolvedAtMs: Int64
-    enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", runID = "run_id", invocationConfigDigest = "invocation_config_digest"
-        case resolutionID = "resolution_id", targets, choice, resolvedAtMs = "resolved_at_ms"
-    }
-
+extension AppleUnknownEffectRecoveryDecision {
     func validate() throws {
-        let ids = [conversationID, runID, invocationConfigDigest, resolutionID]
-        guard ids.allSatisfy(Self.validID), resolvedAtMs >= 0, (1...256).contains(targets.count),
-              !choice.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              choice.reason.utf8.count <= 4096 else { throw MacApplicationServiceError.invalidResponse }
-        for target in targets {
-            guard [target.effectID, target.requestID, target.attemptID, target.workerGeneration,
-                   target.leaseOwner, target.leaseToken].allSatisfy(Self.validID),
-                  target.expectedAttemptRevision > 0, target.expectedAttemptRevision < Int64.max else {
-                throw MacApplicationServiceError.invalidResponse
-            }
-        }
-    }
-    static func validID(_ value: String) -> Bool {
-        !value.isEmpty && value.utf8.count <= 512
-            && value.trimmingCharacters(in: .whitespacesAndNewlines) == value
-            && value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+        guard isValid() else { throw MacApplicationServiceError.invalidResponse }
     }
 }
 
-nonisolated struct MacUnknownEffectRecoveryReply: Decodable, Equatable, Sendable {
-    enum Outcome: String, Decodable, Sendable {
-        case retryAuthorized = "retry_authorized", unknownPreservedBlocked = "unknown_preserved_blocked"
-        case rejected, conflict
-    }
-    let outcome: Outcome
-    let resolutionID: String?
-    let runID: String?
-    let code: String?
-    enum CodingKeys: String, CodingKey {
-        case outcome, resolutionID = "resolution_id", runID = "run_id", code
-    }
-    func validate(for decision: MacUnknownEffectRecoveryDecision) throws {
-        switch outcome {
-        case .retryAuthorized, .unknownPreservedBlocked:
-            guard resolutionID == decision.resolutionID, runID == decision.runID, code == nil,
-                  (outcome == .retryAuthorized) == (decision.choice.kind == .authorizeRiskRetry) else {
-                throw MacApplicationServiceError.invalidResponse
-            }
-        case .rejected, .conflict:
-            guard let code, !code.isEmpty, resolutionID == nil, runID == nil else {
-                throw MacApplicationServiceError.invalidResponse
-            }
-        }
+extension AppleUnknownEffectRecoveryReply {
+    func validate(for decision: AppleUnknownEffectRecoveryDecision) throws {
+        guard isValid(for: decision) else { throw MacApplicationServiceError.invalidResponse }
     }
 }
 

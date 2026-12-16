@@ -437,14 +437,10 @@ fun ModelParametersSheet(
         },
     )
 
-    ModalBottomSheet(
+    NolaModalBottomSheet(
         modifier = Modifier.dismissImeOnBlankTap(),
         onDismissRequest = requestDismiss,
         sheetState = sheetState,
-        containerColor = NolaDialogTokens.containerColor,
-        tonalElevation = 0.dp,
-        shape = NolaDialogTokens.sheetShape,
-        contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) },
     ) {
         ModelParametersContent(
             modelName = modelName,
@@ -484,14 +480,7 @@ internal fun DiscardChangesDialog(onDiscard: () -> Unit, onKeepEditing: () -> Un
         title = { Text(stringResource(R.string.models_discard_changes_title)) },
         text = { Text(stringResource(R.string.ui_unsaved_changes)) },
         confirmButton = {
-            Button(
-                onClick = onDiscard,
-                shape = NolaDialogTokens.buttonShape,
-                colors = nolaDestructiveButtonColors(),
-                border = nolaDestructiveButtonBorder(),
-                elevation = nolaFlatButtonElevation(),
-                modifier = Modifier.heightIn(min = 44.dp),
-            ) {
+            NolaActionButton(onClick = onDiscard, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) {
                 Text(stringResource(R.string.models_discard_changes_action))
             }
         },

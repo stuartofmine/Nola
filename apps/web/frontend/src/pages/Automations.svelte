@@ -1,28 +1,32 @@
 <script lang="ts">
     import PrototypeIcon from '../components/PrototypeIcon.svelte';
-    let { embedded = false }: { embedded?: boolean } = $props();
-    import { workspacePageApi } from '../lib/workspacePageLocation';
-    const api = workspacePageApi(unscopedApi);
-    import { workspaceUnloadScope } from '../lib/workspacePageLocation';
-    const acceptsWorkspaceUnload = workspaceUnloadScope();
-    import { workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
+    import ActionDisclosure from '../components/ActionDisclosure.svelte';
+    import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
+    import { onMount, tick } from 'svelte';
+    import { workspacePageApi, workspaceUnloadScope, workspacePageLocation, workspaceDialog } from '../lib/workspacePageLocation';
     import { dialogBackdropDismiss } from '../lib/dialogBackdrop';
+    import { pushToast } from '../lib/toast';
+    import { api as unscopedApi, ApiError } from '../lib/api';
+    import { locale, t } from '../lib/i18n';
+    import type { ConfirmationHandle } from '../lib/confirmation';
+    import {
+        automationEditDraft, automationEditRequest, automationCanEdit, isAbsoluteWorkspaceRoot,
+        parseAutomationSkills, automationFormats, automationFrequencies, automationFrequencyNeedsTime,
+        automationPermissionProfiles, automationCapabilityDomains, defaultApprovedCapabilitiesForFormat,
+        automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript,
+        sameAutomationRevision, automationKnown, automationNeedsAuthorization, automationCanRun,
+        automationHistoryLink, automationWeekday, automationCapabilities, automationRunIntent,
+        parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink,
+        type Automation, type AutomationCapabilityDomain, type AutomationRunIntent, type AutomationSkill,
+    } from '../lib/automations';
+    import { parseSources, type DataSource } from '../lib/dataSources';
+
+    let { embedded = false }: { embedded?: boolean } = $props();
+    const api = workspacePageApi(unscopedApi);
+    const acceptsWorkspaceUnload = workspaceUnloadScope();
     const pageLocation = workspacePageLocation();
     const hostedInWorkspace = Boolean(pageLocation.key);
     const ownDialog = workspaceDialog();
-    import { pushToast } from '../lib/toast';
-    import ActionDisclosure from '../components/ActionDisclosure.svelte';
-    import { onMount, tick } from 'svelte';
-    import { automationEditDraft, automationEditRequest, automationCanEdit, isAbsoluteWorkspaceRoot } from '../lib/automations';
-    import { parseAutomationSkills, type AutomationSkill } from '../lib/automations';
-    import { api as unscopedApi, ApiError } from '../lib/api';
-    import { locale, t } from '../lib/i18n';
-    import ConfirmationDialog from '../components/ConfirmationDialog.svelte';
-    import type { ConfirmationHandle } from '../lib/confirmation';
-    import { automationFormats, automationFrequencies, automationFrequencyNeedsTime, automationPermissionProfiles, automationCapabilityDomains, defaultApprovedCapabilitiesForFormat, automationFormatKnown, parseAutomations, newAutomationDraft, automationCreateRequest, automationScript, sameAutomationRevision, automationKnown, automationNeedsAuthorization, automationCanRun, automationHistoryLink, automationWeekday, automationCapabilities } from '../lib/automations';
-    import { automationRunIntent, parseStoredAutomationRunIntent, automationRunResponse, automationExecutionSpec, automationRunConversationLink } from '../lib/automations';
-    import type { Automation, AutomationCapabilityDomain, AutomationRunIntent } from '../lib/automations';
-    import { parseSources, type DataSource } from '../lib/dataSources';
     let confirmation: ConfirmationHandle;
     let actions = $state<Automation[]>([]);
     let capabilities = $state(automationCapabilities(null));
@@ -84,25 +88,17 @@
     let authCapabilities = $state<AutomationCapabilityDomain[]>([]);
     let authError = $state('');
     let authDialog = $state<HTMLDialogElement>();
+    const toggleDomain = (list: AutomationCapabilityDomain[], cap: AutomationCapabilityDomain) =>
+        list.includes(cap) ? list.filter(item => item !== cap) : [...list, cap];
     function handleFormatChange() {
-        if (!editing && !capabilitiesCustomized) {
-            draft.approvedCapabilities = defaultApprovedCapabilitiesForFormat(draft.format);
-        }
+        if (!editing && !capabilitiesCustomized) draft.approvedCapabilities = defaultApprovedCapabilitiesForFormat(draft.format);
     }
     function toggleCapability(capability: AutomationCapabilityDomain) {
         capabilitiesCustomized = true;
-        if (draft.approvedCapabilities.includes(capability)) {
-            draft.approvedCapabilities = draft.approvedCapabilities.filter(item => item !== capability);
-        } else {
-            draft.approvedCapabilities = [...draft.approvedCapabilities, capability];
-        }
+        draft.approvedCapabilities = toggleDomain(draft.approvedCapabilities, capability);
     }
     function toggleAuthCapability(capability: AutomationCapabilityDomain) {
-        if (authCapabilities.includes(capability)) {
-            authCapabilities = authCapabilities.filter(item => item !== capability);
-        } else {
-            authCapabilities = [...authCapabilities, capability];
-        }
+        authCapabilities = toggleDomain(authCapabilities, capability);
     }
     async function openAuthorizeDialog(action: Automation) {
         if (disposed) return;
@@ -357,6 +353,21 @@
         void refresh(); return () => { disposed = true; controller?.abort(); }; });
 </script>
 
+{#snippet capabilityFieldset(selected: AutomationCapabilityDomain[], onToggle: (cap: AutomationCapabilityDomain) => void, disabled = false)}
+    <fieldset class="authorization-fields" {disabled}>
+        <legend>{t($locale, 'automation.executionAuthorization')}</legend>
+        <p class="muted authorization-hint">{t($locale, 'automation.approvedCapabilitiesHint')}</p>
+        <div class="capability-chips">
+            {#each automationCapabilityDomains as capability (capability)}
+                <label class="capability-chip" class:selected={selected.includes(capability)} title={t($locale, `securityPolicy.domainDesc.${capability}`)}>
+                    <input type="checkbox" checked={selected.includes(capability)} onchange={() => onToggle(capability)} />
+                    <span>{t($locale, `securityPolicy.domain.${capability}`)}</span>
+                </label>
+            {/each}
+        </div>
+    </fieldset>
+{/snippet}
+
 <ConfirmationDialog bind:this={confirmation} />
 <svelte:head>{#if !embedded && pageLocation.active()}<title>{t($locale, 'automation.title')} — Nola</title>{/if}</svelte:head>
 <svelte:window onbeforeunload={event => { if (!acceptsWorkspaceUnload(event)) return; if (busy || (creating && JSON.stringify(draft) !== draftBaseline)) event.preventDefault(); }} />
@@ -425,22 +436,7 @@
                     aria-invalid={workspaceInvalid || undefined} aria-describedby={workspaceInvalid ? workspaceHintId : undefined} required /></label>
                 {#if workspaceInvalid}<p id={workspaceHintId} role="alert" class="error">{t($locale, 'automation.workspacePathHint')}</p>{/if}
                 <label>{t($locale, 'automation.permissionProfile')}<select bind:value={draft.permissionProfile} required><option value="" disabled>{t($locale, 'automation.selectPermission')}</option>{#each automationPermissionProfiles as profile}<option value={profile}>{t($locale, `automation.permission.${profile}`)}</option>{/each}</select></label>
-                <fieldset class="authorization-fields">
-                    <legend>{t($locale, 'automation.executionAuthorization')}</legend>
-                    <p class="muted authorization-hint">{t($locale, 'automation.approvedCapabilitiesHint')}</p>
-                    <div class="capability-chips">
-                        {#each automationCapabilityDomains as capability (capability)}
-                            <label class="capability-chip" class:selected={draft.approvedCapabilities.includes(capability)} title={t($locale, `securityPolicy.domainDesc.${capability}`)}>
-                                <input
-                                    type="checkbox"
-                                    checked={draft.approvedCapabilities.includes(capability)}
-                                    onchange={() => toggleCapability(capability)}
-                                />
-                                <span>{t($locale, `securityPolicy.domain.${capability}`)}</span>
-                            </label>
-                        {/each}
-                    </div>
-                </fieldset>
+                {@render capabilityFieldset(draft.approvedCapabilities, toggleCapability)}
                 <div class="readonly-field"><span class="field-label">{t($locale, 'automation.modelSelection')}</span><span class="readonly-value">{t($locale, 'automation.currentDefault')}</span></div>
                 <details class="skill-picker" open={skillsFailed || undefined}>
                     <summary>{t($locale, 'automation.skills')}{#if draft.skillIds.length} · {draft.skillIds.length}{/if}</summary>
@@ -505,22 +501,7 @@
                         <dd class="auth-content">{authorizing.format === 'script' ? script?.script || t($locale, 'automation.scriptUnavailable') : authSpec?.prompt ?? authorizing.userPrompt}</dd>
                     </div>
                 </dl>
-                <fieldset class="authorization-fields" disabled={busy}>
-                    <legend>{t($locale, 'automation.executionAuthorization')}</legend>
-                    <p class="muted authorization-hint">{t($locale, 'automation.approvedCapabilitiesHint')}</p>
-                    <div class="capability-chips">
-                        {#each automationCapabilityDomains as capability (capability)}
-                            <label class="capability-chip" class:selected={authCapabilities.includes(capability)} title={t($locale, `securityPolicy.domainDesc.${capability}`)}>
-                                <input
-                                    type="checkbox"
-                                    checked={authCapabilities.includes(capability)}
-                                    onchange={() => toggleAuthCapability(capability)}
-                                />
-                                <span>{t($locale, `securityPolicy.domain.${capability}`)}</span>
-                            </label>
-                        {/each}
-                    </div>
-                </fieldset>
+                {@render capabilityFieldset(authCapabilities, toggleAuthCapability, busy)}
                 {#if authorizing.format === 'script'}
                     {#if !authCapabilities.includes('shell')}<p class="muted">{t($locale, 'automation.scriptPermission')}</p>{/if}
                     <label class="script-consent"><input type="checkbox" required /> {t($locale, 'automation.authorizationConsent')}</label>
@@ -628,20 +609,17 @@
     .automation-content:not(.embedded-content) { max-width: 1080px; }
     .automation-content > aside { padding: 6px 0 12px; font-size: 13px; line-height: 1.55; }
     .hosted-empty { padding-top: 16px; }
-    .hosted-empty .mac-empty-card {
-        background: transparent;
-        border: 0;
-        padding-block: clamp(50px, 15vh, 160px);
-        gap: 14px;
-    }
+    .hosted-empty .mac-empty-card { background: transparent; border: 0; padding-block: clamp(50px, 15vh, 160px); gap: 14px; }
     .hosted-empty .mac-empty-icon { border-radius: 50%; }
-
     .task-prompt { margin: 0; }
     .execution-context { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; font-size: var(--text-detail); }
     .execution-context > div { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
     .execution-context dt { color: var(--muted); } .execution-context dd { margin: 0; overflow-wrap: anywhere; }
-    .action-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; min-width: 0; }
+    .action-identity { display: flex; align-items: center; flex: 1; flex-wrap: wrap; gap: 8px; min-width: 0; }
     .action-identity h2 { overflow-wrap: anywhere; }
+    .action-identity .badge { border: 0; background: transparent; padding: 0; color: var(--muted); }
+    .action-identity [data-status=enabled] { color: var(--success); }
+    .action-identity [data-status=pending] { color: var(--warning); }
     .heading > button { background: transparent; border-color: transparent; flex-shrink: 0; }
     .buttons > a { display: inline-flex; align-items: center; min-height: var(--control-hit-size); padding: 8px; text-decoration: underline; text-underline-offset: 3px; }
     .buttons > button:not(.primary) { border-color: transparent; background: transparent; }
@@ -650,7 +628,7 @@
     .mac-search-pill { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; max-width: 360px; height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--surface); color: var(--muted); }
     .mac-search-pill input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--content); font-size: 13px; padding: 0; outline: none; box-shadow: none; }
     .mac-search-pill:focus-within { border-color: var(--info); box-shadow: 0 0 0 3px var(--focus-ring); }
-    .mac-filter-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: var(--glass-track-bg); border: 1px solid var(--hairline); }
+    .mac-filter-tabs { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border-radius: 16px; background: var(--glass-track-bg); border: 1px solid var(--hairline); }
     .mac-filter-tabs button { min-height: 28px; padding: 4px 12px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; box-shadow: none; }
     .mac-filter-tabs button.active { background: var(--glass-pill-bg); border-color: var(--glass-pill-border); box-shadow: var(--glass-pill-shadow); color: var(--content); font-weight: 600; }
     .mac-empty-card { display: grid; justify-items: center; gap: 12px; padding: 48px 24px; border-radius: 18px; border: 1px solid var(--hairline); background: var(--surface); text-align: center; }
@@ -658,49 +636,10 @@
     .mac-empty-title { margin: 0; font-size: 14px; font-weight: 500; color: var(--muted); }
     .skill-option{display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere}.skill-option input{width:auto;flex:none;margin:0}.skill-option span{min-width:0}
     .heading,.buttons,.filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.heading{justify-content:space-between}aside{padding:12px 0;border-bottom:1px solid var(--border);color:var(--muted);line-height:1.6}fieldset{border:0;padding:0;display:grid;gap:14px;min-width:0}label{font-size:.875rem;flex:1;min-width:min(180px,100%)}.readonly-field{display:grid;gap:4px;font-size:.875rem}.field-label{color:var(--muted)}.readonly-value{padding:8px 12px;border-radius:var(--radius-control);background:var(--panel);border:1px solid var(--glass-rim);color:var(--content);font-size:.875rem}textarea{box-sizing:border-box;width:100%;padding:10px 12px;border:1px solid var(--input-border);border-radius:var(--radius-control);background:var(--input-bg);color:inherit;resize:vertical}a{color:var(--accent)}.source{overflow-wrap:anywhere;font-size:13px}.badge{display:inline-flex;align-items:center;padding:2px 10px;border:1px solid var(--glass-rim);border-radius:999px;font-size:12px;font-weight:500;background:var(--panel);color:var(--muted)}.badge[data-status="enabled"]{color:var(--success);background:color-mix(in srgb, var(--success) 12%, transparent);border-color:color-mix(in srgb, var(--success) 24%, transparent)}.badge[data-status="pending"]{color:var(--warning);background:color-mix(in srgb, var(--warning) 14%, transparent);border-color:color-mix(in srgb, var(--warning) 28%, transparent);font-weight:600}.grid{display:flex;gap:12px;flex-wrap:wrap}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;padding:14px;background:var(--panel);border:1px solid var(--glass-rim);border-radius:14px;max-height:360px;overflow:auto}summary{cursor:pointer;font-size:13px}
-    .automation-row {
-        min-width: 0;
-        display: grid;
-        gap: 10px;
-        background: var(--surface);
-        box-shadow: var(--surface-shadow);
-        border: 1px solid var(--group-edge);
-        border-radius: 16px;
-        padding: 16px 18px 12px;
-        overflow-wrap: anywhere;
-    }
-    .action-identity { align-items: center; flex: 1; gap: 8px; }
-    .task-icon {
-        display: grid;
-        place-items: center;
-        width: 32px;
-        height: 32px;
-        background: var(--surface-subtle);
-        color: var(--muted);
-        border-radius: 10px;
-    }
-    .action-identity .badge { border: 0; background: transparent; padding: 0; color: var(--muted); }
-    .action-identity [data-status=enabled] { color: var(--success); }
-    .action-identity [data-status=pending] { color: var(--warning); }
-    .automation-row > .buttons {
-        border-top: 1px solid var(--hairline);
-        padding-top: 10px;
-        justify-content: flex-end;
-        gap: 6px;
-    }
-    .automation-row .buttons > button:not(.primary),
-    .automation-row .buttons > a {
-        background: var(--surface-subtle);
-        border-radius: 9px;
-        color: var(--content);
-        padding: 6px 10px;
-        text-decoration: none;
-        font-size: 13px;
-    }
+    .automation-row { min-width: 0; display: grid; gap: 10px; background: var(--surface); box-shadow: var(--surface-shadow); border: 1px solid var(--group-edge); border-radius: 16px; padding: 16px 18px 12px; overflow-wrap: anywhere; }
+    .task-icon { display: grid; place-items: center; width: 32px; height: 32px; background: var(--surface-subtle); color: var(--muted); border-radius: 10px; }
+    .automation-row > .buttons { border-top: 1px solid var(--hairline); padding-top: 10px; justify-content: flex-end; gap: 6px; }
+    .automation-row .buttons > :is(button:not(.primary), a) { background: var(--surface-subtle); border-radius: 9px; color: var(--content); padding: 6px 10px; text-decoration: none; font-size: 13px; }
     .automation-row .buttons > :is(a, button):hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
-    .mac-filter-tabs { flex-wrap: wrap; border-radius: 16px; }
-    @media(max-width: 520px) {
-        .automation-row { padding: 12px; }
-        .automation-row > .buttons { justify-content: flex-start; }
-    }
+    @media(max-width: 520px) { .automation-row { padding: 12px; } .automation-row > .buttons { justify-content: flex-start; } }
 </style>

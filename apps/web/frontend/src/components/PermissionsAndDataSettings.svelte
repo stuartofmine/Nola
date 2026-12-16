@@ -23,8 +23,6 @@
         type PiiRedactionMode,
         type SecurityPolicyPatch,
         type SecurityPolicySnapshot,
-        type ToolDomain,
-        type ToolDomainDecision,
     } from '../lib/securityPolicy';
     import ConfirmationDialog from './ConfirmationDialog.svelte';
     import type { ConfirmationHandle } from '../lib/confirmation';
@@ -129,37 +127,6 @@
         }
     }
 
-    async function handleConnectionTrustChange(connectionId: string, tier: DataTrustTier) {
-        if (!policy) return;
-        await applyPatch({
-            connection_trust_tiers: {
-                [connectionId]: tier,
-            },
-        });
-    }
-
-    async function handlePiiModeChange(mode: PiiRedactionMode) {
-        await applyPatch({ pii_redaction_mode: mode });
-    }
-
-    async function handleMemoryDefaultChange(enabled: boolean) {
-        if (policy && enabled && !policy.memory_host_allowed) return;
-        await applyPatch({ auto_recall_memory_default: enabled });
-    }
-
-    async function handleRetrievalDefaultChange(enabled: boolean) {
-        await applyPatch({ retrieval_default: { mode: enabled ? 'auto' : 'off' } });
-    }
-
-    async function handleDataSourceDisclosureChange(sourceId: string, allowCloud: boolean) {
-        if (!policy) return;
-        await applyPatch({
-            data_source_privacy: {
-                [sourceId]: allowCloud ? 'allow-cloud-context' : 'local-only',
-            },
-        });
-    }
-
     async function handlePermissionProfileChange(mode: PermissionProfileMode) {
         if (!policy || policy.permission_profile === mode) return;
         if (mode === 'allow_all') {
@@ -174,19 +141,6 @@
         await applyPatch({ default_permission_profile: mode });
     }
 
-    async function handleToolDomainDecision(domain: ToolDomain, decision: ToolDomainDecision) {
-        if (!policy || policy.tool_domains[domain] === decision) return;
-        await applyPatch({
-            domain_policies: {
-                [domain]: decision,
-            },
-        });
-    }
-
-    async function handleLocalDevToolsToggle(enabled: boolean) {
-        await applyPatch({ enable_local_dev_tools: enabled });
-    }
-
     function addSharedRoot(path: string) {
         const trimmed = path.trim();
         if (!trimmed) return;
@@ -194,21 +148,23 @@
         newRootDir = '';
     }
 
-    function removeSharedRoot(path: string) {
-        sharedRootsDraft = sharedRootsDraft.filter(item => item !== path);
-    }
-
     async function saveWorkspaceSettings() {
         const cleanDirs = parseUniqueLines(sharedRootsDraft.join('\n'));
-        await applyPatch({
-            default_workspace_dir: defaultWorkspaceDraft.trim(),
-            allowed_dirs: cleanDirs,
-            shared_root_dirs: cleanDirs,
-        });
+        await applyPatch({ default_workspace_dir: defaultWorkspaceDraft.trim(), allowed_dirs: cleanDirs, shared_root_dirs: cleanDirs });
     }
 
-    async function handleRevokeRule(ruleId: string) {
+    async function revokeRules(ruleId?: string) {
         if (saving || disposed) return;
+        if (ruleId === undefined) {
+            if (!policy || policy.permission_rules.length === 0) return;
+            const confirmed = await confirmation.ask({
+                title: t($locale, 'securityPolicy.rules.clearAllTitle'),
+                description: t($locale, 'securityPolicy.rules.clearAllBody'),
+                confirmLabel: t($locale, 'securityPolicy.rules.clearAll'),
+                destructive: true,
+            });
+            if (!confirmed || disposed) return;
+        }
         saving = true;
         errorText = '';
         noticeText = '';
@@ -219,56 +175,15 @@
                     policy = updated;
                     syncDrafts(updated);
                 } else if (policy) {
-                    policy = {
-                        ...policy,
-                        permission_rules: policy.permission_rules.filter(r => r.id !== ruleId),
-                    };
+                    policy = { ...policy, permission_rules: ruleId ? policy.permission_rules.filter(r => r.id !== ruleId) : [] };
                 }
-                noticeText = t($locale, 'securityPolicy.rules.revokedNotice');
+                noticeText = t($locale, ruleId ? 'securityPolicy.rules.revokedNotice' : 'securityPolicy.rules.clearedNotice');
             }
         } catch (cause) {
-            if (!disposed) {
-                errorText = formatUserError(cause, t($locale, 'securityPolicy.saveError'));
-            }
+            if (!disposed) errorText = formatUserError(cause, t($locale, 'securityPolicy.saveError'));
         } finally {
             if (!disposed) saving = false;
         }
-    }
-
-    async function handleClearAllRules() {
-        if (saving || disposed || !policy || policy.permission_rules.length === 0) return;
-        const confirmed = await confirmation.ask({
-            title: t($locale, 'securityPolicy.rules.clearAllTitle'),
-            description: t($locale, 'securityPolicy.rules.clearAllBody'),
-            confirmLabel: t($locale, 'securityPolicy.rules.clearAll'),
-            destructive: true,
-        });
-        if (!confirmed || disposed) return;
-        saving = true;
-        errorText = '';
-        noticeText = '';
-        try {
-            const updated = await revokeSecurityRule(undefined, {}, api);
-            if (!disposed) {
-                if (updated) {
-                    policy = updated;
-                    syncDrafts(updated);
-                } else if (policy) {
-                    policy = { ...policy, permission_rules: [] };
-                }
-                noticeText = t($locale, 'securityPolicy.rules.clearedNotice');
-            }
-        } catch (cause) {
-            if (!disposed) {
-                errorText = formatUserError(cause, t($locale, 'securityPolicy.saveError'));
-            }
-        } finally {
-            if (!disposed) saving = false;
-        }
-    }
-
-    async function saveBashPrefixes() {
-        await applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) });
     }
 
     async function loadDirectoryPicker(path?: string | null) {
@@ -411,11 +326,7 @@
                                         aria-label={conn.name}
                                         value={conn.trust_tier}
                                         disabled={busy}
-                                        onchange={e =>
-                                            handleConnectionTrustChange(
-                                                conn.id,
-                                                e.currentTarget.value as DataTrustTier,
-                                            )}
+                                        onchange={e => policy && void applyPatch({ connection_trust_tiers: { [conn.id]: e.currentTarget.value as DataTrustTier } })}
                                     >
                                         {#each DATA_TRUST_TIERS as tier}
                                             <option value={tier}>
@@ -438,7 +349,7 @@
                     <select
                         value={policy.pii_redaction_mode}
                         disabled={busy}
-                        onchange={e => handlePiiModeChange(e.currentTarget.value as PiiRedactionMode)}
+                        onchange={e => void applyPatch({ pii_redaction_mode: e.currentTarget.value as PiiRedactionMode })}
                     >
                         {#each PII_REDACTION_MODES as mode}
                             <option value={mode}>{t($locale, `securityPolicy.pii.${mode}`)}</option>
@@ -453,7 +364,7 @@
                         role="switch"
                         checked={policy.auto_recall_memory}
                         disabled={busy || (!policy.memory_host_allowed && !policy.auto_recall_memory)}
-                        onchange={e => handleMemoryDefaultChange(e.currentTarget.checked)}
+                        onchange={e => { const on = e.currentTarget.checked; if (!(policy && on && !policy.memory_host_allowed)) void applyPatch({ auto_recall_memory_default: on }); }}
                     />
                     <span>{t($locale, 'securityPolicy.memoryDefault')}</span>
                 </label>
@@ -467,7 +378,7 @@
                         role="switch"
                         checked={policy.retrieval_default}
                         disabled={busy}
-                        onchange={e => handleRetrievalDefaultChange(e.currentTarget.checked)}
+                        onchange={e => void applyPatch({ retrieval_default: { mode: e.currentTarget.checked ? 'auto' : 'off' } })}
                     />
                     <span>{t($locale, 'securityPolicy.retrievalDefault')}</span>
                 </label>
@@ -488,20 +399,10 @@
                                     {#if ds.kind}<span class="muted small">{sourceKindLabel(ds.kind, $locale)}</span>{/if}
                                 </div>
                                 <div class="segmented" role="group" aria-label={ds.name}>
-                                    <button
-                                        type="button"
-                                        class:selected={!ds.allow_cloud_context}
-                                        disabled={busy}
-                                        onclick={() => handleDataSourceDisclosureChange(ds.id, false)}
-                                    >
+                                    <button type="button" class:selected={!ds.allow_cloud_context} disabled={busy} onclick={() => policy && void applyPatch({ data_source_privacy: { [ds.id]: 'local-only' } })}>
                                         {t($locale, 'securityPolicy.dataSources.localOnly')}
                                     </button>
-                                    <button
-                                        type="button"
-                                        class:selected={ds.allow_cloud_context}
-                                        disabled={busy}
-                                        onclick={() => handleDataSourceDisclosureChange(ds.id, true)}
-                                    >
+                                    <button type="button" class:selected={ds.allow_cloud_context} disabled={busy} onclick={() => policy && void applyPatch({ data_source_privacy: { [ds.id]: 'allow-cloud-context' } })}>
                                         {t($locale, 'securityPolicy.dataSources.allowCloud')}
                                     </button>
                                 </div>
@@ -557,7 +458,7 @@
                                         class:selected={policy.tool_domains[domain] === decision}
                                         data-decision={decision}
                                         disabled={busy}
-                                        onclick={() => handleToolDomainDecision(domain, decision)}
+                                        onclick={() => policy && policy.tool_domains[domain] !== decision && void applyPatch({ domain_policies: { [domain]: decision } })}
                                     >
                                         {t($locale, `securityPolicy.decision.${decision}`)}
                                     </button>
@@ -577,7 +478,7 @@
                         role="switch"
                         checked={policy.enable_local_dev_tools}
                         disabled={busy}
-                        onchange={e => handleLocalDevToolsToggle(e.currentTarget.checked)}
+                        onchange={e => void applyPatch({ enable_local_dev_tools: e.currentTarget.checked })}
                     />
                     <span>{t($locale, 'agentAccess.enableDevTools')}</span>
                 </label>
@@ -634,7 +535,7 @@
                                         class="dir-chip-remove"
                                         aria-label={`${t($locale, 'agentAccess.removeDirectory')}: ${dir}`}
                                         disabled={busy}
-                                        onclick={() => removeSharedRoot(dir)}
+                                        onclick={() => (sharedRootsDraft = sharedRootsDraft.filter(item => item !== dir))}
                                     >
                                         ×
                                     </button>
@@ -709,7 +610,7 @@
                             type="button"
                             class="danger"
                             disabled={busy}
-                            onclick={handleClearAllRules}
+                            onclick={() => void revokeRules()}
                         >
                             {t($locale, 'securityPolicy.rules.clearAll')}
                         </button>
@@ -733,7 +634,7 @@
                                     type="button"
                                     class="danger-subtle"
                                     disabled={busy}
-                                    onclick={() => handleRevokeRule(rule.id)}
+                                    onclick={() => void revokeRules(rule.id)}
                                 >
                                     {t($locale, 'securityPolicy.rules.revoke')}
                                 </button>
@@ -758,7 +659,7 @@
                         type="button"
                         class="primary"
                         disabled={busy || !prefixesDirty}
-                        onclick={saveBashPrefixes}
+                        onclick={() => void applyPatch({ bash_prefixes: parseUniqueLines(bashPrefixesDraft) })}
                     >
                         {t($locale, 'securityPolicy.prefixes.save')}
                     </button>
@@ -860,442 +761,106 @@
 </dialog>
 
 <style>
-    .security-center {
-        display: grid;
-        gap: 20px;
-        min-width: 0;
-    }
-    .security-header {
-        display: grid;
-        gap: 14px;
-    }
+    .security-center { display: grid; gap: 20px; min-width: 0; }
+    .security-header,
+    .policy-section { display: grid; gap: 14px; min-width: 0; }
     .security-header-row,
-    .section-head-row {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-    }
+    .section-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .security-header h2,
     .policy-section h3,
     .subsection h4,
-    .policy-section p {
-        margin: 0;
-    }
-    .small {
-        font-size: 12.5px;
-        line-height: 1.45;
-    }
-    .subtab-bar {
-        display: inline-flex;
-        flex-wrap: wrap;
-        width: fit-content;
-        max-width: 100%;
-        gap: 2px;
-        padding: 3px;
-        background: var(--glass-track-bg, rgba(128, 128, 128, 0.08));
-        border: 1px solid var(--hairline);
-        border-radius: 999px;
-    }
-    .subtab-bar button {
-        flex: 0 0 auto;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 6px;
-        min-height: 30px;
-        padding: 5px 14px;
-        border-radius: 999px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--muted);
-        font-size: 13px;
-        font-weight: 500;
-        box-shadow: none;
-    }
-    .subtab-bar button.active {
-        background: var(--glass-pill-bg, var(--surface));
-        border-color: var(--hairline);
-        box-shadow: none;
-        color: var(--content);
-        font-weight: 600;
-    }
-    .subtab-count {
-        font-size: 11px;
-        padding: 1px 6px;
-        border-radius: 999px;
-        background: var(--accent-subtle);
-        color: var(--accent);
-    }
-    .status-line {
-        margin: 0;
-        font-size: 13px;
-        color: var(--muted);
-    }
-    .notice-banner {
-        margin: 0;
-        padding: 8px 12px;
-        border-radius: 8px;
-        font-size: 13px;
-    }
-    .notice-banner.success {
-        background: rgba(34, 197, 94, 0.12);
-        color: var(--content);
-    }
-    .notice-banner.error {
-        background: rgba(239, 68, 68, 0.12);
-        color: var(--danger, #dc2626);
-    }
-    .policy-section {
-        display: grid;
-        gap: 14px;
-        min-width: 0;
-    }
-    .subsection {
-        display: grid;
-        gap: 10px;
-        padding-top: 8px;
-        border-top: 1px solid var(--hairline);
-    }
-    .tier-legend-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-        gap: 10px;
-    }
-    .tier-legend-card {
-        display: grid;
-        gap: 6px;
-        align-content: start;
-        padding: 10px 12px;
-        border-radius: 10px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle, rgba(128, 128, 128, 0.04));
-    }
-    .trust-badge {
-        display: inline-flex;
-        align-items: center;
-        width: fit-content;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 11.5px;
-        font-weight: 600;
-    }
-    .trust-badge[data-tone='trusted'] {
-        background: rgba(34, 197, 94, 0.14);
-        color: #15803d;
-    }
-    .trust-badge[data-tone='controlled'] {
-        background: rgba(59, 130, 246, 0.14);
-        color: #1d4ed8;
-    }
-    .trust-badge[data-tone='isolated'] {
-        background: rgba(245, 158, 11, 0.16);
-        color: #b45309;
-    }
-    :global(:root[data-appearance='dark']) .trust-badge[data-tone='trusted'] {
-        color: #86efac;
-        background: rgba(34, 197, 94, 0.22);
-    }
-    :global(:root[data-appearance='dark']) .trust-badge[data-tone='controlled'] {
-        color: #93c5fd;
-        background: rgba(59, 130, 246, 0.24);
-    }
-    :global(:root[data-appearance='dark']) .trust-badge[data-tone='isolated'] {
-        color: #fcd34d;
-        background: rgba(245, 158, 11, 0.24);
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='trusted'] {
-            color: #86efac;
-            background: rgba(34, 197, 94, 0.22);
-        }
-        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='controlled'] {
-            color: #93c5fd;
-            background: rgba(59, 130, 246, 0.24);
-        }
-        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='isolated'] {
-            color: #fcd34d;
-            background: rgba(245, 158, 11, 0.24);
-        }
-    }
-    .pref-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px 16px;
-        min-height: 44px;
-    }
-    .pref-row select {
-        width: min(260px, 100%);
-        min-height: 36px;
-    }
-    .toggle-row {
-        display: flex;
-        flex-direction: row-reverse;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        min-height: 40px;
-        cursor: pointer;
-    }
-    .toggle-row input {
-        width: auto;
-        flex-shrink: 0;
-    }
-    .policy-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: grid;
-        gap: 8px;
-    }
-    .policy-list-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px 16px;
-        padding: 10px 12px;
-        border-radius: 10px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle, rgba(128, 128, 128, 0.03));
-    }
-    .policy-row-info {
-        display: grid;
-        gap: 3px;
-        min-width: 0;
-        flex: 1 1 200px;
-    }
-    .policy-row-title {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-    }
+    .policy-section p,
+    .dir-picker-header h3 { margin: 0; }
+    .small { font-size: 12.5px; line-height: 1.45; }
+    .subtab-bar,
     .segmented {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
-        padding: 3px;
-        border-radius: 999px;
-        border: 1px solid var(--hairline);
+        display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+        border-radius: 999px; border: 1px solid var(--hairline);
         background: var(--glass-track-bg, rgba(128, 128, 128, 0.08));
-        flex-shrink: 0;
     }
-    .segmented button {
-        padding: 5px 11px;
-        border-radius: 999px;
-        border: 0;
-        background: transparent;
-        box-shadow: none;
-        font-size: 12.5px;
-        color: var(--muted);
-        min-height: 30px;
+    .subtab-bar { flex-wrap: wrap; width: fit-content; max-width: 100%; }
+    .segmented { flex-shrink: 0; }
+    .subtab-bar button {
+        flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        min-height: 30px; padding: 5px 14px; border-radius: 999px; border: 1px solid transparent;
+        background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; box-shadow: none;
     }
-    .segmented button.selected {
-        background: var(--glass-pill-bg, var(--surface));
-        color: var(--content);
-        font-weight: 600;
-        box-shadow: var(--glass-pill-shadow, 0 1px 2px rgba(0, 0, 0, 0.08));
-    }
-    .segmented button.selected[data-decision='allow'] {
-        color: #15803d;
-    }
-    .segmented button.selected[data-decision='deny'] {
-        color: var(--danger, #dc2626);
-    }
-    :global(:root[data-appearance='dark']) .segmented button.selected[data-decision='allow'] {
-        color: #86efac;
-    }
-    @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .segmented button.selected[data-decision='allow'] {
-            color: #86efac;
-        }
-    }
-    .mode-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-        gap: 10px;
-    }
+    .subtab-bar button.active { background: var(--glass-pill-bg, var(--surface)); border-color: var(--hairline); box-shadow: none; color: var(--content); font-weight: 600; }
+    .subtab-count { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); }
+    .status-line { margin: 0; font-size: 13px; color: var(--muted); }
+    .notice-banner { margin: 0; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+    .notice-banner.success { background: rgba(34, 197, 94, 0.12); color: var(--content); }
+    .notice-banner.error { background: rgba(239, 68, 68, 0.12); color: var(--danger, #dc2626); }
+    .subsection { display: grid; gap: 10px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+    .tier-legend-grid,
+    .mode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .tier-legend-card,
     .mode-card {
-        display: grid;
-        gap: 6px;
-        align-content: start;
-        text-align: start;
-        padding: 12px 14px;
-        border-radius: 12px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle, rgba(128, 128, 128, 0.03));
-        box-shadow: none;
+        display: grid; gap: 6px; align-content: start;
+        border: 1px solid var(--hairline); background: var(--surface-subtle, rgba(128, 128, 128, 0.04));
     }
-    .mode-card.selected {
-        border-color: var(--accent);
-        background: var(--accent-subtle);
-    }
-    .mode-card.danger-mode.selected {
-        border-color: var(--danger, #dc2626);
-        background: rgba(239, 68, 68, 0.08);
-    }
-    .field-group {
-        display: grid;
-        gap: 8px;
-    }
-    .field-label-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        flex-wrap: wrap;
-    }
-    .sandbox-badge {
-        font-size: 11.5px;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--accent-subtle);
-        color: var(--accent);
-        font-weight: 500;
-    }
-    .dir-input-row {
-        display: flex;
-        gap: 8px;
-        flex-wrap: wrap;
-    }
-    .dir-input-row input {
-        flex: 1 1 220px;
-        min-width: 0;
-    }
-    .dir-action-btn {
-        white-space: nowrap;
-    }
-    .dir-chip-list {
-        list-style: none;
-        margin: 0;
-        padding: 0;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-    }
-    .dir-chip-row {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 4px 8px;
-        border-radius: 8px;
-        border: 1px solid var(--hairline);
-        background: var(--surface-subtle, rgba(128, 128, 128, 0.06));
-        max-width: 100%;
-    }
-    .dir-chip-path {
-        font-size: 12px;
-        overflow-wrap: anywhere;
-    }
-    .dir-chip-remove {
-        padding: 0 4px;
-        min-height: 22px;
-        border: 0;
-        background: transparent;
-        box-shadow: none;
-        color: var(--muted);
-    }
-    .rule-tool {
-        font-size: 12.5px;
-        font-weight: 600;
-    }
-    .rule-action-pill {
-        font-size: 11px;
-        padding: 1px 6px;
-        border-radius: 999px;
-        background: rgba(34, 197, 94, 0.14);
-        color: #15803d;
-        text-transform: uppercase;
-    }
-    :global(:root[data-appearance='dark']) .rule-action-pill {
-        color: #86efac;
-    }
+    .tier-legend-card { padding: 10px 12px; border-radius: 10px; }
+    .mode-card { text-align: start; padding: 12px 14px; border-radius: 12px; background: var(--surface-subtle, rgba(128, 128, 128, 0.03)); box-shadow: none; }
+    .mode-card.selected { border-color: var(--accent); background: var(--accent-subtle); }
+    .mode-card.danger-mode.selected { border-color: var(--danger, #dc2626); background: rgba(239, 68, 68, 0.08); }
+    .trust-badge { display: inline-flex; align-items: center; width: fit-content; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+    .trust-badge[data-tone='trusted'] { background: rgba(34, 197, 94, 0.14); color: #15803d; }
+    .trust-badge[data-tone='controlled'] { background: rgba(59, 130, 246, 0.14); color: #1d4ed8; }
+    .trust-badge[data-tone='isolated'] { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+    :global(:root[data-appearance='dark']) .trust-badge[data-tone='trusted'] { color: #86efac; background: rgba(34, 197, 94, 0.22); }
+    :global(:root[data-appearance='dark']) .trust-badge[data-tone='controlled'] { color: #93c5fd; background: rgba(59, 130, 246, 0.24); }
+    :global(:root[data-appearance='dark']) .trust-badge[data-tone='isolated'] { color: #fcd34d; background: rgba(245, 158, 11, 0.24); }
+    :global(:root[data-appearance='dark']) .segmented button.selected[data-decision='allow'],
+    :global(:root[data-appearance='dark']) .rule-action-pill { color: #86efac; }
     @media (prefers-color-scheme: dark) {
-        :global(:root:not([data-appearance='light'])) .rule-action-pill {
-            color: #86efac;
-        }
+        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='trusted'] { color: #86efac; background: rgba(34, 197, 94, 0.22); }
+        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='controlled'] { color: #93c5fd; background: rgba(59, 130, 246, 0.24); }
+        :global(:root:not([data-appearance='light'])) .trust-badge[data-tone='isolated'] { color: #fcd34d; background: rgba(245, 158, 11, 0.24); }
+        :global(:root:not([data-appearance='light'])) .segmented button.selected[data-decision='allow'],
+        :global(:root:not([data-appearance='light'])) .rule-action-pill { color: #86efac; }
     }
-    .rule-resource {
-        font-size: 12px;
-        color: var(--muted);
-        overflow-wrap: anywhere;
+    .pref-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; min-height: 44px; }
+    .pref-row select { width: min(260px, 100%); min-height: 36px; }
+    .toggle-row { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; cursor: pointer; }
+    .toggle-row input { width: auto; flex-shrink: 0; }
+    .policy-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .policy-list-row {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+        padding: 10px 12px; border-radius: 10px; border: 1px solid var(--hairline); background: var(--surface-subtle, rgba(128, 128, 128, 0.03));
     }
-    .danger-subtle {
-        color: var(--danger, #dc2626);
-        border-color: rgba(239, 68, 68, 0.3);
-        background: transparent;
+    .policy-row-info { display: grid; gap: 3px; min-width: 0; flex: 1 1 200px; }
+    .policy-row-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .segmented button { padding: 5px 11px; border-radius: 999px; border: 0; background: transparent; box-shadow: none; font-size: 12.5px; color: var(--muted); min-height: 30px; }
+    .segmented button.selected { background: var(--glass-pill-bg, var(--surface)); color: var(--content); font-weight: 600; box-shadow: var(--glass-pill-shadow, 0 1px 2px rgba(0, 0, 0, 0.08)); }
+    .segmented button.selected[data-decision='allow'] { color: #15803d; }
+    .segmented button.selected[data-decision='deny'] { color: var(--danger, #dc2626); }
+    .field-group { display: grid; gap: 8px; }
+    .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sandbox-badge { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--accent-subtle); color: var(--accent); font-weight: 500; }
+    .dir-input-row,
+    .dir-picker-nav { display: flex; gap: 8px; flex-wrap: wrap; }
+    .dir-input-row input { flex: 1 1 220px; min-width: 0; }
+    .dir-action-btn { white-space: nowrap; }
+    .dir-chip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+    .dir-chip-row {
+        display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px;
+        border: 1px solid var(--hairline); background: var(--surface-subtle, rgba(128, 128, 128, 0.06)); max-width: 100%;
     }
-    textarea {
-        width: 100%;
-        box-sizing: border-box;
-        font-family: var(--font-mono, ui-monospace, monospace);
-        font-size: 12.5px;
-    }
-    .actions {
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-    }
-    .dir-picker-dialog {
-        max-width: min(560px, 92vw);
-        width: 100%;
-        border-radius: 14px;
-        border: 1px solid var(--hairline);
-        padding: 0;
-    }
-    .dir-picker-modal {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 12px;
-        padding: 16px;
-    }
-    .dir-picker-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-    }
-    .dir-picker-header h3 {
-        margin: 0;
-    }
-    .dir-picker-path {
-        padding: 6px 10px;
-        border-radius: 8px;
-        background: var(--surface-subtle, rgba(128, 128, 128, 0.08));
-        overflow-wrap: anywhere;
-    }
+    .dir-chip-path { font-size: 12px; overflow-wrap: anywhere; }
+    .dir-chip-remove { padding: 0 4px; min-height: 22px; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
+    .rule-tool { font-size: 12.5px; font-weight: 600; }
+    .rule-action-pill { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); color: #15803d; text-transform: uppercase; }
+    .rule-resource { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+    .danger-subtle { color: var(--danger, #dc2626); border-color: rgba(239, 68, 68, 0.3); background: transparent; }
+    textarea { width: 100%; box-sizing: border-box; font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
+    .actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .dir-picker-dialog { max-width: min(560px, 92vw); width: 100%; border-radius: 14px; border: 1px solid var(--hairline); padding: 0; }
+    .dir-picker-modal { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
+    .dir-picker-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .dir-picker-path { padding: 6px 10px; border-radius: 8px; background: var(--surface-subtle, rgba(128, 128, 128, 0.08)); overflow-wrap: anywhere; }
     .dir-picker-path code { white-space: normal; overflow-wrap: anywhere; }
-    .dir-picker-nav {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-    .dir-picker-list {
-        max-height: 280px;
-        overflow-y: auto;
-        display: grid;
-        gap: 6px;
-    }
-    .dir-picker-row-wrap {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-    .dir-picker-row {
-        flex: 1 1 auto;
-        min-width: 0;
-        display: grid;
-        gap: 2px;
-        text-align: start;
-        padding: 6px 10px;
-    }
-    .dir-picker-row-path {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
+    .dir-picker-list { max-height: 280px; overflow-y: auto; display: grid; gap: 6px; }
+    .dir-picker-row-wrap { display: flex; align-items: center; gap: 8px; }
+    .dir-picker-row { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; text-align: start; padding: 6px 10px; }
+    .dir-picker-row-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

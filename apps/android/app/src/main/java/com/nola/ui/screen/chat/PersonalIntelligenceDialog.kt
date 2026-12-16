@@ -187,14 +187,10 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         IntelligenceFilter.entries.forEach { filter ->
-                            val isSelected = selectedFilter == filter
-                            FilterChip(
-                                selected = isSelected,
+                            com.nola.ui.components.NolaChoiceFilterChip(
+                                selected = selectedFilter == filter,
                                 onClick = { selectedFilter = filter },
-                                shape = CircleShape,
-                                colors = com.nola.ui.components.nolaChoiceChipColors(),
-                                border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
-                                label = { Text(filter.label()) }
+                                label = { Text(filter.label()) },
                             )
                         }
                     }
@@ -261,12 +257,9 @@ fun PersonalIntelligenceDialog(onDismiss: () -> Unit) {
                 }
             },
             confirmButton = {
-                Button(
+                com.nola.ui.components.NolaActionButton(
                     enabled = !isClearing,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         if (!isClearing) {

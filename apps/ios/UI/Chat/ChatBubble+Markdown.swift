@@ -542,12 +542,6 @@ private extension ChatMarkdownBlock {
     }
 }
 
-enum ChatMarkdownRuntimeInspector {
-    static func blockKinds(in markdown: String) -> [String] {
-        ChatMarkdownBlockParser.parse(markdown).map(\.runtimeKind)
-    }
-}
-
 struct OrderedItem {
     let number: Int
     let text: String

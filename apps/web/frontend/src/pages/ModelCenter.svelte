@@ -75,6 +75,11 @@
             modelChoices = await listV2ModelChoices();
         } catch { /* Non-fatal when offline. */ }
     }
+    async function startAndSelectLocalModel(id: string, isRunning: boolean) {
+        const base = `/api/local-models/${encodeURIComponent(id)}`;
+        if (!isRunning) await api(`${base}/start`, { method: 'POST', body: JSON.stringify({ stopOthers: true }) });
+        if (!disposed) await api(`${base}/select`, { method: 'POST', body: JSON.stringify({ waitReady: true }) });
+    }
     async function selectDefaultChatModel(modelId: string, selectEl?: HTMLSelectElement) {
         if (!modelId || defaultModelSaving) return;
         const choice = modelChoices.find(m => m.id === modelId);
@@ -88,28 +93,14 @@
                     try {
                         const fresh = await api<{ models?: Array<{ id: string; running?: boolean }> }>('/api/local-models');
                         localRunning = fresh.models?.find(m => m.id === choice.id)?.running ?? false;
-                    } catch {
-                        // Fall through to start if status cannot be determined.
-                    }
+                    } catch { /* Fall through to start if status cannot be determined. */ }
                 }
-                if (!localRunning) {
-                    await api(`/api/local-models/${encodeURIComponent(choice.id)}/start`, {
-                        method: 'POST',
-                        body: JSON.stringify({ stopOthers: true }),
-                    });
-                }
-                await api(`/api/local-models/${encodeURIComponent(choice.id)}/select`, {
-                    method: 'POST',
-                    body: JSON.stringify({ waitReady: true }),
-                });
+                await startAndSelectLocalModel(choice.id, localRunning);
                 window.dispatchEvent(new CustomEvent('nola:local-model-changed'));
             } else {
                 await api('/api/models/config', {
                     method: 'POST',
-                    body: JSON.stringify({
-                        connection_id: choice.endpointId || 'default',
-                        model: choice.modelName || choice.id,
-                    }),
+                    body: JSON.stringify({ connection_id: choice.endpointId || 'default', model: choice.modelName || choice.id }),
                 });
             }
             await loadModelChoices();
@@ -117,9 +108,7 @@
             window.dispatchEvent(new CustomEvent('nola:models-updated'));
         } catch (cause) {
             if (selectEl) selectEl.value = activeDefaultModel?.id ?? '';
-            if (!disposed) {
-                defaultModelError = errorMessage(cause) || t($locale, 'models.reloadFailed');
-            }
+            if (!disposed) defaultModelError = errorMessage(cause) || t($locale, 'models.reloadFailed');
         } finally {
             defaultModelSaving = false;
         }
@@ -201,18 +190,11 @@
         return dl.id || dl.downloadId || `${dl.engine}:${dl.repository}`;
     }
 
-    function downloadPhaseText(status: ModelDownload['status']): string {
-        switch (status) {
-            case 'queued':
-                return t($locale, 'local.queued');
-            case 'verifying':
-                return t($locale, 'local.verifying');
-            case 'cancelling':
-                return t($locale, 'local.cancelling');
-            default:
-                return t($locale, 'local.downloading');
-        }
-    }
+    const DOWNLOAD_PHASE_KEYS: Partial<Record<ModelDownload['status'], string>> = {
+        queued: 'local.queued', verifying: 'local.verifying', cancelling: 'local.cancelling',
+    };
+    const downloadPhaseText = (status: ModelDownload['status']) =>
+        t($locale, DOWNLOAD_PHASE_KEYS[status] ?? 'local.downloading');
 
     function downloadPercent(dl: ModelDownload): number {
         const total = dl.totalBytes ?? 0;
@@ -349,70 +331,12 @@
         void refresh();
     }
 
-    async function cancelDownload(downloadId: string) {
-        if (!downloadId || downloadActionBusy[downloadId]) return;
-        downloadActionBusy = { ...downloadActionBusy, [downloadId]: true };
-        downloadActionError = '';
-        try {
-            const res = await api<{ job?: ModelDownload }>('/api/local-models/cancel', {
-                method: 'POST',
-                body: JSON.stringify({ id: downloadId }),
-            });
-            if (!disposed && res?.job) trackDownload(res.job);
-            else if (!disposed) void refresh();
-        } catch (cause) {
-            if (!disposed) downloadActionError = errorMessage(cause);
-        } finally {
-            if (!disposed) {
-                const next = { ...downloadActionBusy };
-                delete next[downloadId];
-                downloadActionBusy = next;
-            }
-        }
-    }
-
-    async function retryFailedDownload(dl: ModelDownload) {
-        const key = downloadTaskKey(dl);
-        if (downloadActionBusy[key]) return;
+    async function withDownloadAction(key: string, fn: () => Promise<void>) {
+        if (!key || downloadActionBusy[key]) return;
         downloadActionBusy = { ...downloadActionBusy, [key]: true };
         downloadActionError = '';
         try {
-            let planReq =
-                savedDownloadPlans.get(dl.id) ??
-                (dl.downloadId ? savedDownloadPlans.get(dl.downloadId) : undefined) ??
-                savedDownloadPlans.get(dl.repository.toLowerCase()) ??
-                (dl.plan ? { engine: dl.engine, source: dl.source, repository: dl.repository, plan: dl.plan } : undefined);
-
-            if (!planReq) {
-                const searchRes = await api<{ candidates?: ModelCandidate[] }>('/api/local-models/search', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        engine: dl.engine || engine,
-                        source: dl.source || source,
-                        query: dl.repository,
-                    }),
-                });
-                const candidates = searchRes?.candidates ?? [];
-                const matched =
-                    candidates.find(c => c.repository.toLowerCase() === dl.repository.toLowerCase()) ?? candidates[0];
-                if (!matched?.plan) {
-                    throw new Error(t($locale, 'local.noMatches', { engine: engineName(dl.engine || engine) }));
-                }
-                planReq = {
-                    engine: dl.engine || engine,
-                    source: dl.source || source,
-                    repository: matched.repository,
-                    plan: matched.plan,
-                };
-            }
-
-            const result = await api<{ job: ModelDownload }>('/api/local-models/install-plan', {
-                method: 'POST',
-                body: JSON.stringify(planReq),
-            });
-            if (!disposed && result?.job) {
-                trackDownload(result.job, planReq);
-            }
+            await fn();
         } catch (cause) {
             if (!disposed) downloadActionError = errorMessage(cause);
         } finally {
@@ -422,6 +346,44 @@
                 downloadActionBusy = next;
             }
         }
+    }
+
+    function cancelDownload(downloadId: string) {
+        return withDownloadAction(downloadId, async () => {
+            const res = await api<{ job?: ModelDownload }>('/api/local-models/cancel', {
+                method: 'POST',
+                body: JSON.stringify({ id: downloadId }),
+            });
+            if (!disposed && res?.job) trackDownload(res.job);
+            else if (!disposed) void refresh();
+        });
+    }
+
+    function retryFailedDownload(dl: ModelDownload) {
+        return withDownloadAction(downloadTaskKey(dl), async () => {
+            let planReq =
+                savedDownloadPlans.get(dl.id) ??
+                (dl.downloadId ? savedDownloadPlans.get(dl.downloadId) : undefined) ??
+                savedDownloadPlans.get(dl.repository.toLowerCase()) ??
+                (dl.plan ? { engine: dl.engine, source: dl.source, repository: dl.repository, plan: dl.plan } : undefined);
+            if (!planReq) {
+                const dlEngine = dl.engine || engine;
+                const dlSource = dl.source || source;
+                const searchRes = await api<{ candidates?: ModelCandidate[] }>('/api/local-models/search', {
+                    method: 'POST',
+                    body: JSON.stringify({ engine: dlEngine, source: dlSource, query: dl.repository }),
+                });
+                const candidates = searchRes?.candidates ?? [];
+                const matched = candidates.find(c => c.repository.toLowerCase() === dl.repository.toLowerCase()) ?? candidates[0];
+                if (!matched?.plan) throw new Error(t($locale, 'local.noMatches', { engine: engineName(dlEngine) }));
+                planReq = { engine: dlEngine, source: dlSource, repository: matched.repository, plan: matched.plan };
+            }
+            const result = await api<{ job: ModelDownload }>('/api/local-models/install-plan', {
+                method: 'POST',
+                body: JSON.stringify(planReq),
+            });
+            if (!disposed && result?.job) trackDownload(result.job, planReq);
+        });
     }
 
     async function useModelById(modelId: string) {
@@ -493,10 +455,7 @@
         }
     }
     function switchAndUse(model: Model) {
-        return changeModel(model, async () => {
-            if (!model.running) await api(`/api/local-models/${encodeURIComponent(model.id)}/start`, { method: 'POST', body: JSON.stringify({ stopOthers: true }) });
-            if (!disposed) await api(`/api/local-models/${encodeURIComponent(model.id)}/select`, { method: 'POST', body: JSON.stringify({ waitReady: true }) });
-        });
+        return changeModel(model, () => startAndSelectLocalModel(model.id, model.running));
     }
     async function action(model: Model, name: string) {
         if (busy) return;
@@ -960,110 +919,61 @@
     .models-content { max-width: 1180px; padding: 0 24px 40px; gap: 20px; }
     .models-content.hosted-in-workspace { padding-top: 20px; }
     .models-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
-    .models-toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
+    .models-toolbar-actions,
+    .models-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; max-width: 100%; }
     .tabs button { padding-inline: 16px; }
     #panel-api :global(.profile-settings) { margin-block: 0 20px; }
-    #panel-api :global(.empty-catalog-card) {
-        background: var(--surface);
-        border: 1px solid var(--hairline);
-        border-radius: var(--radius-card);
-        padding: 36px 24px;
-        text-align: center;
-    }
-    #panel-api :global(.empty-catalog) {
-        max-width: 52ch;
-        margin: 0 auto;
-        font-size: 0.9375rem;
-        color: var(--muted);
-    }
+    #panel-api :global(.empty-catalog-card) { background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-card); padding: 36px 24px; text-align: center; }
+    #panel-api :global(.empty-catalog) { max-width: 52ch; margin: 0 auto; font-size: 0.9375rem; color: var(--muted); }
     .installed-section { display: grid; gap: 12px; margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
     .active-downloads-strip { display: grid; gap: 10px; margin-bottom: 18px; }
     .downloads-list { display: grid; gap: 10px; }
     .download-task-card { display: grid; gap: 8px; padding: 14px 18px; border: 1px solid var(--glass-rim); border-radius: var(--radius-card); background: var(--surface); }
-    .download-task-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .download-task-head,
+    .download-task-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .download-task-metrics { font-size: .8125rem; }
     .download-task-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0; }
     .download-task-title strong { font-size: .9375rem; }
     .download-task-actions { display: flex; align-items: center; gap: 8px; }
-    .download-task-metrics { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: .8125rem; }
     .download-task-card progress { width: 100%; height: 6px; }
     .section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     .section-heading h2 { font-size: 1rem; font-weight: 600; margin: 0; }
     .model-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .model-title h3 { font-size: .9375rem; font-weight: 600; margin: 0; }
-    .status-pill {
-        font-size: .75rem;
-        padding: 2px 10px;
-        border: 1px solid var(--glass-rim);
-        border-radius: 999px;
-        background: var(--glass-track-bg);
-        color: var(--muted);
-        box-shadow: inset 0 1px 0 var(--glass-specular-top);
-    }
-    .status-pill[data-running] {
-        background: var(--attr-external-bg);
-        border-color: var(--attr-external-border);
-        color: var(--attr-external-accent);
-        font-weight: 600;
-    }
+    .status-pill { font-size: .75rem; padding: 2px 10px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--glass-track-bg); color: var(--muted); box-shadow: inset 0 1px 0 var(--glass-specular-top); }
+    .status-pill[data-running] { background: var(--attr-external-bg); border-color: var(--attr-external-border); color: var(--attr-external-accent); font-weight: 600; }
     .tabular { font-variant-numeric: tabular-nums; }
     .models { display: grid; gap: 12px; }
     .model-row {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        column-gap: 20px;
-        row-gap: 6px;
-        padding: 16px 20px;
-        border: 1px solid var(--glass-rim);
-        border-top-color: var(--glass-border-top);
-        border-bottom-color: var(--glass-border-bottom);
-        border-radius: var(--radius-card);
-        background: var(--surface);
-        box-shadow: var(--glass-inset-highlight);
-        min-width: 0;
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 20px; row-gap: 6px; padding: 16px 20px;
+        border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-bottom-color: var(--glass-border-bottom);
+        border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--glass-inset-highlight); min-width: 0;
         transition: border-color var(--motion-base) var(--motion-spring), box-shadow var(--motion-base) var(--motion-spring);
     }
     .model-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
     .model-row > .actions { align-self: center; align-items: center; max-width: 320px; }
     .model-row .actions button:not(.primary) { border-color: transparent; background: transparent; }
-    .storage-card { background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .model-details { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: .8125rem; }
-    .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; }
+    .storage-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; margin-top: 12px; background: transparent; border: 0; border-radius: 0; padding: 16px 0; gap: 8px; }
     .storage-card h2 { font-size: .875rem; }
     .storage-card p { overflow-wrap: anywhere; }
     .check { width: auto; }
     dialog { max-width: 720px; padding: 32px; }
     dialog form > div:first-child h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
     dialog .actions { border-top: 1px solid var(--border); padding-top: 20px; }
-    .models-header-actions { min-width: 0; max-width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
     .default-model-picker { max-width: 100%; min-width: 0; display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px; border: 1px solid var(--glass-rim); border-radius: 999px; background: var(--surface); font-size: .8125rem; white-space: nowrap; }
     .default-model-picker span { flex: none; max-width: 55%; white-space: normal; overflow-wrap: anywhere; }
-    .models-toolbar-actions .default-model-picker select { width: auto; text-overflow: ellipsis; }
-    .models-toolbar-actions { max-width: 100%; }
     .models-toolbar > .tabs { min-width: 0; }
-    .default-model-picker select { min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
+    .default-model-picker select { width: auto; text-overflow: ellipsis; min-width: 0; border: 0; background: transparent; padding: 2px 4px; min-height: 28px; font-weight: 500; max-width: 220px; }
     .external-agents-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
     .external-agent-card {
         --agent-tone: #0d9488;
-        display: grid;
-        gap: 14px;
-        min-width: 0;
-        max-width: 100%;
-        overflow: hidden;
-        box-sizing: border-box;
-        padding: 18px 20px;
-        border: 1px solid var(--glass-rim);
-        border-top-color: var(--glass-border-top);
-        border-radius: var(--radius-card);
-        background:
-            radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%),
-            var(--surface);
+        display: grid; gap: 14px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
+        padding: 18px 20px; border: 1px solid var(--glass-rim); border-top-color: var(--glass-border-top); border-radius: var(--radius-card);
+        background: radial-gradient(120% 80% at 0% 0%, color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent), transparent 58%), var(--surface);
         box-shadow: var(--glass-inset-highlight);
-        animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
-        animation-delay: calc(var(--stagger, 0) * 45ms);
-        transition:
-            transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-            border-color 220ms ease,
-            box-shadow 220ms ease;
+        animation: agentCardEnter 340ms cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: calc(var(--stagger, 0) * 45ms);
+        transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease;
     }
     .external-agent-card[data-agent='codex'] { --agent-tone: #0d9488; }
     .external-agent-card[data-agent='claude_code'] { --agent-tone: #c96442; }
@@ -1088,222 +998,73 @@
     }
     .external-agent-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
     .agent-monogram {
-        width: 40px;
-        height: 40px;
-        border-radius: 12px;
-        display: grid;
-        place-items: center;
-        font-weight: 700;
-        font-size: 1rem;
-        background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent);
-        color: var(--agent-tone, #0d9488);
+        width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font-weight: 700; font-size: 1rem; flex: none;
+        background: color-mix(in srgb, var(--agent-tone, #0d9488) 14%, transparent); color: var(--agent-tone, #0d9488);
         border: 1px solid color-mix(in srgb, var(--agent-tone, #0d9488) 22%, transparent);
-        flex: none;
         transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .external-agent-card:hover .agent-monogram { transform: scale(1.04); }
     .external-agent-identity { display: grid; gap: 3px; min-width: 0; flex: 1; }
     .external-agent-title-row { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
     .external-agent-identity strong { font-size: .96875rem; letter-spacing: -.01em; }
-    .external-agent-identity .version-pill {
-        font-size: .72rem;
-        font-family: var(--font-mono, ui-monospace, monospace);
-        color: var(--muted);
-        padding: 1px 7px;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--border) 45%, transparent);
-    }
-    .external-agent-identity > span { font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-identity .version-pill { font-size: .72rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 45%, transparent); }
+    .external-agent-identity > span,
+    .external-agent-install code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .external-agent-identity > span { font-size: .8125rem; }
     .agent-status-pill { display: inline-flex; align-items: center; gap: 6px; flex: none; }
-    .live-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: currentColor;
-        animation: livePulse 2.4s ease-in-out infinite;
-    }
+    .live-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: livePulse 2.4s ease-in-out infinite; }
     .external-quota-block { display: grid; gap: 7px; }
     .external-quota-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .quota-percent { font-size: .8125rem; font-weight: 600; color: var(--content); }
     .quota-buckets { display: flex; flex-wrap: wrap; gap: 4px; }
-    .bucket-pill {
-        font-size: .7rem;
-        padding: 1px 7px;
-        border-radius: 999px;
-        color: var(--muted);
-        background: color-mix(in srgb, var(--border) 38%, transparent);
-    }
-    .external-agent-usage-bar {
-        height: 7px;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--border) 65%, transparent);
-        overflow: hidden;
-    }
+    .bucket-pill { font-size: .7rem; padding: 1px 7px; border-radius: 999px; color: var(--muted); background: color-mix(in srgb, var(--border) 38%, transparent); }
+    .external-agent-usage-bar { height: 7px; border-radius: 999px; background: color-mix(in srgb, var(--border) 65%, transparent); overflow: hidden; }
     .external-agent-usage-bar > span {
-        display: block;
-        height: 100%;
-        border-radius: 999px;
-        background: linear-gradient(
-            90deg,
-            var(--quota-fill, var(--agent-tone, #0d9488)),
-            color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white)
-        );
+        display: block; height: 100%; border-radius: 999px;
+        background: linear-gradient(90deg, var(--quota-fill, var(--agent-tone, #0d9488)), color-mix(in srgb, var(--quota-fill, var(--agent-tone, #0d9488)) 76%, white));
         transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .external-agent-install {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        min-width: 0;
-        max-width: 100%;
-        overflow: hidden;
-        box-sizing: border-box;
-        padding: 7px 10px;
-        border-radius: 10px;
-        border: 1px dashed var(--border);
-        background: color-mix(in srgb, var(--border) 28%, transparent);
+        display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; overflow: hidden; box-sizing: border-box;
+        padding: 7px 10px; border-radius: 10px; border: 1px dashed var(--border); background: color-mix(in srgb, var(--border) 28%, transparent);
     }
-    .external-agent-install code {
-        flex: 1;
-        min-width: 0;
-        max-width: 100%;
-        font-size: .75rem;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .copy-pill {
-        flex: none;
-        min-height: 26px;
-        padding: 2px 10px;
-        font-size: .75rem;
-        transition: background-color 180ms ease, color 180ms ease, transform 140ms ease;
-    }
+    .external-agent-install code { flex: 1; min-width: 0; max-width: 100%; font-size: .75rem; }
+    .copy-pill { flex: none; min-height: 26px; padding: 2px 10px; font-size: .75rem; transition: background-color 180ms ease, color 180ms ease, transform 140ms ease; }
     .copy-pill[data-copied] {
         background: color-mix(in srgb, var(--attr-external-accent, var(--success)) 15%, transparent);
         color: var(--attr-external-accent, var(--success));
         border-color: color-mix(in srgb, var(--attr-external-accent, var(--success)) 35%, transparent);
     }
     .external-agent-footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        flex-wrap: wrap;
-        padding-top: 8px;
-        border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+        padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
     }
     .external-agent-meta-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-    .external-agent-meta-pills .meta-pill {
-        font-size: .75rem;
-        color: var(--muted);
-        padding: 2px 9px;
-        border-radius: 999px;
-        border: 1px solid var(--glass-rim);
-        background: color-mix(in srgb, var(--border) 25%, transparent);
-    }
-    .external-agent-meta-pills .primary-meta {
-        color: var(--content);
-        font-weight: 500;
-        border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim));
-        background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent);
-    }
-    .effort-strip {
-        display: inline-flex;
-        align-items: center;
-        gap: 2px;
-        padding: 2px;
-        border-radius: 999px;
-        background: color-mix(in srgb, var(--border) 32%, transparent);
-    }
-    .effort-chip {
-        font-size: .6875rem;
-        padding: 1px 6px;
-        border-radius: 999px;
-        color: var(--muted);
-        transition: background-color 180ms ease, color 180ms ease;
-    }
-    .effort-chip[data-active] {
-        background: var(--surface);
-        color: var(--agent-tone, #0d9488);
-        font-weight: 600;
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-    }
+    .external-agent-meta-pills .meta-pill { font-size: .75rem; color: var(--muted); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--glass-rim); background: color-mix(in srgb, var(--border) 25%, transparent); }
+    .external-agent-meta-pills .primary-meta { color: var(--content); font-weight: 500; border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 28%, var(--glass-rim)); background: color-mix(in srgb, var(--agent-tone, #0d9488) 8%, transparent); }
+    .effort-strip { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--border) 32%, transparent); }
+    .effort-chip { font-size: .6875rem; padding: 1px 6px; border-radius: 999px; color: var(--muted); transition: background-color 180ms ease, color 180ms ease; }
+    .effort-chip[data-active] { background: var(--surface); color: var(--agent-tone, #0d9488); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
     .models-toggle-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 3px 10px;
-        min-height: 26px;
-        font-size: .75rem;
-        color: var(--muted);
-        background: transparent;
-        border: 1px solid transparent;
-        border-radius: 999px;
-        cursor: pointer;
+        display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; min-height: 26px; font-size: .75rem;
+        color: var(--muted); background: transparent; border: 1px solid transparent; border-radius: 999px; cursor: pointer;
         transition: background-color 180ms ease, color 180ms ease;
     }
-    .models-toggle-btn:hover {
-        background: color-mix(in srgb, var(--border) 40%, transparent);
-        color: var(--content);
-    }
-    .toggle-chevron {
-        display: inline-block;
-        font-size: .95rem;
-        line-height: 1;
-        transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
+    .models-toggle-btn:hover { background: color-mix(in srgb, var(--border) 40%, transparent); color: var(--content); }
+    .toggle-chevron { display: inline-block; font-size: .95rem; line-height: 1; transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
     .toggle-chevron[data-open] { transform: rotate(90deg); }
-    .external-models-drawer {
-        display: grid;
-        grid-template-rows: 0fr;
-        opacity: 0;
-        transition:
-            grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1),
-            opacity 220ms ease;
-    }
-    .external-models-drawer[data-open] {
-        grid-template-rows: 1fr;
-        opacity: 1;
-    }
+    .external-models-drawer { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
+    .external-models-drawer[data-open] { grid-template-rows: 1fr; opacity: 1; }
     .external-models-drawer-inner { overflow: hidden; }
-    .external-models-list {
-        list-style: none;
-        margin: 0;
-        padding: 6px 0 0;
-        display: grid;
-        gap: 6px;
-        max-height: 230px;
-        overflow-y: auto;
-    }
-    .external-models-list li {
-        display: grid;
-        gap: 2px;
-        padding: 7px 10px;
-        border-radius: 10px;
-        background: color-mix(in srgb, var(--border) 22%, transparent);
-        border: 1px solid transparent;
-    }
-    .external-models-list li[data-default] {
-        border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, transparent);
-        background: color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent);
-    }
+    .external-models-list { list-style: none; margin: 0; padding: 6px 0 0; display: grid; gap: 6px; max-height: 230px; overflow-y: auto; }
+    .external-models-list li { display: grid; gap: 2px; padding: 7px 10px; border-radius: 10px; background: color-mix(in srgb, var(--border) 22%, transparent); border: 1px solid transparent; }
+    .external-models-list li[data-default] { border-color: color-mix(in srgb, var(--agent-tone, #0d9488) 32%, transparent); background: color-mix(in srgb, var(--agent-tone, #0d9488) 7%, transparent); }
     .external-model-main { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .external-model-main strong { font-size: .8125rem; font-weight: 500; }
-    .ctx-pill {
-        font-size: .7rem;
-        font-family: var(--font-mono, ui-monospace, monospace);
-        color: var(--muted);
-    }
+    .ctx-pill { font-size: .7rem; font-family: var(--font-mono, ui-monospace, monospace); color: var(--muted); }
     .model-efforts-summary { font-size: .72rem; color: var(--muted); }
-    @keyframes agentCardEnter {
-        from { opacity: 0; transform: translateY(8px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-    @keyframes livePulse {
-        0%, 100% { opacity: 1; transform: scale(1); }
-        50% { opacity: 0.45; transform: scale(0.82); }
-    }
+    @keyframes agentCardEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    @keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.82); } }
     @media (max-width: 900px) {
         .model-row { grid-template-columns: minmax(0, 1fr); }
         .model-row > .actions { justify-content: flex-start; max-width: none; margin-top: 4px; }

@@ -181,10 +181,7 @@ class ModelsViewModel @Inject constructor(
 
     fun loadChatGptPlanStatus() {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { applicationRuntime.chatgptPlanStatus() }
-            }
-            result.onSuccess { status ->
+            withContext(Dispatchers.IO) { runCatching { applicationRuntime.chatgptPlanStatus() } }.onSuccess { status ->
                 _uiState.update { it.copy(chatGptPlan = status, chatGptPlanError = status.error) }
                 if (status.state == "pending") startChatGptPolling()
             }
@@ -251,51 +248,27 @@ class ModelsViewModel @Inject constructor(
         runChatGptPlanAction("disconnect")
     }
 
-    fun selectChatGptModel(modelId: String, modelName: String) {
-        selectModel(
-            ModelInfo(
-                id = modelId,
-                name = modelName,
-                source = ModelInfo.ModelSource.Cloud,
-                profileId = modelId,
-            )
-        )
-    }
+    fun selectChatGptModel(modelId: String, modelName: String) =
+        selectModel(ModelInfo(id = modelId, name = modelName, source = ModelInfo.ModelSource.Cloud, profileId = modelId))
 
     init {
         loadConnectionInventory()
         loadModels()
-        viewModelScope.launch {
-            lanHostDiscovery.isSearching.collect { searching ->
-                _uiState.update { it.copy(lanDiscoverySearching = searching) }
-            }
-        }
-        viewModelScope.launch {
-            lanHostDiscovery.hosts.collect { hosts ->
-                _uiState.update { it.copy(discoveredLanHosts = hosts) }
-            }
-        }
+        viewModelScope.launch { lanHostDiscovery.isSearching.collect { s -> _uiState.update { it.copy(lanDiscoverySearching = s) } } }
+        viewModelScope.launch { lanHostDiscovery.hosts.collect { h -> _uiState.update { it.copy(discoveredLanHosts = h) } } }
         viewModelScope.launch {
             localLlamaProvider.state.collect { runtime ->
-                _uiState.update {
-                    it.copy(
-                        runningLocalModelId = when (runtime) {
-                            is LocalModelRuntimeState.Ready -> runtime.modelId
-                            is LocalModelRuntimeState.Generating -> runtime.modelId
-                            else -> null
-                        }
-                    )
+                val runningId = when (runtime) {
+                    is LocalModelRuntimeState.Ready -> runtime.modelId
+                    is LocalModelRuntimeState.Generating -> runtime.modelId
+                    else -> null
                 }
+                _uiState.update { it.copy(runningLocalModelId = runningId) }
             }
         }
         viewModelScope.launch {
             deviceModelStore.downloadState.collect { dl ->
-                _uiState.update {
-                    it.copy(
-                        downloadingModelId = dl.downloadingModelId,
-                        downloadProgress = dl.progress,
-                    )
-                }
+                _uiState.update { it.copy(downloadingModelId = dl.downloadingModelId, downloadProgress = dl.progress) }
                 if (dl.completedModelId != null) {
                     val name = dl.completedDisplayName ?: dl.completedModelId
                     deviceModelStore.consumeTerminalDownloadEvent()
@@ -311,20 +284,33 @@ class ModelsViewModel @Inject constructor(
         }
     }
 
-    fun setDownloadSource(source: LocalModelDownloadSource) {
-        _uiState.update { it.copy(downloadSource = source) }
+    fun setDownloadSource(source: LocalModelDownloadSource) { _uiState.update { it.copy(downloadSource = source) } }
+
+    private inline fun launchCancellable(
+        crossinline onError: (Throwable) -> Unit,
+        crossinline onFinally: () -> Unit = {},
+        crossinline block: suspend () -> Unit,
+    ): Job = viewModelScope.launch {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            onError(error)
+        } finally {
+            onFinally()
+        }
     }
 
     fun loadConnectionInventory() {
         if (_uiState.value.connectionInventoryLoading) return
         _uiState.update { it.copy(connectionInventoryLoading = true, connectionInventoryFailed = false) }
-        viewModelScope.launch {
-            try {
-                val inventory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { connections.load() }
-                _uiState.update { it.copy(connectionInventory = inventory) }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { _uiState.update { it.copy(connectionInventoryFailed = true) } }
-            finally { _uiState.update { it.copy(connectionInventoryLoading = false) } }
+        launchCancellable(
+            onError = { _uiState.update { it.copy(connectionInventoryFailed = true) } },
+            onFinally = { _uiState.update { it.copy(connectionInventoryLoading = false) } },
+        ) {
+            val inventory = withContext(Dispatchers.IO) { connections.load() }
+            _uiState.update { it.copy(connectionInventory = inventory) }
         }
     }
 
@@ -759,29 +745,24 @@ class ModelsViewModel @Inject constructor(
         val record = installedLocalRecords.firstOrNull { it.id == model.id } ?: return
         val generation = ++activationGeneration
         _uiState.update { it.copy(activatingModelId = model.id, activatingModelSource = model.source) }
-        viewModelScope.launch {
-            try {
-                val params = modelParametersStore.loadLocalParameters(model.id, record.contextWindow)
-                localLlamaProvider.start(record, params)
-                modelService.reconfigure(localLlamaProvider, model.id, "local")
-                prefs.saveDefaultModelSelection(model)
-                _uiState.update {
-                    it.copy(
-                        selectedModelId = model.selectionId,
-                        selectedModelSource = ModelInfo.ModelSource.Local,
-                        runningLocalModelId = model.id,
-                        connectionTestResult = context.getString(R.string.models_model_activated_format, model.name),
-                        connectionTestSucceeded = true,
-                    )
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                publishStatus(context.getString(R.string.models_test_failed_format, error.message.orEmpty()), false)
-            } finally {
-                if (activationGeneration == generation) {
-                    _uiState.update { it.copy(activatingModelId = null, activatingModelSource = null) }
-                }
+        launchCancellable(
+            onError = { error -> publishStatus(context.getString(R.string.models_test_failed_format, error.message.orEmpty()), false) },
+            onFinally = {
+                if (activationGeneration == generation) _uiState.update { it.copy(activatingModelId = null, activatingModelSource = null) }
+            },
+        ) {
+            val params = modelParametersStore.loadLocalParameters(model.id, record.contextWindow)
+            localLlamaProvider.start(record, params)
+            modelService.reconfigure(localLlamaProvider, model.id, "local")
+            prefs.saveDefaultModelSelection(model)
+            _uiState.update {
+                it.copy(
+                    selectedModelId = model.selectionId,
+                    selectedModelSource = ModelInfo.ModelSource.Local,
+                    runningLocalModelId = model.id,
+                    connectionTestResult = context.getString(R.string.models_model_activated_format, model.name),
+                    connectionTestSucceeded = true,
+                )
             }
         }
     }
@@ -815,73 +796,53 @@ class ModelsViewModel @Inject constructor(
         }
         if (model.source != ModelInfo.ModelSource.Cloud) return
         val profileId = model.profileId ?: model.id
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    memoryProfileDataStore.deleteApiModelProfile(profileId)
-                }
-                val configuredModels = modelRepo.listConfiguredModels()
-                val wasSelected = _uiState.value.selectedModelId == model.selectionId &&
-                    _uiState.value.selectedModelSource == ModelInfo.ModelSource.Cloud
-                if (wasSelected) {
-                    openAiProvider.config = null
-                    modelService.usePlaceholder()
-                    prefs.clearDefaultModelSelection()
-                }
-                _uiState.update {
-                    it.copy(
-                        configuredApiModels = configuredModels,
-                        selectedModelId = if (wasSelected) null else it.selectedModelId,
-                        selectedModelSource = if (wasSelected) null else it.selectedModelSource,
-                        apiEndpoint = if (wasSelected) "" else it.apiEndpoint,
-                        apiKey = if (wasSelected) "" else it.apiKey,
-                        apiModel = if (wasSelected) "" else it.apiModel,
-                    )
-                }
-                loadConnectionInventory()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                publishStatus(context.getString(R.string.models_delete_failed_format, error.message.orEmpty()), false)
+        launchCancellable(onError = { error ->
+            publishStatus(context.getString(R.string.models_delete_failed_format, error.message.orEmpty()), false)
+        }) {
+            withContext(Dispatchers.IO) { memoryProfileDataStore.deleteApiModelProfile(profileId) }
+            val configuredModels = modelRepo.listConfiguredModels()
+            val wasSelected = _uiState.value.selectedModelId == model.selectionId &&
+                _uiState.value.selectedModelSource == ModelInfo.ModelSource.Cloud
+            if (wasSelected) {
+                openAiProvider.config = null
+                modelService.usePlaceholder()
+                prefs.clearDefaultModelSelection()
             }
+            _uiState.update {
+                it.copy(
+                    configuredApiModels = configuredModels,
+                    selectedModelId = if (wasSelected) null else it.selectedModelId,
+                    selectedModelSource = if (wasSelected) null else it.selectedModelSource,
+                    apiEndpoint = if (wasSelected) "" else it.apiEndpoint,
+                    apiKey = if (wasSelected) "" else it.apiKey,
+                    apiModel = if (wasSelected) "" else it.apiModel,
+                )
+            }
+            loadConnectionInventory()
         }
     }
 
     fun deleteUnlisted(file: DeviceModelStore.UnlistedFile) {
-        viewModelScope.launch {
-            try {
-                deviceModelStore.deleteUnlisted(file)
-                loadModels()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                publishStatus(context.getString(R.string.models_delete_failed_format, error.message.orEmpty()), false)
-            }
+        launchCancellable(onError = { error ->
+            publishStatus(context.getString(R.string.models_delete_failed_format, error.message.orEmpty()), false)
+        }) {
+            deviceModelStore.deleteUnlisted(file)
+            loadModels()
         }
     }
 
     fun deleteLocalModel(model: ModelInfo) {
-        viewModelScope.launch {
-            try {
-                deviceModelStore.delete(model.id, _uiState.value.runningLocalModelId)
-                val matchesDefault = prefs.defaultModelSelection(listOf(model)) != null
-                val wasSelected = _uiState.value.selectedModelId == model.selectionId &&
-                    _uiState.value.selectedModelSource == ModelInfo.ModelSource.Local
-                if (wasSelected) {
-                    modelService.usePlaceholder()
-                }
-                if (wasSelected || matchesDefault) {
-                    prefs.clearDefaultModelSelection()
-                }
-                withContext(Dispatchers.IO) {
-                    applicationRuntime.deleteModelProfile(model.profileId ?: model.id, System.currentTimeMillis())
-                }
-                loadModels()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Throwable) {
-                publishStatus(context.getString(R.string.models_delete_failed_format, error.message.orEmpty()), false)
-            }
+        launchCancellable(onError = { error ->
+            publishStatus(context.getString(R.string.models_delete_failed_format, error.message.orEmpty()), false)
+        }) {
+            deviceModelStore.delete(model.id, _uiState.value.runningLocalModelId)
+            val matchesDefault = prefs.defaultModelSelection(listOf(model)) != null
+            val wasSelected = _uiState.value.selectedModelId == model.selectionId &&
+                _uiState.value.selectedModelSource == ModelInfo.ModelSource.Local
+            if (wasSelected) modelService.usePlaceholder()
+            if (wasSelected || matchesDefault) prefs.clearDefaultModelSelection()
+            withContext(Dispatchers.IO) { applicationRuntime.deleteModelProfile(model.profileId ?: model.id, System.currentTimeMillis()) }
+            loadModels()
         }
     }
 
@@ -917,42 +878,33 @@ class ModelsViewModel @Inject constructor(
 
     fun cancelWebHostConnection() { webHostConnectionJob?.cancel(); webHostConnectionJob = null }
 
+    private fun clearActiveWebHostState(clearConnectionStatus: Boolean = false) {
+        modelInventoryJob?.cancel()
+        val wasSelected = _uiState.value.selectedModelSource == ModelInfo.ModelSource.WebHost
+        if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
+        webAgentProvider.config = null
+        invalidateWorkspace()
+        _uiState.update {
+            it.resetHost().copy(
+                webHostUrl = "",
+                webHostToken = "",
+                webHostCertificateSha256 = "",
+                webHostModel = null,
+                activeWebHostId = null,
+                verifiedHostTransport = null,
+                connectionTestResult = if (clearConnectionStatus) null else it.connectionTestResult,
+                connectionTestSucceeded = if (clearConnectionStatus) null else it.connectionTestSucceeded,
+                selectedModelId = if (wasSelected) null else it.selectedModelId,
+                selectedModelSource = if (wasSelected) null else it.selectedModelSource,
+            )
+        }
+    }
+
     fun disconnectWebHost() {
         cancelWebHostConnection()
-        viewModelScope.launch {
-            try {
-                prefs.clearWebHostConfig()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                publishStatus(webHostConnectionMessage(context, error), false)
-                return@launch
-            }
-            modelInventoryJob?.cancel()
-            val wasSelected = _uiState.value.selectedModelSource == ModelInfo.ModelSource.WebHost
-            if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
-            webAgentProvider.config = null
-            invalidateWorkspace()
-            _uiState.update {
-                it.resetHost().copy(
-                    webHostUrl = "",
-                    webHostToken = "",
-                    webHostCertificateSha256 = "",
-                    webHostModel = null,
-                    activeWebHostId = null,
-                    hostModelNames = emptyList(),
-                    hostWorkspaceRoot = null,
-                    hostDefaultWorkspaceDir = null,
-                    hostSharedRootDirs = emptyList(),
-                    hostIsScratchWorkspace = false,
-                    hostMessaging = null,
-                    verifiedHostTransport = null,
-                    connectionTestResult = null,
-                    connectionTestSucceeded = null,
-                    selectedModelId = if (wasSelected) null else it.selectedModelId,
-                    selectedModelSource = if (wasSelected) null else it.selectedModelSource,
-                )
-            }
+        launchCancellable(onError = { error -> publishStatus(webHostConnectionMessage(context, error), false) }) {
+            prefs.clearWebHostConfig()
+            clearActiveWebHostState(clearConnectionStatus = true)
             loadModels()
         }
     }
@@ -963,81 +915,45 @@ class ModelsViewModel @Inject constructor(
         modelInventoryJob?.cancel()
         invalidateWorkspace()
         _uiState.update { it.resetHost().copy(switchingWebHostId = hostId) }
-        viewModelScope.launch {
-            try {
-                val switched = prefs.selectActiveWebHost(hostId)
-                if (switched == null) {
-                    publishStatus(context.getString(R.string.host_roster_switch_failed), false)
-                    return@launch
-                }
-                webAgentProvider.config = null
-                if (modelService.currentModelSource == "web-host") {
-                    configureWebHostProvider()
-                }
-                val saved = prefs.listSavedWebHosts()
-                val targetName = saved.firstOrNull { it.id == hostId }?.displayName ?: switched.address
-                invalidateWorkspace()
-                _uiState.update {
-                    it.resetHost().copy(
-                        webHostUrl = switched.address,
-                        webHostToken = switched.token,
-                        webHostCertificateSha256 = switched.pin,
-                        activeWebHostId = hostId,
-                        savedWebHosts = saved,
-                        verifiedHostTransport = null,
-                    )
-                }
-                publishStatus(context.getString(R.string.host_roster_switched, targetName), true)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                publishStatus(webHostConnectionMessage(context, error), false)
-            } finally {
+        launchCancellable(
+            onError = { error -> publishStatus(webHostConnectionMessage(context, error), false) },
+            onFinally = {
                 _uiState.update { it.copy(switchingWebHostId = null) }
                 loadModels()
+            },
+        ) {
+            val switched = prefs.selectActiveWebHost(hostId) ?: run {
+                publishStatus(context.getString(R.string.host_roster_switch_failed), false)
+                return@launchCancellable
             }
+            webAgentProvider.config = null
+            if (modelService.currentModelSource == "web-host") configureWebHostProvider()
+            val saved = prefs.listSavedWebHosts()
+            val targetName = saved.firstOrNull { it.id == hostId }?.displayName ?: switched.address
+            invalidateWorkspace()
+            _uiState.update {
+                it.resetHost().copy(
+                    webHostUrl = switched.address,
+                    webHostToken = switched.token,
+                    webHostCertificateSha256 = switched.pin,
+                    activeWebHostId = hostId,
+                    savedWebHosts = saved,
+                    verifiedHostTransport = null,
+                )
+            }
+            publishStatus(context.getString(R.string.host_roster_switched, targetName), true)
         }
     }
 
     fun removeSavedWebHost(hostId: String) {
-        viewModelScope.launch {
-            try {
-                val wasActive = _uiState.value.activeWebHostId == hostId
-                prefs.removeWebHost(hostId)
-                if (wasActive) {
-                    modelInventoryJob?.cancel()
-                    val wasSelected = _uiState.value.selectedModelSource == ModelInfo.ModelSource.WebHost
-                    if (modelService.currentModelSource == "web-host") modelService.usePlaceholder()
-                    webAgentProvider.config = null
-                    invalidateWorkspace()
-                    _uiState.update {
-                        it.resetHost().copy(
-                            webHostUrl = "",
-                            webHostToken = "",
-                            webHostCertificateSha256 = "",
-                            webHostModel = null,
-                            activeWebHostId = null,
-                            hostModelNames = emptyList(),
-                            hostWorkspaceRoot = null,
-                            hostDefaultWorkspaceDir = null,
-                            hostSharedRootDirs = emptyList(),
-                            hostIsScratchWorkspace = false,
-                            hostMessaging = null,
-                            verifiedHostTransport = null,
-                            selectedModelId = if (wasSelected) null else it.selectedModelId,
-                            selectedModelSource = if (wasSelected) null else it.selectedModelSource,
-                        )
-                    }
-                }
-                val saved = prefs.listSavedWebHosts()
-                _uiState.update { it.copy(savedWebHosts = saved) }
-                publishStatus(context.getString(R.string.host_roster_removed), true)
-                loadModels()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                publishStatus(webHostConnectionMessage(context, error), false)
-            }
+        launchCancellable(onError = { error -> publishStatus(webHostConnectionMessage(context, error), false) }) {
+            val wasActive = _uiState.value.activeWebHostId == hostId
+            prefs.removeWebHost(hostId)
+            if (wasActive) clearActiveWebHostState()
+            val saved = prefs.listSavedWebHosts()
+            _uiState.update { it.copy(savedWebHosts = saved) }
+            publishStatus(context.getString(R.string.host_roster_removed), true)
+            loadModels()
         }
     }
 

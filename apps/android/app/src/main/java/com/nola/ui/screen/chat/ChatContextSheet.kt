@@ -47,7 +47,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,6 +93,7 @@ import com.nola.domain.model.UnifiedDataSource
 import com.nola.domain.model.UnifiedDataSourceCapability
 import com.nola.domain.model.UnifiedDataSourceConnectionState
 import com.nola.domain.model.UnifiedDataSourcePrivacyScope
+import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaCard
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaDisclosureChevron
@@ -251,74 +251,19 @@ fun ChatContextScreen(
     }
 
     pendingSkillDeletion?.let { skill ->
-        val displayName = if (skill.name.isBlank()) stringResource(R.string.chat_untitled_skill) else skill.name
-        com.nola.ui.components.NolaAlertDialog(
-            onDismissRequest = { pendingSkillDeletion = null },
-            title = { Text(stringResource(R.string.chat_skill_delete_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.chat_skill_delete_message,
-                        displayName
-                    )
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSkillDelete(skill)
-                        expandedSkillKey = null
-                        pendingSkillDeletion = null
-                    },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.common_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingSkillDeletion = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            }
+        ContextDeleteConfirmDialog(
+            titleRes = R.string.chat_skill_delete_title,
+            message = stringResource(R.string.chat_skill_delete_message, skill.name.ifBlank { stringResource(R.string.chat_untitled_skill) }),
+            onDismiss = { pendingSkillDeletion = null },
+            onConfirm = { onSkillDelete(skill); expandedSkillKey = null; pendingSkillDeletion = null },
         )
     }
     pendingDocumentDeletion?.let { doc ->
-        val displayName = doc.name.ifBlank { stringResource(R.string.chat_imported_document) }
-        com.nola.ui.components.NolaAlertDialog(
-            onDismissRequest = { pendingDocumentDeletion = null },
-            title = { Text(stringResource(R.string.chat_document_delete_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.chat_document_delete_message,
-                        displayName
-                    )
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDocumentDelete(doc)
-                        pendingDocumentDeletion = null
-                    },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.common_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingDocumentDeletion = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            }
+        ContextDeleteConfirmDialog(
+            titleRes = R.string.chat_document_delete_title,
+            message = stringResource(R.string.chat_document_delete_message, doc.name.ifBlank { stringResource(R.string.chat_imported_document) }),
+            onDismiss = { pendingDocumentDeletion = null },
+            onConfirm = { onDocumentDelete(doc); pendingDocumentDeletion = null },
         )
     }
     LaunchedEffect(localKnowledgePoints, localConversationWiki, conversationId) {
@@ -655,7 +600,7 @@ fun ChatContextScreen(
                         )
                         Spacer(Modifier.width(NolaSpacing.sm))
                         val searchEnabled = searchQuery.isNotBlank() && !isSearching
-                        Button(
+                        NolaActionButton(
                             onClick = {
                                 scope.launch {
                                     isSearching = true
@@ -667,25 +612,17 @@ fun ChatContextScreen(
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
-                                        errorMessage = e.message?.takeIf { it.isNotBlank() }
-                                            ?: context.getString(R.string.common_unknown_error)
+                                        errorMessage = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.common_unknown_error)
                                     } finally {
                                         isSearching = false
                                     }
                                 }
                             },
                             enabled = searchEnabled,
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = searchEnabled),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            if (isSearching) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                            } else {
-                                Text(stringResource(R.string.common_search))
-                            }
+                            if (isSearching) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                            else Text(stringResource(R.string.common_search))
                         }
                     }
 
@@ -729,100 +666,21 @@ fun ChatContextScreen(
                 }
 
                 if (selectedContextPane == ContextPane.Overview) {
-                // ---- Session Memory ----
-                NolaSectionTitle(title = stringResource(R.string.chat_session_memory))
-                NolaCard {
-                    OutlinedTextField(
-                        value = localSessionMemory,
-                        onValueChange = { localSessionMemory = it },
-                        modifier = Modifier.fillMaxWidth().height(140.dp),
-                        placeholder = { Text(stringResource(R.string.chat_session_memory_placeholder), style = MaterialTheme.typography.bodySmall) },
-                        maxLines = 8
-                    )
-                }
-
-                Spacer(Modifier.height(NolaSpacing.md))
+                    ContextTextEditorSection(R.string.chat_session_memory, R.string.chat_session_memory_placeholder, localSessionMemory, { localSessionMemory = it }, 140.dp, 8)
                 }
 
                 if (selectedContextPane == ContextPane.Knowledge) {
-                // ---- Conversation Knowledge ----
-                NolaSectionTitle(title = stringResource(R.string.chat_conversation_knowledge))
-                NolaCard {
-                    OutlinedTextField(
-                        value = localKnowledgePoints,
-                        onValueChange = { localKnowledgePoints = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp)
-                            .testTag(CHAT_CONTEXT_KNOWLEDGE_TEST_TAG),
-                        placeholder = {
-                            Text(
-                                stringResource(R.string.chat_conversation_knowledge_placeholder),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        maxLines = 9
-                    )
-                }
-
-                Spacer(Modifier.height(NolaSpacing.md))
-
-                // ---- Conversation Wiki ----
-                NolaSectionTitle(title = stringResource(R.string.chat_conversation_wiki))
-                NolaCard {
-                    OutlinedTextField(
-                        value = localConversationWiki,
-                        onValueChange = { localConversationWiki = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(190.dp)
-                            .testTag(CHAT_CONTEXT_WIKI_TEST_TAG),
-                        placeholder = {
-                            Text(
-                                stringResource(R.string.chat_conversation_wiki_placeholder),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        },
-                        maxLines = 12
-                    )
-                }
-
-                Spacer(Modifier.height(NolaSpacing.md))
-
-                // ---- Long-term Memory ----
-                NolaSectionTitle(title = stringResource(R.string.chat_long_term_memory_global))
-                NolaCard {
-                    OutlinedTextField(
-                        value = localLongTermMemory,
-                        onValueChange = { localLongTermMemory = it },
-                        modifier = Modifier.fillMaxWidth().height(130.dp),
-                        placeholder = { Text(stringResource(R.string.chat_long_term_memory_placeholder), style = MaterialTheme.typography.bodySmall) },
-                        maxLines = 7
-                    )
-                }
-
-                Spacer(Modifier.height(NolaSpacing.md))
-
-                // ---- User Preferences ----
-                NolaSectionTitle(title = stringResource(R.string.chat_user_preferences_global))
-                NolaCard {
-                    OutlinedTextField(
-                        value = localUserPreferences,
-                        onValueChange = { localUserPreferences = it },
-                        modifier = Modifier.fillMaxWidth().height(130.dp),
-                        placeholder = { Text(stringResource(R.string.chat_user_preferences_placeholder), style = MaterialTheme.typography.bodySmall) },
-                        maxLines = 7
-                    )
-                }
-
-                Spacer(Modifier.height(NolaSpacing.md))
+                    ContextTextEditorSection(R.string.chat_conversation_knowledge, R.string.chat_conversation_knowledge_placeholder, localKnowledgePoints, { localKnowledgePoints = it }, 150.dp, 9, CHAT_CONTEXT_KNOWLEDGE_TEST_TAG)
+                    ContextTextEditorSection(R.string.chat_conversation_wiki, R.string.chat_conversation_wiki_placeholder, localConversationWiki, { localConversationWiki = it }, 190.dp, 12, CHAT_CONTEXT_WIKI_TEST_TAG)
+                    ContextTextEditorSection(R.string.chat_long_term_memory_global, R.string.chat_long_term_memory_placeholder, localLongTermMemory, { localLongTermMemory = it }, 130.dp, 7)
+                    ContextTextEditorSection(R.string.chat_user_preferences_global, R.string.chat_user_preferences_placeholder, localUserPreferences, { localUserPreferences = it }, 130.dp, 7)
                 }
 
                 // ---- Save & Compact Buttons ----
                 if (selectedContextPane != ContextPane.Tools) {
                     NolaCard {
                         val saveEnabled = !isSaving && !isCompacting
-                        Button(
+                        NolaActionButton(
                             onClick = {
                                 scope.launch {
                                     isSaving = true
@@ -843,21 +701,11 @@ fun ChatContextScreen(
                                     }
                                 }
                             },
-                            shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                            colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                            border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveEnabled),
-                            elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            enabled = saveEnabled
+                            enabled = saveEnabled,
                         ) {
                             Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                                if (isSaving) {
-                                    CircularProgressIndicator(
-                                        Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = LocalContentColor.current
-                                    )
-                                }
+                                if (isSaving) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
                             }
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.chat_save_memory_preferences))
@@ -1223,6 +1071,49 @@ fun ChatContextScreen(
             Spacer(Modifier.height(NolaSpacing.xxl))
         }
     }
+}
+
+@Composable
+private fun ContextDeleteConfirmDialog(
+    titleRes: Int,
+    message: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    com.nola.ui.components.NolaAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(titleRes)) },
+        text = { Text(message) },
+        confirmButton = {
+            NolaActionButton(onClick = onConfirm, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) {
+                Text(stringResource(R.string.common_delete))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    )
+}
+
+@Composable
+private fun ContextTextEditorSection(
+    titleRes: Int,
+    placeholderRes: Int,
+    value: String,
+    onValueChange: (String) -> Unit,
+    fieldHeight: androidx.compose.ui.unit.Dp,
+    maxLines: Int,
+    tag: String? = null,
+) {
+    NolaSectionTitle(title = stringResource(titleRes))
+    NolaCard {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth().height(fieldHeight).let { if (tag != null) it.testTag(tag) else it },
+            placeholder = { Text(stringResource(placeholderRes), style = MaterialTheme.typography.bodySmall) },
+            maxLines = maxLines,
+        )
+    }
+    Spacer(Modifier.height(NolaSpacing.md))
 }
 
 @Composable

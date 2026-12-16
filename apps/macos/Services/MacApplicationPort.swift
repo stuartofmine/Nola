@@ -27,125 +27,54 @@ nonisolated enum MacApplicationPortError: LocalizedError, Equatable {
 
 typealias MacCanonicalProductSetting = AppleCanonicalProductSetting
 
-typealias MacCanonicalPendingSyncChange = AppleCanonicalPendingSyncChange
-
-typealias MacCanonicalSyncCursor = AppleCanonicalSyncCursor
-
-typealias MacCanonicalRemoteSyncChange = AppleCanonicalRemoteSyncChange
-
-typealias MacCanonicalRemoteSyncPageResult = AppleCanonicalRemoteSyncPageResult
-
-typealias MacCanonicalMemoryRecord = AppleCanonicalMemoryRecord
-
 nonisolated struct MacCanonicalSemanticMemoryRecord: Codable, Equatable, Sendable {
-    let id: String
-    let namespace: MacCanonicalJSONValue
-    let scope: String
-    let kind: String
-    let content: String
-    let summary: String?
-    let tags: [String]
-    let confidence: Double
-    let importance: Double
-    let sensitivity: String?
-    let retention: MacCanonicalJSONValue
-    let supersedes: [String]
-    let provenance: MacCanonicalJSONValue
+    let id, scope, kind, content: String; let summary, sensitivity: String?
+    let namespace, retention, provenance: MacCanonicalJSONValue
+    let tags, supersedes: [String]; let confidence, importance: Double
 }
 
 nonisolated struct MacCanonicalConversationPlan: Codable, Equatable, Sendable {
-    let conversationID: String
-    let todos: MacCanonicalJSONValue
-    let revision: Int64
-    let updatedAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case revision
-        case conversationID = "conversation_id"
-        case todos
-        case updatedAtMs = "updated_at_ms"
-    }
+    let conversationID: String; let todos: MacCanonicalJSONValue; let revision, updatedAtMs: Int64
+    private enum CodingKeys: String, CodingKey { case revision, todos, conversationID = "conversation_id", updatedAtMs = "updated_at_ms" }
 }
 
 nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let pluginId: String
-    let title: String
-    let titleI18n: [String: String]
-    let icon: String?
-    let renderMode: String
-    let defaultPinned: Bool
-    let order: Int
-    let keepAlive: Bool
-    let permissions: [String]
-    let url: String?
-    let dshCliAvailable: Bool?
+    let id, pluginId, title, renderMode: String
+    let titleI18n: [String: String]; let icon, url: String?
+    let defaultPinned, keepAlive: Bool; let order: Int; let permissions: [String]; let dshCliAvailable: Bool?
 
     private enum CodingKeys: String, CodingKey {
-        case id
-        case pluginId = "plugin_id"
-        case title
-        case titleI18n = "title_i18n"
-        case icon
-        case renderMode = "render_mode"
-        case defaultPinned = "default_pinned"
-        case order
-        case keepAlive = "keep_alive"
-        case permissions
-        case url
-        case dshCliAvailable = "dsh_cli_available"
+        case id, title, icon, order, permissions, url
+        case pluginId = "plugin_id", titleI18n = "title_i18n", renderMode = "render_mode"
+        case defaultPinned = "default_pinned", keepAlive = "keep_alive", dshCliAvailable = "dsh_cli_available"
     }
 
-    init(
-        id: String,
-        pluginId: String,
-        title: String,
-        titleI18n: [String: String] = [:],
-        icon: String? = nil,
-        renderMode: String = "html",
-        defaultPinned: Bool = true,
-        order: Int = 0,
-        keepAlive: Bool = true,
-        permissions: [String] = [],
-        url: String? = nil,
-        dshCliAvailable: Bool? = nil
-    ) {
-        self.id = id
-        self.pluginId = pluginId
-        self.title = title
-        self.titleI18n = titleI18n
-        self.icon = icon
-        self.renderMode = renderMode
-        self.defaultPinned = defaultPinned
-        self.order = order
-        self.keepAlive = keepAlive
-        self.permissions = permissions
-        self.url = url
-        self.dshCliAvailable = dshCliAvailable
+    init(id: String, pluginId: String, title: String, titleI18n: [String: String] = [:], icon: String? = nil, renderMode: String = "html", defaultPinned: Bool = true, order: Int = 0, keepAlive: Bool = true, permissions: [String] = [], url: String? = nil, dshCliAvailable: Bool? = nil) {
+        self.id = id; self.pluginId = pluginId; self.title = title; self.titleI18n = titleI18n
+        self.icon = icon; self.renderMode = renderMode; self.defaultPinned = defaultPinned; self.order = order
+        self.keepAlive = keepAlive; self.permissions = permissions; self.url = url; self.dshCliAvailable = dshCliAvailable
     }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        pluginId = try container.decodeIfPresent(String.self, forKey: .pluginId) ?? id
-        title = try container.decodeIfPresent(String.self, forKey: .title) ?? id
-        titleI18n = try container.decodeIfPresent([String: String].self, forKey: .titleI18n) ?? [:]
-        icon = try container.decodeIfPresent(String.self, forKey: .icon)
-        renderMode = try container.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
-        defaultPinned = try container.decodeIfPresent(Bool.self, forKey: .defaultPinned) ?? true
-        order = try container.decodeIfPresent(Int.self, forKey: .order) ?? 0
-        keepAlive = try container.decodeIfPresent(Bool.self, forKey: .keepAlive) ?? true
-        permissions = try container.decodeIfPresent([String].self, forKey: .permissions) ?? []
-        url = try container.decodeIfPresent(String.self, forKey: .url)
-        dshCliAvailable = try container.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        pluginId = try c.decodeIfPresent(String.self, forKey: .pluginId) ?? id
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? id
+        titleI18n = try c.decodeIfPresent([String: String].self, forKey: .titleI18n) ?? [:]
+        icon = try c.decodeIfPresent(String.self, forKey: .icon)
+        renderMode = try c.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
+        defaultPinned = try c.decodeIfPresent(Bool.self, forKey: .defaultPinned) ?? true
+        order = try c.decodeIfPresent(Int.self, forKey: .order) ?? 0
+        keepAlive = try c.decodeIfPresent(Bool.self, forKey: .keepAlive) ?? true
+        permissions = try c.decodeIfPresent([String].self, forKey: .permissions) ?? []
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        dshCliAvailable = try c.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
     }
 
     func localizedTitle(localeIdentifier: String = Locale.preferredLanguages.first ?? Locale.current.identifier) -> String {
         guard !titleI18n.isEmpty else { return title }
         let normalized = localeIdentifier.replacingOccurrences(of: "_", with: "-")
-        if let exact = titleI18n[normalized], !exact.isEmpty {
-            return exact
-        }
+        if let exact = titleI18n[normalized], !exact.isEmpty { return exact }
         let lower = normalized.lowercased()
         if lower.hasPrefix("zh-hant") || lower.hasPrefix("zh-tw") || lower.hasPrefix("zh-hk") || lower.hasPrefix("zh-mo") {
             if let value = titleI18n["zh-Hant"], !value.isEmpty { return value }
@@ -153,13 +82,8 @@ nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Senda
             if let value = titleI18n["zh-Hans"], !value.isEmpty { return value }
         }
         if let base = normalized.split(separator: "-").first.map(String.init),
-           let value = titleI18n[base] ?? titleI18n[base.lowercased()],
-           !value.isEmpty {
-            return value
-        }
-        if let english = titleI18n["en"], !english.isEmpty {
-            return english
-        }
+           let value = titleI18n[base] ?? titleI18n[base.lowercased()], !value.isEmpty { return value }
+        if let english = titleI18n["en"], !english.isEmpty { return english }
         return title
     }
 
@@ -170,60 +94,33 @@ nonisolated struct MacPluginPageSummary: Codable, Identifiable, Equatable, Senda
 
     var modeBadgeLabel: String {
         switch renderMode.lowercased() {
-        case "dsh_cordis": return "DSH"
-        case "a2ui": return "A2UI"
-        case "local_service": return "LOCAL"
-        default: return "HTML"
+        case "dsh_cordis": return "DSH"; case "a2ui": return "A2UI"; case "local_service": return "LOCAL"; default: return "HTML"
         }
     }
 }
 
 nonisolated struct MacPluginPageDocument: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let pluginId: String
-    let title: String
-    let renderMode: String
-    let html: String?
-    let url: String?
-    let dshCliAvailable: Bool?
+    let id, pluginId, title, renderMode: String; let html, url: String?; let dshCliAvailable: Bool?
 
     private enum CodingKeys: String, CodingKey {
-        case id
-        case pluginId = "plugin_id"
-        case title
-        case renderMode = "render_mode"
-        case html
-        case url
-        case dshCliAvailable = "dsh_cli_available"
+        case id, title, html, url
+        case pluginId = "plugin_id", renderMode = "render_mode", dshCliAvailable = "dsh_cli_available"
     }
 
-    init(
-        id: String,
-        pluginId: String = "",
-        title: String = "",
-        renderMode: String = "html",
-        html: String? = nil,
-        url: String? = nil,
-        dshCliAvailable: Bool? = nil
-    ) {
-        self.id = id
-        self.pluginId = pluginId
-        self.title = title
-        self.renderMode = renderMode
-        self.html = html
-        self.url = url
-        self.dshCliAvailable = dshCliAvailable
+    init(id: String, pluginId: String = "", title: String = "", renderMode: String = "html", html: String? = nil, url: String? = nil, dshCliAvailable: Bool? = nil) {
+        self.id = id; self.pluginId = pluginId; self.title = title; self.renderMode = renderMode
+        self.html = html; self.url = url; self.dshCliAvailable = dshCliAvailable
     }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        pluginId = try container.decodeIfPresent(String.self, forKey: .pluginId) ?? ""
-        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
-        renderMode = try container.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
-        html = try container.decodeIfPresent(String.self, forKey: .html)
-        url = try container.decodeIfPresent(String.self, forKey: .url)
-        dshCliAvailable = try container.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        pluginId = try c.decodeIfPresent(String.self, forKey: .pluginId) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        renderMode = try c.decodeIfPresent(String.self, forKey: .renderMode) ?? "html"
+        html = try c.decodeIfPresent(String.self, forKey: .html)
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        dshCliAvailable = try c.decodeIfPresent(Bool.self, forKey: .dshCliAvailable)
     }
 }
 
@@ -330,76 +227,26 @@ typealias MacCanonicalDataSourceConfigurationUpdate = AppleCanonicalDataSourceCo
 typealias MacCanonicalDataSourceOverride = AppleCanonicalDataSourceOverride
 
 nonisolated struct MacCanonicalDataSourceUsageInput: Codable, Equatable, Sendable {
-    let id: String
-    let sourceID: String
-    let sourceTitle: String
-    let consumer: String
-    let purpose: String
-    let conversationID: String?
-    let disclosedToCloud: Bool
-    let metadata: [String: MacCanonicalJSONValue]
-    let usedAtMs: Int64
-
+    let id, sourceID, sourceTitle, consumer, purpose: String; let conversationID: String?
+    let disclosedToCloud: Bool; let metadata: [String: MacCanonicalJSONValue]; let usedAtMs: Int64
     private enum CodingKeys: String, CodingKey {
-        case id, consumer, purpose, metadata
-        case sourceID = "source_id"
-        case sourceTitle = "source_title"
-        case conversationID = "conversation_id"
-        case disclosedToCloud = "disclosed_to_cloud"
-        case usedAtMs = "used_at_ms"
-    }
-}
-
-nonisolated struct MacCanonicalOutboxEffectInput: Codable, Equatable, Sendable {
-    let effectID: String
-    let requestID: String
-    let effectKind: String
-    let payloadJSON: String
-}
-
-nonisolated struct MacCanonicalHostEventInput: Codable, Equatable, Sendable {
-    let eventID: String
-    let effectID: String
-    let requestID: String
-    let sequence: Int64
-    let payloadJSON: String
-    let receivedAtMs: Int64
-}
-
-nonisolated struct MacCanonicalRemoteTransitionCommit: Decodable, Equatable, Sendable {
-    let applied: Bool
-    let nextEventSequence: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case applied
-        case nextEventSequence = "next_event_sequence"
+        case id, consumer, purpose, metadata, sourceID = "source_id", sourceTitle = "source_title"
+        case conversationID = "conversation_id", disclosedToCloud = "disclosed_to_cloud", usedAtMs = "used_at_ms"
     }
 }
 
 nonisolated struct MacCanonicalRunTerminal: Decodable, Equatable, Sendable {
     enum Status: String, Decodable, Sendable { case sealed }
-    let conversationID: String
-    let runID: String
-    let assistantMessageID: String
-    let status: Status
-    let result: MacRunResult
-    let resultDigest: String
-    let completedAtMs: Int64
+    let conversationID, runID, assistantMessageID, resultDigest: String
+    let status: Status; let result: MacRunResult; let completedAtMs: Int64
     private enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", runID = "run_id"
-        case assistantMessageID = "assistant_message_id", status, completedAtMs = "completed_at_ms"
-        case result, resultDigest = "result_digest"
+        case conversationID = "conversation_id", runID = "run_id", assistantMessageID = "assistant_message_id"
+        case status, completedAtMs = "completed_at_ms", result, resultDigest = "result_digest"
     }
 }
 
 typealias MacExportBodyField = AppleExportBodyField
-
 typealias MacCanonicalPartOwner = AppleCanonicalPartOwner
-
-typealias MacPartFieldFingerprint = ApplePartFieldFingerprint
-
-typealias MacPartDerivationSource = ApplePartDerivationSource
-
 // A backup preserves this claim, never the Core-owned provenance authority.
 typealias MacPartDerivation = ApplePartDerivation
 
@@ -413,106 +260,39 @@ nonisolated struct MacStoredPartDerivation: Codable, Equatable, Sendable {
 
 nonisolated struct MacConversationExportPage: Codable, Sendable {
     struct Header: Codable, Equatable, Sendable {
-        let id: String
-        let title: String
-        let revision: Int64
-        let createdAtMs: Int64
-        let updatedAtMs: Int64
-        let settingsJSON: String?
-        enum CodingKeys: String, CodingKey {
-            case id, title, revision
-            case createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms", settingsJSON = "settings_json"
-        }
+        let id, title: String; let revision, createdAtMs, updatedAtMs: Int64; let settingsJSON: String?
+        enum CodingKeys: String, CodingKey { case id, title, revision, createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms", settingsJSON = "settings_json" }
     }
     struct Part: Codable, Sendable {
-        let id: String
-        let kind: String
-        let ordinal: Int64
-        let state: String
-        let contentDigest: String?
-        let createdAtMs: Int64
-        let updatedAtMs: Int64
-        let contentTextUTF8Bytes: UInt64
-        let contentJSONUTF8Bytes: UInt64?
-        let hasDerivation: Bool
+        let id, kind, state: String; let ordinal, createdAtMs, updatedAtMs: Int64
+        let contentDigest: String?; let contentTextUTF8Bytes: UInt64; let contentJSONUTF8Bytes: UInt64?; let hasDerivation: Bool
         enum CodingKeys: String, CodingKey {
-            case id, kind, ordinal, state
-            case hasDerivation = "has_derivation"
-            case contentDigest = "content_digest", createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms"
+            case id, kind, ordinal, state, hasDerivation = "has_derivation", contentDigest = "content_digest"
+            case createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms"
             case contentTextUTF8Bytes = "content_text_utf8_bytes", contentJSONUTF8Bytes = "content_json_utf8_bytes"
         }
-        init(id: String, kind: String, ordinal: Int64, state: String, contentDigest: String?,
-             createdAtMs: Int64, updatedAtMs: Int64, contentTextUTF8Bytes: UInt64,
-             contentJSONUTF8Bytes: UInt64?, hasDerivation: Bool = false) {
-            self.id = id
-            self.kind = kind
-            self.ordinal = ordinal
-            self.state = state
-            self.contentDigest = contentDigest
-            self.createdAtMs = createdAtMs
-            self.updatedAtMs = updatedAtMs
-            self.contentTextUTF8Bytes = contentTextUTF8Bytes
-            self.contentJSONUTF8Bytes = contentJSONUTF8Bytes
-            self.hasDerivation = hasDerivation
-        }
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            id = try values.decode(String.self, forKey: .id)
-            kind = try values.decode(String.self, forKey: .kind)
-            ordinal = try values.decode(Int64.self, forKey: .ordinal)
-            state = try values.decode(String.self, forKey: .state)
-            contentDigest = try values.decodeIfPresent(String.self, forKey: .contentDigest)
-            createdAtMs = try values.decode(Int64.self, forKey: .createdAtMs)
-            updatedAtMs = try values.decode(Int64.self, forKey: .updatedAtMs)
-            contentTextUTF8Bytes = try values.decode(UInt64.self, forKey: .contentTextUTF8Bytes)
-            contentJSONUTF8Bytes = try values.decodeIfPresent(UInt64.self, forKey: .contentJSONUTF8Bytes)
-            hasDerivation = try values.decode(Bool.self, forKey: .hasDerivation)
+        init(id: String, kind: String, ordinal: Int64, state: String, contentDigest: String?, createdAtMs: Int64, updatedAtMs: Int64, contentTextUTF8Bytes: UInt64, contentJSONUTF8Bytes: UInt64?, hasDerivation: Bool = false) {
+            self.id = id; self.kind = kind; self.ordinal = ordinal; self.state = state; self.contentDigest = contentDigest
+            self.createdAtMs = createdAtMs; self.updatedAtMs = updatedAtMs; self.contentTextUTF8Bytes = contentTextUTF8Bytes
+            self.contentJSONUTF8Bytes = contentJSONUTF8Bytes; self.hasDerivation = hasDerivation
         }
     }
     struct Message: Codable, Sendable {
-        let id: String
-        let runID: String?
-        let role: String
-        let status: String
-        let ordinal: Int64
-        let createdAtMs: Int64
-        let completedAtMs: Int64?
-        let parts: [Part]
-        enum CodingKeys: String, CodingKey {
-            case id, role, status, ordinal, parts
-            case runID = "run_id", createdAtMs = "created_at_ms", completedAtMs = "completed_at_ms"
-        }
+        let id, role, status: String; let runID: String?; let ordinal, createdAtMs: Int64; let completedAtMs: Int64?; let parts: [Part]
+        enum CodingKeys: String, CodingKey { case id, role, status, ordinal, parts, runID = "run_id", createdAtMs = "created_at_ms", completedAtMs = "completed_at_ms" }
     }
-    let conversation: Header
-    let messages: [Message]
-    let nextOrdinal: Int64?
-    let hasMore: Bool
-    enum CodingKeys: String, CodingKey {
-        case conversation, messages
-        case nextOrdinal = "next_ordinal", hasMore = "has_more"
-    }
+    let conversation: Header; let messages: [Message]; let nextOrdinal: Int64?; let hasMore: Bool
+    enum CodingKeys: String, CodingKey { case conversation, messages, nextOrdinal = "next_ordinal", hasMore = "has_more" }
 }
 
 nonisolated struct MacConversationExportRange: Decodable, Sendable {
-    let conversationID: String
-    let messageID: String
-    let partID: String
-    let field: MacExportBodyField
-    let revision: Int64
-    let offsetBytes: UInt64
-    let nextOffsetBytes: UInt64
-    let totalUTF8Bytes: UInt64
-    let text: String
-    let endOfContent: Bool
+    let conversationID, messageID, partID: String; let field: MacExportBodyField
+    let revision: Int64; let offsetBytes, nextOffsetBytes, totalUTF8Bytes: UInt64; let text: String; let endOfContent: Bool
     enum CodingKeys: String, CodingKey {
-        case field, revision, text
-        case conversationID = "conversation_id", messageID = "message_id", partID = "part_id"
-        case offsetBytes = "offset_bytes", nextOffsetBytes = "next_offset_bytes"
-        case totalUTF8Bytes = "total_utf8_bytes", endOfContent = "end_of_content"
+        case field, revision, text, conversationID = "conversation_id", messageID = "message_id", partID = "part_id"
+        case offsetBytes = "offset_bytes", nextOffsetBytes = "next_offset_bytes", totalUTF8Bytes = "total_utf8_bytes", endOfContent = "end_of_content"
     }
 }
-
-typealias MacCanonicalConversationPart = AppleCanonicalConversationPart
 
 typealias MacCanonicalConversationMessage = AppleCanonicalConversationMessage
 
@@ -563,51 +343,21 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
     typealias AttachmentPart = AppleConversationProjectionV1.AttachmentPart
 
     struct TaskPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let taskID: String
-        let displayKey: String
-        let state: ActivityState
-        let progress: Double?
-        let currentStep: String?
-        let resultRef: String?
-        let cancelRequested: Bool
-
+        let partID, taskID, displayKey: String; let revision: UInt64; let state: ActivityState
+        let progress: Double?; let currentStep, resultRef: String?; let cancelRequested: Bool
         private enum CodingKeys: String, CodingKey {
-            case revision, state, progress
-            case partID = "part_id"
-            case taskID = "task_id"
-            case displayKey = "display_key"
-            case currentStep = "current_step"
-            case resultRef = "result_ref"
-            case cancelRequested = "cancel_requested"
+            case revision, state, progress, partID = "part_id", taskID = "task_id"
+            case displayKey = "display_key", currentStep = "current_step", resultRef = "result_ref", cancelRequested = "cancel_requested"
         }
     }
 
     struct SkillPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let runID: String
-        let skillID: String
-        let displayName: String
-        let mode: String
-        let state: ActivityState
-        let modelTurns: UInt32
-        let toolCalls: UInt32
-        let elapsedMillis: UInt64
-        let resultRef: String?
-        let failure: String?
-
+        let partID, runID, skillID, displayName, mode: String; let revision, elapsedMillis: UInt64
+        let state: ActivityState; let modelTurns, toolCalls: UInt32; let resultRef, failure: String?
         private enum CodingKeys: String, CodingKey {
-            case revision, mode, state, failure
-            case partID = "part_id"
-            case runID = "run_id"
-            case skillID = "skill_id"
-            case displayName = "display_name"
-            case modelTurns = "model_turns"
-            case toolCalls = "tool_calls"
-            case elapsedMillis = "elapsed_millis"
-            case resultRef = "result_ref"
+            case revision, mode, state, failure, partID = "part_id", runID = "run_id", skillID = "skill_id"
+            case displayName = "display_name", modelTurns = "model_turns", toolCalls = "tool_calls"
+            case elapsedMillis = "elapsed_millis", resultRef = "result_ref"
         }
     }
 
@@ -615,52 +365,27 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
     typealias ModelAttemptPart = AppleConversationProjectionV1.ModelAttemptPart
 
     struct CompactionPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let summary: String
+        let partID, summary, sourceFingerprint: String; let revision, originalTokenCount, compactedTokenCount: UInt64
         let sourceItemIDs: [String]
-        let sourceFingerprint: String
-        let originalTokenCount: UInt64
-        let compactedTokenCount: UInt64
-
         private enum CodingKeys: String, CodingKey {
-            case revision, summary
-            case partID = "part_id"
-            case sourceItemIDs = "source_item_ids"
-            case sourceFingerprint = "source_fingerprint"
-            case retainedItemIDs = "retained_item_ids"
-            case originalTokenCount = "original_token_count"
-            case compactedTokenCount = "compacted_token_count"
+            case revision, summary, partID = "part_id", sourceItemIDs = "source_item_ids"
+            case sourceFingerprint = "source_fingerprint", retainedItemIDs = "retained_item_ids"
+            case originalTokenCount = "original_token_count", compactedTokenCount = "compacted_token_count"
         }
-
         init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            partID = try values.decode(String.self, forKey: .partID)
-            revision = try values.decode(UInt64.self, forKey: .revision)
-            summary = try values.decode(String.self, forKey: .summary)
-            sourceItemIDs = try values.decodeIfPresent([String].self, forKey: .sourceItemIDs)
-                ?? values.decodeIfPresent([String].self, forKey: .retainedItemIDs)
-                ?? []
-            sourceFingerprint = try values.decodeIfPresent(String.self, forKey: .sourceFingerprint)
-                ?? ""
-            originalTokenCount = try values.decode(UInt64.self, forKey: .originalTokenCount)
-            compactedTokenCount = try values.decode(UInt64.self, forKey: .compactedTokenCount)
+            let v = try decoder.container(keyedBy: CodingKeys.self)
+            partID = try v.decode(String.self, forKey: .partID); revision = try v.decode(UInt64.self, forKey: .revision)
+            summary = try v.decode(String.self, forKey: .summary)
+            sourceItemIDs = try v.decodeIfPresent([String].self, forKey: .sourceItemIDs) ?? v.decodeIfPresent([String].self, forKey: .retainedItemIDs) ?? []
+            sourceFingerprint = try v.decodeIfPresent(String.self, forKey: .sourceFingerprint) ?? ""
+            originalTokenCount = try v.decode(UInt64.self, forKey: .originalTokenCount)
+            compactedTokenCount = try v.decode(UInt64.self, forKey: .compactedTokenCount)
         }
     }
 
     struct ErrorPart: Decodable, Equatable, Sendable {
-        let partID: String
-        let revision: UInt64
-        let code: String
-        let displayKey: String
-        let message: String?
-        let recoverable: Bool
-
-        private enum CodingKeys: String, CodingKey {
-            case revision, code, message, recoverable
-            case partID = "part_id"
-            case displayKey = "display_key"
-        }
+        let partID, code, displayKey: String; let revision: UInt64; let message: String?; let recoverable: Bool
+        private enum CodingKeys: String, CodingKey { case revision, code, message, recoverable, partID = "part_id", displayKey = "display_key" }
     }
 
     /// Read-only historical data. Never converted into a live tool/permission Part.
@@ -748,90 +473,46 @@ nonisolated struct MacCanonicalConversationProjectionV1: Decodable, Equatable, S
 
     struct ContextUsage: Codable, Equatable, Sendable {
         struct ContextBreakdown: Codable, Equatable, Hashable, Sendable {
-            let systemTokens: UInt64
-            let toolsTokens: UInt64
-            let memoryTokens: UInt64
-            let historyTokens: UInt64
-            let outputReservedTokens: UInt64
-            let remainingTokens: UInt64
-            let contextWindowTokens: UInt64
-
+            let systemTokens, toolsTokens, memoryTokens, historyTokens, outputReservedTokens, remainingTokens, contextWindowTokens: UInt64
             private enum CodingKeys: String, CodingKey {
-                case systemTokens = "system_tokens"
-                case toolsTokens = "tools_tokens"
-                case memoryTokens = "memory_tokens"
-                case historyTokens = "history_tokens"
-                case outputReservedTokens = "output_reserved_tokens"
-                case remainingTokens = "remaining_tokens"
-                case contextWindowTokens = "context_window_tokens"
+                case systemTokens = "system_tokens", toolsTokens = "tools_tokens", memoryTokens = "memory_tokens"
+                case historyTokens = "history_tokens", outputReservedTokens = "output_reserved_tokens"
+                case remainingTokens = "remaining_tokens", contextWindowTokens = "context_window_tokens"
             }
-
-            init(
-                systemTokens: UInt64 = 0,
-                toolsTokens: UInt64 = 0,
-                memoryTokens: UInt64 = 0,
-                historyTokens: UInt64 = 0,
-                outputReservedTokens: UInt64 = 0,
-                remainingTokens: UInt64 = 0,
-                contextWindowTokens: UInt64 = 0
-            ) {
-                self.systemTokens = systemTokens
-                self.toolsTokens = toolsTokens
-                self.memoryTokens = memoryTokens
-                self.historyTokens = historyTokens
-                self.outputReservedTokens = outputReservedTokens
-                self.remainingTokens = remainingTokens
-                self.contextWindowTokens = contextWindowTokens
+            init(systemTokens: UInt64 = 0, toolsTokens: UInt64 = 0, memoryTokens: UInt64 = 0, historyTokens: UInt64 = 0, outputReservedTokens: UInt64 = 0, remainingTokens: UInt64 = 0, contextWindowTokens: UInt64 = 0) {
+                self.systemTokens = systemTokens; self.toolsTokens = toolsTokens; self.memoryTokens = memoryTokens
+                self.historyTokens = historyTokens; self.outputReservedTokens = outputReservedTokens
+                self.remainingTokens = remainingTokens; self.contextWindowTokens = contextWindowTokens
             }
-
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
-                self.systemTokens = try c.decodeIfPresent(UInt64.self, forKey: .systemTokens) ?? 0
-                self.toolsTokens = try c.decodeIfPresent(UInt64.self, forKey: .toolsTokens) ?? 0
-                self.memoryTokens = try c.decodeIfPresent(UInt64.self, forKey: .memoryTokens) ?? 0
-                self.historyTokens = try c.decodeIfPresent(UInt64.self, forKey: .historyTokens) ?? 0
-                self.outputReservedTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputReservedTokens) ?? 0
-                self.remainingTokens = try c.decodeIfPresent(UInt64.self, forKey: .remainingTokens) ?? 0
-                self.contextWindowTokens = try c.decodeIfPresent(UInt64.self, forKey: .contextWindowTokens) ?? 0
+                systemTokens = try c.decodeIfPresent(UInt64.self, forKey: .systemTokens) ?? 0
+                toolsTokens = try c.decodeIfPresent(UInt64.self, forKey: .toolsTokens) ?? 0
+                memoryTokens = try c.decodeIfPresent(UInt64.self, forKey: .memoryTokens) ?? 0
+                historyTokens = try c.decodeIfPresent(UInt64.self, forKey: .historyTokens) ?? 0
+                outputReservedTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputReservedTokens) ?? 0
+                remainingTokens = try c.decodeIfPresent(UInt64.self, forKey: .remainingTokens) ?? 0
+                contextWindowTokens = try c.decodeIfPresent(UInt64.self, forKey: .contextWindowTokens) ?? 0
             }
         }
-
         var conversationCacheUsage: MacConversationCacheUsage? = nil
-        var cacheUsage: MacPromptCacheUsage? = nil
-        var cacheHitRate: Double? = nil
+        var cacheUsage: MacPromptCacheUsage? = nil; var cacheHitRate: Double? = nil
         var contextBreakdown: ContextBreakdown? = nil
-        var measurement: MacContextMeasurement? = nil
-        var promptCacheMeasurement: MacContextMeasurement? = nil
+        var measurement: MacContextMeasurement? = nil; var promptCacheMeasurement: MacContextMeasurement? = nil
         var promptCacheDiagnostic: MacPromptCacheDiagnostic? = nil
-        let usedTokens: UInt64
-        let windowTokens: UInt64
-        let promptTokenLimit: UInt64
-        let estimated: Bool
-        let measuredAtRevision: UInt64
-
+        let usedTokens, windowTokens, promptTokenLimit, measuredAtRevision: UInt64; let estimated: Bool
         private enum CodingKeys: String, CodingKey {
-            case cacheUsage = "cache_usage"
-            case conversationCacheUsage = "conversation_cache_usage"
-            case cacheHitRate = "cache_hit_rate"
-            case contextBreakdown = "context_breakdown"
-            case measurement
-            case promptCacheMeasurement = "prompt_cache_measurement"
-            case promptCacheDiagnostic = "prompt_cache_diagnostic"
-            case estimated
-            case usedTokens = "used_tokens"
-            case windowTokens = "context_window_tokens"
-            case promptTokenLimit = "prompt_token_limit"
-            case measuredAtRevision = "measured_at_revision"
+            case measurement, estimated, cacheUsage = "cache_usage", conversationCacheUsage = "conversation_cache_usage"
+            case cacheHitRate = "cache_hit_rate", contextBreakdown = "context_breakdown"
+            case promptCacheMeasurement = "prompt_cache_measurement", promptCacheDiagnostic = "prompt_cache_diagnostic"
+            case usedTokens = "used_tokens", windowTokens = "context_window_tokens"
+            case promptTokenLimit = "prompt_token_limit", measuredAtRevision = "measured_at_revision"
         }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case revision, title, messages
-        case contractVersion = "contract_version"
-        case conversationID = "conversation_id"
-        case activeRun = "active_run"
-        case surface
-        case contextUsage = "context_usage"
+        case revision, title, messages, surface, contractVersion = "contract_version"
+        case conversationID = "conversation_id", activeRun = "active_run", contextUsage = "context_usage"
     }
 }
 
@@ -1007,279 +688,120 @@ nonisolated struct MacCanonicalConversationWindow: Decodable, Sendable {
 }
 
 nonisolated struct MacCanonicalTextRange: Decodable, Sendable {
-    let conversationID: String
-    let messageID: String
-    let partID: String
-    let offsetBytes: UInt64
-    let nextOffsetBytes: UInt64
-    let totalUTF8Bytes: UInt64
-    let text: String
-    let endOfContent: Bool
+    let conversationID, messageID, partID: String; let offsetBytes, nextOffsetBytes, totalUTF8Bytes: UInt64; let text: String; let endOfContent: Bool
     private enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id", messageID = "message_id", partID = "part_id"
-        case offsetBytes = "offset_bytes", nextOffsetBytes = "next_offset_bytes"
-        case totalUTF8Bytes = "total_utf8_bytes", text, endOfContent = "end_of_content"
+        case conversationID = "conversation_id", messageID = "message_id", partID = "part_id", text
+        case offsetBytes = "offset_bytes", nextOffsetBytes = "next_offset_bytes", totalUTF8Bytes = "total_utf8_bytes", endOfContent = "end_of_content"
     }
 }
 
 /// Core-owned session read model. Projection payloads remain encoded here so
 /// platform presentation types do not become part of the Store ABI.
 nonisolated struct MacCanonicalSessionProjection: Decodable, Sendable {
-    let conversationID: String
-    let source: String
-    let sourceHostID: String?
-    let storeRevision: Int64
-    let coreRevision: UInt64
-    let eventCursor: UInt64
-    let capabilityCatalogRevision: UInt64
-    let checkpointCreatedAtMs: UInt64
-    let conversationProjection: Data
-    let taskProjection: Data
-    let goalProjection: Data
-    let memoryProjection: Data
-    let memoryRuntimeProjection: Data
-    let skillRuntimeProjection: Data
-    let permissionProjection: Data
-    let permissionRuleSet: Data
+    let conversationID, source: String; let sourceHostID: String?; let storeRevision: Int64
+    let coreRevision, eventCursor, capabilityCatalogRevision, checkpointCreatedAtMs: UInt64
+    let conversationProjection, taskProjection, goalProjection, memoryProjection: Data
+    let memoryRuntimeProjection, skillRuntimeProjection, permissionProjection, permissionRuleSet: Data
     let contextUsage: MacCanonicalContextUsage
 
     private enum CodingKeys: String, CodingKey {
-        case conversationID = "conversation_id"
-        case source
-        case sourceHostID = "source_host_id"
-        case storeRevision = "store_revision"
-        case coreRevision = "core_revision"
-        case eventCursor = "event_cursor"
-        case capabilityCatalogRevision = "capability_catalog_revision"
-        case checkpointCreatedAtMs = "checkpoint_created_at_ms"
-        case conversationProjection = "conversation_projection"
-        case taskProjection = "task_projection"
-        case goalProjection = "goal_projection"
-        case memoryProjection = "memory_projection"
-        case memoryRuntimeProjection = "memory_runtime_projection"
-        case skillRuntimeProjection = "skill_runtime_projection"
-        case permissionProjection = "permission_projection"
-        case permissionRuleSet = "permission_rule_set"
-        case contextUsage = "context_usage"
+        case source, conversationID = "conversation_id", sourceHostID = "source_host_id", storeRevision = "store_revision"
+        case coreRevision = "core_revision", eventCursor = "event_cursor", capabilityCatalogRevision = "capability_catalog_revision"
+        case checkpointCreatedAtMs = "checkpoint_created_at_ms", conversationProjection = "conversation_projection"
+        case taskProjection = "task_projection", goalProjection = "goal_projection", memoryProjection = "memory_projection"
+        case memoryRuntimeProjection = "memory_runtime_projection", skillRuntimeProjection = "skill_runtime_projection"
+        case permissionProjection = "permission_projection", permissionRuleSet = "permission_rule_set", contextUsage = "context_usage"
     }
 
     init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        conversationID = try values.decode(String.self, forKey: .conversationID)
-        source = try values.decode(String.self, forKey: .source)
-        sourceHostID = try values.decodeIfPresent(String.self, forKey: .sourceHostID)
-        storeRevision = try values.decode(Int64.self, forKey: .storeRevision)
-        coreRevision = try values.decode(UInt64.self, forKey: .coreRevision)
-        eventCursor = try values.decode(UInt64.self, forKey: .eventCursor)
-        capabilityCatalogRevision = try values.decode(UInt64.self, forKey: .capabilityCatalogRevision)
-        checkpointCreatedAtMs = try values.decode(UInt64.self, forKey: .checkpointCreatedAtMs)
-        conversationProjection = try Self.encodedJSON(values, key: .conversationProjection)
-        taskProjection = try Self.encodedJSON(values, key: .taskProjection)
-        goalProjection = try Self.encodedJSON(values, key: .goalProjection)
-        memoryProjection = try Self.encodedJSON(values, key: .memoryProjection)
-        memoryRuntimeProjection = try Self.encodedJSON(values, key: .memoryRuntimeProjection)
-        skillRuntimeProjection = try Self.encodedJSON(values, key: .skillRuntimeProjection)
-        permissionProjection = try Self.encodedJSON(values, key: .permissionProjection)
-        permissionRuleSet = try Self.encodedJSON(values, key: .permissionRuleSet)
-        contextUsage = try values.decode(MacCanonicalContextUsage.self, forKey: .contextUsage)
+        let v = try decoder.container(keyedBy: CodingKeys.self)
+        conversationID = try v.decode(String.self, forKey: .conversationID); source = try v.decode(String.self, forKey: .source)
+        sourceHostID = try v.decodeIfPresent(String.self, forKey: .sourceHostID); storeRevision = try v.decode(Int64.self, forKey: .storeRevision)
+        coreRevision = try v.decode(UInt64.self, forKey: .coreRevision); eventCursor = try v.decode(UInt64.self, forKey: .eventCursor)
+        capabilityCatalogRevision = try v.decode(UInt64.self, forKey: .capabilityCatalogRevision)
+        checkpointCreatedAtMs = try v.decode(UInt64.self, forKey: .checkpointCreatedAtMs)
+        conversationProjection = try Self.encodedJSON(v, key: .conversationProjection)
+        taskProjection = try Self.encodedJSON(v, key: .taskProjection); goalProjection = try Self.encodedJSON(v, key: .goalProjection)
+        memoryProjection = try Self.encodedJSON(v, key: .memoryProjection); memoryRuntimeProjection = try Self.encodedJSON(v, key: .memoryRuntimeProjection)
+        skillRuntimeProjection = try Self.encodedJSON(v, key: .skillRuntimeProjection); permissionProjection = try Self.encodedJSON(v, key: .permissionProjection)
+        permissionRuleSet = try Self.encodedJSON(v, key: .permissionRuleSet); contextUsage = try v.decode(MacCanonicalContextUsage.self, forKey: .contextUsage)
     }
 
-    private static func encodedJSON(
-        _ values: KeyedDecodingContainer<CodingKeys>,
-        key: CodingKeys
-    ) throws -> Data {
-        let value = try values.decode(MacCanonicalJSONValue.self, forKey: key)
-        return try JSONEncoder().encode(value)
+    private static func encodedJSON(_ values: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) throws -> Data {
+        try JSONEncoder().encode(try values.decode(MacCanonicalJSONValue.self, forKey: key))
     }
-
 }
 
 nonisolated struct MacCanonicalContextUsage: Codable, Equatable, Sendable {
-    let usedTokens: Int
-    let contextWindowTokens: Int
-    let promptTokenLimit: Int
-    let usagePercent: Double
-    let usageIsEstimated: Bool
-
+    let usedTokens, contextWindowTokens, promptTokenLimit: Int; let usagePercent: Double; let usageIsEstimated: Bool
     private enum CodingKeys: String, CodingKey {
-        case usedTokens = "used_tokens"
-        case contextWindowTokens = "context_window_tokens"
-        case promptTokenLimit = "prompt_token_limit"
-        case usagePercent = "usage_percent"
-        case usageIsEstimated = "usage_is_estimated"
+        case usedTokens = "used_tokens", contextWindowTokens = "context_window_tokens", promptTokenLimit = "prompt_token_limit"
+        case usagePercent = "usage_percent", usageIsEstimated = "usage_is_estimated"
     }
 }
 
 typealias MacCanonicalJSONValue = AppleCoreJSONValue
 
 nonisolated struct MacCanonicalMessagePartInput: Codable, Equatable, Sendable {
-    let id: String
-    let kind: String
-    let ordinal: Int64
-    let state: String
-    let contentText: String
-    let contentJSON: String?
-    let contentDigest: String?
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
+    let id, kind: String; let ordinal: Int64; let state, contentText: String
+    let contentJSON, contentDigest: String?; let createdAtMs, updatedAtMs: Int64
 }
-
 nonisolated struct MacCanonicalMessageInput: Codable, Equatable, Sendable {
-    let id: String
-    let runID: String?
-    let role: String
-    let status: String
-    let ordinal: Int64
-    let createdAtMs: Int64
-    let completedAtMs: Int64?
-    let parts: [MacCanonicalMessagePartInput]
+    let id: String; let runID: String?; let role, status: String; let ordinal, createdAtMs: Int64
+    let completedAtMs: Int64?; let parts: [MacCanonicalMessagePartInput]
 }
-
 nonisolated struct MacCanonicalCreateConversationInput: Codable, Equatable, Sendable {
-    let id: String
-    let title: String
-    let settingsJSON: String?
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
+    let id, title: String; let settingsJSON: String?; let createdAtMs, updatedAtMs: Int64
 }
-
 nonisolated struct MacCanonicalConversationCreation: Codable, Equatable, Sendable {
-    let created: Bool
-    let initialConfigurationRevision: Int64?
-    enum CodingKeys: String, CodingKey {
-        case created
-        case initialConfigurationRevision = "initial_configuration_revision"
-    }
+    let created: Bool; let initialConfigurationRevision: Int64?
+    enum CodingKeys: String, CodingKey { case created, initialConfigurationRevision = "initial_configuration_revision" }
 }
-
 nonisolated struct MacCanonicalImportConversationTranscriptInput: Codable, Equatable, Sendable {
-    let importID: String
-    let source: String
-    let conversationID: String
-    let expectedMessageCount: Int
-    let messages: [MacCanonicalMessageInput]
-    let importedAtMs: Int64
+    let importID, source, conversationID: String; let expectedMessageCount: Int; let messages: [MacCanonicalMessageInput]; let importedAtMs: Int64
 }
-
 nonisolated struct MacCanonicalTranscriptImportResult: Codable, Equatable, Sendable {
-    let appendedMessageCount: Int
-    let messageCount: Int
-    let conversationRevision: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case appendedMessageCount = "appended_message_count"
-        case messageCount = "message_count"
-        case conversationRevision = "conversation_revision"
-    }
+    let appendedMessageCount, messageCount: Int; let conversationRevision: Int64
+    private enum CodingKeys: String, CodingKey { case appendedMessageCount = "appended_message_count", messageCount = "message_count", conversationRevision = "conversation_revision" }
 }
-
 nonisolated struct MacCanonicalContextTokenUsage: Codable, Equatable, Sendable {
-    let estimated: Int64
-    let measured: Int64?
-    let window: Int64
-    let promptLimit: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case estimated
-        case measured
-        case window
-        case promptLimit = "prompt_limit"
-    }
+    let estimated: Int64; let measured: Int64?; let window, promptLimit: Int64
+    private enum CodingKeys: String, CodingKey { case estimated, measured, window, promptLimit = "prompt_limit" }
 }
-
 nonisolated struct MacCanonicalContextCheckpoint: Codable, Equatable, Sendable {
-    let id: String
-    let conversationID: String
-    let runID: String?
-    let modelProfileID: String
-    let policyVersion: String
-    let coveredThroughMessageID: String?
-    let coveredThroughSequence: Int64?
-    let summaryPartID: String?
-    let retainedTailStartMessageID: String?
-    let tokenUsage: MacCanonicalContextTokenUsage
-    let payloadDigest: String
-    let createdAtMs: Int64
-
+    let id, conversationID: String; let runID: String?; let modelProfileID, policyVersion: String
+    let coveredThroughMessageID: String?; let coveredThroughSequence: Int64?
+    let summaryPartID, retainedTailStartMessageID: String?
+    let tokenUsage: MacCanonicalContextTokenUsage; let payloadDigest: String; let createdAtMs: Int64
     private enum CodingKeys: String, CodingKey {
-        case id
-        case conversationID = "conversation_id"
-        case runID = "run_id"
-        case modelProfileID = "model_profile_id"
-        case policyVersion = "policy_version"
-        case coveredThroughMessageID = "covered_through_message_id"
-        case coveredThroughSequence = "covered_through_sequence"
-        case summaryPartID = "summary_part_id"
-        case retainedTailStartMessageID = "retained_tail_start_message_id"
-        case tokenUsage = "token_usage"
-        case payloadDigest = "payload_digest"
-        case createdAtMs = "created_at_ms"
+        case id, conversationID = "conversation_id", runID = "run_id", modelProfileID = "model_profile_id"
+        case policyVersion = "policy_version", coveredThroughMessageID = "covered_through_message_id"
+        case coveredThroughSequence = "covered_through_sequence", summaryPartID = "summary_part_id"
+        case retainedTailStartMessageID = "retained_tail_start_message_id", tokenUsage = "token_usage"
+        case payloadDigest = "payload_digest", createdAtMs = "created_at_ms"
     }
 }
-
 nonisolated struct MacCanonicalContextContentReference: Codable, Equatable, Sendable {
-    let type: String
-    let text: String?
-    let truncated: Bool?
-    let artifactID: String?
-    let blobID: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case type
-        case text
-        case truncated
-        case artifactID = "artifact_id"
-        case blobID = "blob_id"
-    }
+    let type: String; let text: String?; let truncated: Bool?; let artifactID, blobID: String?
+    private enum CodingKeys: String, CodingKey { case type, text, truncated, artifactID = "artifact_id", blobID = "blob_id" }
 }
-
 nonisolated struct MacCanonicalContextProvenance: Codable, Equatable, Sendable {
-    let providerID: String
-    let collectionMethod: String
-    let sourceRevision: String?
-    let disclosedToModel: Bool
-
+    let providerID, collectionMethod: String; let sourceRevision: String?; let disclosedToModel: Bool
     private enum CodingKeys: String, CodingKey {
-        case providerID = "provider_id"
-        case collectionMethod = "collection_method"
-        case sourceRevision = "source_revision"
-        case disclosedToModel = "disclosed_to_model"
+        case providerID = "provider_id", collectionMethod = "collection_method"
+        case sourceRevision = "source_revision", disclosedToModel = "disclosed_to_model"
     }
 }
-
 nonisolated struct MacCanonicalContextComponent: Codable, Equatable, Sendable {
-    let id: String
-    let checkpointID: String
-    let kind: String
-    let sourceID: String?
-    let sourceURI: String?
-    let title: String?
-    let mimeType: String?
-    let authorization: String
-    let observedAtMs: Int64?
-    let maximumAgeMinutes: Int64?
-    let freshness: String
-    let contentReference: MacCanonicalContextContentReference
-    let contentDigest: String
-    let estimatedTokens: Int64
-    let provenance: MacCanonicalContextProvenance
-
+    let id, checkpointID, kind: String; let sourceID, sourceURI, title, mimeType: String?
+    let authorization: String; let observedAtMs, maximumAgeMinutes: Int64?; let freshness: String
+    let contentReference: MacCanonicalContextContentReference; let contentDigest: String
+    let estimatedTokens: Int64; let provenance: MacCanonicalContextProvenance
     private enum CodingKeys: String, CodingKey {
-        case id
-        case checkpointID = "checkpoint_id"
-        case kind
-        case sourceID = "source_id"
-        case sourceURI = "source_uri"
-        case title
-        case mimeType = "mime_type"
-        case authorization
-        case observedAtMs = "observed_at_ms"
-        case maximumAgeMinutes = "maximum_age_minutes"
-        case freshness
-        case contentReference = "content_reference"
-        case contentDigest = "content_digest"
-        case estimatedTokens = "estimated_tokens"
-        case provenance
+        case id, kind, title, authorization, freshness, provenance, checkpointID = "checkpoint_id"
+        case sourceID = "source_id", sourceURI = "source_uri", mimeType = "mime_type"
+        case observedAtMs = "observed_at_ms", maximumAgeMinutes = "maximum_age_minutes"
+        case contentReference = "content_reference", contentDigest = "content_digest", estimatedTokens = "estimated_tokens"
     }
 }
 
@@ -1288,35 +810,7 @@ nonisolated struct MacCanonicalContextCommit: Codable, Equatable, Sendable {
     let components: [MacCanonicalContextComponent]
 }
 
-nonisolated struct MacCanonicalContextAggregate: Codable, Equatable, Sendable {
-    let checkpoint: MacCanonicalContextCheckpoint
-    let components: [MacCanonicalContextComponent]
-}
-
-nonisolated private struct ContextCommitCommand: Encodable {
-    nonisolated struct Inner: Encodable {
-        let type: String
-        let input: MacCanonicalContextCommit
-    }
-
-    let type: String
-    let command: Inner
-}
-
-nonisolated private struct ContextLoadCommand: Encodable {
-    nonisolated struct Inner: Encodable {
-        let type: String
-        let conversationID: String
-
-        private enum CodingKeys: String, CodingKey {
-            case type
-            case conversationID = "conversation_id"
-        }
-    }
-
-    let type: String
-    let command: Inner
-}
+typealias MacCanonicalContextAggregate = MacCanonicalContextCommit
 
 nonisolated struct MacCanonicalPatchConversationMetadataInput: Codable, Equatable, Sendable {
     let conversationID: String
@@ -1397,131 +891,50 @@ nonisolated enum MacCanonicalPermissionGrantTarget: Codable, Equatable, Sendable
     }
 }
 
-nonisolated enum MacCanonicalPermissionDecision: String, Codable, Sendable {
-    case allow
-    case deny
-}
+nonisolated enum MacCanonicalPermissionDecision: String, Codable, Sendable { case allow, deny }
 
 nonisolated struct MacCanonicalPermissionGrantInput: Codable, Sendable {
-    let id: String
-    let target: MacCanonicalPermissionGrantTarget
-    let capabilityPattern: String
-    let resourcePattern: String
-    let decision: MacCanonicalPermissionDecision
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
-
+    let id: String; let target: MacCanonicalPermissionGrantTarget; let capabilityPattern, resourcePattern: String
+    let decision: MacCanonicalPermissionDecision; let createdAtMs, updatedAtMs: Int64
     private enum CodingKeys: String, CodingKey {
-        case id, target, decision
-        case capabilityPattern = "capability_pattern"
-        case resourcePattern = "resource_pattern"
-        case createdAtMs = "created_at_ms"
-        case updatedAtMs = "updated_at_ms"
+        case id, target, decision, capabilityPattern = "capability_pattern", resourcePattern = "resource_pattern"
+        case createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms"
     }
 }
 
 nonisolated struct MacCanonicalPermissionGrant: Codable, Sendable {
-    let id: String
-    let target: MacCanonicalPermissionGrantTarget
-    let capabilityPattern: String
-    let resourcePattern: String
-    let decision: MacCanonicalPermissionDecision
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
-    let revokedAtMs: Int64?
-
+    let id: String; let target: MacCanonicalPermissionGrantTarget; let capabilityPattern, resourcePattern: String
+    let decision: MacCanonicalPermissionDecision; let createdAtMs, updatedAtMs: Int64; let revokedAtMs: Int64?
     private enum CodingKeys: String, CodingKey {
-        case id, target, decision
-        case capabilityPattern = "capability_pattern"
-        case resourcePattern = "resource_pattern"
-        case createdAtMs = "created_at_ms"
-        case updatedAtMs = "updated_at_ms"
-        case revokedAtMs = "revoked_at_ms"
+        case id, target, decision, capabilityPattern = "capability_pattern", resourcePattern = "resource_pattern"
+        case createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms", revokedAtMs = "revoked_at_ms"
     }
 }
 
-nonisolated struct MacCanonicalPermissionRuleSet: Codable, Sendable {
-    let rules: [MacCanonicalPermissionRule]
-}
+nonisolated struct MacCanonicalPermissionRuleSet: Codable, Sendable { let rules: [MacCanonicalPermissionRule] }
 
 nonisolated struct MacCanonicalPermissionRule: Codable, Sendable {
-    let capabilityPattern: String
-    let resourcePattern: String
-    let decision: String
-    let source: String
-
-    private enum CodingKeys: String, CodingKey {
-        case decision, source
-        case capabilityPattern = "capability_pattern"
-        case resourcePattern = "resource_pattern"
-    }
+    let capabilityPattern, resourcePattern, decision, source: String
+    private enum CodingKeys: String, CodingKey { case decision, source, capabilityPattern = "capability_pattern", resourcePattern = "resource_pattern" }
 }
 
 nonisolated struct MacCanonicalMCPServerInput: Codable, Sendable {
-    let id: String
-    let displayName: String
-    let enabled: Bool
-    let configurationJSON: String
-    let revision: Int64
-    let createdAtMs: Int64
-    let updatedAtMs: Int64
-    let deletedAtMs: Int64?
-
+    let id, displayName: String; let enabled: Bool; let configurationJSON: String
+    let revision, createdAtMs, updatedAtMs: Int64; let deletedAtMs: Int64?
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, revision
-        case displayName = "display_name"
-        case configurationJSON = "configuration_json"
-        case createdAtMs = "created_at_ms"
-        case updatedAtMs = "updated_at_ms"
-        case deletedAtMs = "deleted_at_ms"
+        case id, enabled, revision, displayName = "display_name", configurationJSON = "configuration_json"
+        case createdAtMs = "created_at_ms", updatedAtMs = "updated_at_ms", deletedAtMs = "deleted_at_ms"
     }
 }
 
 typealias MacCanonicalMCPServer = AppleCanonicalMCPServer
 
-private nonisolated struct MacEffectivePermissionGrantsCommand: Encodable {
-    let type: String
-    let conversationID: String?
-    let hostID: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case type
-        case conversationID = "conversation_id"
-        case hostID = "host_id"
-    }
-}
-
-private nonisolated struct MacRevokePermissionGrantCommand: Encodable {
-    let type: String
-    let id: String
-    let revokedAtMs: Int64
-
-    private enum CodingKeys: String, CodingKey {
-        case type, id
-        case revokedAtMs = "revoked_at_ms"
-    }
-}
-
 nonisolated struct MacCanonicalModelRuntime: Codable, Equatable, Sendable {
-    let hostID: String
-    let profileID: String
-    let phase: String
-    let endpointJSON: String?
-    let processID: Int64?
-    let error: String?
-    let startedAtMs: Int64?
-    let stoppedAtMs: Int64?
-    let updatedAtMs: Int64
-
+    let hostID, profileID, phase: String; let endpointJSON: String?; let processID: Int64?
+    let error: String?; let startedAtMs, stoppedAtMs: Int64?; let updatedAtMs: Int64
     private enum CodingKeys: String, CodingKey {
-        case phase, error
-        case hostID = "host_id"
-        case profileID = "profile_id"
-        case endpointJSON = "endpoint_json"
-        case processID = "process_id"
-        case startedAtMs = "started_at_ms"
-        case stoppedAtMs = "stopped_at_ms"
-        case updatedAtMs = "updated_at_ms"
+        case phase, error, hostID = "host_id", profileID = "profile_id", endpointJSON = "endpoint_json"
+        case processID = "process_id", startedAtMs = "started_at_ms", stoppedAtMs = "stopped_at_ms", updatedAtMs = "updated_at_ms"
     }
 }
 
@@ -1676,13 +1089,8 @@ nonisolated final class MacApplicationPort:
     }
 
     func preparedGoalNativeRoute(conversationID: String, goalID: String) throws -> Data {
-        struct Query: Encodable {
-            let type = "prepare_goal_execution"
-            let conversationID: String
-            let goalID: String
-        }
         let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(
-            Query(conversationID: conversationID, goalID: goalID)))
+            rpc("prepare_goal_execution", ["conversation_id": conversationID, "goal_id": goalID])))
         guard let binding = try JSONSerialization.jsonObject(with: response) as? [String: Any],
               let identity = binding["identity"] as? [String: Any],
               identity["conversation_id"] as? String == conversationID, identity["goal_id"] as? String == goalID,
@@ -1699,62 +1107,35 @@ nonisolated final class MacApplicationPort:
     }
 
     struct GoalControlObservation: Decodable, Sendable {
-        let goalID: String
-        let controlToken: String
-        let status: String
-        let canSubmit: Bool
-        let canPause: Bool
-        let canResume: Bool
-        let canCancel: Bool
+        let goalID, controlToken, status: String
+        let canSubmit, canPause, canResume, canCancel: Bool
         enum CodingKeys: String, CodingKey {
             case goalID = "goal_id", controlToken = "control_token", status, canSubmit = "can_submit"
             case canPause = "can_pause", canResume = "can_resume", canCancel = "can_cancel"
         }
     }
     func goalControlObservation(conversationID: String) throws -> GoalControlObservation? {
-        try executeOptional(LoadConversationCommand(type: "load_goal_control_observation", conversationID: conversationID))
+        try executeOptionalRPC("load_goal_control_observation", ["conversation_id": conversationID])
     }
 
     func goalExecutionAssistantIdentity(conversationID: String, goalID: String, runID: String) throws -> String? {
-        struct Query: Encodable {
-            let type = "load_goal_execution_owner"
-            let conversationID: String
-            let goalID: String
-            let runID: String
-        }
         struct Owner: Decodable {
-            let goalID: String
-            let runID: String
-            let contractID: String
-            let assistantMessageID: String
-            let controlToken: String
-            enum CodingKeys: String, CodingKey {
-                case goalID = "goal_id", runID = "run_id", contractID = "contract_id"
-                case assistantMessageID = "assistant_message_id", controlToken = "control_token"
-            }
+            let goal_id, run_id, contract_id, assistant_message_id, control_token: String
         }
-        let owner: Owner? = try executeOptional(Query(conversationID: conversationID, goalID: goalID, runID: runID))
-        guard let owner else { return nil }
-        guard owner.goalID == goalID, owner.runID == runID,
-              !owner.contractID.isEmpty, !owner.controlToken.isEmpty, !owner.assistantMessageID.isEmpty else {
+        guard let owner: Owner = try executeOptionalRPC("load_goal_execution_owner", ["conversation_id": conversationID, "goal_id": goalID, "run_id": runID]) else { return nil }
+        guard owner.goal_id == goalID, owner.run_id == runID,
+              !owner.contract_id.isEmpty, !owner.control_token.isEmpty, !owner.assistant_message_id.isEmpty else {
             throw MacApplicationPortError.invalidResponse
         }
-        return owner.assistantMessageID
+        return owner.assistant_message_id
     }
 
     func loadExactRunInvocation(
         conversationID: String, expectedRunID: String, assistantMessageID: String
     ) throws -> MacExactRunInvocation? {
-        struct Query: Encodable {
-            let type = "load_exact_run_invocation"
-            let conversationID: String
-            let expectedRunID: String
-            let assistantMessageID: String
-        }
-        let result: MacExactRunInvocation? = try executeOptional(Query(
-            conversationID: conversationID, expectedRunID: expectedRunID,
-            assistantMessageID: assistantMessageID
-        ))
+        let result: MacExactRunInvocation? = try executeOptionalRPC("load_exact_run_invocation", [
+            "conversation_id": conversationID, "expected_run_id": expectedRunID, "assistant_message_id": assistantMessageID
+        ])
         if let result,
            result.conversationID != conversationID || result.runID != expectedRunID
             || result.assistantMessageID != assistantMessageID {
@@ -1774,183 +1155,79 @@ nonisolated final class MacApplicationPort:
     }
 
     func assistantJournalReceptionState(sourceHostID: String, through: MacAssistantJournalCursor) throws -> MacAssistantJournalReceptionState {
-        struct Query: Encodable {
-            let type = "assistant_journal_reception_state"
-            let sourceHostID: String
-            let through: MacAssistantJournalCursor
-        }
-        return try execute(Query(sourceHostID: sourceHostID, through: through))
+        try executeRPC("assistant_journal_reception_state", ["source_host_id": sourceHostID, "through": through])
     }
 
-    func runMessageAdmissionReceptionState(sourceHostID: String,
-        through: MacRunMessageAdmissionCursor) throws -> MacRunMessageAdmissionCursor {
-        struct Query: Encodable {
-            let type = "run_message_admission_reception_state"
-            let sourceHostID: String
-            let through: MacRunMessageAdmissionCursor
-        }
-        return try execute(Query(sourceHostID: sourceHostID, through: through))
+    func runMessageAdmissionReceptionState(sourceHostID: String, through: MacRunMessageAdmissionCursor) throws -> MacRunMessageAdmissionCursor {
+        try executeRPC("run_message_admission_reception_state", ["source_host_id": sourceHostID, "through": through])
     }
 
-    func receiveRunMessageAdmissions(sourceHostID: String,
-        page: MacRunMessageAdmissionPage) throws -> MacRunMessageAdmissionCursor {
-        struct Command: Encodable {
-            let type = "receive_run_message_admissions"
-            let sourceHostID: String
-            let page: MacRunMessageAdmissionPage
-        }
-        return try execute(Command(sourceHostID: sourceHostID, page: page))
+    func receiveRunMessageAdmissions(sourceHostID: String, page: MacRunMessageAdmissionPage) throws -> MacRunMessageAdmissionCursor {
+        try executeRPC("receive_run_message_admissions", ["source_host_id": sourceHostID, "page": page])
     }
 
-    func acceptRemoteRunContextUsage(sourceHostID: String,
-        record: MacCommittedRunContextUsage) throws -> MacCommittedRunContextUsage {
-        struct Command: Encodable {
-            let type = "accept_remote_run_context_usage"
-            let source_host_id: String
-            let record: MacCommittedRunContextUsage
-        }
-        // Context usage contains canonical typed payloads (including the
-        // camelCase PromptCacheDiagnostic contract). Do not rename nested keys.
-        let data = try JSONEncoder().encode(Command(source_host_id: sourceHostID, record: record))
-        let response = try serviceClient.execute(commandData: data)
+    func acceptRemoteRunContextUsage(sourceHostID: String, record: MacCommittedRunContextUsage) throws -> MacCommittedRunContextUsage {
+        struct Command: Encodable { let type = "accept_remote_run_context_usage"; let source_host_id: String; let record: MacCommittedRunContextUsage }
+        // Context usage contains canonical typed payloads (including the camelCase PromptCacheDiagnostic contract). Do not rename nested keys.
+        let response = try serviceClient.execute(commandData: try JSONEncoder().encode(Command(source_host_id: sourceHostID, record: record)))
         return try Self.makeDecoder().decode(MacCommittedRunContextUsage.self, from: response)
     }
 
-    func beginReceiveAssistantRunTerminal(sourceHostID: String,
-        seal: MacAssistantRunTerminalSeal) throws -> MacAssistantRunTerminalReception {
-        struct Command: Encodable {
-            let type = "begin_receive_assistant_run_terminal"
-            let sourceHostID: String
-            let seal: MacAssistantRunTerminalSeal
-        }
-        return try execute(Command(sourceHostID: sourceHostID, seal: seal))
+    func beginReceiveAssistantRunTerminal(sourceHostID: String, seal: MacAssistantRunTerminalSeal) throws -> MacAssistantRunTerminalReception {
+        try executeRPC("begin_receive_assistant_run_terminal", ["source_host_id": sourceHostID, "seal": seal])
     }
 
-    func stageAssistantRunTerminalManifest(sourceHostID: String,
-        page: MacAssistantRunTerminalManifestPage) throws -> MacAssistantRunTerminalReception {
-        struct Command: Encodable {
-            let type = "stage_assistant_run_terminal_manifest"
-            let sourceHostID: String
-            let page: MacAssistantRunTerminalManifestPage
-        }
-        return try execute(Command(sourceHostID: sourceHostID, page: page))
+    func stageAssistantRunTerminalManifest(sourceHostID: String, page: MacAssistantRunTerminalManifestPage) throws -> MacAssistantRunTerminalReception {
+        try executeRPC("stage_assistant_run_terminal_manifest", ["source_host_id": sourceHostID, "page": page])
     }
 
-    func commitReceivedAssistantRunTerminal(sourceHostID: String,
-        seal: MacAssistantRunTerminalSeal) throws -> MacAssistantRunTerminalReception {
-        struct Command: Encodable {
-            let type = "commit_received_assistant_run_terminal"
-            let sourceHostID: String
-            let seal: MacAssistantRunTerminalSeal
-        }
-        return try execute(Command(sourceHostID: sourceHostID, seal: seal))
+    func commitReceivedAssistantRunTerminal(sourceHostID: String, seal: MacAssistantRunTerminalSeal) throws -> MacAssistantRunTerminalReception {
+        try executeRPC("commit_received_assistant_run_terminal", ["source_host_id": sourceHostID, "seal": seal])
     }
 
     func openAssistantJournalSnapshot(at: MacAssistantJournalCursor) throws -> MacAssistantJournalSnapshot {
-        struct Query: Encodable {
-            let type = "open_assistant_journal_snapshot"
-            let at: MacAssistantJournalCursor
-        }
-        return try execute(Query(at: at))
+        try executeRPC("open_assistant_journal_snapshot", ["at": at])
     }
 
     func localAssistantJournalHead(identity: MacAssistantJournalIdentity) throws -> MacAssistantJournalCursor {
-        struct Query: Encodable {
-            let type = "local_assistant_journal_head"
-            let identity: MacAssistantJournalIdentity
-        }
-        return try execute(Query(identity: identity))
+        try executeRPC("local_assistant_journal_head", ["identity": identity])
     }
 
     func assistantJournalParts(snapshot: MacAssistantJournalSnapshot, afterPartID: String? = nil) throws -> MacAssistantJournalPartPage {
-        struct Query: Encodable {
-            let type = "read_assistant_journal_parts"
-            let snapshot: MacAssistantJournalSnapshot
-            let afterPartID: String?
-            let maxRecords = 64
-            let maxEncodedBytes = 262144
-        }
-        return try execute(Query(snapshot: snapshot, afterPartID: afterPartID))
+        try executeRPC("read_assistant_journal_parts", ["snapshot": snapshot, "after_part_id": afterPartID, "max_records": 64, "max_encoded_bytes": 262144])
     }
 
-    func assistantJournalPartChanges(snapshot: MacAssistantJournalSnapshot, base: MacAssistantJournalCursor,
-                                     afterPartID: String? = nil) throws -> MacAssistantJournalPartChangePage {
-        struct Query: Encodable {
-            let type = "read_assistant_journal_part_changes"
-            let snapshot: MacAssistantJournalSnapshot
-            let base: MacAssistantJournalCursor
-            let afterPartID: String?
-            let maxRecords = 64
-            let maxEncodedBytes = 262144
-        }
-        return try execute(Query(snapshot: snapshot, base: base, afterPartID: afterPartID))
+    func assistantJournalPartChanges(snapshot: MacAssistantJournalSnapshot, base: MacAssistantJournalCursor, afterPartID: String? = nil) throws -> MacAssistantJournalPartChangePage {
+        try executeRPC("read_assistant_journal_part_changes", ["snapshot": snapshot, "base": base, "after_part_id": afterPartID, "max_records": 64, "max_encoded_bytes": 262144])
     }
 
-    func assistantJournalRange(snapshot: MacAssistantJournalSnapshot, partID: String,
-                               content: MacAssistantJournalContentReference, offsetBytes: String) throws -> MacAssistantJournalTextRange {
-        struct Query: Encodable {
-            let type = "read_assistant_journal_range"
-            let snapshot: MacAssistantJournalSnapshot
-            let partID: String
-            let content: MacAssistantJournalContentReference
-            let offsetBytes: String
-            let limitBytes = 32768
-        }
-        return try execute(Query(snapshot: snapshot, partID: partID, content: content, offsetBytes: offsetBytes))
+    func assistantJournalRange(snapshot: MacAssistantJournalSnapshot, partID: String, content: MacAssistantJournalContentReference, offsetBytes: String) throws -> MacAssistantJournalTextRange {
+        try executeRPC("read_assistant_journal_range", ["snapshot": snapshot, "part_id": partID, "content": content, "offset_bytes": offsetBytes, "limit_bytes": 32768])
     }
 
     func releaseAssistantJournalSnapshot(_ snapshot: MacAssistantJournalSnapshot) throws {
-        struct Query: Encodable {
-            let type = "release_assistant_journal_snapshot"
-            let snapshot: MacAssistantJournalSnapshot
-        }
-        let _: MacCanonicalJSONValue? = try executeOptional(Query(snapshot: snapshot))
+        let _: MacCanonicalJSONValue? = try executeOptionalRPC("release_assistant_journal_snapshot", ["snapshot": snapshot])
     }
 
     func nextAssistantJournalContent(sourceHostID: String, record: MacAssistantJournalRecord) throws -> MacAssistantJournalContentNeed? {
-        struct Query: Encodable {
-            let type = "next_assistant_journal_content"
-            let sourceHostID: String
-            let record: MacAssistantJournalRecord
-        }
-        return try executeOptional(Query(sourceHostID: sourceHostID, record: record))
+        try executeOptionalRPC("next_assistant_journal_content", ["source_host_id": sourceHostID, "record": record])
     }
 
-    func stageAssistantJournalContent(sourceHostID: String, record: MacAssistantJournalRecord,
-                                      need: MacAssistantJournalContentNeed, chunk: MacAssistantJournalChunk) throws {
-        struct Input: Encodable {
-            let sourceHostID: String
-            let record: MacAssistantJournalRecord
-            let partID: String
-            let content: MacAssistantJournalContentReference
-            let expectedPrefix: MacAssistantJournalContentReference
-            let chunks: [MacAssistantJournalChunk]
-            let restart = false
-        }
-        let _: MacAssistantJournalContentReference = try execute(Command(type: "stage_assistant_journal_content",
-            input: Input(sourceHostID: sourceHostID, record: record, partID: need.part_id,
-                         content: need.content, expectedPrefix: need.expected_prefix, chunks: [chunk])))
+    func stageAssistantJournalContent(sourceHostID: String, record: MacAssistantJournalRecord, need: MacAssistantJournalContentNeed, chunk: MacAssistantJournalChunk) throws {
+        let _: MacAssistantJournalContentReference = try executeRPC("stage_assistant_journal_content", [
+            "input": DynamicCommand(["source_host_id": sourceHostID, "record": record, "part_id": need.part_id, "content": need.content, "expected_prefix": need.expected_prefix, "chunks": [chunk], "restart": false])
+        ])
     }
 
     func receiveAssistantJournalRecord(sourceHostID: String, record: MacAssistantJournalRecord) throws -> MacAssistantJournalReceipt {
-        struct Input: Encodable {
-            let type = "receive_assistant_journal_record"
-            let sourceHostID: String
-            let record: MacAssistantJournalRecord
-            let chunks: [MacAssistantJournalChunk] = []
-        }
-        return try execute(Input(sourceHostID: sourceHostID, record: record))
+        try executeRPC("receive_assistant_journal_record", ["source_host_id": sourceHostID, "record": record, "chunks": [MacAssistantJournalChunk]()])
     }
 
-    func createConversation(
-        _ input: MacCanonicalCreateConversationInput
-    ) throws -> MacCanonicalConversationCreation {
+    func createConversation(_ input: MacCanonicalCreateConversationInput) throws -> MacCanonicalConversationCreation {
         try execute(Command(type: "create_conversation", input: input))
     }
 
-    func importConversationTranscript(
-        _ input: MacCanonicalImportConversationTranscriptInput
-    ) throws -> MacCanonicalTranscriptImportResult {
+    func importConversationTranscript(_ input: MacCanonicalImportConversationTranscriptInput) throws -> MacCanonicalTranscriptImportResult {
         try execute(Command(type: "import_conversation_transcript", input: input))
     }
 
@@ -1971,62 +1248,27 @@ nonisolated final class MacApplicationPort:
     }
 
     func beginContentUpload(id: String, owner: MacContentUploadOwner, byteCount: UInt64) throws -> MacContentUploadProgress {
-        try execute(Command(type: "begin_content_upload", input: ContentUploadInput(
-            uploadID: id, owner: owner, expectedUTF8Bytes: byteCount
-        )))
+        try executeRPC("begin_content_upload", ["input": DynamicCommand(["upload_id": id, "owner": owner, "expected_utf8_bytes": byteCount])])
     }
 
     func appendContentChunk(id: String, owner: MacContentUploadOwner, offset: UInt64, text: String) throws -> MacContentUploadProgress {
-        try execute(Command(type: "append_content_chunk", input: ContentUploadInput(
-            uploadID: id, owner: owner, offsetBytes: offset, text: text
-        )))
-    }
-
-    func contentUploadProgress(id: String, owner: MacContentUploadOwner) throws -> MacContentUploadProgress {
-        try execute(Command(type: "content_upload_progress", input: ContentUploadInput(uploadID: id, owner: owner)))
+        try executeRPC("append_content_chunk", ["input": DynamicCommand(["upload_id": id, "owner": owner, "offset_bytes": offset, "text": text])])
     }
 
     func sealContentUpload(id: String, owner: MacContentUploadOwner) throws -> MacContentUploadProgress {
-        try execute(Command(type: "seal_content_upload", input: ContentUploadInput(uploadID: id, owner: owner)))
+        try executeRPC("seal_content_upload", ["input": DynamicCommand(["upload_id": id, "owner": owner])])
     }
 
     func readContentUploadChunk(id: String, owner: MacContentUploadOwner, offset: UInt64) throws -> MacContentUploadChunk {
-        try execute(Command(type: "read_content_upload_chunk", input: ContentUploadInput(
-            uploadID: id, owner: owner, offsetBytes: offset
-        )))
+        try executeRPC("read_content_upload_chunk", ["input": DynamicCommand(["upload_id": id, "owner": owner, "offset_bytes": offset])])
     }
 
-    private struct ContentUploadInput: Encodable {
-        let uploadID: String
-        let owner: MacContentUploadOwner
-        var expectedUTF8Bytes: UInt64? = nil
-        var offsetBytes: UInt64? = nil
-        var text: String? = nil
-        enum CodingKeys: String, CodingKey {
-            case owner, text
-            case uploadID = "upload_id"
-            case expectedUTF8Bytes = "expected_utf8_bytes"
-            case offsetBytes = "offset_bytes"
-        }
-    }
-
-    func commitContextCheckpoint(
-        _ input: MacCanonicalContextCommit
-    ) throws -> MacCanonicalContextAggregate {
-        try execute(ContextCommitCommand(
-            type: "context",
-            command: ContextCommitCommand.Inner(type: "commit_checkpoint", input: input)
-        ))
+    func commitContextCheckpoint(_ input: MacCanonicalContextCommit) throws -> MacCanonicalContextAggregate {
+        try execute(AppleDomainEnvelope(type: "context", command: Command(type: "commit_checkpoint", input: input)))
     }
 
     func countContextCheckpoints(_ conversationID: String) throws -> Int {
-        try execute(ContextLoadCommand(
-            type: "context",
-            command: ContextLoadCommand.Inner(
-                type: "count_checkpoints",
-                conversationID: conversationID
-            )
-        ))
+        try execute(AppleDomainEnvelope(type: "context", command: rpc("count_checkpoints", ["conversation_id": conversationID])))
     }
 
     func patchConversationConfiguration(_ input: MacCanonicalPatchConversationMetadataInput) throws -> MacConfigurationCommitResult {
@@ -2034,35 +1276,21 @@ nonisolated final class MacApplicationPort:
     }
 
     func loadConversation(_ conversationID: String) throws -> MacCanonicalConversation? {
-        try execute(LoadConversationCommand(
-            type: "load_conversation",
-            conversationID: conversationID
-        ))
+        try executeRPC("load_conversation", ["conversation_id": conversationID])
     }
 
     func loadConversationMetadata(_ conversationID: String) throws -> MacCanonicalConversationMetadata? {
-        let metadata: MacCanonicalConversationMetadata? = try execute(LoadConversationCommand(
-            type: "load_conversation_metadata", conversationID: conversationID
-        ))
+        let metadata: MacCanonicalConversationMetadata? = try executeRPC("load_conversation_metadata", ["conversation_id": conversationID])
         if let metadata, metadata.id != conversationID || metadata.revision < 1 {
             throw MacApplicationPortError.rejected("Invalid conversation metadata identity or revision.")
         }
         return metadata
     }
 
-    func loadConversationExportPage(_ conversationID: String, afterOrdinal: Int64? = nil,
-                                    expectedRevision: Int64? = nil) throws -> MacConversationExportPage? {
-        struct Request: Encodable {
-            let type = "load_conversation_export_page"
-            let conversationID: String
-            let afterOrdinal: Int64?
-            let expectedRevision: Int64?
-            enum CodingKeys: String, CodingKey {
-                case type, conversationID = "conversation_id", afterOrdinal = "after_ordinal", expectedRevision = "expected_revision"
-            }
-        }
-        let page: MacConversationExportPage? = try execute(Request(conversationID: conversationID,
-            afterOrdinal: afterOrdinal, expectedRevision: expectedRevision))
+    func loadConversationExportPage(_ conversationID: String, afterOrdinal: Int64? = nil, expectedRevision: Int64? = nil) throws -> MacConversationExportPage? {
+        let page: MacConversationExportPage? = try executeRPC("load_conversation_export_page", [
+            "conversation_id": conversationID, "after_ordinal": afterOrdinal, "expected_revision": expectedRevision
+        ])
         if let page {
             guard page.conversation.id == conversationID, page.conversation.revision > 0,
                   expectedRevision == nil || page.conversation.revision == expectedRevision,
@@ -2076,82 +1304,45 @@ nonisolated final class MacApplicationPort:
     }
 
     /// Independent, read-only detail query. Never applies a projection event or receipt.
-    func readHistoricalPart(_ owner: MacCanonicalPartOwner,
-                            expectedConversationRevision: Int64) throws -> MacCanonicalConversationProjectionV1.HistoricalProjection? {
-        struct Request: Encodable {
-            let type = "read_historical_part"
-            let owner: MacCanonicalPartOwner
-            let expectedConversationRevision: Int64
-            let maximumOutputBytes = 32768
-            enum CodingKeys: String, CodingKey {
-                case type, owner
-                case expectedConversationRevision = "expected_conversation_revision"
-                case maximumOutputBytes = "maximum_output_bytes"
-            }
-        }
-        let request = Request(owner: owner, expectedConversationRevision: expectedConversationRevision)
-        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(request))
+    func readHistoricalPart(_ owner: MacCanonicalPartOwner, expectedConversationRevision: Int64) throws -> MacCanonicalConversationProjectionV1.HistoricalProjection? {
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(
+            rpc("read_historical_part", ["owner": owner, "expected_conversation_revision": expectedConversationRevision, "maximum_output_bytes": 32768])))
         return try Self.decodeHistoricalPart(response, owner: owner, revision: expectedConversationRevision)
     }
 
-    static func decodeHistoricalPart(_ response: Data, owner: MacCanonicalPartOwner,
-                                     revision: Int64) throws -> MacCanonicalConversationProjectionV1.HistoricalProjection? {
+    static func decodeHistoricalPart(_ response: Data, owner: MacCanonicalPartOwner, revision: Int64) throws -> MacCanonicalConversationProjectionV1.HistoricalProjection? {
         guard response.count <= 32768 else { throw MacApplicationServiceError.invalidResponse }
         let value = try Self.makeDecoder().decode(Optional<MacCanonicalConversationProjectionV1.HistoricalProjection>.self, from: response)
-        if let value {
-            guard value.matches(owner: owner, revision: revision) else { throw MacApplicationServiceError.invalidResponse }
-        }
+        if let value { guard value.matches(owner: owner, revision: revision) else { throw MacApplicationServiceError.invalidResponse } }
         return value
     }
 
-    func readConversationPartDerivation(_ owner: MacCanonicalPartOwner,
-                                        expectedConversationRevision: Int64) throws -> MacStoredPartDerivation? {
-        struct Request: Encodable {
-            let type = "read_conversation_part_derivation"
-            let owner: MacCanonicalPartOwner
-            let expectedConversationRevision: Int64
-            enum CodingKeys: String, CodingKey {
-                case type, owner, expectedConversationRevision = "expected_conversation_revision"
-            }
-        }
-        let record: MacStoredPartDerivation? = try execute(Request(owner: owner,
-            expectedConversationRevision: expectedConversationRevision))
+    func readConversationPartDerivation(_ owner: MacCanonicalPartOwner, expectedConversationRevision: Int64) throws -> MacStoredPartDerivation? {
+        let record: MacStoredPartDerivation? = try executeRPC("read_conversation_part_derivation", [
+            "owner": owner, "expected_conversation_revision": expectedConversationRevision
+        ])
         if let record {
-            guard record.derivation.target.owner == owner,
-                  try JSONEncoder().encode(record).count <= 24 * 1024 else {
+            guard record.derivation.target.owner == owner, try JSONEncoder().encode(record).count <= 24 * 1024 else {
                 throw MacApplicationServiceError.invalidResponse
             }
         }
         return record
     }
 
-    func readConversationToolSources(_ owner: MacCanonicalPartOwner,
-                                     expectedConversationRevision: Int64) throws -> [MacToolSourceClaim] {
-        struct Request: Encodable {
-            let type = "read_conversation_tool_sources"
-            let owner: MacCanonicalPartOwner
-            let expectedConversationRevision: Int64
-        }
+    func readConversationToolSources(_ owner: MacCanonicalPartOwner, expectedConversationRevision: Int64) throws -> [MacToolSourceClaim] {
         let claims: [MacToolSourceClaim] = try executeList(
-            Request(owner: owner, expectedConversationRevision: expectedConversationRevision),
+            rpc("read_conversation_tool_sources", ["owner": owner, "expected_conversation_revision": expectedConversationRevision]),
             wrapperKeys: ["claims", "tool_sources", "items"]
         )
         try MacToolSourceClaim.validate(claims, owner: owner)
         return claims
     }
 
-    func readConversationToolSourceRange(_ owner: MacCanonicalPartOwner, sourceItemID: String,
-                                         expectedConversationRevision: Int64, offsetBytes: UInt64) throws -> MacToolSourceExportRange {
-        struct Request: Encodable {
-            let type = "read_conversation_tool_source_range"
-            let owner: MacCanonicalPartOwner
-            let sourceItemID: String
-            let expectedConversationRevision: Int64
-            let offsetBytes: UInt64
-            let limitBytes = 32768
-        }
-        let range: MacToolSourceExportRange = try execute(Request(owner: owner, sourceItemID: sourceItemID,
-            expectedConversationRevision: expectedConversationRevision, offsetBytes: offsetBytes))
+    func readConversationToolSourceRange(_ owner: MacCanonicalPartOwner, sourceItemID: String, expectedConversationRevision: Int64, offsetBytes: UInt64) throws -> MacToolSourceExportRange {
+        let range: MacToolSourceExportRange = try executeRPC("read_conversation_tool_source_range", [
+            "owner": owner, "source_item_id": sourceItemID, "expected_conversation_revision": expectedConversationRevision,
+            "offset_bytes": offsetBytes, "limit_bytes": 32768
+        ])
         let next = offsetBytes.addingReportingOverflow(UInt64(range.text.utf8.count))
         guard range.owner == owner, range.sourceItemID == sourceItemID,
               range.revision == expectedConversationRevision, range.offsetBytes == offsetBytes,
@@ -2161,25 +1352,11 @@ nonisolated final class MacApplicationPort:
         return range
     }
 
-    func readConversationExportRange(_ conversationID: String, messageID: String, partID: String,
-                                     field: MacExportBodyField, expectedRevision: Int64,
-                                     offsetBytes: UInt64) throws -> MacConversationExportRange {
-        struct Request: Encodable {
-            let type = "read_conversation_export_range"
-            let conversationID: String
-            let messageID: String
-            let partID: String
-            let field: MacExportBodyField
-            let expectedRevision: Int64
-            let offsetBytes: UInt64
-            let limitBytes = 32 * 1024
-            enum CodingKeys: String, CodingKey {
-                case type, field, conversationID = "conversation_id", messageID = "message_id", partID = "part_id"
-                case expectedRevision = "expected_revision", offsetBytes = "offset_bytes", limitBytes = "limit_bytes"
-            }
-        }
-        let range: MacConversationExportRange = try execute(Request(conversationID: conversationID,
-            messageID: messageID, partID: partID, field: field, expectedRevision: expectedRevision, offsetBytes: offsetBytes))
+    func readConversationExportRange(_ conversationID: String, messageID: String, partID: String, field: MacExportBodyField, expectedRevision: Int64, offsetBytes: UInt64) throws -> MacConversationExportRange {
+        let range: MacConversationExportRange = try executeRPC("read_conversation_export_range", [
+            "conversation_id": conversationID, "message_id": messageID, "part_id": partID,
+            "field": field, "expected_revision": expectedRevision, "offset_bytes": offsetBytes, "limit_bytes": 32 * 1024
+        ])
         let next = offsetBytes.addingReportingOverflow(UInt64(range.text.utf8.count))
         guard range.conversationID == conversationID, range.messageID == messageID,
               range.partID == partID, range.field == field, range.revision == expectedRevision,
@@ -2193,39 +1370,16 @@ nonisolated final class MacApplicationPort:
     }
 
     func queryCanonicalHistory(_ input: [String: Any]) throws -> [String: Any] {
-        struct Command: Encodable {
-            let type = "query_canonical_history"
-            let input: MacCanonicalJSONValue
-        }
-        let value = try JSONDecoder().decode(MacCanonicalJSONValue.self,
-            from: JSONSerialization.data(withJSONObject: input))
-        let result: MacCanonicalJSONValue = try execute(Command(input: value))
+        let value = try JSONDecoder().decode(MacCanonicalJSONValue.self, from: JSONSerialization.data(withJSONObject: input))
+        let result: MacCanonicalJSONValue = try execute(Command(type: "query_canonical_history", input: value))
         guard let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any] else {
             throw MacApplicationPortError.invalidResponse
         }
         return object
     }
 
-    func searchConversationText(
-        _ conversationID: String,
-        query: String,
-        limit: Int
-    ) throws -> [MacCanonicalConversationTextMatch] {
-        try execute(ConversationTextSearchCommand(
-            type: "search_conversation_text", conversationID: conversationID,
-            query: query, limit: limit
-        ))
-    }
-
-    private struct ConversationTextSearchCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let query: String
-        let limit: Int
-        private enum CodingKeys: String, CodingKey {
-            case type, query, limit
-            case conversationID = "conversation_id"
-        }
+    func searchConversationText(_ conversationID: String, query: String, limit: Int) throws -> [MacCanonicalConversationTextMatch] {
+        try executeRPC("search_conversation_text", ["conversation_id": conversationID, "query": query, "limit": limit])
     }
 
     /// Loads the canonical conversation projection through the Application
@@ -2367,17 +1521,8 @@ nonisolated final class MacApplicationPort:
         return cursor.sequence
     }
 
-    func loadConversationProjectionPageV1(
-        _ conversationID: String,
-        offset: Int,
-        limit: Int
-    ) throws -> MacCanonicalConversationProjectionV1 {
-        try execute(LoadConversationPageCommand(
-            type: "load_conversation_projection_page_v1",
-            conversationID: conversationID,
-            offset: offset,
-            limit: limit
-        ))
+    func loadConversationProjectionPageV1(_ conversationID: String, offset: Int, limit: Int) throws -> MacCanonicalConversationProjectionV1 {
+        try executeRPC("load_conversation_projection_page_v1", ["conversation_id": conversationID, "offset": offset, "limit": limit])
     }
 
     func readConversationTextRange(
@@ -2386,10 +1531,10 @@ nonisolated final class MacApplicationPort:
         cancellation: MacApplicationQueryCancellation? = nil
     ) throws -> MacCanonicalTextRange {
         guard (4...32 * 1024).contains(limitBytes) else { throw MacApplicationServiceError.invalidResponse }
-        let range: MacCanonicalTextRange = try execute(ReadConversationTextRangeCommand(
-            conversationID: conversationID, messageID: messageID, partID: partID,
-            offsetBytes: offsetBytes, limitBytes: limitBytes
-        ), cancellation: cancellation)
+        let range: MacCanonicalTextRange = try executeRPC("read_conversation_text_range", [
+            "conversation_id": conversationID, "message_id": messageID, "part_id": partID,
+            "offset_bytes": offsetBytes, "limit_bytes": limitBytes
+        ], cancellation: cancellation)
         let next = offsetBytes.addingReportingOverflow(UInt64(range.text.utf8.count))
         guard range.conversationID == conversationID, range.messageID == messageID,
               range.partID == partID, range.offsetBytes == offsetBytes,
@@ -2402,61 +1547,35 @@ nonisolated final class MacApplicationPort:
         return range
     }
 
-    private struct ReadConversationTextRangeCommand: Encodable {
-        let type = "read_conversation_text_range"
-        let conversationID: String
-        let messageID: String
-        let partID: String
-        let offsetBytes: UInt64
-        let limitBytes: Int
-        enum CodingKeys: String, CodingKey {
-            case type, conversationID = "conversation_id", messageID = "message_id", partID = "part_id"
-            case offsetBytes = "offset_bytes", limitBytes = "limit_bytes"
-        }
-    }
-
     struct ActiveRunIdentity: Decodable, Sendable {
-        let runID: String
-        let kind: String
-        let assistantMessageID: String?
+        let runID, kind: String
+        let assistantMessageID, invocationConfigDigest: String?
         let nextEventSequence: Int64
-        let invocationConfigDigest: String?
-
         private enum CodingKeys: String, CodingKey {
-            case runID = "run_id", kind
-            case assistantMessageID = "assistant_message_id"
-            case nextEventSequence = "next_event_sequence"
-            case invocationConfigDigest = "invocation_config_digest"
+            case runID = "run_id", kind, assistantMessageID = "assistant_message_id"
+            case nextEventSequence = "next_event_sequence", invocationConfigDigest = "invocation_config_digest"
         }
     }
 
     func activeRunIdentity(conversationID: String) throws -> ActiveRunIdentity? {
-        try executeOptional(LoadConversationCommand(type: "active_run", conversationID: conversationID))
+        try executeOptionalRPC("active_run", ["conversation_id": conversationID])
     }
 
     struct PermissionConfigurationSnapshot: Decodable, Sendable {
         struct Owner: Decodable, Sendable {
             let kind: String
-            let run_id: String?
-            let assistant_message_id: String?
+            let run_id, assistant_message_id: String?
             let identity: MacRemoteSubmissionIdentity?
         }
-        let conversation_id: String
+        let conversation_id, state: String
         let configuration_revision: Int64
         let owner: Owner
-        let state: String
     }
 
-    func permissionConfigurationSnapshot(conversationID: String, unresolvedRunIDs: [String] = [],
-                                         sourceUnconfirmed: Bool = false) throws -> PermissionConfigurationSnapshot {
-        struct Query: Encodable {
-            let type = "read_permission_configuration"
-            let conversation_id: String
-            let unresolved_run_ids: [String]
-            let source_unconfirmed: Bool
-        }
-        let value: PermissionConfigurationSnapshot = try execute(Query(conversation_id: conversationID,
-            unresolved_run_ids: unresolvedRunIDs, source_unconfirmed: sourceUnconfirmed))
+    func permissionConfigurationSnapshot(conversationID: String, unresolvedRunIDs: [String] = [], sourceUnconfirmed: Bool = false) throws -> PermissionConfigurationSnapshot {
+        let value: PermissionConfigurationSnapshot = try executeRPC("read_permission_configuration", [
+            "conversation_id": conversationID, "unresolved_run_ids": unresolvedRunIDs, "source_unconfirmed": sourceUnconfirmed
+        ])
         guard value.conversation_id == conversationID, value.configuration_revision > 0,
               ["inactive", "pending", "active"].contains(value.state) else {
             throw MacApplicationPortError.invalidResponse
@@ -2465,12 +1584,7 @@ nonisolated final class MacApplicationPort:
     }
 
     func canonicalRunTerminal(conversationID: String, runID: String) throws -> MacCanonicalRunTerminal? {
-        struct Command: Encodable {
-            let type = "canonical_run_terminal"
-            let conversation_id: String
-            let run_id: String
-        }
-        let value: MacCanonicalRunTerminal? = try executeOptional(Command(conversation_id: conversationID, run_id: runID))
+        let value: MacCanonicalRunTerminal? = try executeOptionalRPC("canonical_run_terminal", ["conversation_id": conversationID, "run_id": runID])
         guard value == nil || (value?.conversationID == conversationID && value?.runID == runID) else {
             throw MacApplicationServiceError.invalidResponse
         }
@@ -2478,46 +1592,24 @@ nonisolated final class MacApplicationPort:
     }
 
     func requestRunCancellation(_ input: MacRunCancellationRequest) throws -> MacRunCancellationReceipt {
-        struct Command: Encodable {
-            let type = "request_run_cancellation"
-            let input: MacRunCancellationRequest
-        }
-        let receipt: MacRunCancellationReceipt = try execute(Command(input: input))
+        let receipt: MacRunCancellationReceipt = try execute(Command(type: "request_run_cancellation", input: input))
         return try receipt.validated(for: input)
     }
 
-    func inspectRunRecovery(conversationID: String, expectedRunID: String,
-                            assistantMessageID: String) throws -> MacRunRecoveryInspection {
-        struct Query: Encodable {
-            let type = "inspect_run_recovery"
-            let conversation_id: String
-            let expected_run_id: String
-            let assistant_message_id: String
-        }
-        let value: MacRunRecoveryInspection = try execute(Query(conversation_id: conversationID,
-            expected_run_id: expectedRunID, assistant_message_id: assistantMessageID))
-        guard value.conversationID == conversationID, value.runID == expectedRunID,
-              value.assistantMessageID == assistantMessageID else {
+    func inspectRunRecovery(conversationID: String, expectedRunID: String, assistantMessageID: String) throws -> MacRunRecoveryInspection {
+        let value: MacRunRecoveryInspection = try executeRPC("inspect_run_recovery", [
+            "conversation_id": conversationID, "expected_run_id": expectedRunID, "assistant_message_id": assistantMessageID
+        ])
+        guard value.conversationID == conversationID, value.runID == expectedRunID, value.assistantMessageID == assistantMessageID else {
             throw MacApplicationServiceError.invalidResponse
         }
         return value
     }
 
-    func loadConversationWindow(
-        _ conversationID: String,
-        beforeOrdinal: Int64? = nil,
-        limit: Int = 64,
-        contentByteLimit: Int = 512_000
-    ) throws -> MacCanonicalConversationWindow {
-        let window: MacCanonicalConversationWindow = try execute(
-            LoadConversationWindowCommand(
-                type: "load_conversation_projection_window_v1",
-                conversationID: conversationID,
-                beforeOrdinal: beforeOrdinal,
-                limit: limit,
-                contentByteLimit: contentByteLimit
-            )
-        )
+    func loadConversationWindow(_ conversationID: String, beforeOrdinal: Int64? = nil, limit: Int = 64, contentByteLimit: Int = 512_000) throws -> MacCanonicalConversationWindow {
+        let window: MacCanonicalConversationWindow = try executeRPC("load_conversation_projection_window_v1", [
+            "conversation_id": conversationID, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "window_only": true
+        ])
         guard window.projection.conversationID == conversationID,
               !window.hasMore || (window.beforeOrdinal != nil && !window.projection.messages.isEmpty),
               beforeOrdinal == nil || !window.hasMore || window.beforeOrdinal! < beforeOrdinal! else {
@@ -2526,19 +1618,10 @@ nonisolated final class MacApplicationPort:
         return window
     }
 
-    func loadConversationWindowUpdate(
-        _ conversationID: String,
-        afterSequence: UInt64,
-        beforeOrdinal: Int64? = nil,
-        limit: Int = 64,
-        contentByteLimit: Int = 512_000
-    ) throws -> MacCanonicalConversationWindow? {
-        let window: MacCanonicalConversationWindow? = try execute(
-            LoadConversationWindowUpdateCommand(
-                conversationID: conversationID, beforeOrdinal: beforeOrdinal,
-                limit: limit, contentByteLimit: contentByteLimit, afterSequence: afterSequence
-            )
-        )
+    func loadConversationWindowUpdate(_ conversationID: String, afterSequence: UInt64, beforeOrdinal: Int64? = nil, limit: Int = 64, contentByteLimit: Int = 512_000) throws -> MacCanonicalConversationWindow? {
+        let window: MacCanonicalConversationWindow? = try executeRPC("load_conversation_projection_window_update_v1", [
+            "conversation_id": conversationID, "before_ordinal": beforeOrdinal, "limit": limit, "content_byte_limit": contentByteLimit, "after_sequence": afterSequence
+        ])
         guard let window else { return nil }
         guard window.projection.conversationID == conversationID,
               window.eventSequence > afterSequence,
@@ -2549,101 +1632,32 @@ nonisolated final class MacApplicationPort:
         return window
     }
 
-    private struct LoadConversationWindowUpdateCommand: Encodable {
-        let type = "load_conversation_projection_window_update_v1"
-        let conversationID: String
-        let beforeOrdinal: Int64?
-        let limit: Int
-        let contentByteLimit: Int
-        let afterSequence: UInt64
-
-        private enum CodingKeys: String, CodingKey {
-            case type, limit
-            case conversationID = "conversation_id"
-            case beforeOrdinal = "before_ordinal"
-            case contentByteLimit = "content_byte_limit"
-            case afterSequence = "after_sequence"
-        }
-    }
-
-    private struct LoadConversationWindowCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let beforeOrdinal: Int64?
-        let limit: Int
-        let contentByteLimit: Int
-        let windowOnly = true
-
-        private enum CodingKeys: String, CodingKey {
-            case type, limit
-            case conversationID = "conversation_id"
-            case beforeOrdinal = "before_ordinal"
-            case contentByteLimit = "content_byte_limit"
-            case windowOnly = "window_only"
-        }
-    }
-
-    func loadConversationSettings(_ conversationID: String) throws -> String? {
-        try executeOptional(LoadConversationCommand(
-            type: "load_conversation_settings",
-            conversationID: conversationID
-        ))
-    }
-
-    func loadConversationContextUsage(
-        _ conversationID: String
-    ) throws -> MacCanonicalConversationProjectionV1.ContextUsage {
-        try execute(LoadConversationCommand(
-            type: "load_conversation_context_usage_v1",
-            conversationID: conversationID
-        ))
+    func loadConversationContextUsage(_ conversationID: String) throws -> MacCanonicalConversationProjectionV1.ContextUsage {
+        try executeRPC("load_conversation_context_usage_v1", ["conversation_id": conversationID])
     }
 
     /// Durable user control; a stopped parent process is not an ownership gate.
     func requestOwnedTaskCancellation(conversationID: String, parentRunID: String, taskID: String) throws {
-        struct Owner: Encodable {
-            let parent_conversation_id: String
-            let parent_run_id: String
-            let task_id: String
-        }
-        struct Control: Encodable {
-            let type = "request_owned_cancellation"
-            let input: Owner
-            let now_ms: Int64
-        }
-        struct Command: Encodable { let type = "runtime_task"; let command: Control }
-        struct Receipt: Decodable {
-            let parent_conversation_id: String
-            let parent_run_id: String
-            let task_id: String
-            let cancel_requested: Bool
-            let terminal: Bool
-        }
-        let result: Receipt = try execute(Command(command: Control(input: Owner(
-            parent_conversation_id: conversationID, parent_run_id: parentRunID, task_id: taskID),
-            now_ms: Int64(Date().timeIntervalSince1970 * 1_000))))
+        struct Receipt: Decodable { let parent_conversation_id, parent_run_id, task_id: String; let cancel_requested, terminal: Bool }
+        let result: Receipt = try execute(AppleDomainEnvelope(type: "runtime_task", command: rpc("request_owned_cancellation", [
+            "input": DynamicCommand(["parent_conversation_id": conversationID, "parent_run_id": parentRunID, "task_id": taskID]),
+            "now_ms": Int64(Date().timeIntervalSince1970 * 1_000)
+        ])))
         guard result.parent_conversation_id == conversationID, result.parent_run_id == parentRunID,
               result.task_id == taskID, result.cancel_requested || result.terminal else {
             throw MacApplicationPortError.invalidResponse
         }
     }
 
-    func taskGuidanceTransport(path: String, payload: Data,
-        conversationID: String, parentRunID: String, coreSessionID: String? = nil
-    ) throws -> Data {
+    func taskGuidanceTransport(path: String, payload: Data, conversationID: String, parentRunID: String, coreSessionID: String? = nil) throws -> Data {
         let intent = try JSONDecoder().decode(AppleTaskGuidanceIntent.self, from: payload)
         struct Projection: Decodable {
-            let coreSessionID: String
-            let taskProjection: AgentCoreTaskProjection
-            enum CodingKeys: String, CodingKey {
-                case coreSessionID = "core_session_id", taskProjection = "task_projection"
-            }
+            let core_session_id: String; let task_projection: AgentCoreTaskProjection
         }
-        let projection: Projection = try execute(LoadConversationCommand(
-            type: "load_conversation_task_projection_v1", conversationID: conversationID))
-        guard coreSessionID == nil || projection.coreSessionID == coreSessionID,
-              let task = projection.taskProjection.tasks[intent.taskId],
-              task.ownerSessionId == projection.coreSessionID else {
+        let projection: Projection = try executeRPC("load_conversation_task_projection_v1", ["conversation_id": conversationID])
+        guard coreSessionID == nil || projection.core_session_id == coreSessionID,
+              let task = projection.task_projection.tasks[intent.taskId],
+              task.ownerSessionId == projection.core_session_id else {
             throw AppleTaskGuidanceOutbox.Failure.invalidOwner
         }
         return try AppleTaskGuidanceCoreTransport.exchange(path: path, payload: payload,
@@ -2655,38 +1669,23 @@ nonisolated final class MacApplicationPort:
     }
 
     func loadSessionProjection(_ conversationID: String) throws -> MacCanonicalSessionProjection? {
-        try execute(LoadConversationCommand(
-            type: "load_session_projection",
-            conversationID: conversationID
-        ))
+        try executeRPC("load_session_projection", ["conversation_id": conversationID])
     }
 
     func loadPermissionProjection(_ conversationID: String, runID: String) throws -> MacCorePermissionProjection? {
-        struct Scope: Encodable { let type = "current_run" }
-        struct Command: Encodable {
-            let type = "load_conversation_permission_projection_v1"
-            let conversation_id: String
-            let run_id: String
-            let scope = Scope()
-        }
         struct Response: Decodable {
-            let conversation_id: String
-            let run_id: String
-            let session_id: String
-            let active_turn_id: String?
-            let event_cursor: UInt64
-            let permission_projection_revision: UInt64
-            let permissions: MacCorePermissionProjection
+            let conversation_id, run_id, session_id: String; let active_turn_id: String?
+            let event_cursor, permission_projection_revision: UInt64; let permissions: MacCorePermissionProjection
         }
-        guard let response: Response = try executeOptional(Command(conversation_id: conversationID, run_id: runID)) else { return nil }
+        guard let response: Response = try executeOptionalRPC("load_conversation_permission_projection_v1", [
+            "conversation_id": conversationID, "run_id": runID, "scope": AppleTypedCommand(type: "current_run")
+        ]) else { return nil }
         guard response.conversation_id == conversationID, response.run_id == runID,
-              !response.session_id.isEmpty,
-              response.permission_projection_revision == response.permissions.revision else {
+              !response.session_id.isEmpty, response.permission_projection_revision == response.permissions.revision else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Permission projection has another Run owner"))
         }
         if let policy = response.permissions.activePolicy {
-            guard policy.runID == runID, response.active_turn_id == runID,
-                  policy.configurationRevision > 0 else {
+            guard policy.runID == runID, response.active_turn_id == runID, policy.configurationRevision > 0 else {
                 throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Active permission policy has another Run owner or invalid revision"))
             }
         }
@@ -2699,190 +1698,81 @@ nonisolated final class MacApplicationPort:
             scope: .init(type: rootsOnly ? "root_conversations" : "conversations", conversationID: nil),
             page: nil
         )
-        let data = try Self.makeEncoder().encode(command)
-        let response = try serviceClient.execute(commandData: data)
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(command))
         if let snapshot = try? Self.makeDecoder().decode(ConversationListProjectionSnapshot.self, from: response) {
-            return snapshot.records.compactMap { record in
-                guard record.entityType == "conversation_summary" else { return nil }
-                return record.payload
-            }
+            return snapshot.records.compactMap { $0.entityType == "conversation_summary" ? $0.payload : nil }
         }
-        return try AppleApplicationJSONCodec.decodeListResponse(
-            response,
-            wrapperKeys: ["conversations", "sessions", "items", "records"]
-        )
+        return try AppleApplicationJSONCodec.decodeListResponse(response, wrapperKeys: ["conversations", "sessions", "items", "records"])
     }
 
-    func renameConversation(_ conversationID: String, title: String, source: MacConversationTitleSource = .user,
-                            expectedRevision: UInt64? = nil, updatedAtMs: Int64) throws -> Bool {
-        let command = RenameConversationCommand(
-            type: "rename_conversation",
-            conversationID: conversationID,
-            title: title,
-            titleSource: source,
-            updatedAtMs: updatedAtMs
-        )
-        return try executeBool(command, expectedRevision: expectedRevision)
+    func renameConversation(_ conversationID: String, title: String, source: MacConversationTitleSource = .user, expectedRevision: UInt64? = nil, updatedAtMs: Int64) throws -> Bool {
+        try executeBool(rpc("rename_conversation", [
+            "conversation_id": conversationID, "title": title, "title_source": source, "updated_at_ms": updatedAtMs
+        ]), expectedRevision: expectedRevision)
     }
 
     func deleteConversation(_ conversationID: String) throws -> Bool {
-        try executeBool(LoadConversationCommand(
-            type: "delete_conversation",
-            conversationID: conversationID
-        ))
+        try executeBool(rpc("delete_conversation", ["conversation_id": conversationID]))
     }
 
-    func upsertPermissionGrant(
-        _ input: MacCanonicalPermissionGrantInput
-    ) throws -> MacCanonicalPermissionGrant {
-        struct Envelope: Decodable {
-            let grant: MacCanonicalPermissionGrant
-        }
-        let data = try Self.makeEncoder().encode(Command(type: "upsert_permission_grant", input: input))
-        let response = try serviceClient.execute(commandData: data)
+    func upsertPermissionGrant(_ input: MacCanonicalPermissionGrantInput) throws -> MacCanonicalPermissionGrant {
+        struct Envelope: Decodable { let grant: MacCanonicalPermissionGrant }
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(Command(type: "upsert_permission_grant", input: input)))
         let decoder = Self.makeDecoder()
-        if let wrapped = try? decoder.decode(Envelope.self, from: response) {
-            return wrapped.grant
-        }
-        return try decoder.decode(MacCanonicalPermissionGrant.self, from: response)
+        return try (try? decoder.decode(Envelope.self, from: response))?.grant ?? decoder.decode(MacCanonicalPermissionGrant.self, from: response)
     }
 
-    func effectivePermissionRules(
-        conversationID: String?,
-        hostID: String?
-    ) throws -> MacCanonicalPermissionRuleSet {
-        try execute(MacEffectivePermissionGrantsCommand(
-            type: "effective_permission_grants",
-            conversationID: conversationID,
-            hostID: hostID
-        ))
+    func effectivePermissionRules(conversationID: String?, hostID: String?) throws -> MacCanonicalPermissionRuleSet {
+        try executeRPC("effective_permission_grants", ["conversation_id": conversationID, "host_id": hostID])
     }
 
     func revokePermissionGrant(_ id: String, revokedAtMs: Int64) throws -> Bool {
-        struct Envelope: Decodable {
-            let revoked: Bool
-        }
-        let data = try Self.makeEncoder().encode(
-            MacRevokePermissionGrantCommand(
-                type: "revoke_permission_grant",
-                id: id,
-                revokedAtMs: revokedAtMs
-            )
-        )
-        let response = try serviceClient.execute(commandData: data)
-        let decoder = Self.makeDecoder()
-        if let wrapped = try? decoder.decode(Envelope.self, from: response) {
-            return wrapped.revoked
-        }
-        return try decoder.decode(Bool.self, from: response)
+        struct Envelope: Decodable { let revoked: Bool }
+        let response: Envelope = try executeRPC("revoke_permission_grant", ["id": id, "revoked_at_ms": revokedAtMs])
+        return response.revoked
     }
 
     /// Application owns reasoning admission. The native client supplies frozen
     /// route facts and never substitutes a local result when the service fails.
     func resolveReasoning(
-        declaration: MacReasoningConfiguration?,
-        wireProtocol: MacModelWireProtocol,
-        outputLimit: Int,
-        supportsReasoning: Bool,
-        requested: MacCanonicalJSONValue,
-        tier: String?
+        declaration: MacReasoningConfiguration?, wireProtocol: MacModelWireProtocol, outputLimit: Int,
+        supportsReasoning: Bool, requested: MacCanonicalJSONValue, tier: String?
     ) throws -> MacCanonicalJSONValue {
-        struct Resolve: Encodable {
-            let type = "resolve_model_reasoning"
-            let declaration: MacCanonicalJSONValue
-            let wireProtocol: String
-            let outputLimit: Int
-            let supportsReasoning: Bool
-            let requested: MacCanonicalJSONValue
-            let tier: String?
-            enum CodingKeys: String, CodingKey {
-                case type, declaration, requested, tier
-                case wireProtocol = "protocol"
-                case outputLimit = "output_limit"
-                case supportsReasoning = "supports_reasoning"
-            }
-        }
-        struct Resolution: Decodable {
-            let selection: MacCanonicalJSONValue
-        }
-        let declarationValue: MacCanonicalJSONValue
-        if let declaration {
-            declarationValue = try JSONDecoder().decode(
-                MacCanonicalJSONValue.self, from: JSONEncoder().encode(declaration)
-            )
-        } else {
-            declarationValue = .null
-        }
-        let response: Resolution = try execute(Resolve(
-            declaration: declarationValue,
-            wireProtocol: wireProtocol.rawValue,
-            outputLimit: outputLimit,
-            supportsReasoning: supportsReasoning,
-            requested: requested,
-            tier: tier
-        ))
+        struct Resolution: Decodable { let selection: MacCanonicalJSONValue }
+        let declarationValue: MacCanonicalJSONValue = try declaration.map {
+            try JSONDecoder().decode(MacCanonicalJSONValue.self, from: JSONEncoder().encode($0))
+        } ?? .null
+        let response: Resolution = try executeRPC("resolve_model_reasoning", [
+            "declaration": declarationValue, "protocol": wireProtocol.rawValue, "output_limit": outputLimit,
+            "supports_reasoning": supportsReasoning, "requested": requested, "tier": tier
+        ])
         return response.selection
     }
 
     func configureModelParameters(_ input: MacCanonicalModelProfile, expectedRevision: UInt64) throws -> UInt64 {
-        let data = try Self.makeEncoder().encode(AppleDomainEnvelope.model(
-            Command(type: "configure_parameters", input: input)
-        ))
+        let data = try Self.makeEncoder().encode(AppleDomainEnvelope.model(Command(type: "configure_parameters", input: input)))
         var revision: UInt64?
-        _ = try serviceClient.execute(commandData: data, expectedRevision: expectedRevision,
-                                      onCommittedRevision: { revision = $0 })
+        _ = try serviceClient.execute(commandData: data, expectedRevision: expectedRevision, onCommittedRevision: { revision = $0 })
         guard let revision else { throw MacApplicationServiceError.invalidResponse }
         return revision
     }
 
-    func replaceModelProfiles(
-        provider: String,
-        runtime: String,
-        profiles: [MacCanonicalModelProfile],
-        updatedAtMs: Int64,
-        expectedRevisions: [String: Int64]
-    ) throws {
-        struct Replacement: Encodable {
-            let type = "replace_profiles"
-            let provider: String
-            let runtime: String
-            let profiles: [MacCanonicalModelProfile]
-            let updatedAtMs: Int64
-            let expectedRevisions: [String: Int64]
-
-            enum CodingKeys: String, CodingKey {
-                case type, provider, runtime, profiles
-                case updatedAtMs = "updated_at_ms"
-                case expectedRevisions = "expected_revisions"
-            }
-        }
-        let _: MacCanonicalJSONValue = try execute(AppleDomainEnvelope.model(Replacement(
-            provider: provider, runtime: runtime, profiles: profiles, updatedAtMs: updatedAtMs,
-            expectedRevisions: expectedRevisions
-        )))
+    func replaceModelProfiles(provider: String, runtime: String, profiles: [MacCanonicalModelProfile], updatedAtMs: Int64, expectedRevisions: [String: Int64]) throws {
+        let _: MacCanonicalJSONValue = try execute(AppleDomainEnvelope.model(rpc("replace_profiles", [
+            "provider": provider, "runtime": runtime, "profiles": profiles, "updated_at_ms": updatedAtMs, "expected_revisions": expectedRevisions
+        ])))
     }
 
     func reportModelRuntime(_ input: MacCanonicalModelRuntime) throws {
         let _: MacCanonicalJSONValue = try execute(AppleDomainEnvelope.model(Command(type: "report_runtime", input: input)))
     }
 
-    func modelRuntime(hostID: String) throws -> MacCanonicalModelRuntime? {
-        try executeOptional(AppleDomainEnvelope.model(ModelRuntimeCommand(type: "get_runtime", hostID: hostID)))
-    }
-
     func conversationPlan(_ conversationID: String) throws -> MacCanonicalConversationPlan? {
-        try executeOptional(AppleDomainEnvelope.conversationPlan(LoadConversationCommand(
-            type: "get",
-            conversationID: conversationID
-        )))
+        try executeOptional(AppleDomainEnvelope.conversationPlan(rpc("get", ["conversation_id": conversationID])))
     }
 
     func synchronizeBuiltInSkills(_ inputs: [MacCanonicalSkillInput]) throws -> [AppleCanonicalSkillEditor] {
-        struct Payload: Encodable {
-            let type = "synchronize_built_ins"
-            let inputs: [MacCanonicalSkillInput]
-        }
-        return try execute(AppleDomainEnvelope.skill(Payload(inputs: inputs)))
+        try execute(AppleDomainEnvelope.skill(rpc("synchronize_built_ins", ["inputs": inputs])))
     }
 
     func createUserSkill(_ input: MacCanonicalSkillInput) throws -> AppleCanonicalSkillEditor {
@@ -2904,176 +1794,91 @@ nonisolated final class MacApplicationPort:
         )))
     }
 
-    func restoreBuiltInSkills(
-        _ expected: [AppleCanonicalSkillEditor], visibilityRevision: Int64?, updatedAtMs: Int64
-    ) throws -> [AppleCanonicalSkillEditor] {
-        struct Payload: Encodable {
-            let type = "restore_built_ins"
-            let expectedRevisions: [String: Int64]
-            let expectedVisibilityRevision: Int64?
-            let updatedAtMs: Int64
-        }
+    func restoreBuiltInSkills(_ expected: [AppleCanonicalSkillEditor], visibilityRevision: Int64?, updatedAtMs: Int64) throws -> [AppleCanonicalSkillEditor] {
         var revisions: [String: Int64] = [:]
         for snapshot in expected {
             guard revisions.updateValue(snapshot.revision, forKey: snapshot.record.id) == nil else {
-                throw NSError(domain: "Nola.SkillCommand", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Duplicate Skill identity in restore command: \(snapshot.record.id)"
-                ])
+                throw NSError(domain: "Nola.SkillCommand", code: 1, userInfo: [NSLocalizedDescriptionKey: "Duplicate Skill identity in restore command: \(snapshot.record.id)"])
             }
         }
-        return try execute(AppleDomainEnvelope.skill(Payload(
-            expectedRevisions: revisions, expectedVisibilityRevision: visibilityRevision,
-            updatedAtMs: updatedAtMs
-        )))
+        return try execute(AppleDomainEnvelope.skill(rpc("restore_built_ins", [
+            "expected_revisions": revisions, "expected_visibility_revision": visibilityRevision, "updated_at_ms": updatedAtMs
+        ])))
     }
 
-    func removeBuiltInSkill(
-        _ expected: AppleCanonicalSkillEditor, visibilityRevision: Int64?, updatedAtMs: Int64
-    ) throws -> AppleCanonicalSkillEditor {
-        struct Payload: Encodable {
-            let type = "remove_built_in"
-            let id: String
-            let expectedRevision: Int64
-            let expectedVisibilityRevision: Int64?
-            let updatedAtMs: Int64
-        }
-        return try execute(AppleDomainEnvelope.skill(Payload(
-            id: expected.record.id, expectedRevision: expected.revision,
-            expectedVisibilityRevision: visibilityRevision, updatedAtMs: updatedAtMs
-        )))
+    func removeBuiltInSkill(_ expected: AppleCanonicalSkillEditor, visibilityRevision: Int64?, updatedAtMs: Int64) throws -> AppleCanonicalSkillEditor {
+        try execute(AppleDomainEnvelope.skill(rpc("remove_built_in", [
+            "id": expected.record.id, "expected_revision": expected.revision, "expected_visibility_revision": visibilityRevision, "updated_at_ms": updatedAtMs
+        ])))
     }
 
-    func searchGitHubSkills(
-        query: String,
-        limit: Int = 10,
-        cancellation: MacApplicationQueryCancellation? = nil
-    ) throws -> [MacGitHubSkillSearchResult] {
+    func searchGitHubSkills(query: String, limit: Int = 10, cancellation: MacApplicationQueryCancellation? = nil) throws -> [MacGitHubSkillSearchResult] {
         try serviceClient.searchGitHubSkills(query: query, limit: limit, queryCancellation: cancellation)
     }
 
-    func installGitHubSkill(
-        source: String,
-        skillPath: String? = nil,
-        ref: String? = nil,
-        name: String? = nil
-    ) throws -> MacGitHubSkillInstallResult {
+    func installGitHubSkill(source: String, skillPath: String? = nil, ref: String? = nil, name: String? = nil) throws -> MacGitHubSkillInstallResult {
         try serviceClient.installGitHubSkill(source: source, skillPath: skillPath, ref: ref, name: name)
     }
 
     func createMCPServer(_ input: MacCanonicalMCPServerInput) throws -> MacCanonicalMCPServer {
         try execute(AppleDomainEnvelope.mcp(AppleMCPWriteCommand(
             type: "create", id: input.id, displayName: input.displayName, enabled: input.enabled,
-            configurationJSON: input.configurationJSON, expectedRevision: nil,
-            createdAtMs: input.createdAtMs, updatedAtMs: nil
+            configurationJSON: input.configurationJSON, expectedRevision: nil, createdAtMs: input.createdAtMs, updatedAtMs: nil
         )))
     }
 
-    func configureMCPServer(
-        _ expected: MacCanonicalMCPServer,
-        displayName: String,
-        enabled: Bool,
-        configurationJSON: String,
-        updatedAtMs: Int64
-    ) throws -> MacCanonicalMCPServer {
+    func configureMCPServer(_ expected: MacCanonicalMCPServer, displayName: String, enabled: Bool, configurationJSON: String, updatedAtMs: Int64) throws -> MacCanonicalMCPServer {
         try execute(AppleDomainEnvelope.mcp(AppleMCPWriteCommand(
             type: "configure", id: expected.id, displayName: displayName, enabled: enabled,
-            configurationJSON: configurationJSON, expectedRevision: expected.revision,
-            createdAtMs: nil, updatedAtMs: updatedAtMs
+            configurationJSON: configurationJSON, expectedRevision: expected.revision, createdAtMs: nil, updatedAtMs: updatedAtMs
         )))
     }
 
-    func upsertAutomation(
-        _ input: MacCanonicalAutomationInput
-    ) throws -> MacCanonicalAutomation {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "definition",
-            command: Command(type: "upsert", input: input)
-        )))
+    func upsertAutomation(_ input: MacCanonicalAutomationInput) throws -> MacCanonicalAutomation {
+        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: Command(type: "upsert", input: input))))
     }
 
-    func reconcileAutomations(
-        _ input: MacCanonicalReconcileAutomationsInput
-    ) throws -> [MacCanonicalAutomation] {
-        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(
-            type: "definition",
-            command: ReconcileAutomationsCommand(
-                type: "reconcile", inputs: input.inputs, scheduleFormats: ["nola.mac.automation.v1"], reconciledAtMs: input.reconciledAtMs
-            )
-        )))
+    func reconcileAutomations(_ input: MacCanonicalReconcileAutomationsInput) throws -> [MacCanonicalAutomation] {
+        try execute(AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: rpc("reconcile", [
+            "inputs": input.inputs, "schedule_formats": ["nola.mac.automation.v1"], "reconciled_at_ms": input.reconciledAtMs
+        ]))))
     }
 
     func listAutomations() throws -> [MacCanonicalAutomation] {
         try executeList(
-            AutomationCommandEnvelope(command: AutomationObjectCommand(
-                type: "definition", command: AppleTypedCommand(type: "list")
-            )),
+            AutomationCommandEnvelope(command: AutomationObjectCommand(type: "definition", command: AppleTypedCommand(type: "list"))),
             wrapperKeys: ["automations", "definitions", "items", "records"]
         )
     }
 
-    func recordDataSourceValidationSuccess(
-        id: String,
-        validationToken: String,
-        contract: MacDataSourceContract,
-        recordedAtMs: Int64
-    ) throws -> MacCanonicalDataSource {
+    func recordDataSourceValidationSuccess(id: String, validationToken: String, contract: MacDataSourceContract, recordedAtMs: Int64) throws -> MacCanonicalDataSource {
         try execute(AppleDomainEnvelope.dataSource(AppleRecordDataSourceValidationCommand(
-            id: id,
-            validationToken: validationToken,
-            result: AppleDataSourceValidationSuccess(contract: contract.coreContractJSON),
-            recordedAtMs: recordedAtMs
+            id: id, validationToken: validationToken, result: AppleDataSourceValidationSuccess(contract: contract.coreContractJSON), recordedAtMs: recordedAtMs
         )))
     }
 
-    func recordDataSourceValidationFailure(
-        id: String,
-        validationToken: String,
-        code: String,
-        diagnostic: String,
-        recordedAtMs: Int64
-    ) throws -> MacCanonicalDataSource {
+    func recordDataSourceValidationFailure(id: String, validationToken: String, code: String, diagnostic: String, recordedAtMs: Int64) throws -> MacCanonicalDataSource {
         try execute(AppleDomainEnvelope.dataSource(AppleRecordDataSourceValidationCommand(
-            id: id,
-            validationToken: validationToken,
-            result: AppleDataSourceValidationFailure(code: code, diagnostic: diagnostic),
-            recordedAtMs: recordedAtMs
+            id: id, validationToken: validationToken, result: AppleDataSourceValidationFailure(code: code, diagnostic: diagnostic), recordedAtMs: recordedAtMs
         )))
     }
 
     func resolveDataSources(conversationID: String?, disclosesToCloud: Bool) throws -> [MacConversationSourceSelection] {
-        struct Resolve: Encodable {
-            let type = "resolve_for_conversation"
-            let conversationID: String?
-            let disclosesToCloud: Bool
-        }
-        return try execute(AppleDomainEnvelope.dataSource(Resolve(
-            conversationID: conversationID, disclosesToCloud: disclosesToCloud)))
+        try execute(AppleDomainEnvelope.dataSource(rpc("resolve_for_conversation", [
+            "conversation_id": conversationID, "discloses_to_cloud": disclosesToCloud
+        ])))
     }
 
-    func setDataSourceOverride(
-        conversationID: String,
-        sourceID: String,
-        value: MacCanonicalDataSourceOverride,
-        updatedAtMs: Int64
-    ) throws -> Bool {
-        try executeBool(AppleDomainEnvelope.dataSource(SetDataSourceOverrideCommand(
-            type: "set_conversation_override",
-            conversationID: conversationID,
-            sourceID: sourceID,
-            value: value,
-            updatedAtMs: updatedAtMs
-        )))
+    func setDataSourceOverride(conversationID: String, sourceID: String, value: MacCanonicalDataSourceOverride, updatedAtMs: Int64) throws -> Bool {
+        try executeBool(AppleDomainEnvelope.dataSource(rpc("set_conversation_override", [
+            "conversation_id": conversationID, "source_id": sourceID, "value": value, "updated_at_ms": updatedAtMs
+        ])))
     }
 
-    func dataSourceOverride(
-        conversationID: String,
-        sourceID: String
-    ) throws -> MacCanonicalDataSourceOverride {
-        try execute(AppleDomainEnvelope.dataSource(GetDataSourceOverrideCommand(
-            type: "get_conversation_override",
-            conversationID: conversationID,
-            sourceID: sourceID
-        )))
+    func dataSourceOverride(conversationID: String, sourceID: String) throws -> MacCanonicalDataSourceOverride {
+        try execute(AppleDomainEnvelope.dataSource(rpc("get_conversation_override", [
+            "conversation_id": conversationID, "source_id": sourceID
+        ])))
     }
 
     func appendDataSourceUsage(_ input: MacCanonicalDataSourceUsageInput) throws -> Bool {
@@ -3081,73 +1886,50 @@ nonisolated final class MacApplicationPort:
     }
 
     func listDataSourceUsage(limit: Int = 500) throws -> [MacCanonicalDataSourceUsageInput] {
-        try executeList(
-            AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: max(1, limit))),
-            wrapperKeys: ["usage", "items", "records"]
-        )
+        try executeList(AppleDomainEnvelope.dataSource(AppleLimitCommand(type: "list_usage", limit: max(1, limit))), wrapperKeys: ["usage", "items", "records"])
     }
 
-    func resolveChatModel(
-        intent: MacChatModelIntent,
-        defaultValueJSON: String?,
-        candidates: [MacChatModelCandidate]
-    ) throws -> MacChatModelResolution {
-        struct Resolve: Encodable {
-            let type = "resolve_chat_model"
-            let intent: MacChatModelIntent
-            let defaultValueJSON: String?
-            let candidates: [MacChatModelCandidate]
-        }
-        return try execute(Resolve(intent: intent, defaultValueJSON: defaultValueJSON, candidates: candidates))
+    func resolveChatModel(intent: MacChatModelIntent, defaultValueJSON: String?, candidates: [MacChatModelCandidate]) throws -> MacChatModelResolution {
+        try executeRPC("resolve_chat_model", ["intent": intent, "default_value_json": defaultValueJSON, "candidates": candidates])
     }
 
     func prepareRemoteSubmission(_ input: MacPrepareRemoteSubmissionInput) throws -> MacRemoteSubmissionIntent {
         try execute(Command(type: "prepare_remote_submission", input: input))
     }
     func bindRemoteSubmissionRequest(identity: MacRemoteSubmissionIdentity, request: MacCanonicalJSONValue) throws -> MacRemoteSubmissionIntent {
-        struct BindCommand: Encodable { let type = "bind_remote_submission_request"; let identity: MacRemoteSubmissionIdentity; let request: MacCanonicalJSONValue }
-        return try execute(BindCommand(identity: identity, request: request))
+        try executeRPC("bind_remote_submission_request", ["identity": identity, "request": request])
     }
     func remoteSubmissionIntent(conversationID: String) throws -> MacRemoteSubmissionIntent? {
-        try executeOptional(LoadConversationCommand(type: "read_remote_submission_intent", conversationID: conversationID))
+        try executeOptionalRPC("read_remote_submission_intent", ["conversation_id": conversationID])
     }
     func remoteSubmissionRequest(identity: MacRemoteSubmissionIdentity, digest: String) throws -> MacCanonicalJSONValue {
-        struct RequestCommand: Encodable { let type = "read_remote_submission_request"; let identity: MacRemoteSubmissionIdentity; let request_digest: String }
-        return try execute(RequestCommand(identity: identity, request_digest: digest))
+        try executeRPC("read_remote_submission_request", ["identity": identity, "request_digest": digest])
     }
     func acceptRemoteSubmissionReceipt(_ receipt: MacSourceSubmissionReceipt) throws -> MacRemoteSubmissionIntent {
-        struct ReceiptCommand: Encodable { let type = "accept_remote_submission_receipt"; let receipt: MacSourceSubmissionReceipt }
-        return try execute(ReceiptCommand(receipt: receipt))
+        try executeRPC("accept_remote_submission_receipt", ["receipt": receipt])
     }
     func abandonPreparedRemoteSubmission(_ identity: MacRemoteSubmissionIdentity) throws -> MacRemoteSubmissionIntent {
-        struct AbandonCommand: Encodable { let type = "abandon_prepared_remote_submission"; let identity: MacRemoteSubmissionIdentity }
-        return try execute(AbandonCommand(identity: identity))
+        try executeRPC("abandon_prepared_remote_submission", ["identity": identity])
     }
     func adoptObservedRemoteRun(_ receipt: MacSourceSubmissionReceipt) throws {
-        struct AdoptCommand: Encodable { let type = "adopt_observed_remote_run"; let receipt: MacSourceSubmissionReceipt }
-        let _: MacCanonicalJSONValue = try execute(AdoptCommand(receipt: receipt))
+        let _: MacCanonicalJSONValue = try executeRPC("adopt_observed_remote_run", ["receipt": receipt])
     }
 
     /// Questions are canonical Run state, not a live subprocess rendezvous.
     func openUserInputWaits(conversationID: String) throws -> [MacRemoteUserInputRequest] {
-        let command: [String: Any] = ["type": "list_open_user_input_waits",
-                                     "conversation_id": conversationID]
-        let data = try JSONSerialization.data(withJSONObject: command)
-        let response = try serviceClient.execute(commandData: data)
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(rpc("list_open_user_input_waits", ["conversation_id": conversationID])))
         guard let records = try JSONSerialization.jsonObject(with: response) as? [[String: Any]] else {
             throw MacApplicationServiceError.invalidResponse
         }
         return try records.map { record in
-            guard let wait = MacRemoteUserInputRequest(object: record), wait.isOpen,
-                  wait.conversationID == conversationID else {
+            guard let wait = MacRemoteUserInputRequest(object: record), wait.isOpen, wait.conversationID == conversationID else {
                 throw MacApplicationServiceError.invalidResponse
             }
             return wait
         }
     }
 
-    func respondToUserInputWait(_ request: MacRemoteUserInputRequest, commandID: String,
-                               answers: [MacUserInputAnswer], decline: Bool) throws -> MacUserInputWaitReceipt {
+    func respondToUserInputWait(_ request: MacRemoteUserInputRequest, commandID: String, answers: [MacUserInputAnswer], decline: Bool) throws -> MacUserInputWaitReceipt {
         let response: [String: Any] = decline
             ? ["type": "decline", "reason": NSNull()]
             : ["type": "answers", "answers": answers.map(\.object)]
@@ -3156,18 +1938,14 @@ nonisolated final class MacApplicationPort:
             "input": ["conversation_id": request.conversationID, "run_id": request.runID,
                       "committed_at_ms": Int64(Date().timeIntervalSince1970 * 1_000),
                       "response": ["command_id": commandID, "wait_id": request.id,
-                                   "expected_revision": request.revision,
-                                   "response_schema_digest": request.schemaDigest,
-                                   "response": response]],
+                                   "expected_revision": request.revision, "response_schema_digest": request.schemaDigest, "response": response]],
         ]
-        let data = try JSONSerialization.data(withJSONObject: command)
-        let result = try serviceClient.execute(commandData: data)
+        let result = try serviceClient.execute(commandData: JSONSerialization.data(withJSONObject: command))
         guard let object = try JSONSerialization.jsonObject(with: result) as? [String: Any],
               let type = object["type"] as? String, ["applied", "replay", "conflict"].contains(type),
               let record = object["wait"] as? [String: Any],
               let wait = MacRemoteUserInputRequest(object: record),
-              wait.id == request.id, wait.runID == request.runID,
-              wait.conversationID == request.conversationID else {
+              wait.id == request.id, wait.runID == request.runID, wait.conversationID == request.conversationID else {
             throw MacApplicationServiceError.invalidResponse
         }
         let resumePolicy = object["resume_policy"] as? String
@@ -3181,12 +1959,10 @@ nonisolated final class MacApplicationPort:
     /// Observation only: the Host still claims the FIFO head and validates
     /// idle admission transactionally before it can execute this input.
     func idleQueuedUserCommand(conversationID: String, nowMS: Int64) throws -> MacUIQueueHead? {
-        struct ActiveQuery: Encodable { let type = "active_run"; let conversation_id: String }
         struct Active: Decodable { let run_id: String }
-        let active: Active? = try execute(ActiveQuery(conversation_id: conversationID))
+        let active: Active? = try executeRPC("active_run", ["conversation_id": conversationID])
         guard active == nil else { return nil }
-        struct HeadQuery: Encodable { let type = "peek_agent_command"; let session_id: String }
-        let head: MacUIQueueHead? = try execute(HeadQuery(session_id: conversationID))
+        let head: MacUIQueueHead? = try executeRPC("peek_agent_command", ["session_id": conversationID])
         guard let head, head.kind == "user_input",
               head.user_message_id == "ui:\(head.command_id):user",
               head.lease_until_ms.map({ $0 <= nowMS }) ?? true else { return nil }
@@ -3195,8 +1971,7 @@ nonisolated final class MacApplicationPort:
 
     func submitUIInteraction(_ input: AppleUISubmission<MacCanonicalJSONValue>) throws -> AppleUIInteractionReceipt<MacCanonicalJSONValue> {
         let requestID = "ui-interaction:\(input.interaction.identity.owner.conversation_id):\(input.submission_id)"
-        let response = try serviceClient.execute(
-            commandData: JSONEncoder().encode(AppleUISubmitCommand(input: input)), requestID: requestID)
+        let response = try serviceClient.execute(commandData: JSONEncoder().encode(AppleUISubmitCommand(input: input)), requestID: requestID)
         return try JSONDecoder().decode(AppleUIInteractionReceipt<MacCanonicalJSONValue>.self, from: response)
     }
 
@@ -3209,7 +1984,7 @@ nonisolated final class MacApplicationPort:
     }
 
     func loadPreparedEditedResend(_ conversationID: String) throws -> ApplePreparedEditedResend<MacCanonicalJSONValue>? {
-        try executeOptional(LoadConversationCommand(type: "load_prepared_edited_resend", conversationID: conversationID))
+        try executeOptionalRPC("load_prepared_edited_resend", ["conversation_id": conversationID])
     }
 
     func resumePendingExpertAdmission<Result: Decodable>(_ input: AppleAdmitExpertConversationMessage) throws -> Result? {
@@ -3222,9 +1997,6 @@ nonisolated final class MacApplicationPort:
 
     func expertMessageSource(conversationID: String, messageID: String) throws -> AppleExpertMessageManifest<MacCanonicalJSONValue>? {
         try executeExpertHost(.loadManifest(conversationID: conversationID, messageID: messageID, authority: .local()))
-    }
-    func prepareExpertResend(_ input: ApplePrepareEditedResend) throws -> ApplePreparedExpertResend<MacCanonicalJSONValue> {
-        try executeExpertHost(.prepareResend(input: input, authority: .local()))
     }
     func loadPreparedExpertResend(_ conversationID: String) throws -> ApplePreparedExpertResend<MacCanonicalJSONValue>? {
         try executeExpertHost(.loadPreparedResend(conversationID: conversationID, authority: .local()))
@@ -3240,12 +2012,9 @@ nonisolated final class MacApplicationPort:
         try serviceClient.execute(commandData: data)
     }
     func activityDetail(_ entry: AppleActivityEntry) throws -> AppleActivityDetail? {
-        struct DetailCommand: Encodable {
-            let type = "load_activity_detail"
-            let conversation_id: String; let run_id: String; let assistant_message_id: String
-        }
-        return try execute(DetailCommand(conversation_id: entry.conversation_id,
-            run_id: entry.run_id, assistant_message_id: entry.assistant_message_id))
+        try executeRPC("load_activity_detail", [
+            "conversation_id": entry.conversation_id, "run_id": entry.run_id, "assistant_message_id": entry.assistant_message_id
+        ])
     }
 
     func listPluginPages() throws -> [MacPluginPageSummary] {
@@ -3253,61 +2022,28 @@ nonisolated final class MacApplicationPort:
     }
 
     func readPluginPageDocument(id: String) throws -> MacPluginPageDocument {
-        struct Command: Encodable {
-            let type = "plugin_page_read"
-            let id: String
-        }
-        return try execute(Command(id: id))
+        try executeRPC("plugin_page_read", ["id": id])
     }
 
     func patchPluginPageSidebar(id: String, pinned: Bool?, order: Int?) throws {
-        struct Command: Encodable {
-            let type = "plugin_page_sidebar_patch"
-            let id: String
-            let pinned: Bool?
-            let order: Int?
-        }
-        _ = try executeBool(Command(id: id, pinned: pinned, order: order))
+        _ = try executeBool(rpc("plugin_page_sidebar_patch", ["id": id, "pinned": pinned, "order": order]))
     }
 
     func pluginStorageGet(pluginID: String, key: String) throws -> String? {
-        struct Command: Encodable {
-            let type = "plugin_storage_get"
-            let plugin_id: String
-            let key: String
-        }
-        struct Envelope: Decodable {
-            let value: String?
-        }
-        let data = try Self.makeEncoder().encode(Command(plugin_id: pluginID, key: key))
-        let response = try serviceClient.execute(commandData: data)
+        struct Envelope: Decodable { let value: String? }
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(rpc("plugin_storage_get", ["plugin_id": pluginID, "key": key])))
         let decoder = Self.makeDecoder()
-        if let envelope = try? decoder.decode(Envelope.self, from: response) {
-            return envelope.value
-        }
-        if let rawValue = try? decoder.decode(String?.self, from: response) {
-            return rawValue
-        }
+        if let envelope = try? decoder.decode(Envelope.self, from: response) { return envelope.value }
+        if let rawValue = try? decoder.decode(String?.self, from: response) { return rawValue }
         return nil
     }
 
     func pluginStorageSet(pluginID: String, key: String, value: String) throws {
-        struct Command: Encodable {
-            let type = "plugin_storage_set"
-            let plugin_id: String
-            let key: String
-            let value: String
-        }
-        _ = try executeBool(Command(plugin_id: pluginID, key: key, value: value))
+        _ = try executeBool(rpc("plugin_storage_set", ["plugin_id": pluginID, "key": key, "value": value]))
     }
 
     func pluginStorageDelete(pluginID: String, key: String) throws {
-        struct Command: Encodable {
-            let type = "plugin_storage_delete"
-            let plugin_id: String
-            let key: String
-        }
-        _ = try executeBool(Command(plugin_id: pluginID, key: key))
+        _ = try executeBool(rpc("plugin_storage_delete", ["plugin_id": pluginID, "key": key]))
     }
 
     func executeCommand<CommandValue: Encodable, Result: Decodable>(_ command: CommandValue) throws -> Result {
@@ -3318,10 +2054,7 @@ nonisolated final class MacApplicationPort:
         try executeOptional(command)
     }
 
-    func executeListCommand<CommandValue: Encodable, Element: Decodable>(
-        _ command: CommandValue,
-        wrapperKeys: [String]
-    ) throws -> [Element] {
+    func executeListCommand<CommandValue: Encodable, Element: Decodable>(_ command: CommandValue, wrapperKeys: [String]) throws -> [Element] {
         try executeList(command, wrapperKeys: wrapperKeys)
     }
 
@@ -3329,171 +2062,75 @@ nonisolated final class MacApplicationPort:
         try executeBool(command)
     }
 
+    private typealias DynamicCommand = AppleDynamicRPCCommand
+
+    private func rpc(_ type: String, _ params: [String: (any Encodable)?] = [:]) -> AppleDynamicRPCCommand {
+        AppleDynamicRPCCommand(type: type, params)
+    }
+
+    private func executeRPC<Result: Decodable>(_ type: String, _ params: [String: (any Encodable)?] = [:], cancellation: MacApplicationQueryCancellation? = nil) throws -> Result {
+        try execute(rpc(type, params), cancellation: cancellation)
+    }
+
+    private func executeOptionalRPC<Result: Decodable>(_ type: String, _ params: [String: (any Encodable)?] = [:]) throws -> Result? {
+        try executeOptional(rpc(type, params))
+    }
+
     private func execute<CommandValue: Encodable, Result: Decodable>(
         _ command: CommandValue,
         cancellation: MacApplicationQueryCancellation? = nil
     ) throws -> Result {
-        // Application Service owns command ordering and durable receipts.
-        // Serializing every client request here makes a long-poll projection
-        // read block send, cancel, and permission commands on the same port.
         let data = try Self.makeEncoder().encode(command)
         let response = try serviceClient.execute(commandData: data, queryCancellation: cancellation)
         return try Self.makeDecoder().decode(Result.self, from: response)
     }
 
-    private func executeOptional<CommandValue: Encodable, Result: Decodable>(
-        _ command: CommandValue
-    ) throws -> Result? {
-        let data = try Self.makeEncoder().encode(command)
-        let response = try serviceClient.execute(commandData: data)
+    private func executeOptional<CommandValue: Encodable, Result: Decodable>(_ command: CommandValue) throws -> Result? {
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(command))
         return try Self.makeDecoder().decode(Optional<Result>.self, from: response)
     }
 
-    private func executeList<CommandValue: Encodable, Element: Decodable>(
-        _ command: CommandValue,
-        wrapperKeys: [String]
-    ) throws -> [Element] {
-        let data = try Self.makeEncoder().encode(command)
-        let response = try serviceClient.execute(commandData: data)
+    private func executeList<CommandValue: Encodable, Element: Decodable>(_ command: CommandValue, wrapperKeys: [String]) throws -> [Element] {
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(command))
         return try AppleApplicationJSONCodec.decodeListResponse(response, wrapperKeys: wrapperKeys)
     }
 
-    private func executeBool<CommandValue: Encodable>(
-        _ command: CommandValue,
-        expectedRevision: UInt64? = nil
-    ) throws -> Bool {
-        let data = try Self.makeEncoder().encode(command)
-        let response = try serviceClient.execute(commandData: data, expectedRevision: expectedRevision)
+    private func executeBool<CommandValue: Encodable>(_ command: CommandValue, expectedRevision: UInt64? = nil) throws -> Bool {
+        let response = try serviceClient.execute(commandData: Self.makeEncoder().encode(command), expectedRevision: expectedRevision)
         return try AppleApplicationJSONCodec.decodeBoolResponse(response)
     }
 
-    private struct Command<Input: Encodable>: Encodable {
-        let type: String
-        let input: Input
-    }
-
-    private struct LoadConversationCommand: Encodable {
-        let type: String
-        let conversationID: String
-    }
-
-    private struct LoadConversationPageCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let offset: Int
-        let limit: Int
-    }
+    private struct Command<Input: Encodable>: Encodable { let type: String; let input: Input }
 
     private struct ProjectionSnapshotCommand: Encodable {
-        let type: String
-        let scope: ProjectionScope
-        let page: ProjectionPageRequest?
+        let type: String; let scope: ProjectionScope; let page: ProjectionPageRequest?
     }
-
     private struct ProjectionPageRequest: Encodable {
-        let offset: UInt64
-        let limit: Int
-        let expectedRevision: UInt64?
-
-        private enum CodingKeys: String, CodingKey {
-            case offset, limit
-            case expectedRevision = "expected_revision"
-        }
+        let offset: UInt64; let limit: Int; let expectedRevision: UInt64?
+        private enum CodingKeys: String, CodingKey { case offset, limit, expectedRevision = "expected_revision" }
     }
-
     private struct ProjectionCursorWaitCommand: Encodable {
-        let type: String
-        let after: ProjectionCursor
-        let waitMilliseconds: Int
-
-        private enum CodingKeys: String, CodingKey {
-            case type, after
-            case waitMilliseconds = "wait_ms"
-        }
+        let type: String; let after: ProjectionCursor; let waitMilliseconds: Int
+        private enum CodingKeys: String, CodingKey { case type, after, waitMilliseconds = "wait_ms" }
     }
-
     private struct ProjectionScope: Codable {
-        let type: String
-        let conversationID: String?
-
-        private enum CodingKeys: String, CodingKey {
-            case type
-            case conversationID = "conversation_id"
-        }
+        let type: String; let conversationID: String?
+        private enum CodingKeys: String, CodingKey { case type, conversationID = "conversation_id" }
     }
-
     private struct ProjectionSnapshot: Decodable {
-        let revision: UInt64
-        let cursor: ProjectionCursor
-        let records: [ProjectionRecord<MacCanonicalConversationProjectionV1>]
-        let page: ProjectionPage?
+        let revision: UInt64; let cursor: ProjectionCursor
+        let records: [ProjectionRecord<MacCanonicalConversationProjectionV1>]; let page: ProjectionPage?
     }
-
-    private struct ProjectionPage: Decodable {
-        let offset: UInt64
-        let limit: Int
-        let hasMore: Bool
-    }
-
-    private struct ProjectionCursor: Codable {
-        let scope: ProjectionScope
-        let sequence: UInt64
-    }
-
+    private struct ProjectionPage: Decodable { let offset: UInt64; let limit: Int; let hasMore: Bool }
+    private struct ProjectionCursor: Codable { let scope: ProjectionScope; let sequence: UInt64 }
     private struct ProjectionRecord<Payload: Decodable>: Decodable {
-        let entityType: String
-        let entityID: String
-        let revision: UInt64
-        let payload: Payload
-        private enum CodingKeys: String, CodingKey {
-            case entityType = "entity_type", entityID = "entity_id", revision, payload
-        }
+        let entityType, entityID: String; let revision: UInt64; let payload: Payload
+        private enum CodingKeys: String, CodingKey { case entityType = "entity_type", entityID = "entity_id", revision, payload }
     }
-
     private struct ConversationListProjectionSnapshot: Decodable {
-        let cursor: ProjectionCursor
-        let records: [ProjectionRecord<MacCanonicalConversationSummary>]
+        let cursor: ProjectionCursor; let records: [ProjectionRecord<MacCanonicalConversationSummary>]
     }
 
-    private struct ModelRuntimeCommand: Encodable {
-        let type: String
-        let hostID: String
-    }
-
-    private struct ReconcileAutomationsCommand: Encodable {
-        let type: String
-        let inputs: [MacCanonicalAutomationInput]
-        let scheduleFormats: [String]
-        let reconciledAtMs: Int64
-    }
-
-    private struct SetDataSourceOverrideCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let sourceID: String
-        let value: MacCanonicalDataSourceOverride
-        let updatedAtMs: Int64
-    }
-
-    private struct GetDataSourceOverrideCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let sourceID: String
-    }
-
-    private struct RenameConversationCommand: Encodable {
-        let type: String
-        let conversationID: String
-        let title: String
-        let titleSource: MacConversationTitleSource
-        let updatedAtMs: Int64
-    }
-
-    private static func makeEncoder() -> JSONEncoder {
-        AppleApplicationJSONCodec.makeEncoder()
-    }
-
-    private static func makeDecoder() -> JSONDecoder {
-        AppleApplicationJSONCodec.makeDecoder()
-    }
+    private static func makeEncoder() -> JSONEncoder { AppleApplicationJSONCodec.makeEncoder() }
+    private static func makeDecoder() -> JSONDecoder { AppleApplicationJSONCodec.makeDecoder() }
 }

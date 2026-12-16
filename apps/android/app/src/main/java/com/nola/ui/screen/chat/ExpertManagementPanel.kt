@@ -321,16 +321,11 @@ internal fun ExpertManagementPanel(
             title = { Text(stringResource(R.string.scheduled_discard_title)) },
             text = { Text(stringResource(R.string.ui_unsaved_changes)) },
             confirmButton = {
-                Button(
+                com.nola.ui.components.NolaActionButton(
                     onClick = { showDiscardConfirm = false; editing = false; editingID = null },
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
-                ) {
-                    Text(stringResource(R.string.scheduled_discard_changes))
-                }
+                ) { Text(stringResource(R.string.scheduled_discard_changes)) }
             },
             dismissButton = {
                 TextButton(onClick = { showDiscardConfirm = false }) { Text(stringResource(R.string.scheduled_keep_editing)) }
@@ -341,34 +336,23 @@ internal fun ExpertManagementPanel(
     directory?.agents?.firstOrNull { it.id == colorID }?.let {
         ExpertBubbleColorEditor(it.id, it.name, onDismiss = { colorID = null })
     }
-    val startCreateExpert: () -> Unit = {
+    fun beginCreate(role: ExpertRoleTemplate? = null, suggestedColor: ExpertBubbleColor = ExpertBubbleColor.Blue) {
         editingID = null; executorJSON = null; newAgentID = java.util.UUID.randomUUID().toString()
-        name = ""; description = ""; effort = "automatic"; inheritModel = true; modelID = null
-        originalModelSelection = null; resetModelParameters = null; modelSelectionTouched = false
-        modelMenu = false; templateID = null; originalTemplateSelection = null
-        templateSelectionTouched = false; templateMenu = false; draftColorKey = ExpertBubbleColor.Blue.key
-        systemPrompt = ""; originalSystemPrompt = ""
-        selectedSets = emptyList()
-        selectedTools = emptyList(); originalSelectedTools = emptyList()
-        subagentCallable = true; originalSubagentCallable = true
-        editorOwnerKey = sourceKey; editing = true
-        baselineSnapshot = editorSnapshot()
-    }
-    val startCreateFromRole: (ExpertRoleTemplate, ExpertBubbleColor) -> Unit = { role, suggestedColor ->
-        editingID = null; executorJSON = null; newAgentID = java.util.UUID.randomUUID().toString()
-        name = expertRoleText(role.name, language)
-        description = expertRoleText(role.description, language)
+        name = role?.let { expertRoleText(it.name, language) }.orEmpty()
+        description = role?.let { expertRoleText(it.description, language) }.orEmpty()
         effort = "automatic"; inheritModel = true; modelID = null
         originalModelSelection = null; resetModelParameters = null; modelSelectionTouched = false
-        modelMenu = false; templateID = role.id; originalTemplateSelection = null
-        templateSelectionTouched = true; templateMenu = false; draftColorKey = suggestedColor.key
-        systemPrompt = role.prompt; originalSystemPrompt = ""
+        modelMenu = false; templateID = role?.id; originalTemplateSelection = null
+        templateSelectionTouched = role != null; templateMenu = false; draftColorKey = suggestedColor.key
+        systemPrompt = role?.prompt.orEmpty(); originalSystemPrompt = ""
         selectedSets = emptyList()
-        selectedTools = role.toolPack.tools; originalSelectedTools = emptyList()
+        selectedTools = role?.toolPack?.tools.orEmpty(); originalSelectedTools = emptyList()
         subagentCallable = true; originalSubagentCallable = true
         editorOwnerKey = sourceKey; editing = true
         baselineSnapshot = editorSnapshot()
     }
+    val startCreateExpert: () -> Unit = { beginCreate() }
+    val startCreateFromRole: (ExpertRoleTemplate, ExpertBubbleColor) -> Unit = { role, color -> beginCreate(role, color) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -598,13 +582,9 @@ internal fun ExpertManagementPanel(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     items(roles, key = { it.id }) { role ->
-                        val selectedRole = templateID == role.id
-                        FilterChip(
-                            selected = selectedRole,
+                        com.nola.ui.components.NolaChoiceFilterChip(
+                            selected = templateID == role.id,
                             enabled = !busy,
-                            shape = CircleShape,
-                            colors = com.nola.ui.components.nolaChoiceChipColors(),
-                            border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = selectedRole),
                             onClick = {
                                 finishTextEntry()
                                 templateID = role.id
@@ -765,19 +745,14 @@ internal fun ExpertManagementPanel(
                         ) {
                             items(availableToolIds, key = { it }) { toolId ->
                                 val checked = toolId in selectedTools
-                                FilterChip(
+                                com.nola.ui.components.NolaChoiceFilterChip(
                                     selected = checked,
                                     enabled = !busy,
-                                    shape = CircleShape,
-                                    colors = com.nola.ui.components.nolaChoiceChipColors(),
-                                    border = com.nola.ui.components.nolaChoiceChipBorder(enabled = !busy, selected = checked),
                                     onClick = {
                                         finishTextEntry()
                                         selectedTools = if (checked) selectedTools - toolId else selectedTools + toolId
                                     },
-                                    leadingIcon = if (checked) {
-                                        { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                                    } else null,
+                                    leadingIcon = if (checked) ({ Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }) else null,
                                     label = { Text(BuiltinToolNames.label(toolId, null, toolLocale) ?: toolId, maxLines = 1) },
                                     modifier = Modifier.testTag("expert.editor.tool.$toolId"),
                                 )
@@ -1091,12 +1066,8 @@ internal fun ExpertManagementPanel(
                     (executor != null || effort == "automatic" || effort in declaredEfforts) &&
                     (!modelSelectionTouched || inheritModel || selectedModel != null) &&
                     (editingID != null || inheritModel || selectedModel != null)
-                Button(
+                com.nola.ui.components.NolaActionButton(
                     enabled = saveExpertEnabled,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = saveExpertEnabled),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("expert.editor.save"),
                     onClick = { perform {
                         val snapshot = directory ?: return@perform

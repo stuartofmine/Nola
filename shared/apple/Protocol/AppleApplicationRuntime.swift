@@ -78,10 +78,126 @@ nonisolated struct AppleDomainEnvelope<Command: Encodable>: Encodable {
     let command: Command
     static func skill(_ command: Command) -> Self { Self(type: "skill", command: command) }
     static func mcp(_ command: Command) -> Self { Self(type: "mcp", command: command) }
+    static func context(_ command: Command) -> Self { Self(type: "context", command: command) }
     static func dataSource(_ command: Command) -> Self { Self(type: "data_source", command: command) }
     static func memory(_ command: Command) -> Self { Self(type: "memory", command: command) }
     static func model(_ command: Command) -> Self { Self(type: "model", command: command) }
     static func conversationPlan(_ command: Command) -> Self { Self(type: "conversation_plan", command: command) }
+}
+
+nonisolated struct AppleAnyEncodable: Encodable {
+    private let encodeImpl: (Encoder) throws -> Void
+    init(_ value: any Encodable) { encodeImpl = { try value.encode(to: $0) } }
+    func encode(to encoder: Encoder) throws { try encodeImpl(encoder) }
+}
+
+nonisolated struct AppleDynamicRPCCommand: Encodable {
+    private struct Key: CodingKey {
+        let stringValue: String; var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+    let fields: [String: AppleAnyEncodable]
+    init(_ params: [String: (any Encodable)?]) {
+        var mapped: [String: AppleAnyEncodable] = [:]
+        for (k, v) in params { if let v { mapped[k] = AppleAnyEncodable(v) } }
+        self.fields = mapped
+    }
+    init(type: String, _ params: [String: (any Encodable)?] = [:]) {
+        var all = params; all["type"] = type
+        self.init(all)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        for (k, v) in fields { try c.encode(v, forKey: Key(stringValue: k)) }
+    }
+}
+
+nonisolated struct AppleUnknownEffectRecoveryTarget: Codable, Equatable, Sendable {
+    let effect_id, request_id, attempt_id, worker_generation, lease_owner, lease_token: String
+    let expected_attempt_revision: Int64
+    var effectID: String { effect_id }; var requestID: String { request_id }; var attemptID: String { attempt_id }
+    var workerGeneration: String { worker_generation }; var leaseOwner: String { lease_owner }
+    var leaseToken: String { lease_token }; var expectedAttemptRevision: Int64 { expected_attempt_revision }
+    init(effectID: String, requestID: String, attemptID: String, workerGeneration: String, leaseOwner: String, leaseToken: String, expectedAttemptRevision: Int64) {
+        self.effect_id = effectID; self.request_id = requestID; self.attempt_id = attemptID
+        self.worker_generation = workerGeneration; self.lease_owner = leaseOwner; self.lease_token = leaseToken
+        self.expected_attempt_revision = expectedAttemptRevision
+    }
+    init(effect_id: String, request_id: String, attempt_id: String, worker_generation: String, lease_owner: String, lease_token: String, expected_attempt_revision: Int64) {
+        self.init(effectID: effect_id, requestID: request_id, attemptID: attempt_id, workerGeneration: worker_generation, leaseOwner: lease_owner, leaseToken: lease_token, expectedAttemptRevision: expected_attempt_revision)
+    }
+}
+
+nonisolated struct AppleUnknownEffectRecoveryInspection: Codable, Equatable, Sendable {
+    let conversation_id, run_id, assistant_message_id, invocation_config_digest: String
+    let targets: [AppleUnknownEffectRecoveryTarget]
+    let retry_allowed: Bool
+    let independent_pending_effects: UInt64
+    var conversationID: String { conversation_id }; var runID: String { run_id }
+    var assistantMessageID: String { assistant_message_id }; var invocationConfigDigest: String { invocation_config_digest }
+    var retryAllowed: Bool { retry_allowed }; var independentPendingEffects: UInt64 { independent_pending_effects }
+    init(conversationID: String, runID: String, assistantMessageID: String, invocationConfigDigest: String, targets: [AppleUnknownEffectRecoveryTarget], retryAllowed: Bool, independentPendingEffects: UInt64) {
+        self.conversation_id = conversationID; self.run_id = runID; self.assistant_message_id = assistantMessageID
+        self.invocation_config_digest = invocationConfigDigest; self.targets = targets
+        self.retry_allowed = retryAllowed; self.independent_pending_effects = independentPendingEffects
+    }
+    init(conversation_id: String, run_id: String, assistant_message_id: String, invocation_config_digest: String, targets: [AppleUnknownEffectRecoveryTarget], retry_allowed: Bool, independent_pending_effects: UInt64) {
+        self.init(conversationID: conversation_id, runID: run_id, assistantMessageID: assistant_message_id, invocationConfigDigest: invocation_config_digest, targets: targets, retryAllowed: retry_allowed, independentPendingEffects: independent_pending_effects)
+    }
+}
+
+nonisolated struct AppleUnknownEffectRecoveryDecision: Codable, Equatable, Sendable {
+    struct Choice: Codable, Equatable, Sendable {
+        enum Kind: String, Codable, Sendable { case authorizeRiskRetry = "authorize_risk_retry", keepUnknownBlocked = "keep_unknown_blocked" }
+        let kind: Kind; let reason: String
+    }
+    let conversation_id, run_id, invocation_config_digest, resolution_id: String
+    let targets: [AppleUnknownEffectRecoveryTarget]
+    let choice: Choice
+    let resolved_at_ms: Int64
+    var conversationID: String { conversation_id }; var runID: String { run_id }
+    var invocationConfigDigest: String { invocation_config_digest }; var resolutionID: String { resolution_id }
+    var resolvedAtMs: Int64 { resolved_at_ms }
+    init(conversationID: String, runID: String, invocationConfigDigest: String, resolutionID: String, targets: [AppleUnknownEffectRecoveryTarget], choice: Choice, resolvedAtMs: Int64) {
+        self.conversation_id = conversationID; self.run_id = runID; self.invocation_config_digest = invocationConfigDigest
+        self.resolution_id = resolutionID; self.targets = targets; self.choice = choice; self.resolved_at_ms = resolvedAtMs
+    }
+    init(conversation_id: String, run_id: String, invocation_config_digest: String, resolution_id: String, targets: [AppleUnknownEffectRecoveryTarget], choice: Choice, resolved_at_ms: Int64) {
+        self.init(conversationID: conversation_id, runID: run_id, invocationConfigDigest: invocation_config_digest, resolutionID: resolution_id, targets: targets, choice: choice, resolvedAtMs: resolved_at_ms)
+    }
+    static func validID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 512 && value.trimmingCharacters(in: .whitespacesAndNewlines) == value
+            && value.unicodeScalars.allSatisfy { !CharacterSet.controlCharacters.contains($0) }
+    }
+    func isValid() -> Bool {
+        guard [conversation_id, run_id, invocation_config_digest, resolution_id].allSatisfy(Self.validID),
+              resolved_at_ms >= 0, (1...256).contains(targets.count),
+              !choice.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              choice.reason.utf8.count <= 4096 else { return false }
+        return targets.allSatisfy {
+            [$0.effect_id, $0.request_id, $0.attempt_id, $0.worker_generation, $0.lease_owner, $0.lease_token].allSatisfy(Self.validID)
+                && $0.expected_attempt_revision > 0 && $0.expected_attempt_revision < Int64.max
+        }
+    }
+}
+
+nonisolated struct AppleUnknownEffectRecoveryReply: Codable, Equatable, Sendable {
+    enum Outcome: String, Codable, Sendable {
+        case retryAuthorized = "retry_authorized", unknownPreservedBlocked = "unknown_preserved_blocked", rejected, conflict
+    }
+    let outcome: Outcome
+    let resolution_id, run_id, code: String?
+    var resolutionID: String? { resolution_id }; var runID: String? { run_id }
+    func isValid(for decision: AppleUnknownEffectRecoveryDecision) -> Bool {
+        switch outcome {
+        case .retryAuthorized, .unknownPreservedBlocked:
+            return resolution_id == decision.resolution_id && run_id == decision.run_id && code == nil
+                && (outcome == .retryAuthorized) == (decision.choice.kind == .authorizeRiskRetry)
+        case .rejected, .conflict:
+            return code?.isEmpty == false && resolution_id == nil && run_id == nil
+        }
+    }
 }
 
 nonisolated struct AppleTypedCommand: Encodable { let type: String }

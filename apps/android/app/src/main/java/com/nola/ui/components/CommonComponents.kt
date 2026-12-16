@@ -1533,3 +1533,65 @@ private fun PermissionDetailRow(label: String, value: String) {
         )
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NolaModalBottomSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: androidx.compose.material3.SheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    androidx.compose.material3.ModalBottomSheet(
+        modifier = modifier.dismissImeOnBlankTap(),
+        onDismissRequest = onDismissRequest,
+        containerColor = NolaDialogTokens.containerColor,
+        tonalElevation = 0.dp,
+        shape = NolaDialogTokens.sheetShape,
+        contentWindowInsets = { androidx.compose.foundation.layout.WindowInsets(0) },
+        sheetState = sheetState,
+        content = content,
+    )
+}
+
+@Composable
+fun NolaActionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = NolaDialogTokens.buttonShape,
+        colors = if (destructive) nolaDestructiveButtonColors() else nolaPrimaryButtonColors(),
+        border = if (destructive) nolaDestructiveButtonBorder() else nolaPrimaryButtonBorder(enabled = enabled),
+        elevation = nolaFlatButtonElevation(),
+        modifier = modifier,
+        content = content,
+    )
+}
+
+@Composable
+fun NolaChoiceFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: (@Composable () -> Unit)? = null,
+) {
+    androidx.compose.material3.FilterChip(
+        selected = selected,
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        colors = nolaChoiceChipColors(),
+        border = nolaChoiceChipBorder(enabled = enabled, selected = selected),
+        leadingIcon = leadingIcon,
+        label = label,
+        modifier = modifier,
+    )
+}

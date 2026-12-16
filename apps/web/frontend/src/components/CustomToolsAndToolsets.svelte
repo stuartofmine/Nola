@@ -88,15 +88,49 @@
     let servers = $state<string[]>([]);
     let selectedServers = $state<string[]>([]);
     let tsBuiltins = $state<string[]>([]);
+    let tsExcluded = $state('');
+    let tsSelectedCustomIds = $state<string[]>([]);
+    let tsActivation = $state<'always_active' | 'on_demand'>('on_demand');
+    let tsReadOnlyOnly = $state(false);
     let query = $state('');
     let editor = $state<HTMLFormElement>();
     const matchingTools = $derived([...new Set([...tsBuiltins, ...builtinCatalog])].filter(id =>
         (id + ' ' + localizedToolName($locale, id)).toLowerCase().includes(query.trim().toLowerCase())));
 
+    // Import Toolset JSON & Dry-Run Test Panel
+    let showImportForm = $state(false);
+    let importJsonText = $state('');
+    let testingToolId = $state<string | null>(null);
+    let testArgsText = $state('{"query": "demo"}');
+    let testResult = $state<{ ok: boolean; display: string; output: unknown } | null>(null);
+
+    const toggleId = (list: string[], id: string) => (list.includes(id) ? list.filter(x => x !== id) : [...list, id]);
+
+    function localizedPreset(ts: ToolsetDef, field: 'name' | 'desc'): string {
+        const fallback = field === 'name' ? ts.name : ts.description;
+        if (!ts.builtin_preset) return fallback;
+        const key = `customTools.${ts.id}_${field}`;
+        const val = t($locale, key);
+        return val !== key ? val : fallback;
+    }
+
+    async function runBusy(fn: () => Promise<void>, opts?: { clearNotice?: boolean; onError?: (cause: unknown) => boolean | Promise<boolean> }) {
+        busy = true;
+        error = '';
+        if (opts?.clearNotice) notice = '';
+        try {
+            await fn();
+        } catch (cause) {
+            if (!(await opts?.onError?.(cause))) error = errorMessage(cause);
+        } finally {
+            busy = false;
+        }
+    }
+
     async function openToolset(set?: ToolsetDef, duplicate = false) {
         editingSet = duplicate ? undefined : set;
-        tsName = set ? localizedPresetName(set) + (duplicate ? ' · ' + t($locale, 'customTools.duplicate') : '') : '';
-        tsDesc = set ? localizedPresetDesc(set) : '';
+        tsName = set ? localizedPreset(set, 'name') + (duplicate ? ' · ' + t($locale, 'customTools.duplicate') : '') : '';
+        tsDesc = set ? localizedPreset(set, 'desc') : '';
         tsBuiltins = [...(set?.builtin_tools ?? [])];
         tsSelectedCustomIds = [...(set?.custom_tool_ids ?? [])];
         selectedServers = [...(set?.mcp_servers ?? [])];
@@ -109,33 +143,6 @@
         await tick();
         editor?.scrollIntoView({ block: 'nearest' });
         editor?.querySelector('input')?.focus();
-    }
-    let tsExcluded = $state('');
-    let tsSelectedCustomIds = $state<string[]>([]);
-    let tsActivation = $state<'always_active' | 'on_demand'>('on_demand');
-    let tsReadOnlyOnly = $state(false);
-
-    // Import Toolset JSON
-    let showImportForm = $state(false);
-    let importJsonText = $state('');
-
-    // Dry-Run Test Panel
-    let testingToolId = $state<string | null>(null);
-    let testArgsText = $state('{"query": "demo"}');
-    let testResult = $state<{ ok: boolean; display: string; output: unknown } | null>(null);
-
-    function localizedPresetName(ts: ToolsetDef): string {
-        if (!ts.builtin_preset) return ts.name;
-        const key = `customTools.${ts.id}_name`;
-        const val = t($locale, key);
-        return val !== key ? val : ts.name;
-    }
-
-    function localizedPresetDesc(ts: ToolsetDef): string {
-        if (!ts.builtin_preset) return ts.description;
-        const key = `customTools.${ts.id}_desc`;
-        const val = t($locale, key);
-        return val !== key ? val : ts.description;
     }
 
     async function loadAll() {
@@ -160,60 +167,30 @@
     function buildDriverPayload(): Record<string, unknown> {
         if (toolDraft.driverKind === 'http') {
             return {
-                kind: 'http',
-                method: toolDraft.httpMethod,
-                url_template: toolDraft.httpUrl.trim(),
-                headers: {},
-                body_template: toolDraft.httpBody.trim() || null,
-                auth_header: toolDraft.httpAuthHeader.trim() || null,
-                auth_prefix: 'Bearer ',
-                timeout_secs: 30,
+                kind: 'http', method: toolDraft.httpMethod, url_template: toolDraft.httpUrl.trim(), headers: {},
+                body_template: toolDraft.httpBody.trim() || null, auth_header: toolDraft.httpAuthHeader.trim() || null,
+                auth_prefix: 'Bearer ', timeout_secs: 30,
             };
         }
         if (toolDraft.driverKind === 'shell') {
-            return {
-                kind: 'shell',
-                command_template: toolDraft.shellCmd.trim(),
-                timeout_secs: 30,
-                expected_duration_secs: 15,
-            };
+            return { kind: 'shell', command_template: toolDraft.shellCmd.trim(), timeout_secs: 30, expected_duration_secs: 15 };
         }
         if (toolDraft.driverKind === 'quick_js') {
-            return {
-                kind: 'quick_js',
-                script: toolDraft.jsScript,
-                timeout_secs: 5,
-            };
+            return { kind: 'quick_js', script: toolDraft.jsScript, timeout_secs: 5 };
         }
         return {
-            kind: 'sqlite',
-            db_path: toolDraft.sqlitePath.trim(),
-            query_template: toolDraft.sqliteSql.trim(),
-            param_order: toolDraft.sqliteParams
-                .split(',')
-                .map(s => s.trim())
-                .filter(Boolean),
-            max_rows: 100,
+            kind: 'sqlite', db_path: toolDraft.sqlitePath.trim(), query_template: toolDraft.sqliteSql.trim(),
+            param_order: toolDraft.sqliteParams.split(',').map(s => s.trim()).filter(Boolean), max_rows: 100,
         };
     }
 
     async function createCustomTool(event: SubmitEvent) {
         event.preventDefault();
         if (busy) return;
-        busy = true;
-        error = '';
-        notice = '';
-        try {
-            let parsedSchema: Record<string, unknown> = { type: 'object', properties: {} };
-            if (toolDraft.paramsSchemaText.trim()) {
-                parsedSchema = JSON.parse(toolDraft.paramsSchemaText);
-            }
-            const domain =
-                toolDraft.driverKind === 'http'
-                    ? 'network'
-                    : toolDraft.driverKind === 'shell'
-                      ? 'process'
-                      : 'data';
+        await runBusy(async () => {
+            const parsedSchema: Record<string, unknown> = toolDraft.paramsSchemaText.trim()
+                ? JSON.parse(toolDraft.paramsSchemaText) : { type: 'object', properties: {} };
+            const domain = toolDraft.driverKind === 'http' ? 'network' : toolDraft.driverKind === 'shell' ? 'process' : 'data';
             const payload: Record<string, unknown> = {
                 name: toolDraft.toolName.trim(),
                 display_name: toolDraft.toolDisplayName.trim() || toolDraft.toolName.trim(),
@@ -223,92 +200,53 @@
                 read_only: toolDraft.toolReadOnly,
                 domain,
                 enabled: true,
+                ...(toolDraft.toolSecret.trim() ? { secret: toolDraft.toolSecret.trim() } : {}),
             };
-            if (toolDraft.toolSecret.trim()) {
-                payload.secret = toolDraft.toolSecret.trim();
-            }
-            await api('/api/tools/custom', {
-                method: 'POST',
-                body: JSON.stringify(payload),
-            });
+            await api('/api/tools/custom', { method: 'POST', body: JSON.stringify(payload) });
             setToolForm(false);
             await loadAll();
-        } catch (cause) {
-            error = errorMessage(cause);
-        } finally {
-            busy = false;
-        }
+        }, { clearNotice: true });
     }
 
     async function toggleCustomTool(tool: CustomToolDef) {
-        busy = true;
-        error = '';
-        try {
-            await api(`/api/tools/custom/${encodeURIComponent(tool.id)}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ enabled: !tool.enabled }),
-            });
+        await runBusy(async () => {
+            await api(`/api/tools/custom/${encodeURIComponent(tool.id)}`, { method: 'PATCH', body: JSON.stringify({ enabled: !tool.enabled }) });
             await loadAll();
-        } catch (cause) {
-            error = errorMessage(cause);
-        } finally {
-            busy = false;
-        }
+        });
     }
 
     async function removeCustomTool(id: string) {
         const target = tools.find(item => item.id === id);
-        const confirmed = await confirmation.ask({
+        if (!(await confirmation.ask({
             title: t($locale, 'customTools.deleteToolTitle'),
             description: t($locale, 'customTools.deleteToolBody', { name: target?.display_name || target?.name || id }),
             confirmLabel: t($locale, 'customTools.delete'),
             destructive: true,
-        });
-        if (!confirmed) return;
-        busy = true;
-        error = '';
-        try {
+        }))) return;
+        await runBusy(async () => {
             await api(`/api/tools/custom/${encodeURIComponent(id)}`, { method: 'DELETE' });
-            if (testingToolId === id) {
-                testingToolId = null;
-                testResult = null;
-            }
+            if (testingToolId === id) { testingToolId = null; testResult = null; }
             await loadAll();
-        } catch (cause) {
-            error = errorMessage(cause);
-        } finally {
-            busy = false;
-        }
+        });
     }
 
     async function runToolTest(id: string) {
         if (busy || testingToolId !== id) return;
-        busy = true;
-        error = '';
         testResult = null;
-        try {
+        await runBusy(async () => {
             const parsedArgs = testArgsText.trim() ? JSON.parse(testArgsText) : {};
             const res = await api<{ ok: boolean; display: string; output: unknown }>(
                 `/api/tools/custom/${encodeURIComponent(id)}/test`,
-                {
-                    method: 'POST',
-                    body: JSON.stringify({ arguments: parsedArgs }),
-                },
+                { method: 'POST', body: JSON.stringify({ arguments: parsedArgs }) },
             );
             if (testingToolId === id) testResult = res;
-        } catch (cause) {
-            error = errorMessage(cause);
-        } finally {
-            busy = false;
-        }
+        });
     }
 
     async function createToolset(event: SubmitEvent) {
         event.preventDefault();
         if (busy || missingSet) return;
-        busy = true;
-        error = '';
-        try {
+        await runBusy(async () => {
             await api(editingSet ? '/api/toolsets/' + encodeURIComponent(editingSet.id) : '/api/toolsets', {
                 method: editingSet ? 'PATCH' : 'POST',
                 body: JSON.stringify({
@@ -316,10 +254,7 @@
                     description: tsDesc.trim(),
                     builtin_tools: tsBuiltins,
                     mcp_servers: selectedServers,
-                    excluded_tools: tsExcluded
-                        .split(',')
-                        .map(s => s.trim())
-                        .filter(Boolean),
+                    excluded_tools: tsExcluded.split(',').map(s => s.trim()).filter(Boolean),
                     custom_tool_ids: tsSelectedCustomIds,
                     activation_mode: tsActivation,
                     read_only_only: tsReadOnlyOnly,
@@ -327,52 +262,41 @@
                 }),
             });
             showToolsetForm = false;
-            tsName = '';
-            tsDesc = '';
+            tsName = tsDesc = '';
             tsSelectedCustomIds = [];
             await loadAll();
-        } catch (cause) {
-            if (editingSet && cause instanceof ApiError && cause.status === 404) {
-                toolsets = toolsets.filter(set => set.id !== editingSet?.id);
-                await tick();
-                editor?.querySelector('.ct-form-actions')?.scrollIntoView({ block: 'nearest' });
-            } else {
-                error = errorMessage(cause);
-            }
-        } finally {
-            busy = false;
-        }
+        }, {
+            onError: async cause => {
+                if (editingSet && cause instanceof ApiError && cause.status === 404) {
+                    toolsets = toolsets.filter(set => set.id !== editingSet?.id);
+                    await tick();
+                    editor?.querySelector('.ct-form-actions')?.scrollIntoView({ block: 'nearest' });
+                    return true;
+                }
+                return false;
+            },
+        });
     }
 
     async function removeToolset(id: string) {
         const target = toolsets.find(item => item.id === id);
-        const confirmed = await confirmation.ask({
+        if (!(await confirmation.ask({
             title: t($locale, 'customTools.deleteToolsetTitle'),
-            description: t($locale, 'customTools.deleteToolsetBody', { name: target ? localizedPresetName(target) : id }),
+            description: t($locale, 'customTools.deleteToolsetBody', { name: target ? localizedPreset(target, 'name') : id }),
             confirmLabel: t($locale, 'customTools.delete'),
             destructive: true,
-        });
-        if (!confirmed) return;
-        busy = true;
-        error = '';
-        try {
+        }))) return;
+        await runBusy(async () => {
             await api(`/api/toolsets/${encodeURIComponent(id)}`, { method: 'DELETE' });
             await loadAll();
-        } catch (cause) {
-            error = errorMessage(cause);
-        } finally {
-            busy = false;
-        }
+        });
     }
 
     async function exportToolset(id: string) {
-        error = '';
-        notice = '';
+        error = notice = '';
         try {
             const res = await api<{ bundle: unknown }>(`/api/toolsets/${encodeURIComponent(id)}/export`);
-            const text = JSON.stringify(res.bundle, null, 2);
-            const ok = await copyTextToClipboard(text);
-            if (!ok) {
+            if (!(await copyTextToClipboard(JSON.stringify(res.bundle, null, 2)))) {
                 error = t($locale, 'diagnostics.copyFailed');
                 return;
             }
@@ -384,33 +308,15 @@
 
     async function importToolset(event: SubmitEvent) {
         event.preventDefault();
-        busy = true;
-        error = '';
-        try {
-            const bundle = JSON.parse(importJsonText);
-            await api('/api/toolsets/import', {
-                method: 'POST',
-                body: JSON.stringify(bundle),
-            });
+        await runBusy(async () => {
+            await api('/api/toolsets/import', { method: 'POST', body: JSON.stringify(JSON.parse(importJsonText)) });
             showImportForm = false;
             importJsonText = '';
             await loadAll();
-        } catch (cause) {
-            error = errorMessage(cause);
-        } finally {
-            busy = false;
-        }
+        });
     }
 
-    function toggleCustomIdInToolset(id: string) {
-        tsSelectedCustomIds = tsSelectedCustomIds.includes(id)
-            ? tsSelectedCustomIds.filter(x => x !== id)
-            : [...tsSelectedCustomIds, id];
-    }
-
-    onMount(() => {
-        void loadAll();
-    });
+    onMount(() => { void loadAll(); });
 </script>
 
 <ConfirmationDialog bind:this={confirmation} />
@@ -469,7 +375,7 @@
                     {#each matchingTools as id (id)}
                         <button type="button" class="ct-chip" class:selected={tsBuiltins.includes(id)}
                             title={id} aria-pressed={tsBuiltins.includes(id)}
-                            onclick={() => (tsBuiltins = tsBuiltins.includes(id) ? tsBuiltins.filter(x => x !== id) : [...tsBuiltins, id])}>
+                            onclick={() => (tsBuiltins = toggleId(tsBuiltins, id))}>
                             {localizedToolName($locale, id)}
                         </button>
                     {/each}
@@ -480,7 +386,7 @@
                         {#each [...new Set([...servers, ...selectedServers])] as id (id)}
                             <button type="button" class="ct-chip" class:selected={selectedServers.includes(id)}
                                 aria-pressed={selectedServers.includes(id)}
-                                onclick={() => (selectedServers = selectedServers.includes(id) ? selectedServers.filter(x => x !== id) : [...selectedServers, id])}>{id}</button>
+                                onclick={() => (selectedServers = toggleId(selectedServers, id))}>{id}</button>
                         {/each}
                     </div>
                 {/if}
@@ -492,12 +398,8 @@
                     <strong>{t($locale, 'customTools.countCustom')}</strong>
                     <div class="ct-chip-group">
                         {#each tools as tool (tool.id)}
-                            <button
-                                type="button"
-                                class="ct-chip"
-                                class:selected={tsSelectedCustomIds.includes(tool.id)}
-                                onclick={() => toggleCustomIdInToolset(tool.id)}
-                            >
+                            <button type="button" class="ct-chip" class:selected={tsSelectedCustomIds.includes(tool.id)}
+                                onclick={() => (tsSelectedCustomIds = toggleId(tsSelectedCustomIds, tool.id))}>
                                 {tool.display_name || tool.name}
                             </button>
                         {/each}
@@ -525,16 +427,18 @@
 
         <div class="ct-cards">
             {#each toolsets as ts (ts.id)}
+                {@const tsLabel = localizedPreset(ts, 'name')}
+                {@const tsDescription = localizedPreset(ts, 'desc')}
                 <article class="ct-card">
                     <div class="ct-card-top">
-                        <strong>{localizedPresetName(ts)}</strong>
+                        <strong>{tsLabel}</strong>
                         <div class="ct-badges">
                             {#if ts.builtin_preset}<span class="ct-badge">{t($locale, 'customTools.preset')}</span>{/if}
                             <span class="ct-badge">{t($locale, ts.activation_mode === 'always_active' ? 'customTools.alwaysActive' : 'customTools.onDemand')}</span>
                             {#if ts.read_only_only}<span class="ct-badge safe">{t($locale, 'customTools.readOnly')}</span>{/if}
                         </div>
                     </div>
-                    {#if localizedPresetDesc(ts)}<p class="ct-desc">{localizedPresetDesc(ts)}</p>{/if}
+                    {#if tsDescription}<p class="ct-desc">{tsDescription}</p>{/if}
                     <div class="ct-meta">
                         <span>{t($locale, 'customTools.countBuiltins')}: {ts.builtin_tools.length}</span>
                         <span>{t($locale, 'customTools.countCustom')}: {ts.custom_tool_ids.length}</span>
@@ -695,21 +599,26 @@
     .ct-head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
     .ct-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 12px; }
     .ct-card { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 16px; border: 1px solid var(--group-edge); background: var(--surface); box-shadow: var(--surface-shadow); }
-    .ct-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .ct-card-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .ct-card-top strong { font-size: 15px; }
+    .ct-section:first-of-type .ct-card-top { flex-direction: column; gap: 8px; }
     .ct-code { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 6px; font-size: 11px; background: var(--panel); color: var(--muted); }
     .ct-badges { display: flex; gap: 6px; flex-wrap: wrap; }
     .ct-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; border: 1px solid var(--glass-rim); color: var(--muted); }
     .ct-badge.safe { color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, transparent); }
     .ct-desc { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
     .ct-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--muted); }
-    .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .ct-card-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--hairline); }
+    .ct-card-actions .ct-btn.small { background: var(--surface-subtle); border-radius: 9px; padding: 4px 9px; min-height: 32px; font-size: 12px; }
+    .ct-card-actions .ct-btn.small:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
     .ct-form { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; border: 1px solid var(--glass-rim); background: var(--surface); }
     .ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
     .ct-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-    .ct-form input[type="text"], .ct-form input[type="password"], .ct-form select, .ct-form textarea {
-        width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px;
-        border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 13px;
-    }
+    .ct-form :is(input[type="text"], input[type="password"], select, textarea) { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 13px; }
+    .ct-form input[type="search"] { width: 100%; padding: 9px 12px; background: var(--panel); color: var(--content); border-radius: 10px; border: 1px solid var(--control-border); }
+    .ct-form summary { cursor: pointer; }
+    .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
+    .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
     .ct-check { flex-direction: row !important; align-items: center; gap: 8px !important; color: var(--content) !important; }
     .ct-chip-group { display: flex; flex-wrap: wrap; gap: 6px; }
     .ct-chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--control-border); background: var(--panel); color: var(--content); font-size: 12px; cursor: pointer; }
@@ -730,29 +639,6 @@
     .ct-alert.error { color: var(--danger); border-color: var(--danger-border); background: var(--danger-bg); }
     .ct-alert.ok { color: var(--success); }
     .ct-empty { margin: 0; font-size: 13px; color: var(--muted); }
-    .ct-section:first-of-type .ct-card-top {
-        flex-direction: column;
-        gap: 8px;
-    }
-    .ct-card-top { flex-wrap: wrap; }
-    .ct-card-top strong { font-size: 15px; }
-    .ct-card-actions {
-        margin-top: auto;
-        padding-top: 10px;
-        border-top: 1px solid var(--hairline);
-    }
-    .ct-card-actions .ct-btn.small {
-        background: var(--surface-subtle);
-        border-radius: 9px;
-        padding: 4px 9px;
-        min-height: 32px;
-        font-size: 12px;
-    }
-    .ct-card-actions .ct-btn.small:hover:not(:disabled) { background: var(--composer-pill-hover-bg); }
-    .ct-form .tool-catalog { overflow: auto; max-height: 180px; padding: 3px; }
-    .ct-form .ct-chip { min-height: 32px; overflow-wrap: anywhere; }
-    .ct-form input[type="search"] { width: 100%; padding: 9px 12px; background: var(--panel); color: var(--content); border-radius: 10px; border: 1px solid var(--control-border); }
-    .ct-form summary { cursor: pointer; }
     @media (max-width: 700px) {
         .ct-form .ct-chip, .ct-card-actions .ct-btn.small { min-height: 40px; }
         .ct-form-actions { position: sticky; bottom: calc(80px + env(safe-area-inset-bottom)); padding: 6px; background: var(--surface); border-radius: 14px; }

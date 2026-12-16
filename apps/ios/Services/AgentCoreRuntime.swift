@@ -53,60 +53,6 @@ nonisolated public enum AgentCoreInputSubmissionError: LocalizedError, Equatable
     }
 }
 
-nonisolated public enum AgentCoreInputSubmission {
-    public static func make(
-        input: String,
-        origin: AgentCoreInputOrigin = .interactiveUser,
-        contextComponents: [AgentCoreContextComponent] = [],
-        messageId: String = "ios-user:\(UUID().uuidString.lowercased())",
-        submissionId: String = UUID().uuidString.lowercased(),
-        submittedAtEpochMilliseconds: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
-    ) throws -> AgentCoreJSONValue {
-        let items: AgentCoreJSONValue = .array([
-            .object([
-                "type": .string("message"),
-                "id": .string(messageId),
-                "role": .string("user"),
-                "content": .string(input),
-            ]),
-        ])
-        let encodedComponents = try contextComponents.map { component -> AgentCoreJSONValue in
-            let data = try JSONEncoder().encode(component)
-            return try JSONDecoder().decode(AgentCoreJSONValue.self, from: data)
-        }
-        func submission(_ values: [String: AgentCoreJSONValue]) -> AgentCoreJSONValue {
-            var values = values
-            // Current admission contracts require an explicit platform and
-            // context collections, including the empty-context case. These are
-            // turn context, never replacements for a queued UiAction payload.
-            values["turn_context_items"] = .array([])
-            values["turn_context_platform"] = .string("ios")
-            values["turn_context_components"] = .array(encodedComponents)
-            return .object(values)
-        }
-        switch origin {
-        case .interactiveUser, .goalInteractiveUser:
-            return submission([
-                "type": .string(origin == .goalInteractiveUser ? "goal_user_input" : "user_input"),
-                "items": items,
-                "submission_id": .string(submissionId),
-                "submitted_at_epoch_ms": .number(Double(submittedAtEpochMilliseconds)),
-                "delivery": .string("current_turn"),
-            ])
-        case .scheduledAction, .replay, .systemRecovery, .delegatedAgent:
-            return submission([
-                "type": .string("automated_input"),
-                "origin": .string(origin.rawValue),
-                "items": items,
-                "submission_id": .string(submissionId),
-                "submitted_at_epoch_ms": .number(Double(submittedAtEpochMilliseconds)),
-            ])
-        case .unknown, .goalContinuation:
-            throw AgentCoreInputSubmissionError.unsupportedOrigin(origin)
-        }
-    }
-}
-
 nonisolated public enum AgentCoreCapability: String, Codable, Sendable {
     case skillContext = "skill_context"
     case none
@@ -161,17 +107,6 @@ nonisolated public enum IOSPermissionMode: String, CaseIterable, Codable, Identi
         }
     }
 }
-
-nonisolated public enum AgentCoreAuthorization: String, Codable, Sendable {
-    case notRequired = "not_required"
-    case agentApproval = "agent_approval"
-    case scopedResource = "scoped_resource"
-    case systemPermission = "system_permission"
-    case platformCapability = "platform_capability"
-    case platformLifecycle = "platform_lifecycle"
-    case unsupported
-}
-
 
 nonisolated public struct AgentCorePermissionSpec: Codable, Sendable, Equatable {
     public var capability: AgentCoreCapability
@@ -987,7 +922,6 @@ nonisolated public struct AgentCoreContextPrepareInput: Codable, Sendable, Equat
 
 public typealias AgentCoreContextPrepareMetrics = AppleContextMetrics
 public typealias AgentCoreContextComponentMetric = AppleContextComponentMetric<AgentCoreContextComponentKind>
-public typealias AgentCoreContextArchiveRequest = AppleContextArchiveRequest<AgentCoreContextPrepareMessage>
 public typealias AgentCoreContextPrepareResponse = AppleContextResponse<AgentCoreContextPrepareMessage, AgentCoreJSONValue, AgentCoreContextComponentKind>
 
 nonisolated public enum AgentCoreRuntimeError: LocalizedError {

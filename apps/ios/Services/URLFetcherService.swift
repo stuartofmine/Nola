@@ -269,39 +269,12 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
     public var canonicalRevision: Int64? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id
-        case url
-        case format
-        case kind
-        case name
-        case enabled
-        case lastFetchDate
-        case lastError
-        case consecutiveFailures
-        case isRefreshing
-        case history
-        case sourceDescription
-        case securityBookmarkData
-        case preferredModel
-        case userPrompt
-        case promptTemplateID
-        case scheduledTimeISO
-        case scheduleFrequency
-        case scheduledWeekday
-        case scheduledDate
-        case scheduleCron
-        case cron
-        case notifyChannelId
-        case notifyChannelIdSnake = "notify_channel_id"
-        case updatedAt
-        case accessPolicy
-        case validationContract
-        case accessOwnerID
-        case accessRevision
-        case accessGrants
-        case imapCredentialVersion
-        case imapUsername
-        case imapMailbox
+        case id, url, format, kind, name, enabled, lastFetchDate, lastError, consecutiveFailures, isRefreshing, history
+        case sourceDescription, securityBookmarkData, preferredModel, userPrompt, promptTemplateID
+        case scheduledTimeISO, scheduleFrequency, scheduledWeekday, scheduledDate, scheduleCron, cron
+        case notifyChannelId, notifyChannelIdSnake = "notify_channel_id", updatedAt
+        case accessPolicy, validationContract, accessOwnerID, accessRevision, accessGrants
+        case imapCredentialVersion, imapUsername, imapMailbox
     }
 
     public init(
@@ -314,34 +287,11 @@ public struct URLDataSource: Identifiable, Codable, Hashable {
         lastFetchDate: Date? = nil,
         lastError: String? = nil
     ) {
-        self.id = id
-        self.url = url
-        self.format = format
+        self.id = id; self.url = url; self.format = format
         self.kind = kind ?? Self.inferKind(format: format, url: url)
-        self.name = name
-        self.enabled = enabled
-        self.lastFetchDate = lastFetchDate
-        self.lastError = lastError
-        self.sourceDescription = nil
-        self.securityBookmarkData = nil
-        self.preferredModel = nil
-        self.scheduledTimeISO = nil
-        self.scheduleFrequency = nil
-        self.scheduledWeekday = nil
-        self.scheduledDate = nil
-        self.scheduleCron = nil
-        self.notifyChannelId = nil
-        self.userPrompt = nil
-        self.promptTemplateID = nil
-        self.history = []
-        self.updatedAt = Date()
-        self.accessPolicy = .conversationOptIn
-        self.validationContract = nil
-        self.accessOwnerID = nil
-        self.accessRevision = 1
-        self.accessGrants = []
-        self.imapUsername = nil
-        self.imapMailbox = nil
+        self.name = name; self.enabled = enabled; self.lastFetchDate = lastFetchDate; self.lastError = lastError
+        self.history = []; self.updatedAt = Date(); self.accessPolicy = .conversationOptIn
+        self.accessRevision = 1; self.accessGrants = []
     }
 
     public init(from decoder: Decoder) throws {
@@ -681,91 +631,54 @@ public final class URLFetcherService: ObservableObject {
     private func validatedScheduleFields(for source: URLDataSource) -> (normalized: URLDataSource, didChange: Bool) {
         var updated = source
         var changed = false
+        func clearSchedule() {
+            updated.scheduleFrequency = nil; updated.scheduledTimeISO = nil
+            updated.scheduledWeekday = nil; updated.scheduleCron = nil
+        }
 
-        let freqNorm = ScheduledTimeParser.normalizeFrequency(updated.scheduleFrequency)
-        guard let freqNorm else {
-            if updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil || updated.scheduledWeekday != nil || updated.scheduleCron != nil {
-                changed = true
-            }
-            updated.scheduleFrequency = nil
-            updated.scheduledTimeISO = nil
-            updated.scheduledWeekday = nil
-            updated.scheduleCron = nil
+        guard let freqNorm = ScheduledTimeParser.normalizeFrequency(updated.scheduleFrequency) else {
+            changed = updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil || updated.scheduledWeekday != nil || updated.scheduleCron != nil
+            clearSchedule()
             return (updated, changed)
         }
 
         if freqNorm == "custom_cron" {
             let trimmedCron = updated.scheduleCron?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard ScheduledTimeParser.isValidCronExpression(trimmedCron) else {
-                logger.log(.warn, "URLFetcher", "Invalid scheduleCron; clearing schedule", metadata: [
-                    "name": updated.name,
-                    "id": updated.id.uuidString,
-                    "cron": updated.scheduleCron ?? "nil"
-                ])
-                updated.scheduleFrequency = nil
-                updated.scheduledTimeISO = nil
-                updated.scheduledWeekday = nil
-                updated.scheduleCron = nil
+                logger.log(.warn, "URLFetcher", "Invalid scheduleCron; clearing schedule",
+                           metadata: ["name": updated.name, "id": updated.id.uuidString, "cron": updated.scheduleCron ?? "nil"])
+                clearSchedule()
                 return (updated, true)
             }
-            if updated.scheduleCron != trimmedCron {
-                updated.scheduleCron = trimmedCron
-                changed = true
-            }
+            if updated.scheduleCron != trimmedCron { updated.scheduleCron = trimmedCron; changed = true }
         } else if updated.scheduleCron != nil {
-            updated.scheduleCron = nil
-            changed = true
+            updated.scheduleCron = nil; changed = true
         }
 
         if ScheduledTimeParser.frequencyRequiresTime(freqNorm) {
-            guard let rawTime = updated.scheduledTimeISO,
-                  let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime)
-            else {
+            guard let rawTime = updated.scheduledTimeISO, let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime) else {
                 if updated.scheduleFrequency != nil || updated.scheduledTimeISO != nil {
-                    logger.log(.warn, "URLFetcher", "Invalid scheduledTimeISO; clearing schedule", metadata: [
-                        "name": updated.name,
-                        "id": updated.id.uuidString,
-                        "freq": updated.scheduleFrequency ?? "nil",
-                        "timeISO": updated.scheduledTimeISO ?? "nil"
-                    ])
+                    logger.log(.warn, "URLFetcher", "Invalid scheduledTimeISO; clearing schedule",
+                               metadata: ["name": updated.name, "id": updated.id.uuidString, "freq": updated.scheduleFrequency ?? "nil", "timeISO": updated.scheduledTimeISO ?? "nil"])
                     changed = true
                 }
-                updated.scheduleFrequency = nil
-                updated.scheduledTimeISO = nil
-                updated.scheduledWeekday = nil
-                updated.scheduleCron = nil
+                clearSchedule()
                 return (updated, changed)
             }
-            if updated.scheduledTimeISO != timeNorm {
-                updated.scheduledTimeISO = timeNorm
-                changed = true
-            }
-        } else if let rawTime = updated.scheduledTimeISO, let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime) {
-            if updated.scheduledTimeISO != timeNorm {
-                updated.scheduledTimeISO = timeNorm
-                changed = true
-            }
+            if updated.scheduledTimeISO != timeNorm { updated.scheduledTimeISO = timeNorm; changed = true }
+        } else if let rawTime = updated.scheduledTimeISO, let timeNorm = ScheduledTimeParser.normalizeToHHmm(rawTime), updated.scheduledTimeISO != timeNorm {
+            updated.scheduledTimeISO = timeNorm; changed = true
         }
 
-        if updated.scheduleFrequency != freqNorm {
-            updated.scheduleFrequency = freqNorm
-            changed = true
-        }
+        if updated.scheduleFrequency != freqNorm { updated.scheduleFrequency = freqNorm; changed = true }
 
-        // Weekly schedules must specify a weekday.
         if freqNorm == "weekly" {
-            let wd = updated.scheduledWeekday
-            if wd == nil || wd! < 1 || wd! > 7 {
-                updated.scheduledWeekday = Calendar.current.component(.weekday, from: Date())
-                changed = true
+            if let wd = updated.scheduledWeekday, (1...7).contains(wd) {} else {
+                updated.scheduledWeekday = Calendar.current.component(.weekday, from: Date()); changed = true
             }
-        } else {
-            if updated.scheduledWeekday != nil {
-                updated.scheduledWeekday = nil
-                changed = true
-            }
+        } else if updated.scheduledWeekday != nil {
+            updated.scheduledWeekday = nil; changed = true
         }
-
         return (updated, changed)
     }
 
@@ -836,24 +749,19 @@ public final class URLFetcherService: ObservableObject {
             return
         }
 
-        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", forHTTPHeaderField: "User-Agent")
-        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        request.setValue(acceptLanguage, forHTTPHeaderField: "Accept-Language")
-        request.setValue("gzip, deflate, br", forHTTPHeaderField: "Accept-Encoding")
-        request.setValue("1", forHTTPHeaderField: "DNT")
-        request.setValue("keep-alive", forHTTPHeaderField: "Connection")
-        request.setValue("?1", forHTTPHeaderField: "Sec-Fetch-Site")
-        request.setValue("navigate", forHTTPHeaderField: "Sec-Fetch-Mode")
-        request.setValue("document", forHTTPHeaderField: "Sec-Fetch-Dest")
-        request.setValue("Mozilla/5.0", forHTTPHeaderField: "Sec-CH-UA-Mobile")
-        request.setValue("\"Chromium\";v=\"120\", \"Google Chrome\";v=\"120\", \"Not-A.Brand\";v=\"99\"", forHTTPHeaderField: "Sec-CH-UA")
-        request.setValue("\"macOS\"", forHTTPHeaderField: "Sec-CH-UA-Platform")
-        request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-User")
-        request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
-        
-        if let referer = referer {
-            request.setValue(referer, forHTTPHeaderField: "Referer")
-        }
+        let headers: [(String, String)] = [
+            ("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"),
+            ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"),
+            ("Accept-Language", acceptLanguage),
+            ("Accept-Encoding", "gzip, deflate, br"),
+            ("DNT", "1"), ("Connection", "keep-alive"),
+            ("Sec-Fetch-Site", "?1"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"),
+            ("Sec-CH-UA-Mobile", "Mozilla/5.0"),
+            ("Sec-CH-UA", "\"Chromium\";v=\"120\", \"Google Chrome\";v=\"120\", \"Not-A.Brand\";v=\"99\""),
+            ("Sec-CH-UA-Platform", "\"macOS\""), ("Sec-Fetch-User", "same-origin"), ("Upgrade-Insecure-Requests", "1")
+        ]
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        if let referer { request.setValue(referer, forHTTPHeaderField: "Referer") }
     }
     
     public convenience init(
@@ -1656,65 +1564,39 @@ public final class URLFetcherService: ObservableObject {
     
     // MARK: - Parsing
     
+    private static func parseISO8601Date(_ raw: String, allowFullDate: Bool = false) -> Date? {
+        let iso = ISO8601DateFormatter()
+        for options: ISO8601DateFormatter.Options in allowFullDate
+            ? [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime], [.withFullDate]]
+            : [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
+            iso.formatOptions = options
+            if let date = iso.date(from: raw) { return date }
+        }
+        return nil
+    }
+
     private func parseJSON(_ data: Data) throws -> [RawEvent] {
         let decoder = JSONDecoder()
-        // Be lenient: accept RFC3339, full-date (YYYY-MM-DD), and numeric timestamps.
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
-
             if let seconds = try? container.decode(Double.self) {
-                // Heuristic: treat large numbers as milliseconds.
-                if seconds > 4_000_000_000 {
-                    return Date(timeIntervalSince1970: seconds / 1000.0)
-                }
-                return Date(timeIntervalSince1970: seconds)
+                return Date(timeIntervalSince1970: seconds > 4_000_000_000 ? seconds / 1000.0 : seconds)
             }
-
             let raw = try container.decode(String.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if raw.isEmpty {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Empty date string")
-            }
-
-            // RFC3339 / ISO8601 date-time
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = iso.date(from: raw) { return d }
-            iso.formatOptions = [.withInternetDateTime]
-            if let d = iso.date(from: raw) { return d }
-            // Full-date
-            let fullDate = ISO8601DateFormatter()
-            fullDate.formatOptions = [.withFullDate]
-            if let d = fullDate.date(from: raw) { return d }
-
+            if !raw.isEmpty, let date = Self.parseISO8601Date(raw, allowFullDate: true) { return date }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unrecognized date format: \(raw)")
         }
-        
-        // 1) Primary schema: Nola URLDataResponse (version/events[])
         if let response = try? decoder.decode(URLDataResponse.self, from: data) {
-            // Validate version (optional)
             if let version = response.version, version != "1.0" {
                 logger.log(.warn, "URLFetcher", NSLocalizedString("autogen.URLFetcherService.cd260bd3", comment: "AUTOGEN"), metadata: ["version": version])
             }
-
-            return response.events.map { jsonEvent in
-                RawEvent(
-                    id: jsonEvent.id,
-                    // Events fetched from URL sources should be typed as `.url` to keep
-                    // downstream grouping/dedupe/UX consistent.
-                    source: .url,
-                    title: jsonEvent.title,
-                    date: jsonEvent.date,
-                    notes: jsonEvent.description,
-                    metadata: [
-                        "type": jsonEvent.type,
-                        "priority": "\(jsonEvent.priority ?? 0.5)",
-                        "tags": jsonEvent.metadata?.tags?.joined(separator: ",") ?? "",
-                        "location": jsonEvent.metadata?.location ?? ""
-                    ]
-                )
+            return response.events.map { je in
+                RawEvent(id: je.id, source: .url, title: je.title, date: je.date, notes: je.description, metadata: [
+                    "type": je.type, "priority": "\(je.priority ?? 0.5)",
+                    "tags": je.metadata?.tags?.joined(separator: ",") ?? "", "location": je.metadata?.location ?? ""
+                ])
             }
         }
-
         throw URLFetcherError.parseError(message: NSLocalizedString("autogen.URLFetcherService.b506ae69", comment: "AUTOGEN"))
     }
     
@@ -1839,22 +1721,13 @@ public final class URLFetcherService: ObservableObject {
 
             static func parseDateString(_ s: String) -> Date? {
                 let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                // Try RFC822 variants
-                let rfc1 = DateFormatter()
-                rfc1.locale = Locale(identifier: "en_US_POSIX")
-                rfc1.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
-                if let d = rfc1.date(from: trimmed) { return d }
-                let rfc2 = DateFormatter()
-                rfc2.locale = Locale(identifier: "en_US_POSIX")
-                rfc2.dateFormat = "EEE, dd MMM yyyy HH:mm Z"
-                if let d = rfc2.date(from: trimmed) { return d }
-                // Try ISO8601
-                let iso = ISO8601DateFormatter()
-                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                if let d = iso.date(from: trimmed) { return d }
-                iso.formatOptions = [.withInternetDateTime]
-                if let d = iso.date(from: trimmed) { return d }
-                return nil
+                let rfc = DateFormatter()
+                rfc.locale = Locale(identifier: "en_US_POSIX")
+                for format in ["EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm Z"] {
+                    rfc.dateFormat = format
+                    if let d = rfc.date(from: trimmed) { return d }
+                }
+                return URLFetcherService.parseISO8601Date(trimmed)
             }
         }
 
@@ -2024,34 +1897,26 @@ public final class URLFetcherService: ObservableObject {
         }
     }
 
+    private func applySourceUpdateIfUnchanged(_ replacement: URLDataSource, matching expected: URLDataSource) {
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let index = self.sources.firstIndex(where: { $0.id == expected.id }),
+                  self.sources[index].updatedAt == expected.updatedAt,
+                  self.sources[index].accessRevision == expected.accessRevision else { return }
+            self.sources[index] = replacement
+            self.notifySourcesUpdated()
+        }
+    }
+
     private func persistSource(_ source: URLDataSource, rollbackTo previous: URLDataSource? = nil) {
         persistenceQueue.async { [self, logger] in
             do {
                 let saved = try commitSource(source, expectedRevision: sourceRevisions[source.id.uuidString])
                 guard let projection = saved.iosURLSource else { throw IOSApplicationRuntimeError.invalidResponse }
-                Task { @MainActor [weak self] in
-                    guard let self,
-                          let index = self.sources.firstIndex(where: { $0.id == source.id }),
-                          self.sources[index].updatedAt == source.updatedAt,
-                          self.sources[index].accessRevision == source.accessRevision else { return }
-                    self.sources[index] = projection
-                    self.notifySourcesUpdated()
-                }
+                applySourceUpdateIfUnchanged(projection, matching: source)
             } catch {
-                logger.log(.error, "URLFetcher", "Data source persistence failed", metadata: [
-                    "id": source.id.uuidString,
-                    "error": error.localizedDescription
-                ])
-                if let previous {
-                    Task { @MainActor [weak self] in
-                        guard let self,
-                              let index = self.sources.firstIndex(where: { $0.id == source.id }),
-                              self.sources[index].updatedAt == source.updatedAt,
-                              self.sources[index].accessRevision == source.accessRevision else { return }
-                        self.sources[index] = previous
-                        self.notifySourcesUpdated()
-                    }
-                }
+                logger.log(.error, "URLFetcher", "Data source persistence failed", metadata: ["id": source.id.uuidString, "error": error.localizedDescription])
+                if let previous { applySourceUpdateIfUnchanged(previous, matching: source) }
             }
         }
     }

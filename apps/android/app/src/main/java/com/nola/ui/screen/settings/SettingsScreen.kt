@@ -13,7 +13,6 @@ import androidx.activity.compose.BackHandler
 import android.app.LocaleManager
 import android.os.Build
 import android.os.LocaleList
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +20,6 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -62,25 +60,18 @@ import com.nola.data.local.datastore.AppearancePreference
 import com.nola.ui.components.NolaIconButton
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Dataset
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -118,7 +109,9 @@ import com.nola.R
 import com.nola.util.DiagnosticLevel
 import com.nola.util.DiagnosticLog
 import com.nola.ui.theme.NolaContinuousShape
+import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaCard
+import com.nola.ui.components.NolaChoiceFilterChip
 import com.nola.ui.components.NolaColors
 import com.nola.ui.components.NolaIconBadge
 import com.nola.ui.components.NolaPage
@@ -309,33 +302,19 @@ internal fun SettingsContent(
                 }
             },
             confirmButton = {
-                Button(
+                NolaActionButton(
                     onClick = {
                         isClearingData = true
                         clearError = false
-                        val accepted = try {
-                            onClearAllData()
-                        } catch (_: SecurityException) {
-                            false
-                        }
-                        if (!accepted) {
-                            clearError = true
-                            isClearingData = false
-                        }
+                        val accepted = try { onClearAllData() } catch (_: SecurityException) { false }
+                        if (!accepted) { clearError = true; isClearingData = false }
                     },
                     enabled = !isClearingData,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaDestructiveButtonColors(),
-                    border = com.nola.ui.components.nolaDestructiveButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                    destructive = true,
                     modifier = Modifier.heightIn(min = 44.dp),
                 ) {
                     if (isClearingData) {
-                        CircularProgressIndicator(
-                            Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = com.nola.ui.components.NolaDialogTokens.destructiveContentColor
-                        )
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = com.nola.ui.components.NolaDialogTokens.destructiveContentColor)
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.settings_clearing_data))
                     } else {
@@ -355,11 +334,7 @@ internal fun SettingsContent(
             title = { Text(stringResource(R.string.settings_export_confirm_title)) },
             text = { Text(stringResource(R.string.settings_export_confirm_message)) },
             confirmButton = {
-                Button(
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
+                NolaActionButton(
                     modifier = Modifier.heightIn(min = 44.dp),
                     onClick = {
                         showExportDialog = false
@@ -369,8 +344,7 @@ internal fun SettingsContent(
                             localExportingData = true
                             scope.launch {
                                 try {
-                                    val exportFile = onCreateExportArchive()
-                                    shareExportArchive(exportFile)
+                                    shareExportArchive(onCreateExportArchive())
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
                                 } catch (e: Exception) {
@@ -417,15 +391,7 @@ internal fun SettingsContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Button(
-                    onClick = onRefresh,
-                    enabled = !state.isLoading,
-                    shape = com.nola.ui.components.NolaDialogTokens.buttonShape,
-                    colors = com.nola.ui.components.nolaPrimaryButtonColors(),
-                    border = com.nola.ui.components.nolaPrimaryButtonBorder(enabled = !state.isLoading),
-                    elevation = com.nola.ui.components.nolaFlatButtonElevation(),
-                    modifier = Modifier.heightIn(min = 44.dp),
-                ) {
+                NolaActionButton(onClick = onRefresh, enabled = !state.isLoading, modifier = Modifier.heightIn(min = 44.dp)) {
                     Text(stringResource(R.string.common_retry))
                 }
             }
@@ -599,17 +565,13 @@ private fun SettingsLanguageCard() {
                 options.forEach { (tag, label) ->
                     val isSelected = if (tag.isEmpty()) selectedTag.isBlank()
                         else selectedTag.equals(tag, ignoreCase = true) || selectedTag.startsWith("$tag-", ignoreCase = true)
-                    FilterChip(
+                    NolaChoiceFilterChip(
                         selected = isSelected,
                         onClick = {
                             selectedTag = tag
-                            val mgr = context.getSystemService(LocaleManager::class.java)
-                            mgr?.applicationLocales = if (tag.isEmpty()) LocaleList.getEmptyLocaleList()
-                                else LocaleList.forLanguageTags(tag)
+                            context.getSystemService(LocaleManager::class.java)?.applicationLocales =
+                                if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
                         },
-                        shape = CircleShape,
-                        colors = com.nola.ui.components.nolaChoiceChipColors(),
-                        border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                         label = { Text(label, maxLines = 1) },
                     )
                 }
@@ -881,51 +843,27 @@ private fun SettingsDetailHeader(section: String, onBack: () -> Unit) {
 @Composable
 private fun MobileSettingsGroup(label: Int, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            stringResource(label),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(bottom = 3.dp)
-        )
+        Text(stringResource(label), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 3.dp))
         content()
     }
 }
 
 @Composable
-private fun IMSettingsRow(icon: Int, label: Int, onClick: () -> Unit) {
-    IMSettingsRowContainer(label = label, onClick = onClick) {
-        Icon(painterResource(icon), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
-    }
-}
+private fun IMSettingsRow(icon: Int, label: Int, onClick: () -> Unit) =
+    IMSettingsRowContainer(label, onClick) { Icon(painterResource(icon), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
 
 @Composable
-private fun IMSettingsRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Int, onClick: () -> Unit) {
-    IMSettingsRowContainer(label = label, onClick = onClick) {
-        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
-    }
-}
+private fun IMSettingsRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Int, onClick: () -> Unit) =
+    IMSettingsRowContainer(label, onClick) { Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface) }
 
 @Composable
 private fun IMSettingsRowContainer(label: Int, onClick: () -> Unit, iconContent: @Composable () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .heightIn(min = 50.dp)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-            iconContent()
-        }
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 50.dp).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { iconContent() }
         Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Icon(
-            painterResource(R.drawable.nola_chevron),
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-        )
+        Icon(painterResource(R.drawable.nola_chevron), contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f))
     }
 }
 
@@ -933,223 +871,96 @@ internal const val SETTINGS_NOTIFICATION_CENTER_TEST_TAG = "settings_notificatio
 internal const val SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG = "settings_notification_permission"
 
 @Composable
-internal fun SettingsNotificationsCard(
-    onNotifications: () -> Unit,
-    onNotificationSettings: () -> Unit,
-    notificationsAllowed: Boolean
-) {
+internal fun SettingsNotificationsCard(onNotifications: () -> Unit, onNotificationSettings: () -> Unit, notificationsAllowed: Boolean) {
     NolaCard(plain = true) {
         NolaSectionTitle(title = stringResource(R.string.notifications_title))
-        SettingsNavRow(
-            label = stringResource(R.string.notifications_title),
-            icon = Icons.Filled.Notifications,
-            modifier = Modifier.testTag(SETTINGS_NOTIFICATION_CENTER_TEST_TAG),
-            onClick = onNotifications
-        )
+        SettingsNavRow(stringResource(R.string.notifications_title), icon = Icons.Filled.Notifications, modifier = Modifier.testTag(SETTINGS_NOTIFICATION_CENTER_TEST_TAG), onClick = onNotifications)
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
         SettingsNavRow(
             label = stringResource(R.string.settings_notification_permissions),
-            description = stringResource(
-                if (notificationsAllowed) R.string.settings_notification_permissions_allowed
-                else R.string.settings_notification_permissions_blocked
-            ),
+            description = stringResource(if (notificationsAllowed) R.string.settings_notification_permissions_allowed else R.string.settings_notification_permissions_blocked),
             icon = if (notificationsAllowed) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
-            modifier = Modifier.testTag(SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG),
-            onClick = onNotificationSettings
+            modifier = Modifier.testTag(SETTINGS_NOTIFICATION_PERMISSION_TEST_TAG), onClick = onNotificationSettings,
         )
     }
 }
 
 internal fun openNotificationSettings(context: Context) {
-    val notificationIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-    }
-    runCatching { context.startActivity(notificationIntent) }
-        .onFailure {
-            runCatching {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:${context.packageName}")
-                    )
-                )
-            }.onFailure { error ->
-                Toast.makeText(context, error.localizedMessage ?: context.getString(R.string.common_error), Toast.LENGTH_LONG).show()
-            }
+    val notificationIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply { putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName) }
+    runCatching { context.startActivity(notificationIntent) }.onFailure {
+        runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }.onFailure { error ->
+            Toast.makeText(context, error.localizedMessage ?: context.getString(R.string.common_error), Toast.LENGTH_LONG).show()
         }
+    }
 }
 
 @Composable
-private fun SettingsFeedbackCard(
-    message: String,
-    isError: Boolean,
-    onDismiss: () -> Unit
-) {
+private fun SettingsFeedbackCard(message: String, isError: Boolean, onDismiss: () -> Unit) {
     val tint = if (isError) MaterialTheme.colorScheme.error else NolaColors.success
     NolaCard(plain = true) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                if (isError) Icons.Filled.ErrorOutline else Icons.Filled.CheckCircle,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (isError) Icons.Filled.ErrorOutline else Icons.Filled.CheckCircle, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(NolaSpacing.sm))
-            Text(
-                message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (isError) tint else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = stringResource(R.string.common_dismiss),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = if (isError) tint else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+            IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.common_dismiss), modifier = Modifier.size(18.dp)) }
         }
     }
 }
 
 @Composable
 fun SettingsNavRow(
-    label: String,
-    description: String? = null,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    isBusy: Boolean = false,
-    enabled: Boolean = true,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    label: String, description: String? = null, icon: androidx.compose.ui.graphics.vector.ImageVector,
+    isBusy: Boolean = false, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button) { onClick() }
-            .heightIn(min = 56.dp)
-            .padding(horizontal = NolaSpacing.sm, vertical = NolaSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = NolaSpacing.sm, vertical = NolaSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         NolaIconBadge(icon = icon, size = 32.dp)
         Spacer(Modifier.width(NolaSpacing.sm))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                label,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!description.isNullOrBlank()) Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!description.isNullOrBlank()) Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
-        if (isBusy) {
-            CircularProgressIndicator(Modifier.size(24.dp).padding(3.dp), strokeWidth = 2.dp)
-        } else {
-            Icon(
-                painterResource(R.drawable.nola_chevron),
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        if (isBusy) CircularProgressIndicator(Modifier.size(24.dp).padding(3.dp), strokeWidth = 2.dp)
+        else Icon(painterResource(R.drawable.nola_chevron), contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 fun SettingsInfoRow(label: String, value: String) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .padding(vertical = NolaSpacing.sm)
-    ) {
-        if (maxWidth >= 360.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text(
-                    value,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    value,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+    AdaptiveSettingsValueRow(label, Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = NolaSpacing.sm), 3.dp) { wide ->
+        Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = if (wide) TextAlign.End else TextAlign.Start, modifier = if (wide) Modifier.weight(1f) else Modifier)
     }
 }
 
 @Composable
 fun SettingsCopyRow(label: String, value: String, enabled: Boolean = true, onClick: () -> Unit) {
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button) { onClick() }
-            .heightIn(min = 56.dp)
-            .padding(vertical = NolaSpacing.sm)
-    ) {
+    val valueColor = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    AdaptiveSettingsValueRow(label, Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(vertical = NolaSpacing.sm), 4.dp) { wide ->
+        Row(if (wide) Modifier.weight(1f) else Modifier, horizontalArrangement = if (wide) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.CenterVertically) {
+            Text(value, style = MaterialTheme.typography.bodySmall, color = valueColor, maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis,
+                textAlign = if (wide) TextAlign.End else TextAlign.Start, modifier = if (wide) Modifier.weight(1f, fill = false) else Modifier.weight(1f))
+            if (enabled) { Spacer(Modifier.width(6.dp)); Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary) }
+        }
+    }
+}
+
+@Composable
+private fun AdaptiveSettingsValueRow(
+    label: String, modifier: Modifier, stackedSpacing: androidx.compose.ui.unit.Dp,
+    valueContent: @Composable androidx.compose.foundation.layout.RowScope.(wide: Boolean) -> Unit,
+) {
+    BoxWithConstraints(modifier = modifier) {
         if (maxWidth >= 360.dp) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        value,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (enabled) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)); valueContent(true)
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        value,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (enabled) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(stackedSpacing)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium); Row(verticalAlignment = Alignment.CenterVertically) { valueContent(false) }
             }
         }
     }
@@ -1157,40 +968,16 @@ fun SettingsCopyRow(label: String, value: String, enabled: Boolean = true, onCli
 
 @Composable
 fun SettingsActionRow(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.error,
-    isBusy: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit
+    label: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color = MaterialTheme.colorScheme.error, isBusy: Boolean = false, enabled: Boolean = true, onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button) { onClick() }
-            .heightIn(min = 56.dp)
-            .padding(vertical = NolaSpacing.sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier.size(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isBusy) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = tint)
-            } else {
-                Icon(icon, null, Modifier.size(18.dp), tint = tint)
-            }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick).heightIn(min = 56.dp).padding(vertical = NolaSpacing.sm),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            if (isBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = tint)
+            else Icon(icon, null, Modifier.size(18.dp), tint = tint)
         }
         Spacer(Modifier.width(NolaSpacing.sm))
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = tint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
 }

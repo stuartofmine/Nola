@@ -441,65 +441,44 @@ struct MacExtensionsCenterView: View {
     }
 
     private var installGitHubSkillButton: some View {
-        Button {
+        toolbarActionButton(macExtensionsText("mac.extensions.action.install_github_skill", "Install from GitHub…"),
+                            symbol: "arrow.down.circle", id: "mac.extensions.action.install_github_skill") {
             isGitHubSkillInstallPresented = true
-        } label: {
-            Label(
-                macExtensionsText("mac.extensions.action.install_github_skill", "Install from GitHub…"),
-                systemImage: "arrow.down.circle"
-            )
-            .font(.system(size: 12, weight: .medium))
         }
-        .buttonStyle(MacActionButtonStyle())
-        .controlSize(.small)
-        .disabled(isLoading)
-        .accessibilityIdentifier("mac.extensions.action.install_github_skill")
     }
 
     private var addMCPButton: some View {
-        Button {
+        toolbarActionButton(macExtensionsText("mac.extensions.action.add_mcp", "Add MCP"),
+                            symbol: "plus", id: "mac.extensions.action.add_mcp") {
             mcpEditorMode = .add
-        } label: {
-            Label(
-                macExtensionsText("mac.extensions.action.add_mcp", "Add MCP"),
-                systemImage: "plus"
-            )
-            .font(.system(size: 12, weight: .medium))
         }
-        .buttonStyle(MacActionButtonStyle())
-        .controlSize(.small)
-        .disabled(isLoading)
-        .accessibilityIdentifier("mac.extensions.action.add_mcp")
+    }
+
+    private func toolbarActionButton(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol).font(.system(size: 12, weight: .medium))
+        }
+        .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(isLoading)
+        .accessibilityIdentifier(id)
     }
 
     private var toolbarRefreshButton: some View {
-        Button(action: refresh) {
-            Image(systemName: "arrow.clockwise")
-        }
-        .buttonStyle(.borderless)
-        .disabled(isLoading)
-        .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
-        .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+        Button(action: refresh) { Image(systemName: "arrow.clockwise") }
+            .buttonStyle(.borderless).disabled(isLoading)
+            .help(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+            .accessibilityLabel(macExtensionsText("mac.extensions.action.refresh", "Refresh Extensions"))
+    }
+
+    private var sourcePickerOptions: some View {
+        ForEach(SourceFilter.allCases) { Text($0.title).tag($0) }
     }
 
     private var sourcePicker: some View {
         ViewThatFits(in: .horizontal) {
-            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) {
-                ForEach(SourceFilter.allCases) { filter in
-                    Text(filter.title).tag(filter)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 228)
-
-            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) {
-                ForEach(SourceFilter.allCases) { filter in
-                    Text(filter.title).tag(filter)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) { sourcePickerOptions }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 228)
+            Picker(macExtensionsText("mac.extensions.source.label", "Source"), selection: $navigation.sourceFilter) { sourcePickerOptions }
+                .labelsHidden().pickerStyle(.menu)
         }
     }
 
@@ -589,73 +568,6 @@ struct MacExtensionsCenterView: View {
         guard !Task.isCancelled, !catalog.isLoading, catalog.errorMessage == nil else { return }
         if let selectedID, !filteredItems.contains(where: { $0.id == selectedID }) {
             self.selectedID = nil
-        }
-    }
-
-    @ViewBuilder
-    private func contextMenu(for item: MacExtensionItem) -> some View {
-        if item.source == .builtIn {
-            Text(macExtensionsText("mac.extensions.context.included", "Included with Nola"))
-            Toggle(
-                macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
-                isOn: Binding(
-                    get: { item.isEnabled },
-                    set: { setEnabled($0, for: item) }
-                )
-            )
-            Divider()
-            Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) {
-                pendingRemoval = item
-            }
-        } else if item.installedSkillID != nil {
-            Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"), isOn: Binding(
-                get: { item.isEnabled }, set: { setEnabled($0, for: item) }
-            ))
-            Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) {
-                pendingRemoval = item
-            }
-        } else if item.id.hasPrefix("managed-mcp:") {
-            Toggle(
-                macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
-                isOn: Binding(
-                    get: { item.isEnabled },
-                    set: { setEnabled($0, for: item) }
-                )
-            )
-            Button(macExtensionsText("mac.extensions.action.edit_mcp", "Edit MCP Server")) {
-                openMCPEditor(for: item)
-            }
-            Divider()
-            Button(macExtensionsText("mac.extensions.action.remove", "Remove"), role: .destructive) {
-                pendingRemoval = item
-            }
-        } else if let path = item.path {
-            let url = URL(fileURLWithPath: path)
-            if item.kind == .skill || item.kind == .mcp {
-                Toggle(
-                    macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
-                    isOn: Binding(
-                        get: { item.isEnabled },
-                        set: { setEnabled($0, for: item) }
-                    )
-                )
-                Divider()
-            }
-            Button(macExtensionsText("mac.extensions.action.open", "Open")) {
-                NSWorkspace.shared.open(url, configuration: .init()) { _, error in
-                    if let error { Task { @MainActor in errorMessage = error.localizedDescription } }
-                }
-            }
-            Button(macExtensionsText("mac.extensions.action.reveal", "Reveal in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            Divider()
-            Button(macExtensionsText("mac.extensions.action.copy_path", "Copy Path")) {
-                NSPasteboard.general.clearContents()
-                if !NSPasteboard.general.setString(path, forType: .string) {
-                    errorMessage = String(localized: "Nola could not update the clipboard.")
-                }
-            }
-        } else {
-            Text(macExtensionsText("mac.extensions.context.managed_host", "Managed by Connected Host"))
         }
     }
 
@@ -817,127 +729,66 @@ struct MacExtensionGallery: View {
         MacExtensionCatalog.sections(for: items)
     }
 
+    @ViewBuilder
+    private func toggleEnabledButton(_ item: MacExtensionItem) -> some View {
+        Button { onEnabledChange(item, !item.isEnabled) } label: {
+            Label(item.isEnabled ? macExtensionsText("mac.extensions.action.disable", "Disable") : macExtensionsText("mac.extensions.action.enable", "Enable"),
+                  systemImage: item.isEnabled ? "pause.circle" : "play.circle")
+        }
+    }
+
+    @ViewBuilder
+    private func galleryContextMenu(for item: MacExtensionItem) -> some View {
+        if item.source == .builtIn || item.installedSkillID != nil || item.id.hasPrefix("managed-mcp:") {
+            toggleEnabledButton(item)
+            if item.id.hasPrefix("managed-mcp:"), let onEditMCP {
+                Button { onEditMCP(item) } label: {
+                    Label(macExtensionsText("mac.extensions.action.edit_mcp", "Edit MCP Server"), systemImage: "slider.horizontal.3")
+                }
+            }
+            Divider()
+            Button(role: .destructive) { onRemove(item) } label: {
+                Label(macExtensionsText("mac.extensions.action.remove", "Remove"), systemImage: "trash")
+            }
+        } else if let path = item.path {
+            let url = URL(fileURLWithPath: path)
+            if item.kind == .skill || item.kind == .mcp { toggleEnabledButton(item); Divider() }
+            Button { NSWorkspace.shared.open(url) } label: { Label(macExtensionsText("mac.extensions.action.open", "Open"), systemImage: "arrow.up.forward.app") }
+            Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: { Label(macExtensionsText("mac.extensions.action.reveal", "Reveal in Finder"), systemImage: "folder") }
+            Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) } label: {
+                Label(macExtensionsText("mac.extensions.action.copy_path", "Copy Path"), systemImage: "doc.on.doc")
+            }
+        } else {
+            Text(macExtensionsText("mac.extensions.context.managed_host", "Managed by Connected Host"))
+        }
+    }
+
     var body: some View {
         if sections.isEmpty {
-            MacEmptyState(
-                LocalizedStringKey(macExtensionsText("mac.extensions.empty.title", "No Extensions")),
-                description: LocalizedStringKey(emptyDescription),
-                symbol: "shippingbox"
-            ) {}
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            MacEmptyState(LocalizedStringKey(macExtensionsText("mac.extensions.empty.title", "No Extensions")),
+                          description: LocalizedStringKey(emptyDescription), symbol: "shippingbox") {}
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 32) {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 14) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: section.symbol)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(MacDesignColor.brand)
-                                    .accessibilityHidden(true)
-                                Text(section.title)
-                                    .font(.system(size: 16, weight: .semibold))
+                                Image(systemName: section.symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(MacDesignColor.brand).accessibilityHidden(true)
+                                Text(section.title).font(.system(size: 16, weight: .semibold))
                                 Text("\(section.items.count)")
-                                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7)
-                                    .frame(height: 20)
-                                    .background(
-                                        Color.primary.opacity(0.045),
-                                        in: Capsule(style: .continuous)
-                                    )
+                                    .font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7).frame(height: 20)
+                                    .background(Color.primary.opacity(0.045), in: Capsule(style: .continuous))
                             }
-
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 14)],
-                                alignment: .leading,
-                                spacing: 14
-                            ) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300, maximum: 420), spacing: 14)], alignment: .leading, spacing: 14) {
                                 ForEach(section.items) { item in
                                     MacExtensionGalleryCard(
                                         item: item,
-                                        onEnabledChange: (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp))
-                                            ? { onEnabledChange(item, $0) }
-                                            : nil,
+                                        onEnabledChange: (item.source != .connectedHost && (item.kind == .skill || item.kind == .mcp)) ? { onEnabledChange(item, $0) } : nil,
                                         action: { onSelect(item) }
                                     )
-                                    .contextMenu {
-                                        if item.source == .builtIn || item.installedSkillID != nil {
-                                            Button {
-                                                onEnabledChange(item, !item.isEnabled)
-                                            } label: {
-                                                Label(
-                                                    item.isEnabled
-                                                        ? macExtensionsText("mac.extensions.action.disable", "Disable")
-                                                        : macExtensionsText("mac.extensions.action.enable", "Enable"),
-                                                    systemImage: item.isEnabled ? "pause.circle" : "play.circle"
-                                                )
-                                            }
-                                            Divider()
-                                            Button(role: .destructive) {
-                                                onRemove(item)
-                                            } label: {
-                                                Label(macExtensionsText("mac.extensions.action.remove", "Remove"), systemImage: "trash")
-                                            }
-                                        } else if item.id.hasPrefix("managed-mcp:") {
-                                            Button {
-                                                onEnabledChange(item, !item.isEnabled)
-                                            } label: {
-                                                Label(
-                                                    item.isEnabled
-                                                        ? macExtensionsText("mac.extensions.action.disable", "Disable")
-                                                        : macExtensionsText("mac.extensions.action.enable", "Enable"),
-                                                    systemImage: item.isEnabled ? "pause.circle" : "play.circle"
-                                                )
-                                            }
-                                            if let onEditMCP {
-                                                Button {
-                                                    onEditMCP(item)
-                                                } label: {
-                                                    Label(macExtensionsText("mac.extensions.action.edit_mcp", "Edit MCP Server"), systemImage: "slider.horizontal.3")
-                                                }
-                                            }
-                                            Divider()
-                                            Button(role: .destructive) {
-                                                onRemove(item)
-                                            } label: {
-                                                Label(macExtensionsText("mac.extensions.action.remove", "Remove"), systemImage: "trash")
-                                            }
-                                        } else if let path = item.path {
-                                            let url = URL(fileURLWithPath: path)
-                                            if item.kind == .skill || item.kind == .mcp {
-                                                Button {
-                                                    onEnabledChange(item, !item.isEnabled)
-                                                } label: {
-                                                    Label(
-                                                        item.isEnabled
-                                                            ? macExtensionsText("mac.extensions.action.disable", "Disable")
-                                                            : macExtensionsText("mac.extensions.action.enable", "Enable"),
-                                                        systemImage: item.isEnabled ? "pause.circle" : "play.circle"
-                                                    )
-                                                }
-                                                Divider()
-                                            }
-                                            Button {
-                                                NSWorkspace.shared.open(url)
-                                            } label: {
-                                                Label(macExtensionsText("mac.extensions.action.open", "Open"), systemImage: "arrow.up.forward.app")
-                                            }
-                                            Button {
-                                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                                            } label: {
-                                                Label(macExtensionsText("mac.extensions.action.reveal", "Reveal in Finder"), systemImage: "folder")
-                                            }
-                                            Button {
-                                                NSPasteboard.general.clearContents()
-                                                NSPasteboard.general.setString(path, forType: .string)
-                                            } label: {
-                                                Label(macExtensionsText("mac.extensions.action.copy_path", "Copy Path"), systemImage: "doc.on.doc")
-                                            }
-                                        } else {
-                                            Text(macExtensionsText("mac.extensions.context.managed_host", "Managed by Connected Host"))
-                                        }
-                                    }
+                                    .contextMenu { galleryContextMenu(for: item) }
                                 }
                             }
                         }
@@ -949,7 +800,20 @@ struct MacExtensionGallery: View {
             }
         }
     }
+}
 
+private func macExtensionItemTint(_ item: MacExtensionItem, category: MacSkillFunctionalCategory?) -> Color {
+    if item.source == .connectedHost { return .orange }
+    switch category {
+    case .documents: return .blue
+    case .dataAnalysis: return .green
+    case .designPresentations: return .pink
+    case .communication: return .cyan
+    case .planningAutomation: return .orange
+    case .knowledgeResearch: return .indigo
+    case .workspace: return .teal
+    case .custom, .none: return MacDesignColor.brand
+    }
 }
 
 private struct MacExtensionGalleryCard: View {
@@ -964,48 +828,30 @@ private struct MacExtensionGalleryCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: cardSymbol)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(cardTint)
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(cardTint)
                             .frame(width: 40, height: 40)
-                            .background(
-                                MacDesignColor.surfaceRaised,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
+                            .background(MacDesignColor.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                            Text(categoryTitle)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(cardTint)
-                                .lineLimit(1)
+                            Text(item.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(2)
+                            Text(categoryTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(cardTint).lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     Text(item.detail.isEmpty ? item.kind.title : item.detail)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(3)
+                        .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
 
                     if let summary = item.mcpSummary {
-                        Text(macMCPSummaryText(summary))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(summary.state == .connected ? MacDesignColor.success : Color.secondary)
-                            .lineLimit(2)
+                        Text(macMCPSummaryText(summary)).font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(summary.state == .connected ? MacDesignColor.success : Color.secondary).lineLimit(2)
                     }
 
                     HStack {
-                        Label(item.source.title, systemImage: sourceSymbol)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                        Label(item.source.title, systemImage: sourceSymbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                         if onEnabledChange == nil {
                             MacStatusBadge(
-                                title: item.isEnabled
-                                    ? macExtensionsText("mac.extensions.status.enabled", "Enabled")
-                                    : macExtensionsText("mac.extensions.status.disabled", "Disabled"),
+                                title: item.isEnabled ? macExtensionsText("mac.extensions.status.enabled", "Enabled") : macExtensionsText("mac.extensions.status.disabled", "Disabled"),
                                 tint: item.isEnabled ? MacDesignColor.success : Color.secondary,
                                 symbol: item.isEnabled ? "checkmark" : "power"
                             )
@@ -1015,83 +861,43 @@ private struct MacExtensionGalleryCard: View {
                     }
                     .frame(minHeight: 28)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(item.title), \(item.source.title)")
             .accessibilityHint(macExtensionsText("mac.extensions.action.open_details", "Open details"))
             .accessibilityIdentifier("mac.extensions.details.\(item.id)")
             if let onEnabledChange {
-                Toggle(
-                    macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
-                    isOn: Binding(
-                        get: { item.isEnabled },
-                        set: onEnabledChange
-                    )
-                )
-                .toggleStyle(.macSwitchControl)
-                .accessibilityLabel(item.title)
-                .accessibilityIdentifier("mac.extensions.toggle.\(item.id)")
-                .padding(.trailing, 16)
-                .padding(.bottom, 14)
+                Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
+                       isOn: Binding(get: { item.isEnabled }, set: onEnabledChange))
+                    .toggleStyle(.macSwitchControl)
+                    .accessibilityLabel(item.title)
+                    .accessibilityIdentifier("mac.extensions.toggle.\(item.id)")
+                    .padding(.trailing, 16).padding(.bottom, 14)
             }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            isHovering ? MacDesignColor.surfaceRaised : MacDesignColor.panel,
-            in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-        )
+        .background(isHovering ? MacDesignColor.surfaceRaised : MacDesignColor.panel,
+                    in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                .strokeBorder(
-                    isHovering ? MacDesignColor.brand.opacity(0.38) : MacDesignColor.glassRim,
-                    lineWidth: 1
-                )
+                .strokeBorder(isHovering ? MacDesignColor.brand.opacity(0.38) : MacDesignColor.glassRim, lineWidth: 1)
         }
         .contentShape(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.16)) {
-                isHovering = hovering
-            }
-        }
-
+        .onHover { hovering in withAnimation(.easeOut(duration: 0.16)) { isHovering = hovering } }
     }
 
-    private var skillCategory: MacSkillFunctionalCategory? {
-        MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory
-    }
-
-    private var cardSymbol: String {
-        skillCategory?.symbol ?? item.kind.symbol
-    }
-
-    private var categoryTitle: String {
-        skillCategory?.localizedTitle ?? item.kind.title
-    }
-
-    private var cardTint: Color {
-        if item.source == .connectedHost { return .orange }
-        switch skillCategory {
-        case .documents: return .blue
-        case .dataAnalysis: return .green
-        case .designPresentations: return .pink
-        case .communication: return .cyan
-        case .planningAutomation: return .orange
-        case .knowledgeResearch: return .indigo
-        case .workspace: return .teal
-        case .custom, .none: return MacDesignColor.brand
-        }
-    }
-
+    private var skillCategory: MacSkillFunctionalCategory? { MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory }
+    private var cardSymbol: String { skillCategory?.symbol ?? item.kind.symbol }
+    private var categoryTitle: String { skillCategory?.localizedTitle ?? item.kind.title }
+    private var cardTint: Color { macExtensionItemTint(item, category: skillCategory) }
     private var sourceSymbol: String {
         switch item.source {
-        case .builtIn: return "shippingbox.fill"
-        case .workspace: return "folder"
-        case .global: return "desktopcomputer"
-        case .connectedHost: return "network"
+        case .builtIn: "shippingbox.fill"
+        case .workspace: "folder"
+        case .global: "desktopcomputer"
+        case .connectedHost: "network"
         }
     }
 }
@@ -1105,183 +911,119 @@ private struct MacChromeExtensionManagerView: View {
     @State private var isPerformingAction = false
     private let playwright = MacPlaywrightRuntimeService.shared.snapshot()
 
+    private func chromeCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .padding(16)
+            .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous).strokeBorder(MacDesignColor.glassRim, lineWidth: 1))
+    }
+
+    private func circleIcon(_ symbol: String, color: Color) -> some View {
+        ZStack {
+            Circle().fill(color.opacity(0.12))
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold)).foregroundStyle(color)
+        }
+        .frame(width: 44, height: 44)
+    }
+
     var body: some View {
+        let meta = phaseMeta
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(systemName: "network")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 42, height: 42)
-                    .background(
-                        Color.accentColor.opacity(0.10),
-                        in: RoundedRectangle(cornerRadius: 12)
-                    )
+                Image(systemName: "network").font(.system(size: 18, weight: .semibold)).foregroundStyle(Color.accentColor)
+                    .frame(width: 42, height: 42).background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension"))
-                        .font(.system(size: 18, weight: .semibold))
-                    Text(macExtensionsText("mac.extensions.chrome.subtitle", "Chrome connects directly to Nola for Mac."))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                    Text(macExtensionsText("mac.extensions.chrome.title", "Chrome Extension")).font(.system(size: 18, weight: .semibold))
+                    Text(macExtensionsText("mac.extensions.chrome.subtitle", "Chrome connects directly to Nola for Mac.")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(macExtensionsText("mac.extensions.action.done", "Done")) { dismiss() }
-                    .keyboardShortcut(.defaultAction)
+                Button(macExtensionsText("mac.extensions.action.done", "Done")) { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding(22)
 
             Divider()
 
             if let errorMessage {
-                MacInlineNotice(
-                    title: macExtensionsText("mac.extensions.error.title", "Extensions Error"),
-                    message: errorMessage,
-                    kind: .failure,
-                    dismiss: { self.errorMessage = nil }
-                )
-                .padding(.horizontal, 22)
-                .padding(.top, 14)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                MacInlineNotice(title: macExtensionsText("mac.extensions.error.title", "Extensions Error"),
+                                message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
+                    .padding(.horizontal, 22).padding(.top, 14)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle().fill(MacDesignColor.info.opacity(0.12))
-                            Image(systemName: "safari")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(MacDesignColor.info)
+                    chromeCard {
+                        HStack(spacing: 14) {
+                            circleIcon("safari", color: MacDesignColor.info)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(macExtensionsText("mac.extensions.browser.managed.title", "Nola Managed Browser")).font(.system(size: 14, weight: .semibold))
+                                Text(playwright.isAvailable
+                                     ? macExtensionsText("mac.extensions.browser.managed.ready", "Playwright is built in. Nola opens an isolated Chrome session when a browser task needs it.")
+                                     : macExtensionsText("mac.extensions.browser.managed.unavailable", "The Playwright runtime is missing from this build."))
+                                    .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Label(playwright.isAvailable ? macExtensionsText("mac.extensions.browser.managed.available", "Available") : macExtensionsText("mac.extensions.browser.managed.missing", "Missing"),
+                                  systemImage: playwright.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(playwright.isAvailable ? MacDesignColor.success : MacDesignColor.warning)
                         }
-                        .frame(width: 44, height: 44)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(macExtensionsText("mac.extensions.browser.managed.title", "Nola Managed Browser"))
-                                .font(.system(size: 14, weight: .semibold))
-                            Text(playwright.isAvailable
-                                 ? macExtensionsText("mac.extensions.browser.managed.ready", "Playwright is built in. Nola opens an isolated Chrome session when a browser task needs it.")
-                                 : macExtensionsText("mac.extensions.browser.managed.unavailable", "The Playwright runtime is missing from this build."))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Label(
-                            playwright.isAvailable
-                                ? macExtensionsText("mac.extensions.browser.managed.available", "Available")
-                                : macExtensionsText("mac.extensions.browser.managed.missing", "Missing"),
-                            systemImage: playwright.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                        )
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(playwright.isAvailable ? MacDesignColor.success : MacDesignColor.warning)
                     }
-                    .padding(16)
-                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-                    )
 
                     HStack(alignment: .firstTextBaseline, spacing: 9) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
                         Text(macExtensionsText("mac.extensions.browser.paths", "Use the managed browser for reliable automation. Use the Chrome extension when Nola must work with your current tabs or signed-in Chrome session."))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, 4)
 
                     Divider()
 
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle().fill(phaseColor.opacity(0.12))
-                            Image(systemName: phaseSymbol)
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(phaseColor)
-                        }
-                        .frame(width: 44, height: 44)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(phaseTitle)
-                                .font(.system(size: 14, weight: .semibold))
-                            Text(phaseDetail)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 20)
-                        Button(action: performPrimaryAction) {
-                            HStack(spacing: 7) {
-                                if isPerformingAction {
-                                    ProgressView().controlSize(.small)
-                                }
-                                Text(primaryActionTitle)
+                    chromeCard {
+                        HStack(spacing: 14) {
+                            circleIcon(meta.symbol, color: meta.color)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(meta.title).font(.system(size: 14, weight: .semibold))
+                                Text(phaseDetail).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
-                            .frame(minWidth: 112)
+                            Spacer(minLength: 20)
+                            Button(action: performPrimaryAction) {
+                                HStack(spacing: 7) {
+                                    if isPerformingAction { ProgressView().controlSize(.small) }
+                                    Text(primaryActionTitle)
+                                }
+                                .frame(minWidth: 112)
+                            }
+                            .buttonStyle(.nolaProminent).disabled(isPerformingAction)
                         }
-                        .buttonStyle(.nolaProminent)
-                        .disabled(isPerformingAction)
                     }
-                    .padding(16)
-                    .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                            .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-                    )
 
                     HStack(spacing: 0) {
-                        connectionStage(
-                            title: macExtensionsText("mac.extensions.chrome.mac_service", "Mac Service"),
-                            isComplete: snapshot.isServiceRunning
-                        )
+                        connectionStage(title: macExtensionsText("mac.extensions.chrome.mac_service", "Mac Service"), isComplete: snapshot.isServiceRunning)
                         stageConnector(isComplete: snapshot.isServiceRunning)
-                        connectionStage(
-                            title: macExtensionsText("mac.extensions.chrome.native_connector", "Native Connector"),
-                            isComplete: snapshot.isNativeHostInstalled && snapshot.isExtensionPrepared
-                        )
+                        connectionStage(title: macExtensionsText("mac.extensions.chrome.native_connector", "Native Connector"), isComplete: snapshot.isNativeHostInstalled && snapshot.isExtensionPrepared)
                         stageConnector(isComplete: snapshot.isExtensionConnected)
-                        connectionStage(
-                            title: macExtensionsText("mac.extensions.chrome.browser", "Chrome"),
-                            isComplete: snapshot.isExtensionConnected
-                        )
+                        connectionStage(title: macExtensionsText("mac.extensions.chrome.browser", "Chrome"), isComplete: snapshot.isExtensionConnected)
                     }
                     .padding(.horizontal, 8)
 
                     if !snapshot.isExtensionConnected {
-                        VStack(alignment: .leading, spacing: 10) {
-                        Text(macExtensionsText("mac.extensions.chrome.connect", "Connect Chrome"))
-                            .font(.system(size: 13, weight: .semibold))
-                        instruction(
-                            number: 1,
-                            text: macExtensionsText("mac.extensions.chrome.step.open", "Open Chrome Extensions and enable Developer mode.")
-                        )
-                        instruction(
-                            number: 2,
-                            text: macExtensionsText("mac.extensions.chrome.step.load", "Choose Load unpacked and select Nola's extension folder.")
-                        )
-                        instruction(
-                            number: 3,
-                            text: macExtensionsText("mac.extensions.chrome.step.keep_running", "Keep Nola for Mac running while using browser tools.")
-                        )
+                        chromeCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(macExtensionsText("mac.extensions.chrome.connect", "Connect Chrome")).font(.system(size: 13, weight: .semibold))
+                                instruction(number: 1, text: macExtensionsText("mac.extensions.chrome.step.open", "Open Chrome Extensions and enable Developer mode."))
+                                instruction(number: 2, text: macExtensionsText("mac.extensions.chrome.step.load", "Choose Load unpacked and select Nola's extension folder."))
+                                instruction(number: 3, text: macExtensionsText("mac.extensions.chrome.step.keep_running", "Keep Nola for Mac running while using browser tools."))
+                            }
                         }
-                        .padding(16)
-                        .background(MacDesignColor.panel, in: RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: MacDesignTokens.Radius.card, style: .continuous)
-                                .strokeBorder(MacDesignColor.glassRim, lineWidth: 1)
-                        )
                     } else if !snapshot.capabilities.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(macExtensionsText("mac.extensions.chrome.available_actions", "Available actions"))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                            Text(macExtensionsText("mac.extensions.chrome.available_actions", "Available actions")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 6) {
                                     ForEach(snapshot.capabilities, id: \.self) { capability in
                                         Text(capability.replacingOccurrences(of: "_", with: " "))
-                                            .font(.system(size: 9.5, weight: .medium))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 5)
+                                            .font(.system(size: 9.5, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 5)
                                             .background(MacDesignColor.success.opacity(0.08), in: Capsule())
                                     }
                                 }
@@ -1291,35 +1033,25 @@ private struct MacChromeExtensionManagerView: View {
 
                     DisclosureGroup(macExtensionsText("mac.extensions.chrome.advanced", "Setup and diagnostics")) {
                         HStack(spacing: 10) {
-                        Button {
-                            if !MacChromeMessagingService.shared.openChromeExtensions() {
-                                errorMessage = macExtensionsText("mac.extensions.chrome.chrome_missing", "Google Chrome is not installed.")
+                            Button {
+                                if !MacChromeMessagingService.shared.openChromeExtensions() {
+                                    errorMessage = macExtensionsText("mac.extensions.chrome.chrome_missing", "Google Chrome is not installed.")
+                                }
+                            } label: { Label(macExtensionsText("mac.extensions.chrome.open_extensions", "Open Chrome Extensions"), systemImage: "arrow.up.forward.app") }
+                            .buttonStyle(.nolaProminent)
+
+                            Button { MacChromeMessagingService.shared.revealExtension() } label: {
+                                Label(macExtensionsText("mac.extensions.chrome.show_folder", "Show Extension Folder"), systemImage: "folder")
                             }
-                        } label: {
-                            Label(macExtensionsText("mac.extensions.chrome.open_extensions", "Open Chrome Extensions"), systemImage: "arrow.up.forward.app")
-                        }
-                        .buttonStyle(.nolaProminent)
+                            .buttonStyle(MacActionButtonStyle())
 
-                        Button {
-                            MacChromeMessagingService.shared.revealExtension()
-                        } label: {
-                            Label(macExtensionsText("mac.extensions.chrome.show_folder", "Show Extension Folder"), systemImage: "folder")
-                        }
-                        .buttonStyle(MacActionButtonStyle())
+                            Spacer()
 
-                        Spacer()
-
-                        Button {
-                            do {
-                                try MacChromeMessagingService.shared.reinstall()
-                                refresh()
-                            } catch {
-                                errorMessage = error.localizedDescription
-                            }
-                        } label: {
-                            Label(macExtensionsText("mac.extensions.chrome.repair", "Repair"), systemImage: "wrench.and.screwdriver")
-                        }
-                        .buttonStyle(.borderless)
+                            Button {
+                                do { try MacChromeMessagingService.shared.reinstall(); refresh() }
+                                catch { errorMessage = error.localizedDescription }
+                            } label: { Label(macExtensionsText("mac.extensions.chrome.repair", "Repair"), systemImage: "wrench.and.screwdriver") }
+                            .buttonStyle(.borderless)
                         }
                         .padding(.top, 10)
                     }
@@ -1334,68 +1066,40 @@ private struct MacChromeExtensionManagerView: View {
                     }
 
                     if let lastSeen = snapshot.lastSeen {
-                        Text(String(
-                            format: macExtensionsText("mac.extensions.chrome.last_connected", "Last connected %@"),
-                            lastSeen.formatted(date: .abbreviated, time: .standard)
-                        ))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                        Text(String(format: macExtensionsText("mac.extensions.chrome.last_connected", "Last connected %@"),
+                                    lastSeen.formatted(date: .abbreviated, time: .standard)))
+                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
                     }
                 }
                 .padding(22)
             }
         }
         .background(MacPageBackground())
-        .onReceive(
-            NotificationCenter.default.publisher(for: .macChromeBridgeStatusDidChange)
-                .receive(on: RunLoop.main)
-        ) { _ in
-            refresh()
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .macChromeBridgeStatusDidChange).receive(on: RunLoop.main)) { _ in refresh() }
         .task { refresh() }
         .animation(.easeOut(duration: 0.18), value: errorMessage)
     }
 
-    private var phaseTitle: String {
+    private var phaseMeta: (title: String, detail: String, color: Color, symbol: String) {
         switch snapshot.phase {
-        case .connected: macExtensionsText("mac.extensions.chrome.phase.connected", "Chrome is ready")
-        case .waitingForChrome: macExtensionsText("mac.extensions.chrome.phase.waiting", "Waiting for Chrome")
-        case .installationRequired: macExtensionsText("mac.extensions.chrome.phase.install", "Connection setup required")
-        case .serviceStopped: macExtensionsText("mac.extensions.chrome.phase.stopped", "Browser service is stopped")
-        case .chromeUnavailable: macExtensionsText("mac.extensions.chrome.phase.unavailable", "Chrome is unavailable")
-        case .failed: macExtensionsText("mac.extensions.chrome.phase.failed", "Browser connection needs attention")
+        case .connected: (macExtensionsText("mac.extensions.chrome.phase.connected", "Chrome is ready"),
+                          macExtensionsText("mac.extensions.chrome.detail.connected", "Nola can inspect and operate your active Chrome tabs."), .green, "checkmark.circle.fill")
+        case .waitingForChrome: (macExtensionsText("mac.extensions.chrome.phase.waiting", "Waiting for Chrome"),
+                                 macExtensionsText("mac.extensions.chrome.detail.waiting", "Open Chrome and enable the Nola extension to finish connecting."), .orange, "network")
+        case .installationRequired: (macExtensionsText("mac.extensions.chrome.phase.install", "Connection setup required"),
+                                     macExtensionsText("mac.extensions.chrome.detail.install", "Install the local connector before enabling the extension in Chrome."), .orange, "puzzlepiece.extension")
+        case .serviceStopped: (macExtensionsText("mac.extensions.chrome.phase.stopped", "Browser service is stopped"),
+                               macExtensionsText("mac.extensions.chrome.detail.stopped", "Start the local browser service. It only listens on this Mac."), .orange, "power")
+        case .chromeUnavailable: (macExtensionsText("mac.extensions.chrome.phase.unavailable", "Chrome is unavailable"),
+                                  macExtensionsText("mac.extensions.chrome.detail.unavailable", "Install Google Chrome before configuring browser control."), .red, "exclamationmark.triangle.fill")
+        case .failed: (macExtensionsText("mac.extensions.chrome.phase.failed", "Browser connection needs attention"),
+                       macExtensionsText("mac.extensions.chrome.detail.failed", "Repair the connection and run the test again."), .red, "wrench.and.screwdriver.fill")
         }
     }
 
     private var phaseDetail: String {
         if let error = snapshot.errorMessage, !error.isEmpty { return error }
-        switch snapshot.phase {
-        case .connected: return macExtensionsText("mac.extensions.chrome.detail.connected", "Nola can inspect and operate your active Chrome tabs.")
-        case .waitingForChrome: return macExtensionsText("mac.extensions.chrome.detail.waiting", "Open Chrome and enable the Nola extension to finish connecting.")
-        case .installationRequired: return macExtensionsText("mac.extensions.chrome.detail.install", "Install the local connector before enabling the extension in Chrome.")
-        case .serviceStopped: return macExtensionsText("mac.extensions.chrome.detail.stopped", "Start the local browser service. It only listens on this Mac.")
-        case .chromeUnavailable: return macExtensionsText("mac.extensions.chrome.detail.unavailable", "Install Google Chrome before configuring browser control.")
-        case .failed: return macExtensionsText("mac.extensions.chrome.detail.failed", "Repair the connection and run the test again.")
-        }
-    }
-
-    private var phaseColor: Color {
-        switch snapshot.phase {
-        case .connected: .green
-        case .waitingForChrome, .installationRequired, .serviceStopped: .orange
-        case .chromeUnavailable, .failed: .red
-        }
-    }
-
-    private var phaseSymbol: String {
-        switch snapshot.phase {
-        case .connected: "checkmark.circle.fill"
-        case .waitingForChrome: "network"
-        case .installationRequired: "puzzlepiece.extension"
-        case .serviceStopped: "power"
-        case .chromeUnavailable: "exclamationmark.triangle.fill"
-        case .failed: "wrench.and.screwdriver.fill"
-        }
+        return phaseMeta.detail
     }
 
     private var primaryActionTitle: String {
@@ -1619,63 +1323,30 @@ private struct MacExtensionDetail: View {
         .background(MacEditorWindowCloseGuard(
             shouldPreventClose: { hasUnsavedChanges || isSaving },
             onCloseAttempt: {},
-            onCloseAttemptWithWindow: { window in
-                requestExit { window.performClose(nil) }
-            }
+            onCloseAttemptWithWindow: { window in requestExit { window.performClose(nil) } }
         ).frame(width: 0, height: 0))
         .onAppear { navigation.leaveHandler = requestExit }
-        .onDisappear {
-            navigation.leaveHandler = nil
-            exitState.cancel()
-        }
+        .onDisappear { navigation.leaveHandler = nil; exitState.cancel() }
         .task(id: item.installedSkillID != nil && item.isEnabled) {
             if !(item.source == .connectedHost && item.mcpSummary != nil) {
                 await loadDocument(preservingDraft: item.installedSkillID != nil)
             }
         }
-        .confirmationDialog(
-            macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
-            isPresented: Binding(
-                get: { exitState.needsConfirmation },
-                set: { if !$0 { exitState.cancel() } }
-            ),
-            titleVisibility: .visible
-        ) {
+        .confirmationDialog(macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
+                            isPresented: Binding(get: { exitState.needsConfirmation }, set: { if !$0 { exitState.cancel() } }),
+                            titleVisibility: .visible) {
             Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive) {
                 exitState.discard(isSaving: isSaving) { draft = savedContent }
             }
-            Button(macExtensionsText("mac.extensions.action.cancel", "Cancel"), role: .cancel) {
-                exitState.cancel()
-            }
+            Button(macExtensionsText("mac.extensions.action.cancel", "Cancel"), role: .cancel) { exitState.cancel() }
         }
         .animation(.easeOut(duration: 0.18), value: visibleErrorMessage)
     }
 
-    private var visibleErrorMessage: String? {
-        errorMessage ?? externalErrorMessage
-    }
-
-    private var skillCategory: MacSkillFunctionalCategory? {
-        MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory
-    }
-
-    private var detailSymbol: String {
-        skillCategory?.symbol ?? item.kind.symbol
-    }
-
-    private var detailTint: Color {
-        if item.source == .connectedHost { return .orange }
-        switch skillCategory {
-        case .documents: return .blue
-        case .dataAnalysis: return .green
-        case .designPresentations: return .pink
-        case .communication: return .cyan
-        case .planningAutomation: return .orange
-        case .knowledgeResearch: return .indigo
-        case .workspace: return .teal
-        case .custom, .none: return MacDesignColor.brand
-        }
-    }
+    private var visibleErrorMessage: String? { errorMessage ?? externalErrorMessage }
+    private var skillCategory: MacSkillFunctionalCategory? { MacBuiltInSkillRegistry.skillID(forExtensionItemID: item.id)?.functionalCategory }
+    private var detailSymbol: String { skillCategory?.symbol ?? item.kind.symbol }
+    private var detailTint: Color { macExtensionItemTint(item, category: skillCategory) }
 
     @ViewBuilder
     private var contentPanel: some View {
@@ -1686,25 +1357,19 @@ private struct MacExtensionDetail: View {
         } else if let document {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text(macExtensionsText("mac.extensions.detail.content", "Content"))
-                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(macExtensionsText("mac.extensions.detail.content", "Content")).font(.system(size: 11.5, weight: .semibold))
                     Text(document.format.rawValue)
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
                     Group {
                         if hasUnsavedChanges {
-                            Label(macExtensionsText("mac.extensions.detail.unsaved", "Unsaved Changes"), systemImage: "circle.fill")
-                                .foregroundStyle(.orange)
+                            Label(macExtensionsText("mac.extensions.detail.unsaved", "Unsaved Changes"), systemImage: "circle.fill").foregroundStyle(.orange)
                         } else if showsSavedConfirmation {
-                            Label(macExtensionsText("mac.extensions.detail.saved", "Saved"), systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Label(macExtensionsText("mac.extensions.detail.saved", "Saved"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                         }
                     }
-                    .font(.system(size: 9.5, weight: .medium))
-                    .frame(width: 116, alignment: .leading)
+                    .font(.system(size: 9.5, weight: .medium)).frame(width: 116, alignment: .leading)
                     Spacer()
                     Button(document.url.isFileURL ? macExtensionsText("mac.extensions.action.copy_path", "Copy Path") : String(localized: "Copy")) {
                         NSPasteboard.general.clearContents()
@@ -1718,9 +1383,7 @@ private struct MacExtensionDetail: View {
                             NSWorkspace.shared.open(document.url, configuration: .init()) { _, error in
                                 if let error { Task { @MainActor in errorMessage = error.localizedDescription } }
                             }
-                        } label: {
-                            Label(macExtensionsText("mac.extensions.detail.open_externally", "Open Externally"), systemImage: "arrow.up.forward.app")
-                        }
+                        } label: { Label(macExtensionsText("mac.extensions.detail.open_externally", "Open Externally"), systemImage: "arrow.up.forward.app") }
                         .buttonStyle(.borderless)
                     }
                     if document.isEditable {
@@ -1728,70 +1391,47 @@ private struct MacExtensionDetail: View {
                             Button(macExtensionsText("mac.extensions.detail.restore_builtin", "Restore Built-in")) {
                                 requestExit { Task { await restoreBuiltInDocument() } }
                             }
-                            .buttonStyle(.borderless)
-                            .disabled(isSaving)
+                            .buttonStyle(.borderless).disabled(isSaving)
                         }
-                        Button(macExtensionsText("mac.extensions.detail.revert", "Revert")) {
-                            draft = savedContent
+                        Button(macExtensionsText("mac.extensions.detail.revert", "Revert")) { draft = savedContent }
+                            .disabled(!hasUnsavedChanges || isSaving)
+                        Button { Task { await saveDocument() } } label: {
+                            if isSaving { ProgressView().controlSize(.small) } else { Text(macExtensionsText("mac.extensions.detail.save", "Save")) }
                         }
-                        .disabled(!hasUnsavedChanges || isSaving)
-                        Button {
-                            Task { await saveDocument() }
-                        } label: {
-                            if isSaving {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Text(macExtensionsText("mac.extensions.detail.save", "Save"))
-                            }
-                        }
-                        .keyboardShortcut("s", modifiers: .command)
-                        .disabled(!hasUnsavedChanges || isSaving)
+                        .keyboardShortcut("s", modifiers: .command).disabled(!hasUnsavedChanges || isSaving)
                     }
                 }
-                .padding(.horizontal, 16)
-                .frame(height: 44)
+                .padding(.horizontal, 16).frame(height: 44)
 
                 Divider()
 
                 if document.isEditable {
                     TextEditor(text: $draft)
-                        .font(.system(size: 12, design: .monospaced))
-                        .scrollContentBackground(.hidden)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(MacDesignColor.panel)
+                        .font(.system(size: 12, design: .monospaced)).scrollContentBackground(.hidden)
+                        .padding(.horizontal, 10).padding(.vertical, 8).background(MacDesignColor.panel)
                 } else {
                     ScrollView([.horizontal, .vertical]) {
                         Text(draft.isEmpty ? macExtensionsText("mac.extensions.detail.no_content", "No content available.") : draft)
-                            .font(.system(size: 12, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .padding(16)
+                            .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .topLeading).padding(16)
                     }
                     .background(MacDesignColor.panel)
                 }
 
                 HStack {
-                    Text(document.url.isFileURL ? document.url.path : document.url.absoluteString)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Text(document.url.isFileURL ? document.url.path : document.url.absoluteString).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Text("\(draft.count.formatted()) \(macExtensionsText("mac.extensions.detail.characters", "characters"))")
                 }
-                .font(.system(size: 9.5, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 16)
-                .frame(height: 30)
+                .font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.tertiary)
+                .padding(.horizontal, 16).frame(height: 30)
             }
         } else {
             MacEmptyState(
                 LocalizedStringKey(macExtensionsText("mac.extensions.detail.unavailable", "Content Unavailable")),
-                description: LocalizedStringKey(
-                    item.source == .connectedHost
-                        ? macExtensionsText("mac.extensions.detail.host_unavailable", "Connected Host did not provide editable content.")
-                        : macExtensionsText("mac.extensions.detail.item_unavailable", "No content is available for this item.")
-                ),
+                description: LocalizedStringKey(item.source == .connectedHost
+                    ? macExtensionsText("mac.extensions.detail.host_unavailable", "Connected Host did not provide editable content.")
+                    : macExtensionsText("mac.extensions.detail.item_unavailable", "No content is available for this item.")),
                 symbol: item.source == .connectedHost ? "network.slash" : "doc.questionmark"
             ) {}
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2181,109 +1821,51 @@ private struct MacMCPServerEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(title)
-                .font(.system(size: 16, weight: .semibold))
-
+            Text(title).font(.system(size: 16, weight: .semibold))
             Form {
-                TextField(
-                    macExtensionsText("mac.extensions.mcp_editor.name", "Name"),
-                    text: $draft.displayName
-                )
-                .accessibilityIdentifier("mac.mcp.editor.name")
-                Picker(
-                    macExtensionsText("mac.extensions.mcp_editor.transport", "Transport"),
-                    selection: $draft.transport
-                ) {
-                    ForEach(MacManagedMCPServerDraft.Transport.allCases) { transport in
-                        Text(transport.title).tag(transport)
-                    }
+                TextField(macExtensionsText("mac.extensions.mcp_editor.name", "Name"), text: $draft.displayName)
+                    .accessibilityIdentifier("mac.mcp.editor.name")
+                Picker(macExtensionsText("mac.extensions.mcp_editor.transport", "Transport"), selection: $draft.transport) {
+                    ForEach(MacManagedMCPServerDraft.Transport.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
 
                 if draft.transport == .stdio {
-                    TextField(
-                        macExtensionsText("mac.extensions.mcp_editor.command", "Command"),
-                        text: $draft.stdioCommand
-                    )
-                    TextField(
-                        macExtensionsText("mac.extensions.mcp_editor.args", "Arguments (one per line)"),
-                        text: $draft.argumentsText,
-                        axis: .vertical
-                    )
-                    .lineLimit(2...4)
-                    TextField(
-                        macExtensionsText("mac.extensions.mcp_editor.cwd", "Working Directory (optional)"),
-                        text: $draft.workingDirectory
-                    )
-                    TextField(
-                        macExtensionsText("mac.extensions.mcp_editor.env", "Environment (KEY=VALUE lines)"),
-                        text: $draft.environmentText,
-                        axis: .vertical
-                    )
-                    .lineLimit(2...5)
+                    TextField(macExtensionsText("mac.extensions.mcp_editor.command", "Command"), text: $draft.stdioCommand)
+                    TextField(macExtensionsText("mac.extensions.mcp_editor.args", "Arguments (one per line)"), text: $draft.argumentsText, axis: .vertical).lineLimit(2...4)
+                    TextField(macExtensionsText("mac.extensions.mcp_editor.cwd", "Working Directory (optional)"), text: $draft.workingDirectory)
+                    TextField(macExtensionsText("mac.extensions.mcp_editor.env", "Environment (KEY=VALUE lines)"), text: $draft.environmentText, axis: .vertical).lineLimit(2...5)
                 } else {
-                    TextField(
-                        macExtensionsText("mac.extensions.mcp_editor.url", "Endpoint URL"),
-                        text: $draft.httpEndpointURL
-                    )
-                    TextField(
-                        macExtensionsText("mac.extensions.mcp_editor.headers", "Headers (Key: Value lines)"),
-                        text: $draft.headersText,
-                        axis: .vertical
-                    )
-                    .lineLimit(2...5)
+                    TextField(macExtensionsText("mac.extensions.mcp_editor.url", "Endpoint URL"), text: $draft.httpEndpointURL)
+                    TextField(macExtensionsText("mac.extensions.mcp_editor.headers", "Headers (Key: Value lines)"), text: $draft.headersText, axis: .vertical).lineLimit(2...5)
                 }
-                TextField(
-                    macExtensionsText("mac.extensions.mcp_editor.timeout_ms", "Timeout (ms, optional)"),
-                    text: $draft.timeoutMilliseconds
-                )
-
-                Toggle(
-                    macExtensionsText("mac.extensions.metric.enabled", "Enabled"),
-                    isOn: $draft.enabled
-                )
-                .toggleStyle(.macSwitch)
+                TextField(macExtensionsText("mac.extensions.mcp_editor.timeout_ms", "Timeout (ms, optional)"), text: $draft.timeoutMilliseconds)
+                Toggle(macExtensionsText("mac.extensions.metric.enabled", "Enabled"), isOn: $draft.enabled).toggleStyle(.macSwitch)
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .disabled(isSaving)
+            .formStyle(.grouped).scrollContentBackground(.hidden).disabled(isSaving)
 
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(MacDesignColor.danger)
-            }
+            if let errorMessage { Text(errorMessage).font(.caption).foregroundStyle(MacDesignColor.danger) }
 
             HStack {
-                if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                }
+                if isSaving { ProgressView().controlSize(.small) }
                 Spacer()
                 Button(macExtensionsText("mac.extensions.action.cancel", "Cancel")) {
                     if draft == originalDraft { onCancel() } else { confirmsDiscard = true }
                 }
-                    .accessibilityIdentifier("mac.mcp.editor.cancel")
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isSaving)
-                Button(macExtensionsText("mac.extensions.detail.save", "Save")) {
-                    save()
-                }
-                .buttonStyle(.nolaProminent)
-                .accessibilityIdentifier("mac.mcp.editor.save")
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(isSaving || draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.commandOrURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("mac.mcp.editor.cancel").keyboardShortcut(.cancelAction).disabled(isSaving)
+                Button(macExtensionsText("mac.extensions.detail.save", "Save")) { save() }
+                    .buttonStyle(.nolaProminent)
+                    .accessibilityIdentifier("mac.mcp.editor.save")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(isSaving || draft.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.commandOrURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .confirmationDialog(macExtensionsText("mac.extensions.detail.discard_title", "Discard unsaved changes?"),
                             isPresented: $confirmsDiscard, titleVisibility: .visible) {
             Button(String(localized: "Keep Editing"), role: .cancel) {}
-            Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive,
-                   action: onCancel)
+            Button(macExtensionsText("mac.extensions.detail.discard", "Discard Changes"), role: .destructive, action: onCancel)
         }
-        .padding(20)
-        .frame(width: 460)
-        .frame(minHeight: 340, idealHeight: 420)
+        .padding(20).frame(width: 460).frame(minHeight: 340, idealHeight: 420)
         .background(MacDesignColor.canvas)
         .interactiveDismissDisabled(isSaving || draft != originalDraft)
     }
@@ -2338,55 +1920,30 @@ private struct MacGitHubSkillInstallSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center) {
-                Text(macExtensionsText("mac.extensions.github_skill.title", "Install Skill from GitHub"))
-                    .font(.system(size: 16, weight: .semibold))
+                Text(macExtensionsText("mac.extensions.github_skill.title", "Install Skill from GitHub")).font(.system(size: 16, weight: .semibold))
                 Spacer()
-                Button(macExtensionsText("mac.extensions.action.close", "Close")) {
-                    onClose()
-                }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("mac.extensions.github_skill.close")
+                Button(macExtensionsText("mac.extensions.action.close", "Close")) { onClose() }
+                    .keyboardShortcut(.cancelAction).accessibilityIdentifier("mac.extensions.github_skill.close")
             }
 
             if let errorMessage {
-                MacInlineNotice(
-                    title: macExtensionsText("mac.extensions.github_skill.error_title", "GitHub Skill Error"),
-                    message: errorMessage,
-                    kind: .failure,
-                    dismiss: { self.errorMessage = nil }
-                )
+                MacInlineNotice(title: macExtensionsText("mac.extensions.github_skill.error_title", "GitHub Skill Error"),
+                                message: errorMessage, kind: .failure, dismiss: { self.errorMessage = nil })
             }
-
             if let successMessage {
-                MacInlineNotice(
-                    title: macExtensionsText("mac.extensions.github_skill.installed_title", "Skill Installed"),
-                    message: successMessage,
-                    kind: .success,
-                    dismiss: { self.successMessage = nil }
-                )
+                MacInlineNotice(title: macExtensionsText("mac.extensions.github_skill.installed_title", "Skill Installed"),
+                                message: successMessage, kind: .success, dismiss: { self.successMessage = nil })
             }
 
             VStack(alignment: .leading, spacing: 10) {
-                Text(macExtensionsText("mac.extensions.github_skill.search_section", "Search GitHub Skills"))
-                    .font(.system(size: 13, weight: .semibold))
-
+                Text(macExtensionsText("mac.extensions.github_skill.search_section", "Search GitHub Skills")).font(.system(size: 13, weight: .semibold))
                 HStack(spacing: 8) {
-                    TextField(
-                        macExtensionsText("mac.extensions.github_skill.search_placeholder", "Search GitHub Skills"),
-                        text: $searchQuery
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { performSearch() }
-                    .accessibilityIdentifier("mac.extensions.github_skill.search_input")
-
+                    TextField(macExtensionsText("mac.extensions.github_skill.search_placeholder", "Search GitHub Skills"), text: $searchQuery)
+                        .textFieldStyle(.roundedBorder).onSubmit { performSearch() }
+                        .accessibilityIdentifier("mac.extensions.github_skill.search_input")
                     Button(action: performSearch) {
-                        if isSearching {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(width: 48)
-                        } else {
-                            Text(macExtensionsText("mac.extensions.github_skill.search_action", "Search"))
-                        }
+                        if isSearching { ProgressView().controlSize(.small).frame(width: 48) }
+                        else { Text(macExtensionsText("mac.extensions.github_skill.search_action", "Search")) }
                     }
                     .buttonStyle(MacActionButtonStyle())
                     .disabled(isSearching || searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -2397,31 +1954,20 @@ private struct MacGitHubSkillInstallSheet: View {
                     if isSearching && searchResults.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(macExtensionsText("mac.extensions.github_skill.searching", "Searching GitHub…"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                            Text(macExtensionsText("mac.extensions.github_skill.searching", "Searching GitHub…")).font(.system(size: 12)).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 120)
                     } else if hasSearched && searchResults.isEmpty {
                         Text(macExtensionsText("mac.extensions.github_skill.no_results", "No matching GitHub skills found."))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 120)
+                            .font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 120)
                     } else if !searchResults.isEmpty {
                         ScrollView {
-                            LazyVStack(spacing: 8) {
-                                ForEach(searchResults) { result in
-                                    searchResultRow(result)
-                                }
-                            }
-                            .padding(.vertical, 2)
+                            LazyVStack(spacing: 8) { ForEach(searchResults) { searchResultRow($0) } }.padding(.vertical, 2)
                         }
                         .frame(minHeight: 150, maxHeight: 220)
                     } else {
                         Text(macExtensionsText("mac.extensions.github_skill.search_hint", "Search GitHub repositories for Nola skills or install directly by repository below."))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 90, alignment: .leading)
+                            .font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 90, alignment: .leading)
                     }
                 }
             }
@@ -2429,34 +1975,17 @@ private struct MacGitHubSkillInstallSheet: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 10) {
-                Text(macExtensionsText("mac.extensions.github_skill.direct_section", "Direct Install"))
-                    .font(.system(size: 13, weight: .semibold))
-
-                TextField(
-                    macExtensionsText("mac.extensions.github_skill.source_placeholder", "owner/repo or https://github.com/owner/repo"),
-                    text: $directSource
-                )
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { installDirect() }
-                .accessibilityIdentifier("mac.extensions.github_skill.source_input")
-
+                Text(macExtensionsText("mac.extensions.github_skill.direct_section", "Direct Install")).font(.system(size: 13, weight: .semibold))
+                TextField(macExtensionsText("mac.extensions.github_skill.source_placeholder", "owner/repo or https://github.com/owner/repo"), text: $directSource)
+                    .textFieldStyle(.roundedBorder).onSubmit { installDirect() }
+                    .accessibilityIdentifier("mac.extensions.github_skill.source_input")
                 HStack(spacing: 8) {
-                    TextField(
-                        macExtensionsText("mac.extensions.github_skill.path_placeholder", "Skill path (optional, e.g. skills/audit)"),
-                        text: $directSkillPath
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { installDirect() }
-                    .accessibilityIdentifier("mac.extensions.github_skill.path_input")
-
+                    TextField(macExtensionsText("mac.extensions.github_skill.path_placeholder", "Skill path (optional, e.g. skills/audit)"), text: $directSkillPath)
+                        .textFieldStyle(.roundedBorder).onSubmit { installDirect() }
+                        .accessibilityIdentifier("mac.extensions.github_skill.path_input")
                     Button(action: installDirect) {
-                        if installingTarget == "__direct__" {
-                            ProgressView()
-                                .controlSize(.small)
-                                .frame(width: 56)
-                        } else {
-                            Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install"))
-                        }
+                        if installingTarget == "__direct__" { ProgressView().controlSize(.small).frame(width: 56) }
+                        else { Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install")) }
                     }
                     .buttonStyle(.nolaProminent)
                     .disabled(installingTarget != nil || directSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -2467,10 +1996,7 @@ private struct MacGitHubSkillInstallSheet: View {
         .padding(20)
         .frame(minWidth: 540, idealWidth: 600, minHeight: 460, idealHeight: 540)
         .background(MacDesignColor.canvas)
-        .onDisappear {
-            searchTask?.cancel()
-            searchTask = nil
-        }
+        .onDisappear { searchTask?.cancel(); searchTask = nil }
     }
 
     private func searchResultRow(_ result: MacGitHubSkillSearchResult) -> some View {
@@ -2479,53 +2005,32 @@ private struct MacGitHubSkillInstallSheet: View {
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(result.repo)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
+                    Text(result.repo).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let stars = result.stars {
                         HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.orange)
-                            Text("\(stars)")
-                                .font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                            Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(.orange)
+                            Text("\(stars)").font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
-                if let description = result.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !description.isEmpty {
-                    Text(description)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                if let description = result.description?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
+                    Text(description).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             Spacer(minLength: 8)
-            Button {
-                install(source: result.repo, skillPath: nil, targetKey: result.repo)
-            } label: {
+            Button { install(source: result.repo, skillPath: nil, targetKey: result.repo) } label: {
                 if isInstallingThis {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(width: 52)
+                    ProgressView().controlSize(.small).frame(width: 52)
                 } else if isInstalled {
-                    Label(
-                        macExtensionsText("mac.extensions.github_skill.installed_badge", "Installed"),
-                        systemImage: "checkmark"
-                    )
-                    .font(.system(size: 12, weight: .medium))
-                } else {
-                    Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install"))
+                    Label(macExtensionsText("mac.extensions.github_skill.installed_badge", "Installed"), systemImage: "checkmark")
                         .font(.system(size: 12, weight: .medium))
+                } else {
+                    Text(macExtensionsText("mac.extensions.github_skill.install_action", "Install")).font(.system(size: 12, weight: .medium))
                 }
             }
-            .buttonStyle(MacActionButtonStyle())
-            .controlSize(.small)
-            .disabled(installingTarget != nil)
+            .buttonStyle(MacActionButtonStyle()).controlSize(.small).disabled(installingTarget != nil)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12).padding(.vertical, 10)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 

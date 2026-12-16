@@ -58,56 +58,21 @@ impl StoreError {
 
 impl From<&StoreError> for nola_types::CanonicalError {
     fn from(err: &StoreError) -> Self {
-        use nola_types::{CanonicalError, ErrorCategory, RecoveryAction};
-
-        let (code, category, msg) = match err {
-            StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows) => (
-                "not_found",
-                ErrorCategory::NotFound,
-                "Requested record was not found.",
-            ),
-            StoreError::Sqlite(_) => (
-                "storage_error",
-                ErrorCategory::Storage,
-                "A local database error occurred.",
-            ),
-            StoreError::Io(_) => (
-                "storage_io_error",
-                ErrorCategory::Storage,
-                "A local storage I/O error occurred.",
-            ),
-            StoreError::Json(_) => (
-                "storage_serialization_error",
-                ErrorCategory::Storage,
-                "Stored data could not be decoded.",
-            ),
-            StoreError::Crypto(_) => (
-                "storage_crypto_error",
-                ErrorCategory::Storage,
-                "Local encrypted vault operation failed.",
-            ),
-            StoreError::LockBusy(_) => (
-                "storage_lock_busy",
-                ErrorCategory::Conflict,
-                "Another Nola process is currently using the database. Please retry shortly.",
-            ),
-            StoreError::IncompatibleSchema(_) => (
-                "incompatible_schema",
-                ErrorCategory::Validation,
-                "The database schema is incompatible with this version of Nola.",
-            ),
-            StoreError::Conflict(_) => ("conflict", ErrorCategory::Conflict, "Record conflict."),
-            StoreError::Other(_) => (
-                "storage_error",
-                ErrorCategory::Storage,
-                "A local storage error occurred.",
-            ),
+        use nola_types::{CanonicalError, ErrorCategory as Cat, RecoveryAction};
+        let (code, cat, msg) = match err {
+            StoreError::Sqlite(rusqlite::Error::QueryReturnedNoRows) => ("not_found", Cat::NotFound, "Requested record was not found."),
+            StoreError::Sqlite(_) => ("storage_error", Cat::Storage, "A local database error occurred."),
+            StoreError::Io(_) => ("storage_io_error", Cat::Storage, "A local storage I/O error occurred."),
+            StoreError::Json(_) => ("storage_serialization_error", Cat::Storage, "Stored data could not be decoded."),
+            StoreError::Crypto(_) => ("storage_crypto_error", Cat::Storage, "Local encrypted vault operation failed."),
+            StoreError::LockBusy(_) => ("storage_lock_busy", Cat::Conflict, "Another Nola process is currently using the database. Please retry shortly."),
+            StoreError::IncompatibleSchema(_) => ("incompatible_schema", Cat::Validation, "The database schema is incompatible with this version of Nola."),
+            StoreError::Conflict(_) => ("conflict", Cat::Conflict, "Record conflict."),
+            StoreError::Other(_) => ("storage_error", Cat::Storage, "A local storage error occurred."),
         };
-        let out = CanonicalError::new(code, category, msg).with_debug_detail(err.to_string());
+        let out = CanonicalError::new(code, cat, msg).with_debug_detail(err.to_string());
         match err {
-            StoreError::LockBusy(_) => out
-                .with_retryable(true)
-                .with_recovery_action(RecoveryAction::WaitAndRetry),
+            StoreError::LockBusy(_) => out.with_retryable(true).with_recovery_action(RecoveryAction::WaitAndRetry),
             StoreError::IncompatibleSchema(_) => out.with_recovery_action(RecoveryAction::None),
             _ => out,
         }
@@ -115,9 +80,7 @@ impl From<&StoreError> for nola_types::CanonicalError {
 }
 
 impl From<StoreError> for nola_types::CanonicalError {
-    fn from(err: StoreError) -> Self {
-        Self::from(&err)
-    }
+    fn from(err: StoreError) -> Self { Self::from(&err) }
 }
 
 /// Sync outbox/change-log record persisted in `sync_changes`.
@@ -226,111 +189,67 @@ pub struct StoreTx<'a> {
 fn delete_paired_journals(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<(), StoreError> {
     let mut runs = std::collections::BTreeSet::<String>::new();
     let mut request_digests = std::collections::BTreeSet::<String>::new();
-    for (namespace, owner_path, run_path) in [
-        (
-            "remote_sub_server_receipt",
-            "$.identity.conversation_id",
-            "$.identity.submission_id",
-        ),
-        (
-            "source_submission",
-            "$.identity.conversation_id",
-            "$.identity.submission_id",
-        ),
-        (
-            "journal_head",
-            "$.identity.conversation_id",
-            "$.identity.run_id",
-        ),
-        (
-            "run_admission_head",
-            "$.identity.conversation_id",
-            "$.identity.run_id",
-        ),
-        (
-            "run_admissions",
-            "$[0].identity.conversation_id",
-            "$[0].identity.run_id",
-        ),
-        (
-            "run_terminal_seal",
-            "$.identity.conversation_id",
-            "$.identity.run_id",
-        ),
-        ("received_admission", "$.identity.conversation_id", "$.identity.run_id"),
-        ("received_journal", "$.identity.conversation_id", "$.identity.run_id"),
-        ("committed_run", "$.conversation_id", "$.run_id"),
-        ("run_terminal", "$.conversation_id", "$.run_id"),
+    const ID_CONV: &str = "$.identity.conversation_id";
+    const ID_RUN: &str = "$.identity.run_id";
+    const ID_SUB: &str = "$.identity.submission_id";
+    for (namespace, scoped, owner_path, run_path) in [
+        ("remote_sub_server_receipt", true, ID_CONV, ID_SUB),
+        ("source_submission", false, ID_CONV, ID_SUB),
+        ("journal_head", true, ID_CONV, ID_RUN),
+        ("run_admission_head", true, ID_CONV, ID_RUN),
+        ("run_admissions", true, "$[0].identity.conversation_id", "$[0].identity.run_id"),
+        ("run_terminal_seal", true, ID_CONV, ID_RUN),
+        ("received_admission", false, ID_CONV, ID_RUN),
+        ("received_journal", false, ID_CONV, ID_RUN),
+        ("committed_run", false, "$.conversation_id", "$.run_id"),
+        ("run_terminal", false, "$.conversation_id", "$.run_id"),
     ] {
-        let scope = match namespace {
-            "remote_sub_server_receipt" | "journal_head" | "run_admission_head" | "run_admissions"
-            | "run_terminal_seal" => format!("{namespace}:{id}"),
-            _ => namespace.to_owned(),
-        };
+        let scope = if scoped { format!("{namespace}:{id}") } else { namespace.to_owned() };
         let records = query_vec(
             tx,
             "SELECT key, json_extract(value_json,?4), json_extract(value_json,'$.identity.client_id'),
                     json_extract(value_json,'$.request_digest') FROM kv
              WHERE key >= ?1 AND key < ?2 AND json_extract(value_json,?3)=?5",
             params![format!("{scope}:"), format!("{scope};"), owner_path, run_path, id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)),
         )?;
         for (key, run, client, digest) in records {
             tx.execute("DELETE FROM kv WHERE key=?1", [&key])?;
-            if let Some(run) = run {
-                runs.insert(run);
-            }
+            if let Some(run) = run { runs.insert(run); }
             if let Some(client) = client {
-                tx.execute(
-                    "DELETE FROM kv WHERE key=?1",
-                    [format!("paired_latest:{id}:{client}")],
-                )?;
+                tx.execute("DELETE FROM kv WHERE key=?1", [format!("paired_latest:{id}:{client}")])?;
             }
             if namespace == "source_submission" {
-                if let Some(digest) = digest {
-                    request_digests.insert(digest);
-                }
+                if let Some(digest) = digest { request_digests.insert(digest); }
             }
         }
     }
-    for namespace in ["received_run_owner", "received_message_owner", "received_journal_owner", "journal_stage"] {
-        let prefix = format!("{namespace}:{id}");
-        tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2", params![format!("{prefix}:"),format!("{prefix};")])?;
+    for ns in ["received_run_owner", "received_message_owner", "received_journal_owner", "journal_stage"] {
+        let p = format!("{ns}:{id}");
+        tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2", params![format!("{p}:"), format!("{p};")])?;
     }
     for run in runs {
-        for namespace in [
-            "source_submission_by_run",
-            "journal_records",
-            "run_terminal_manifest",
-        ] {
-            tx.execute(
-                "DELETE FROM kv WHERE key=?1",
-                [format!("{namespace}:{id}:{run}")],
-            )?;
+        for ns in ["source_submission_by_run", "journal_records", "run_terminal_manifest"] {
+            tx.execute("DELETE FROM kv WHERE key=?1", [format!("{ns}:{id}:{run}")])?;
         }
-        for namespace in [
-            "assistant_journal_content",
-            "assistant_journal_content_by_root",
-        ] {
-            let key = format!("{namespace}:{id}:{run}");
-            tx.execute(
-                "DELETE FROM kv WHERE key>=?1 AND key<?2",
-                params![format!("{key}:"), format!("{key};")],
-            )?;
+        for ns in ["assistant_journal_content", "assistant_journal_content_by_root"] {
+            let k = format!("{ns}:{id}:{run}");
+            tx.execute("DELETE FROM kv WHERE key>=?1 AND key<?2", params![format!("{k}:"), format!("{k};")])?;
         }
     }
     tx.execute(
         "DELETE FROM module_records WHERE kind IN ('assistant_journal_part','assistant_journal_record')
-         AND COALESCE(json_extract(json,'$.identity.conversation_id'),json_extract(json,'$.header.identity.conversation_id'))=?1", [id],
+         AND COALESCE(json_extract(json,'$.identity.conversation_id'),json_extract(json,'$.header.identity.conversation_id'))=?1",
+        [id],
     )?;
-    for namespace in ["journal_heads_by_conv", "paired_worker", "active_run"] {
-        tx.execute("DELETE FROM kv WHERE key=?1", [format!("{namespace}:{id}")])?;
+    for ns in ["journal_heads_by_conv", "paired_worker", "active_run"] {
+        tx.execute("DELETE FROM kv WHERE key=?1", [format!("{ns}:{id}")])?;
     }
     for digest in request_digests {
         tx.execute(
             "DELETE FROM kv WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM kv WHERE key >= 'source_submission:'
              AND key < 'source_submission;' AND json_extract(value_json,'$.request_digest')=?2)",
-            params![format!("source_submission_req:{digest}"),digest],
+            params![format!("source_submission_req:{digest}"), digest],
         )?;
     }
     Ok(())
@@ -487,15 +406,37 @@ fn delete_source_chunks_tx(tx: &rusqlite::Transaction<'_>, source_id: &str) -> R
     Ok(deleted)
 }
 
+fn get_session_conn(conn: &Connection, id: &str) -> Result<Option<Session>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms FROM sessions WHERE id = ?1",
+            params![id],
+            row_to_session,
+        )
+        .optional()?)
+}
+
+fn upsert_memory_embedding_conn(
+    conn: &Connection,
+    memory_id: &str,
+    model: &str,
+    vector: &[f32],
+    ts: i64,
+) -> Result<(), StoreError> {
+    let blob = encode_f32_vec_le(vector);
+    conn.execute(
+        "INSERT INTO memory_embeddings (memory_id, model, dims, vector_blob, updated_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(memory_id) DO UPDATE SET model = excluded.model, dims = excluded.dims, vector_blob = excluded.vector_blob, updated_at_ms = excluded.updated_at_ms",
+        params![memory_id, model, vector.len() as i64, blob, ts],
+    )?;
+    Ok(())
+}
+
 fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
-        id: r.get(0)?,
-        title: r.get(1)?,
-        workspace_root: r.get(2)?,
-        model_connection: r.get(3)?,
-        model_id: r.get(4)?,
-        created_at_ms: r.get(5)?,
-        updated_at_ms: r.get(6)?,
+        id: r.get(0)?, title: r.get(1)?, workspace_root: r.get(2)?,
+        model_connection: r.get(3)?, model_id: r.get(4)?,
+        created_at_ms: r.get(5)?, updated_at_ms: r.get(6)?,
     })
 }
 
@@ -548,52 +489,32 @@ fn read_memory_rows(conn: &Connection, id: Option<&str>, limit: usize) -> Result
 fn row_to_memory_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryItem> {
     let tags_raw: String = r.get(4)?;
     Ok(MemoryItem {
-        id: r.get(0)?,
-        namespace: r.get(1)?,
-        title: r.get(2)?,
-        content: r.get(3)?,
+        id: r.get(0)?, namespace: r.get(1)?, title: r.get(2)?, content: r.get(3)?,
         tags: serde_json::from_str(&tags_raw).unwrap_or_default(),
-        created_at_ms: r.get(5)?,
-        updated_at_ms: r.get(6)?,
+        created_at_ms: r.get(5)?, updated_at_ms: r.get(6)?,
     })
 }
 
 fn row_to_doc_chunk_hit(r: &rusqlite::Row<'_>, with_score: bool) -> rusqlite::Result<DocChunkHit> {
     Ok(DocChunkHit {
-        id: r.get(0)?,
-        source_id: r.get(1)?,
-        path: r.get(2)?,
-        chunk_index: r.get(3)?,
-        content: r.get(4)?,
-        sha256: r.get(5)?,
-        updated_at_ms: r.get(6)?,
+        id: r.get(0)?, source_id: r.get(1)?, path: r.get(2)?, chunk_index: r.get(3)?,
+        content: r.get(4)?, sha256: r.get(5)?, updated_at_ms: r.get(6)?,
         score: if with_score { r.get(7)? } else { 0.0 },
     })
 }
 
 fn row_to_code_symbol(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeSymbolRow> {
     Ok(CodeSymbolRow {
-        id: r.get(0)?,
-        workspace_root: r.get(1)?,
-        rel_path: r.get(2)?,
-        name: r.get(3)?,
-        qualified_name: r.get(4)?,
-        kind: r.get(5)?,
-        language: r.get(6)?,
-        start_line: r.get(7)?,
-        end_line: r.get(8)?,
-        signature: r.get(9)?,
+        id: r.get(0)?, workspace_root: r.get(1)?, rel_path: r.get(2)?, name: r.get(3)?,
+        qualified_name: r.get(4)?, kind: r.get(5)?, language: r.get(6)?,
+        start_line: r.get(7)?, end_line: r.get(8)?, signature: r.get(9)?,
     })
 }
 
 fn row_to_code_edge(r: &rusqlite::Row<'_>) -> rusqlite::Result<CodeEdgeRow> {
     Ok(CodeEdgeRow {
-        workspace_root: r.get(0)?,
-        from_symbol: r.get(1)?,
-        to_symbol: r.get(2)?,
-        rel_path: r.get(3)?,
-        line: r.get(4)?,
-        edge_kind: r.get(5)?,
+        workspace_root: r.get(0)?, from_symbol: r.get(1)?, to_symbol: r.get(2)?,
+        rel_path: r.get(3)?, line: r.get(4)?, edge_kind: r.get(5)?,
     })
 }
 
@@ -726,54 +647,39 @@ impl McpRecord {
     }
 }
 
+fn decode_mcp_row((raw, revision): (String, i64)) -> Result<McpRecord, StoreError> {
+    let mut record: McpRecord = serde_json::from_str(&raw)?;
+    record.revision = revision;
+    Ok(record)
+}
+
 fn read_mcp_rows(conn: &rusqlite::Connection) -> Result<Vec<McpRecord>, StoreError> {
-    let mut stmt = conn.prepare("SELECT json, updated_at_ms FROM mcp_servers ORDER BY id")?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-    rows.map(|row| {
-        let (raw, revision) = row?;
-        let mut record: McpRecord = serde_json::from_str(&raw)?;
-        record.revision = revision;
-        Ok(record)
-    }).collect()
+    query_vec(
+        conn,
+        "SELECT json, updated_at_ms FROM mcp_servers ORDER BY id",
+        [],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )?
+    .into_iter()
+    .map(decode_mcp_row)
+    .collect()
 }
 
 impl StoreTx<'_> {
     pub fn upsert_session(&self, session: &Session) -> Result<(), StoreError> {
         let ts = now_ms();
-        let tx = self.tx;
-        tx.execute(
-                "INSERT INTO sessions (id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(id) DO UPDATE SET
-                   title = excluded.title,
-                   workspace_root = excluded.workspace_root,
-                   model_connection = excluded.model_connection,
-                   model_id = excluded.model_id,
-                   updated_at_ms = excluded.updated_at_ms",
-                params![
-                    session.id,
-                    session.title,
-                    session.workspace_root,
-                    session.model_connection,
-                    session.model_id,
-                    session.created_at_ms,
-                    session.updated_at_ms,
-                ],
-            )?;
-        Store::bump_conversations_projection_tx(tx, "session_upserted", &session.id, ts)?;
-        Ok(())
+        self.tx.execute(
+            "INSERT INTO sessions (id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, workspace_root = excluded.workspace_root,
+               model_connection = excluded.model_connection, model_id = excluded.model_id, updated_at_ms = excluded.updated_at_ms",
+            params![session.id, session.title, session.workspace_root, session.model_connection, session.model_id, session.created_at_ms, session.updated_at_ms],
+        )?;
+        Store::bump_conversations_projection_tx(self.tx, "session_upserted", &session.id, ts)
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        let conn = self.tx;
-        Ok(conn
-                .query_row(
-                    "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
-                     FROM sessions WHERE id = ?1",
-                    params![id],
-                    row_to_session,
-                )
-                .optional()?)
+        get_session_conn(self.tx, id)
     }
 
     pub fn update_session_model(&self, id: &str, model: Option<&str>) -> Result<(), StoreError> {
@@ -879,15 +785,15 @@ impl StoreTx<'_> {
     }
 
     pub fn mcp_record(&self, id: &str) -> Result<Option<McpRecord>, StoreError> {
-        let row = self.tx.query_row(
-            "SELECT json, updated_at_ms FROM mcp_servers WHERE id=?1", [id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-        ).optional()?;
-        row.map(|(raw, revision)| {
-            let mut record: McpRecord = serde_json::from_str(&raw)?;
-            record.revision = revision;
-            Ok(record)
-        }).transpose()
+        self.tx
+            .query_row(
+                "SELECT json, updated_at_ms FROM mcp_servers WHERE id=?1",
+                [id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?
+            .map(decode_mcp_row)
+            .transpose()
     }
 
     pub fn mcp_deleted(&self, id: &str) -> Result<bool, StoreError> {
@@ -963,17 +869,7 @@ impl StoreTx<'_> {
         )?;
         let embed_input = format!("{} {} {}", item.title, item.content, tags_text);
         let vec = compute_local_semantic_embedding(&embed_input);
-        let blob = encode_f32_vec_le(&vec);
-        tx.execute(
-            "INSERT INTO memory_embeddings (memory_id, model, dims, vector_blob, updated_at_ms)
-             VALUES (?1, 'local-trigram-128', ?2, ?3, ?4)
-             ON CONFLICT(memory_id) DO UPDATE SET
-               model = excluded.model,
-               dims = excluded.dims,
-               vector_blob = excluded.vector_blob,
-               updated_at_ms = excluded.updated_at_ms",
-            params![item.id, vec.len() as i64, blob, item.updated_at_ms],
-        )?;
+        upsert_memory_embedding_conn(tx, &item.id, "local-trigram-128", &vec, item.updated_at_ms)?;
         Ok(true)
     }
 
@@ -1027,9 +923,7 @@ impl StoreTx<'_> {
     }
 
     pub fn list_module_record_ids(&self, kind: &str) -> Result<Vec<String>, StoreError> {
-        let mut stmt = self.tx.prepare_cached("SELECT id FROM module_records WHERE kind = ?1")?;
-        let rows = stmt.query_map(params![kind], |row| row.get(0))?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        query_vec(self.tx, "SELECT id FROM module_records WHERE kind = ?1", params![kind], |r| r.get(0))
     }
 
     pub fn get_module_record<T: DeserializeOwned>(&self, kind: &str, id: &str) -> Result<Option<T>, StoreError> {
@@ -1182,189 +1076,38 @@ impl Store {
 
         conn.set_prepared_statement_cache_capacity(128);
         let schema_batch = format!(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -16000;
-             PRAGMA mmap_size = 67108864;
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;
              BEGIN IMMEDIATE;
              PRAGMA application_id = {NOLA_SQLITE_APPLICATION_ID};
              PRAGMA user_version = {NOLA_SQLITE_USER_VERSION};
-
-             CREATE TABLE IF NOT EXISTS sessions (
-                 id TEXT PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 workspace_root TEXT NOT NULL,
-                 model_connection TEXT,
-                 model_id TEXT,
-                 created_at_ms INTEGER NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
-                 ON sessions (updated_at_ms DESC, id);
-
-             CREATE TABLE IF NOT EXISTS events (
-                 scope TEXT NOT NULL,
-                 seq INTEGER NOT NULL,
-                 kind TEXT NOT NULL,
-                 payload_json TEXT NOT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 PRIMARY KEY (scope, seq)
-             );
-
-             CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-                 scope_id UNINDEXED,
-                 seq UNINDEXED,
-                 kind UNINDEXED,
-                 text,
-                 tokenize='unicode61'
-             );
-
-             CREATE TABLE IF NOT EXISTS event_watermarks (
-                 scope TEXT PRIMARY KEY,
-                 min_retained_seq INTEGER NOT NULL,
-                 max_seq INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS memory_items (
-                 id TEXT PRIMARY KEY,
-                 namespace TEXT NOT NULL,
-                 title TEXT NOT NULL,
-                 content TEXT NOT NULL,
-                 tags_json TEXT NOT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_memory_items_ns_updated
-                 ON memory_items (namespace, updated_at_ms DESC);
-
-             CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-                 id UNINDEXED,
-                 namespace,
-                 title,
-                 content,
-                 tags
-             );
-
-             CREATE TABLE IF NOT EXISTS memory_embeddings (
-                 memory_id TEXT PRIMARY KEY,
-                 model TEXT NOT NULL,
-                 dims INTEGER NOT NULL,
-                 vector_blob BLOB NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS kv (
-                 key TEXT PRIMARY KEY,
-                 value_json TEXT NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS mcp_servers (
-                 id TEXT PRIMARY KEY,
-                 json TEXT NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS module_records (
-                 kind TEXT NOT NULL,
-                 id TEXT NOT NULL,
-                 json TEXT NOT NULL,
-                 updated_at_ms INTEGER NOT NULL,
-                 PRIMARY KEY (kind, id)
-             );
-             CREATE INDEX IF NOT EXISTS idx_module_records_kind_updated
-                 ON module_records (kind, updated_at_ms DESC);
-
-             CREATE TABLE IF NOT EXISTS sync_changes (
-                 id TEXT PRIMARY KEY,
-                 scope TEXT NOT NULL,
-                 entity_kind TEXT NOT NULL,
-                 entity_id TEXT NOT NULL,
-                 payload_json TEXT NOT NULL,
-                 created_at_ms INTEGER NOT NULL,
-                 resolved INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE INDEX IF NOT EXISTS idx_sync_changes_pending
-                 ON sync_changes (resolved, created_at_ms ASC);
-
-             CREATE TABLE IF NOT EXISTS sync_cursors (
-                 peer_id TEXT PRIMARY KEY,
-                 cursor TEXT NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-
-             CREATE TABLE IF NOT EXISTS doc_chunks (
-                 id TEXT PRIMARY KEY,
-                 source_id TEXT NOT NULL,
-                 path TEXT NOT NULL,
-                 chunk_index INTEGER NOT NULL,
-                 content TEXT NOT NULL,
-                 sha256 TEXT NOT NULL,
-                 updated_at_ms INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_doc_chunks_source
-                 ON doc_chunks (source_id, path, chunk_index);
-
-             CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
-                 id UNINDEXED,
-                 source_id UNINDEXED,
-                 path,
-                 content,
-                 tokenize='unicode61'
-             );
-
-             CREATE TABLE IF NOT EXISTS code_files (
-                 workspace_root TEXT NOT NULL,
-                 rel_path TEXT NOT NULL,
-                 sha256 TEXT NOT NULL,
-                 language TEXT NOT NULL,
-                 line_count INTEGER NOT NULL,
-                 updated_at_ms INTEGER NOT NULL,
-                 PRIMARY KEY (workspace_root, rel_path)
-             );
-
-             CREATE TABLE IF NOT EXISTS code_symbols (
-                 id TEXT PRIMARY KEY,
-                 workspace_root TEXT NOT NULL,
-                 rel_path TEXT NOT NULL,
-                 name TEXT NOT NULL,
-                 qualified_name TEXT NOT NULL,
-                 kind TEXT NOT NULL,
-                 language TEXT NOT NULL,
-                 start_line INTEGER NOT NULL,
-                 end_line INTEGER NOT NULL,
-                 signature TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_code_symbols_ws_file
-                 ON code_symbols (workspace_root, rel_path);
-
-             CREATE VIRTUAL TABLE IF NOT EXISTS code_symbols_fts USING fts5(
-                 id UNINDEXED,
-                 workspace_root UNINDEXED,
-                 rel_path,
-                 name,
-                 qualified_name,
-                 signature,
-                 tokenize='unicode61'
-             );
-
-             CREATE TABLE IF NOT EXISTS code_edges (
-                 workspace_root TEXT NOT NULL,
-                 from_symbol TEXT NOT NULL,
-                 to_symbol TEXT NOT NULL,
-                 rel_path TEXT NOT NULL,
-                 line INTEGER NOT NULL,
-                 edge_kind TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_code_edges_from
-                 ON code_edges (workspace_root, from_symbol);
-             CREATE INDEX IF NOT EXISTS idx_code_edges_to
-                 ON code_edges (workspace_root, to_symbol);
-             CREATE INDEX IF NOT EXISTS idx_code_edges_file
-                 ON code_edges (workspace_root, rel_path);
+             CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, model_connection TEXT, model_id TEXT, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at_ms DESC, id);
+             CREATE TABLE IF NOT EXISTS events (scope TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, PRIMARY KEY (scope, seq));
+             CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(scope_id UNINDEXED, seq UNINDEXED, kind UNINDEXED, text, tokenize='unicode61');
+             CREATE TABLE IF NOT EXISTS event_watermarks (scope TEXT PRIMARY KEY, min_retained_seq INTEGER NOT NULL, max_seq INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS memory_items (id TEXT PRIMARY KEY, namespace TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, tags_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_memory_items_ns_updated ON memory_items (namespace, updated_at_ms DESC);
+             CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(id UNINDEXED, namespace, title, content, tags);
+             CREATE TABLE IF NOT EXISTS memory_embeddings (memory_id TEXT PRIMARY KEY, model TEXT NOT NULL, dims INTEGER NOT NULL, vector_blob BLOB NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS mcp_servers (id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS module_records (kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (kind, id));
+             CREATE INDEX IF NOT EXISTS idx_module_records_kind_updated ON module_records (kind, updated_at_ms DESC);
+             CREATE TABLE IF NOT EXISTS sync_changes (id TEXT PRIMARY KEY, scope TEXT NOT NULL, entity_kind TEXT NOT NULL, entity_id TEXT NOT NULL, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS idx_sync_changes_pending ON sync_changes (resolved, created_at_ms ASC);
+             CREATE TABLE IF NOT EXISTS sync_cursors (peer_id TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS doc_chunks (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, path TEXT NOT NULL, chunk_index INTEGER NOT NULL, content TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at_ms INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_doc_chunks_source ON doc_chunks (source_id, path, chunk_index);
+             CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(id UNINDEXED, source_id UNINDEXED, path, content, tokenize='unicode61');
+             CREATE TABLE IF NOT EXISTS code_files (workspace_root TEXT NOT NULL, rel_path TEXT NOT NULL, sha256 TEXT NOT NULL, language TEXT NOT NULL, line_count INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (workspace_root, rel_path));
+             CREATE TABLE IF NOT EXISTS code_symbols (id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, rel_path TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, kind TEXT NOT NULL, language TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, signature TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_code_symbols_ws_file ON code_symbols (workspace_root, rel_path);
+             CREATE VIRTUAL TABLE IF NOT EXISTS code_symbols_fts USING fts5(id UNINDEXED, workspace_root UNINDEXED, rel_path, name, qualified_name, signature, tokenize='unicode61');
+             CREATE TABLE IF NOT EXISTS code_edges (workspace_root TEXT NOT NULL, from_symbol TEXT NOT NULL, to_symbol TEXT NOT NULL, rel_path TEXT NOT NULL, line INTEGER NOT NULL, edge_kind TEXT NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_code_edges_from ON code_edges (workspace_root, from_symbol);
+             CREATE INDEX IF NOT EXISTS idx_code_edges_to ON code_edges (workspace_root, to_symbol);
+             CREATE INDEX IF NOT EXISTS idx_code_edges_file ON code_edges (workspace_root, rel_path);
              COMMIT;"
         );
         conn.execute_batch(&schema_batch)?;
@@ -1512,16 +1255,7 @@ impl Store {
     }
 
     pub fn get_session(&self, id: &str) -> Result<Option<Session>, StoreError> {
-        self.with_conn(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT id, title, workspace_root, model_connection, model_id, created_at_ms, updated_at_ms
-                     FROM sessions WHERE id = ?1",
-                    params![id],
-                    row_to_session,
-                )
-                .optional()?)
-        })
+        self.with_conn(|conn| get_session_conn(conn, id))
     }
 
     pub fn list_sessions(&self, limit: usize) -> Result<Vec<Session>, StoreError> {
@@ -2006,59 +1740,30 @@ impl Store {
 
     /// Store or replace a vector embedding for a memory item (supports both local 128-dim
     /// fallback vectors and external/local-LLM dense embeddings).
-    pub fn upsert_memory_embedding(
-        &self,
-        memory_id: &str,
-        model: &str,
-        vector: &[f32],
-    ) -> Result<(), StoreError> {
-        if vector.is_empty() {
-            return Ok(());
-        }
-        let blob = encode_f32_vec_le(vector);
+    pub fn upsert_memory_embedding(&self, memory_id: &str, model: &str, vector: &[f32]) -> Result<(), StoreError> {
+        if vector.is_empty() { return Ok(()); }
         let ts = now_ms();
-        self.run_write_tx(|tx| {
-            tx.execute(
-                "INSERT INTO memory_embeddings (memory_id, model, dims, vector_blob, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(memory_id) DO UPDATE SET
-                   model = excluded.model,
-                   dims = excluded.dims,
-                   vector_blob = excluded.vector_blob,
-                   updated_at_ms = excluded.updated_at_ms",
-                params![memory_id, model, vector.len() as i64, blob, ts],
-            )?;
-            Ok(())
-        })
+        self.run_write_tx(|tx| upsert_memory_embedding_conn(tx, memory_id, model, vector, ts))
     }
 
     /// Backfill local semantic embeddings for any `memory_items` missing a `memory_embeddings` row.
     pub fn backfill_missing_memory_embeddings(&self) -> Result<usize, StoreError> {
         self.run_write_tx(|tx| {
-            let missing: Vec<MemoryItem> = query_vec(
+            let missing = query_vec(
                 tx,
                 "SELECT m.id, m.namespace, m.title, m.content, m.tags_json, m.created_at_ms, m.updated_at_ms
-                 FROM memory_items m
-                 LEFT JOIN memory_embeddings e ON e.memory_id = m.id
-                 WHERE e.memory_id IS NULL
-                 LIMIT 2000",
+                 FROM memory_items m LEFT JOIN memory_embeddings e ON e.memory_id = m.id
+                 WHERE e.memory_id IS NULL LIMIT 2000",
                 [],
                 row_to_memory_item,
             )?;
             let ts = now_ms();
-            let mut count = 0usize;
             for item in &missing {
                 let text = format!("{} {} {}", item.title, item.content, item.tags.join(" "));
                 let vec = compute_local_semantic_embedding(&text);
-                let blob = encode_f32_vec_le(&vec);
-                tx.execute(
-                    "INSERT OR REPLACE INTO memory_embeddings (memory_id, model, dims, vector_blob, updated_at_ms)
-                     VALUES (?1, 'local-trigram-128', ?2, ?3, ?4)",
-                    params![item.id, vec.len() as i64, blob, ts],
-                )?;
-                count += 1;
+                upsert_memory_embedding_conn(tx, &item.id, "local-trigram-128", &vec, ts)?;
             }
-            Ok(count)
+            Ok(missing.len())
         })
     }
 
@@ -2467,77 +2172,45 @@ impl Store {
 
     // --- Sync Engine (Changes & Peer Cursors) ---
 
-    pub fn record_sync_change(&self, record: &SyncChangeRecord) -> Result<(), StoreError> {
+    pub fn record_sync_change(&self, r: &SyncChangeRecord) -> Result<(), StoreError> {
         self.with_write_conn(|conn| {
             conn.execute(
                 "INSERT INTO sync_changes (id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(id) DO UPDATE SET
-                   scope = excluded.scope,
-                   entity_kind = excluded.entity_kind,
-                   entity_id = excluded.entity_id,
-                   payload_json = excluded.payload_json,
-                   created_at_ms = excluded.created_at_ms,
-                   resolved = excluded.resolved",
-                params![
-                    record.id,
-                    record.scope,
-                    record.entity_kind,
-                    record.entity_id,
-                    record.payload_json,
-                    record.created_at_ms,
-                    i64::from(record.resolved),
-                ],
+                 ON CONFLICT(id) DO UPDATE SET scope = excluded.scope, entity_kind = excluded.entity_kind,
+                   entity_id = excluded.entity_id, payload_json = excluded.payload_json,
+                   created_at_ms = excluded.created_at_ms, resolved = excluded.resolved",
+                params![r.id, r.scope, r.entity_kind, r.entity_id, r.payload_json, r.created_at_ms, i64::from(r.resolved)],
             )?;
             Ok(())
         })
     }
 
-    pub fn list_pending_sync_changes(
-        &self,
-        scope: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<SyncChangeRecord>, StoreError> {
+    pub fn list_pending_sync_changes(&self, scope: Option<&str>, limit: usize) -> Result<Vec<SyncChangeRecord>, StoreError> {
         self.with_conn(|conn| {
             query_vec(
                 conn,
                 "SELECT id, scope, entity_kind, entity_id, payload_json, created_at_ms, resolved
-                 FROM sync_changes
-                 WHERE resolved = 0
-                   AND (?1 IS NULL OR scope = ?1)
-                 ORDER BY created_at_ms ASC, id ASC
-                 LIMIT ?2",
+                 FROM sync_changes WHERE resolved = 0 AND (?1 IS NULL OR scope = ?1)
+                 ORDER BY created_at_ms ASC, id ASC LIMIT ?2",
                 params![scope, limit.max(1) as i64],
-                |r| {
-                    Ok(SyncChangeRecord {
-                        id: r.get(0)?,
-                        scope: r.get(1)?,
-                        entity_kind: r.get(2)?,
-                        entity_id: r.get(3)?,
-                        payload_json: r.get(4)?,
-                        created_at_ms: r.get(5)?,
-                        resolved: r.get::<_, i64>(6)? != 0,
-                    })
-                },
+                |r| Ok(SyncChangeRecord {
+                    id: r.get(0)?, scope: r.get(1)?, entity_kind: r.get(2)?, entity_id: r.get(3)?,
+                    payload_json: r.get(4)?, created_at_ms: r.get(5)?, resolved: r.get::<_, i64>(6)? != 0,
+                }),
             )
         })
     }
 
     pub fn resolve_sync_change(&self, id: &str) -> Result<bool, StoreError> {
-        self.with_write_conn(|conn| {
-            exec_affected(conn, "UPDATE sync_changes SET resolved = 1 WHERE id = ?1", params![id])
-        })
+        self.with_write_conn(|conn| exec_affected(conn, "UPDATE sync_changes SET resolved = 1 WHERE id = ?1", params![id]))
     }
 
     pub fn get_sync_cursor(&self, peer_id: &str) -> Result<Option<String>, StoreError> {
         self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT cursor FROM sync_cursors WHERE peer_id = ?1",
-                params![peer_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(StoreError::from)
+            conn.query_row("SELECT cursor FROM sync_cursors WHERE peer_id = ?1", params![peer_id], |r| r.get(0))
+                .optional()
+                .map_err(StoreError::from)
         })
     }
 
@@ -2545,11 +2218,8 @@ impl Store {
         let ts = now_ms();
         self.with_write_conn(|conn| {
             conn.execute(
-                "INSERT INTO sync_cursors (peer_id, cursor, updated_at_ms)
-                 VALUES (?1, ?2, ?3)
-                 ON CONFLICT(peer_id) DO UPDATE SET
-                   cursor = excluded.cursor,
-                   updated_at_ms = excluded.updated_at_ms",
+                "INSERT INTO sync_cursors (peer_id, cursor, updated_at_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(peer_id) DO UPDATE SET cursor = excluded.cursor, updated_at_ms = excluded.updated_at_ms",
                 params![peer_id, cursor, ts],
             )?;
             Ok(())
@@ -2634,28 +2304,15 @@ impl Store {
     }
 
     pub fn replace_code_file_index(
-        &self,
-        file: &CodeFileRow,
-        symbols: &[CodeSymbolRow],
-        edges: &[CodeEdgeRow],
+        &self, file: &CodeFileRow, symbols: &[CodeSymbolRow], edges: &[CodeEdgeRow],
     ) -> Result<(), StoreError> {
         self.run_write_tx(|tx| {
             tx.execute(
                 "INSERT INTO code_files (workspace_root, rel_path, sha256, language, line_count, updated_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(workspace_root, rel_path) DO UPDATE SET
-                   sha256 = excluded.sha256,
-                   language = excluded.language,
-                   line_count = excluded.line_count,
-                   updated_at_ms = excluded.updated_at_ms",
-                params![
-                    file.workspace_root,
-                    file.rel_path,
-                    file.sha256,
-                    file.language,
-                    file.line_count,
-                    file.updated_at_ms,
-                ],
+                 ON CONFLICT(workspace_root, rel_path) DO UPDATE SET sha256 = excluded.sha256,
+                   language = excluded.language, line_count = excluded.line_count, updated_at_ms = excluded.updated_at_ms",
+                params![file.workspace_root, file.rel_path, file.sha256, file.language, file.line_count, file.updated_at_ms],
             )?;
             delete_code_file_index_rows_tx(tx, &file.workspace_root, &file.rel_path)?;
             let mut insert_symbol = tx.prepare_cached(
@@ -2663,46 +2320,18 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             let mut insert_symbol_fts = tx.prepare_cached(
-                "INSERT INTO code_symbols_fts (id, workspace_root, rel_path, name, qualified_name, signature)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO code_symbols_fts (id, workspace_root, rel_path, name, qualified_name, signature) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for sym in symbols {
-                insert_symbol.execute(params![
-                    sym.id,
-                    file.workspace_root,
-                    file.rel_path,
-                    sym.name,
-                    sym.qualified_name,
-                    sym.kind,
-                    sym.language,
-                    sym.start_line,
-                    sym.end_line,
-                    sym.signature,
-                ])?;
-                insert_symbol_fts.execute(params![
-                    sym.id,
-                    file.workspace_root,
-                    file.rel_path,
-                    sym.name,
-                    sym.qualified_name,
-                    sym.signature,
-                ])?;
+            for s in symbols {
+                insert_symbol.execute(params![s.id, file.workspace_root, file.rel_path, s.name, s.qualified_name, s.kind, s.language, s.start_line, s.end_line, s.signature])?;
+                insert_symbol_fts.execute(params![s.id, file.workspace_root, file.rel_path, s.name, s.qualified_name, s.signature])?;
             }
-            drop(insert_symbol);
-            drop(insert_symbol_fts);
+            drop((insert_symbol, insert_symbol_fts));
             let mut insert_edge = tx.prepare_cached(
-                "INSERT INTO code_edges (workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO code_edges (workspace_root, from_symbol, to_symbol, rel_path, line, edge_kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for edge in edges {
-                insert_edge.execute(params![
-                    file.workspace_root,
-                    edge.from_symbol,
-                    edge.to_symbol,
-                    file.rel_path,
-                    edge.line,
-                    edge.edge_kind,
-                ])?;
+            for e in edges {
+                insert_edge.execute(params![file.workspace_root, e.from_symbol, e.to_symbol, file.rel_path, e.line, e.edge_kind])?;
             }
             Ok(())
         })
@@ -2849,22 +2478,10 @@ impl Store {
                 params![workspace_root],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let symbol_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM code_symbols WHERE workspace_root = ?1",
-                params![workspace_root],
-                |r| r.get(0),
-            )?;
-            let edge_count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM code_edges WHERE workspace_root = ?1",
-                params![workspace_root],
-                |r| r.get(0),
-            )?;
-            Ok(CodeIndexStats {
-                file_count,
-                symbol_count,
-                edge_count,
-                last_updated_at_ms,
-            })
+            let count = |table: &str| -> Result<i64, StoreError> {
+                Ok(conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE workspace_root = ?1"), params![workspace_root], |r| r.get(0))?)
+            };
+            Ok(CodeIndexStats { file_count, symbol_count: count("code_symbols")?, edge_count: count("code_edges")?, last_updated_at_ms })
         })
     }
 

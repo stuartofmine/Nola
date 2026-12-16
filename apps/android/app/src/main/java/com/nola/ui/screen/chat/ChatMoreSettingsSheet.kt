@@ -29,27 +29,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Storage
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -58,7 +47,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -95,7 +83,6 @@ import com.nola.domain.model.ConversationGenerationOverride
 import com.nola.domain.model.ModelParameterLimits
 import androidx.activity.compose.BackHandler
 import com.nola.ui.components.DiscardChangesDialog
-import com.nola.ui.components.ModelParametersSheet
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import com.nola.domain.model.UploadedContent
@@ -562,14 +549,10 @@ fun ChatMoreSettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs),
                 ) {
                     responseStyles.forEachIndexed { index, style ->
-                        val isSelected = localResponseStyle == style
-                        FilterChip(
-                            selected = isSelected,
+                        com.nola.ui.components.NolaChoiceFilterChip(
+                            selected = localResponseStyle == style,
                             enabled = !responseStyleSaving,
                             onClick = { commitResponseStyle(style) },
-                            shape = CircleShape,
-                            colors = com.nola.ui.components.nolaChoiceChipColors(),
-                            border = com.nola.ui.components.nolaChoiceChipBorder(selected = isSelected),
                             modifier = Modifier.heightIn(min = 48.dp),
                             label = { Text(responseStyleLabels[index]) },
                         )
@@ -825,92 +808,59 @@ private fun SettingsNavigationRow(
 }
 
 @Composable
-private fun HostComputerUseStatusBlock(status: HostComputerUseStatus) {
-    val statusText = when {
-        !status.featureEnabled -> stringResource(R.string.chat_computer_use_disabled)
-        !status.tokenConfigured -> stringResource(R.string.chat_computer_use_token_missing)
-        status.connected -> stringResource(R.string.chat_computer_use_connected)
-        else -> stringResource(R.string.chat_computer_use_disconnected)
-    }
+private fun HostBridgeStatusBlock(
+    title: String,
+    statusText: String,
+    connected: Boolean,
+    capacityText: String,
+    primaryHostId: String?,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                stringResource(R.string.chat_computer_use_host),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             Text(
                 statusText,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (status.connected) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (connected) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(
-            stringResource(R.string.chat_computer_use_capacity, status.hosts.size, status.tools.size),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        status.hosts.firstOrNull()?.let { host ->
-            Text(
-                host.hostId,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        Text(capacityText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        primaryHostId?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-private fun HostNativeBrowserStatusBlock(status: HostNativeBrowserStatus) {
-    val statusText = when {
-        !status.tokenConfigured -> stringResource(R.string.chat_native_browser_token_missing)
-        status.connected -> stringResource(R.string.chat_native_browser_connected)
-        else -> stringResource(R.string.chat_native_browser_disconnected)
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(NolaSpacing.xs)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                stringResource(R.string.chat_native_browser_host),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                statusText,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (status.connected) NolaColors.success else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Text(
-            stringResource(
-                R.string.chat_native_browser_capacity,
-                status.hosts.size,
-                status.pendingCommands,
-                status.inFlightCommands
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        status.hosts.firstOrNull()?.let { host ->
-            Text(
-                host.hostId,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
+private fun HostComputerUseStatusBlock(status: HostComputerUseStatus) = HostBridgeStatusBlock(
+    title = stringResource(R.string.chat_computer_use_host),
+    statusText = stringResource(when {
+        !status.featureEnabled -> R.string.chat_computer_use_disabled
+        !status.tokenConfigured -> R.string.chat_computer_use_token_missing
+        status.connected -> R.string.chat_computer_use_connected
+        else -> R.string.chat_computer_use_disconnected
+    }),
+    connected = status.connected,
+    capacityText = stringResource(R.string.chat_computer_use_capacity, status.hosts.size, status.tools.size),
+    primaryHostId = status.hosts.firstOrNull()?.hostId,
+)
+
+@Composable
+private fun HostNativeBrowserStatusBlock(status: HostNativeBrowserStatus) = HostBridgeStatusBlock(
+    title = stringResource(R.string.chat_native_browser_host),
+    statusText = stringResource(when {
+        !status.tokenConfigured -> R.string.chat_native_browser_token_missing
+        status.connected -> R.string.chat_native_browser_connected
+        else -> R.string.chat_native_browser_disconnected
+    }),
+    connected = status.connected,
+    capacityText = stringResource(R.string.chat_native_browser_capacity, status.hosts.size, status.pendingCommands, status.inFlightCommands),
+    primaryHostId = status.hosts.firstOrNull()?.hostId,
+)
 
 @Composable
 fun StepperRow(

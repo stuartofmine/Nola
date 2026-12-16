@@ -639,50 +639,16 @@ private struct MacWebDataSourceCard: View {
                 diagnosticTint: .red
             ) {
                 HStack(spacing: 6) {
-                Menu {
-                    ForEach(MacDataSourceAccessPolicy.allCases) { option in
-                        Button {
-                            setPolicy(option)
-                        } label: {
-                            if option == policy { Label(option.title, systemImage: "checkmark") }
-                            else { Text(option.title) }
-                        }
-                    }
-                } label: {
-                    Text(policy.title)
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .menuStyle(MacPillMenuStyle(height: 30))
-                .fixedSize()
-                .accessibilityLabel(macDataCenterText("mac.data_center.policy.label", "Default access policy"))
-                Button(action: openEditor) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .macToolbarIcon()
-                .accessibilityIdentifier("data.sources.edit." + source.id.uuidString)
-                .help(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
-                .accessibilityLabel(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
-                if hasAdditionalDetails {
-                    Button {
-                        withAnimation(MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                    MacDataSourcePolicyMenu(policy: policy, setPolicy: setPolicy)
+                    Button(action: openEditor) {
+                        Image(systemName: "square.and.pencil").font(.system(size: 11, weight: .medium))
                     }
                     .macToolbarIcon()
-                    .help(macDataCenterText("mac.data_center.contract.details", "Details"))
-                    .accessibilityLabel(macDataCenterText("mac.data_center.contract.details", "Details"))
-                    .accessibilityValue(
-                        Text(
-                            isExpanded
-                                ? macDataCenterText("mac.data_center.contract.expanded", "Expanded")
-                                : macDataCenterText("mac.data_center.contract.collapsed", "Collapsed")
-                        )
-                    )
+                    .accessibilityIdentifier("data.sources.edit." + source.id.uuidString)
+                    .help(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
+                    .accessibilityLabel(macDataCenterText("mac.data_center.contract.edit", "Edit Source"))
+                    if hasAdditionalDetails { MacDataSourceDisclosureButton(isExpanded: $isExpanded) }
                 }
-            }
             }
         .padding(.vertical, 10)
 
@@ -751,6 +717,43 @@ private struct MacWebDataSourceCard: View {
     }
 }
 
+private struct MacDataSourcePolicyMenu: View {
+    let policy: MacDataSourceAccessPolicy
+    let setPolicy: (MacDataSourceAccessPolicy) -> Void
+    var body: some View {
+        Menu {
+            ForEach(MacDataSourceAccessPolicy.allCases) { option in
+                Button { setPolicy(option) } label: {
+                    if option == policy { Label(option.title, systemImage: "checkmark") }
+                    else { Text(option.title) }
+                }
+            }
+        } label: {
+            Text(policy.title).font(.system(size: 12, weight: .medium))
+        }
+        .menuStyle(MacPillMenuStyle(height: 30))
+        .fixedSize()
+        .accessibilityLabel(macDataCenterText("mac.data_center.policy.label", "Default access policy"))
+    }
+}
+
+private struct MacDataSourceDisclosureButton: View {
+    @Binding var isExpanded: Bool
+    var body: some View {
+        Button {
+            withAnimation(MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+        }
+        .macToolbarIcon()
+        .help(macDataCenterText("mac.data_center.contract.details", "Details"))
+        .accessibilityLabel(macDataCenterText("mac.data_center.contract.details", "Details"))
+        .accessibilityValue(Text(isExpanded ? macDataCenterText("mac.data_center.contract.expanded", "Expanded") : macDataCenterText("mac.data_center.contract.collapsed", "Collapsed")))
+    }
+}
+
 private struct MacDataSourceCard: View {
     let snapshot: MacDataSourceSnapshot
     let contract: MacDataSourceContract?
@@ -774,44 +777,9 @@ private struct MacDataSourceCard: View {
                 status: statusTitle
             ) {
                 HStack(spacing: 6) {
-                if snapshot.kind.supportsChatContext {
-                    Menu {
-                        ForEach(MacDataSourceAccessPolicy.allCases) { option in
-                            Button {
-                                setPolicy(option)
-                            } label: {
-                                if option == policy { Label(option.title, systemImage: "checkmark") }
-                                else { Text(option.title) }
-                            }
-                        }
-                    } label: {
-                        Text(policy.title)
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .menuStyle(MacPillMenuStyle(height: 30))
-                    .fixedSize()
-                    .accessibilityLabel(macDataCenterText("mac.data_center.policy.label", "Default access policy"))
+                    if snapshot.kind.supportsChatContext { MacDataSourcePolicyMenu(policy: policy, setPolicy: setPolicy) }
+                    if hasAdditionalDetails { MacDataSourceDisclosureButton(isExpanded: $isExpanded) }
                 }
-                if hasAdditionalDetails {
-                    Button {
-                        withAnimation(MacDesignTokens.Motion.disclosureAnimation) { isExpanded.toggle() }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
-                    }
-                    .macToolbarIcon()
-                    .help(macDataCenterText("mac.data_center.contract.details", "Details"))
-                    .accessibilityLabel(macDataCenterText("mac.data_center.contract.details", "Details"))
-                    .accessibilityValue(
-                        Text(
-                            isExpanded
-                                ? macDataCenterText("mac.data_center.contract.expanded", "Expanded")
-                                : macDataCenterText("mac.data_center.contract.collapsed", "Collapsed")
-                        )
-                    )
-                }
-            }
             }
             .padding(.vertical, 10)
 
@@ -1255,22 +1223,7 @@ private struct MacCanonicalDataSourceCard: View {
                 diagnosticTint: .red
             ) {
                 HStack(spacing: 6) {
-                    Menu {
-                        ForEach(MacDataSourceAccessPolicy.allCases) { option in
-                            Button {
-                                setPolicy(option)
-                            } label: {
-                                if option == policy { Label(option.title, systemImage: "checkmark") }
-                                else { Text(option.title) }
-                            }
-                        }
-                    } label: {
-                        Text(policy.title)
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .menuStyle(MacPillMenuStyle(height: 30))
-                    .fixedSize()
-                    .accessibilityLabel(macDataCenterText("mac.data_center.policy.label", "Default access policy"))
+                    MacDataSourcePolicyMenu(policy: policy, setPolicy: setPolicy)
 
                     Button(action: openEditor) {
                         Image(systemName: "square.and.pencil")

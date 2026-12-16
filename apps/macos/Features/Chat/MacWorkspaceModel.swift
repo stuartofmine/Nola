@@ -171,41 +171,38 @@ final class MacWorkspaceModel {
         }
     }
 
-    func loadUISurfaces(conversationID: String) async throws -> [AppleUISnapshot<MacCanonicalJSONValue>] {
-        if let target = try uiRemoteTarget(conversationID: conversationID) {
-            return try await remoteHost.listUISurfaces(conversationID: conversationID, target: target)
-        }
+    private func runUISurfaceOperation<T: Sendable>(
+        conversationID: String,
+        remote: (MacRemoteSubmissionTarget) async throws -> T,
+        local: @escaping @Sendable (MacApplicationPort) throws -> T
+    ) async throws -> T {
+        if let target = try uiRemoteTarget(conversationID: conversationID) { return try await remote(target) }
         guard let databaseURL = canonicalRepository?.databaseURL else { throw MacApplicationPortError.invalidResponse }
-        return try await Task.detached {
-            try MacApplicationPort.pooled(databaseURL: databaseURL).listUISurfaces(conversationID: conversationID)
-        }.value
+        return try await Task.detached { try local(MacApplicationPort.pooled(databaseURL: databaseURL)) }.value
+    }
+
+    func loadUISurfaces(conversationID: String) async throws -> [AppleUISnapshot<MacCanonicalJSONValue>] {
+        try await runUISurfaceOperation(conversationID: conversationID,
+            remote: { try await remoteHost.listUISurfaces(conversationID: conversationID, target: $0) },
+            local: { try $0.listUISurfaces(conversationID: conversationID) })
     }
 
     func previewUISurface(_ input: AppleUIPreviewInput<MacCanonicalJSONValue>) async throws -> AppleUIPreviewResult<MacCanonicalJSONValue> {
-        if let target = try uiRemoteTarget(conversationID: input.identity.owner.conversation_id) {
-            return try await remoteHost.previewUISurface(input, target: target)
-        }
-        guard let databaseURL = canonicalRepository?.databaseURL else { throw MacApplicationPortError.invalidResponse }
-        return try await Task.detached { try MacApplicationPort.pooled(databaseURL: databaseURL).previewUISurface(input) }.value
+        try await runUISurfaceOperation(conversationID: input.identity.owner.conversation_id,
+            remote: { try await remoteHost.previewUISurface(input, target: $0) },
+            local: { try $0.previewUISurface(input) })
     }
 
     func readUISurfaceChanges(identity: AppleUISurfaceIdentity, baseRevision: UInt64?) async throws -> AppleUISurfaceUpdate<MacCanonicalJSONValue> {
-        if let target = try uiRemoteTarget(conversationID: identity.owner.conversation_id) {
-            return try await remoteHost.readUISurfaceChanges(identity: identity, baseRevision: baseRevision, target: target)
-        }
-        guard let databaseURL = canonicalRepository?.databaseURL else { throw MacApplicationPortError.invalidResponse }
-        return try await Task.detached { try MacApplicationPort.pooled(databaseURL: databaseURL)
-            .readUISurfaceChanges(identity: identity, baseRevision: baseRevision) }.value
+        try await runUISurfaceOperation(conversationID: identity.owner.conversation_id,
+            remote: { try await remoteHost.readUISurfaceChanges(identity: identity, baseRevision: baseRevision, target: $0) },
+            local: { try $0.readUISurfaceChanges(identity: identity, baseRevision: baseRevision) })
     }
 
     func readUISurfaceRevision(_ reference: AppleUISurfaceReference) async throws -> AppleUISnapshot<MacCanonicalJSONValue>? {
-        if let target = try uiRemoteTarget(conversationID: reference.identity.owner.conversation_id) {
-            return try await remoteHost.readUISurfaceRevision(reference, target: target)
-        }
-        guard let databaseURL = canonicalRepository?.databaseURL else { throw MacApplicationPortError.invalidResponse }
-        return try await Task.detached {
-            try MacApplicationPort.pooled(databaseURL: databaseURL).readUISurfaceRevision(identity: reference.identity, revision: reference.revision)
-        }.value
+        try await runUISurfaceOperation(conversationID: reference.identity.owner.conversation_id,
+            remote: { try await remoteHost.readUISurfaceRevision(reference, target: $0) },
+            local: { try $0.readUISurfaceRevision(identity: reference.identity, revision: reference.revision) })
     }
 
     private func uiIntentJournal() throws -> AppleUIIntentJournal<MacCanonicalJSONValue> {
@@ -475,39 +472,30 @@ final class MacWorkspaceModel {
         await navigateStoredHistory(earlier: false)
     }
 
-    func locateCompactionSource(
-        request: MacCompactionSourceRequest
-    ) async -> MacCompactionSourceNavigator.Outcome {
-        guard let id = selectedConversationID,
-              request.matches(conversationID: id, messages: selectedMessages),
+    private func applyHistoryWindowProjection(_ window: MacConversationWindowModel, conversationID id: String) {
+        guard let projection = window.window?.projection else { return }
+        publishCanonicalMessages(window.messages, conversationID: id, projectionCursor: window.projectionMeasurementCursor)
+        if !isRunning || activeConversationID != id { applyCanonicalContextUsage(projection.contextUsage, conversationID: id) }
+        markConversationResident(id)
+    }
+
+    func locateCompactionSource(request: MacCompactionSourceRequest) async -> MacCompactionSourceNavigator.Outcome {
+        guard let id = selectedConversationID, request.matches(conversationID: id, messages: selectedMessages),
               let window = selectedHistoryWindow else { return .readError }
         let outcome = await window.locateCompactionSource(request: request)
         guard selectedConversationID == id else { return .cancelled }
-        if case .found = outcome, let projection = window.window?.projection {
-            publishCanonicalMessages(window.messages, conversationID: id, projectionCursor: window.projectionMeasurementCursor)
-            if !isRunning || activeConversationID != id {
-                applyCanonicalContextUsage(projection.contextUsage, conversationID: id)
-            }
-            markConversationResident(id)
-        }
+        if case .found = outcome { applyHistoryWindowProjection(window, conversationID: id) }
         return outcome
     }
 
     private func navigateStoredHistory(earlier: Bool) async {
-        guard let id = selectedConversationID,
-              let window = selectedHistoryWindow else { return }
+        guard let id = selectedConversationID, let window = selectedHistoryWindow else { return }
         do {
-            if earlier { try await window.loadEarlier() }
-            else { try await window.returnToLatest() }
-            guard selectedConversationID == id, let projection = window.window?.projection else { return }
-            publishCanonicalMessages(window.messages, conversationID: id, projectionCursor: window.projectionMeasurementCursor)
-            if !isRunning || activeConversationID != id {
-                applyCanonicalContextUsage(projection.contextUsage, conversationID: id)
-            }
-            markConversationResident(id)
-        } catch is CancellationError {
-            return
-        } catch {
+            if earlier { try await window.loadEarlier() } else { try await window.returnToLatest() }
+            guard selectedConversationID == id else { return }
+            applyHistoryWindowProjection(window, conversationID: id)
+        } catch is CancellationError { return }
+        catch {
             logger.log("History window navigation failed", level: .error,
                        category: "MacConversationStore", metadata: ["error": error.localizedDescription])
         }
@@ -1844,6 +1832,24 @@ final class MacWorkspaceModel {
         try await withCheckedThrowingContinuation { modelConfigurationWaiters[owner, default: []].append($0) }
     }
 
+    private func applyModelOverride(_ key: String, value: MacConversationModelOverride, conversationID: String) {
+        guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        var overrides = conversations[index].modelOverrides ?? [:]
+        overrides[key] = value
+        conversations[index].modelOverrides = overrides
+        refreshModelConfiguration()
+    }
+
+    @discardableResult
+    private func applyModelConfigurationReceipt(_ receipt: MacCanonicalConversationRepository.ModelConfigurationReceipt, at index: Int) -> Bool {
+        guard conversations[index].configurationRevision.map({ $0 <= receipt.revision }) ?? true else { return false }
+        conversations[index].modelSelectionID = receipt.selectionID
+        conversations[index].modelOverrides = receipt.overrides
+        conversations[index].executionHostRawValue = receipt.executionHostRawValue
+        conversations[index].configurationRevision = receipt.revision
+        return true
+    }
+
     private func commitModelConfiguration(selectionID: String?, displayName: String,
         host: MacExecutionHost? = nil,
         changesSelection: Bool = true,
@@ -1853,9 +1859,8 @@ final class MacWorkspaceModel {
               let repository = canonicalRepository else { return }
         // Cancel any idle background archive debounce before starting an explicit
         // user configuration write so it cannot race on configurationRevision.
-        if scheduledConfigurationOwners.contains(conversation.id) {
+        if scheduledConfigurationOwners.remove(conversation.id) != nil {
             archiveScheduler.cancelPending(conversationID: conversation.id)
-            scheduledConfigurationOwners.remove(conversation.id)
         }
         let hasActiveCommit = modelConfigurationPendingOwners.contains(conversation.id)
             || !(metadataConfigurationPendingWrites[conversation.id]?.isEmpty ?? true)
@@ -1865,12 +1870,7 @@ final class MacWorkspaceModel {
                 // so optimistic UI updates never cause a staleSnapshot mismatch on drain.
                 let preservedBaseline = queuedModelOverrideByConversation[conversation.id]?.baseline ?? edit.baseline
                 queuedModelOverrideByConversation[conversation.id] = (edit.key, preservedBaseline, edit.value)
-                if let optIndex = conversations.firstIndex(where: { $0.id == conversation.id }) {
-                    var optimistic = conversations[optIndex].modelOverrides ?? [:]
-                    optimistic[edit.key] = edit.value
-                    conversations[optIndex].modelOverrides = optimistic
-                    refreshModelConfiguration()
-                }
+                applyModelOverride(edit.key, value: edit.value, conversationID: conversation.id)
                 return
             }
             updateActivity(title: String(localized: "Model"), detail: String(localized: "Model configuration is still being saved. Retry after it completes."), state: .failed)
@@ -1889,10 +1889,10 @@ final class MacWorkspaceModel {
                     guard choice == nil || (profile != nil && profile?.hostID == target.configuration.expectedHostID) else {
                         throw MacRemoteHostError.invalidResponse
                     }
-                    let noProjection = try repository.sessionProjection(conversationID: conversation.id) == nil
-                    let noActiveRun = try repository.activeCanonicalRunID(conversationID: conversation.id) == nil
-                    let noPendingSubmission = try repository.remoteSubmissionIntent(conversationID: conversation.id) == nil
-                    let allowCreate = persistedTarget == nil && noProjection && noActiveRun && noPendingSubmission
+                    let allowCreate = try persistedTarget == nil
+                        && repository.sessionProjection(conversationID: conversation.id) == nil
+                        && repository.activeCanonicalRunID(conversationID: conversation.id) == nil
+                        && repository.remoteSubmissionIntent(conversationID: conversation.id) == nil
                     modelConfigurationPendingOwners.insert(conversation.id)
                     Task { @MainActor [weak self] in
                         guard let self else { return }
@@ -1935,13 +1935,7 @@ final class MacWorkspaceModel {
         modelConfigurationPendingOwners.insert(conversation.id)
         // Optimistically update inline model overrides (such as reasoning effort) immediately
         // so the composer pill updates on the click frame with zero layout jump or flicker.
-        if let edit = overrideEdit,
-           let optIndex = conversations.firstIndex(where: { $0.id == conversation.id }) {
-            var optimistic = conversations[optIndex].modelOverrides ?? [:]
-            optimistic[edit.key] = edit.value
-            conversations[optIndex].modelOverrides = optimistic
-            refreshModelConfiguration()
-        }
+        if let edit = overrideEdit { applyModelOverride(edit.key, value: edit.value, conversationID: conversation.id) }
         repository.enqueueModelConfiguration(conversation: conversation, selectionID: selectionID,
             host: host, changesSelection: changesSelection,
             overrideEdit: overrideEdit) { [weak self] result in
@@ -1949,13 +1943,7 @@ final class MacWorkspaceModel {
             self.modelConfigurationPendingOwners.remove(conversation.id)
             if case .failure(let error) = result {
                 self.modelConfigurationErrors[conversation.id] = error
-                if let edit = overrideEdit,
-                   let rollbackIndex = self.conversations.firstIndex(where: { $0.id == conversation.id }) {
-                    var restored = self.conversations[rollbackIndex].modelOverrides ?? [:]
-                    restored[edit.key] = edit.baseline
-                    self.conversations[rollbackIndex].modelOverrides = restored
-                    self.refreshModelConfiguration()
-                }
+                if let edit = overrideEdit { self.applyModelOverride(edit.key, value: edit.baseline, conversationID: conversation.id) }
             }
             defer { self.resumeConfigurationWaitersIfSettled(conversation.id) }
             guard let index = self.conversations.firstIndex(where: { $0.id == conversation.id }) else { return }
@@ -1963,19 +1951,14 @@ final class MacWorkspaceModel {
             case .success(let receipt):
                 // A reload may have observed a later canonical commit while
                 // this queue's main-actor callback was waiting. Never regress it.
-                guard self.conversations[index].configurationRevision.map({ $0 <= receipt.revision }) ?? true else { return }
-                self.conversations[index].modelSelectionID = receipt.selectionID
-                self.conversations[index].modelOverrides = receipt.overrides
-                self.conversations[index].executionHostRawValue = receipt.executionHostRawValue
-                self.conversations[index].configurationRevision = receipt.revision
+                guard self.applyModelConfigurationReceipt(receipt, at: index) else { return }
                 self.refreshModelConfiguration()
                 if self.selectedConversationID == conversation.id && overrideEdit == nil {
                     self.updateActivity(title: "Model", detail: displayName, state: .completed)
                 }
             case .failure(let error):
                 if error is MacCanonicalConversationRepository.ModelConfigurationConflict {
-                    self.reloadConflictedModelConfiguration(owner: conversation.id, repository: repository,
-                        rejectedEditError: error)
+                    self.reloadConflictedModelConfiguration(owner: conversation.id, repository: repository, rejectedEditError: error)
                     return
                 }
                 if self.selectedConversationID == conversation.id {
@@ -1985,8 +1968,7 @@ final class MacWorkspaceModel {
         }
     }
 
-    private func reloadConflictedModelConfiguration(owner: String, repository: MacCanonicalConversationRepository,
-                                                    rejectedEditError: Error) {
+    private func reloadConflictedModelConfiguration(owner: String, repository: MacCanonicalConversationRepository, rejectedEditError: Error) {
         modelConfigurationPendingOwners.insert(owner)
         repository.reloadModelConfiguration(conversationID: owner) { [weak self] result in
             guard let self else { return }
@@ -2005,12 +1987,7 @@ final class MacWorkspaceModel {
             guard let index = self.conversations.firstIndex(where: { $0.id == owner }) else { return }
             switch result {
             case .success(let receipt):
-                if self.conversations[index].configurationRevision.map({ $0 <= receipt.revision }) ?? true {
-                    self.conversations[index].modelSelectionID = receipt.selectionID
-                    self.conversations[index].modelOverrides = receipt.overrides
-                    self.conversations[index].executionHostRawValue = receipt.executionHostRawValue
-                    self.conversations[index].configurationRevision = receipt.revision
-                }
+                self.applyModelConfigurationReceipt(receipt, at: index)
                 self.modelConfigurationErrors.removeValue(forKey: owner)
                 self.refreshModelConfiguration()
                 if self.selectedConversationID == owner {
@@ -2511,29 +2488,16 @@ final class MacWorkspaceModel {
             }
             let controlPatch = AppleConversationControlPatch(permissionProfile: newValue.rawValue)
             let isRemoteHost = executionHost == .remote
-            let remoteHost = self.remoteHost
-            let port = modelApplication
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    if isRemoteHost {
-                        _ = try await remoteHost.patchConversationControlState(conversationID: owner, patch: controlPatch)
-                    } else {
-                        _ = try await Task.detached(priority: .utility) {
-                            try port.patchConversationControlState(conversationID: owner, patch: controlPatch)
-                        }.value
-                    }
+                    _ = try await self.patchControlState(conversationID: owner, patch: controlPatch, isRemote: isRemoteHost)
                 } catch {
                     if isRemoteHost {
                         self.finishPermissionConfiguration(.failure(error), conversationID: owner, runID: policyRunID)
                         return
                     }
-                    self.logger.log(
-                        "Failed to sync permission profile to local runtime control state",
-                        level: .warn,
-                        category: "MacWorkspaceModel",
-                        metadata: ["conversation_id": owner, "error": error.localizedDescription]
-                    )
+                    self.logger.log("Failed to sync permission profile to local runtime control state", level: .warn, category: "MacWorkspaceModel", metadata: ["conversation_id": owner, "error": error.localizedDescription])
                 }
                 repository.enqueuePermissionConfiguration(
                     conversationID: owner, expectedRevision: revision,
@@ -2892,6 +2856,12 @@ final class MacWorkspaceModel {
         }
     }
 
+    private func patchControlState(conversationID: String, patch: AppleConversationControlPatch, isRemote: Bool) async throws -> AppleConversationRuntimeSnapshot {
+        if isRemote { return try await remoteHost.patchConversationControlState(conversationID: conversationID, patch: patch) }
+        let port = modelApplication
+        return try await Task.detached(priority: .utility) { try port.patchConversationControlState(conversationID: conversationID, patch: patch) }.value
+    }
+
     private func persistPlanModeControlState(_ enabled: Bool, previousValue: Bool, conversationID: String) {
         guard !conversationID.isEmpty else { return }
         let isRemote = isRemoteConversation(conversationID)
@@ -2899,7 +2869,6 @@ final class MacWorkspaceModel {
         let nextSequence = (planModePersistSequenceByConversation[conversationID] ?? 0) &+ 1
         planModePersistSequenceByConversation[conversationID] = nextSequence
         planModePersistTasks[conversationID]?.cancel()
-        let port = modelApplication
         planModePersistTasks[conversationID] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
@@ -2908,35 +2877,16 @@ final class MacWorkspaceModel {
                 }
             }
             do {
-                let updatedSnapshot: AppleConversationRuntimeSnapshot
-                if isRemote {
-                    updatedSnapshot = try await self.remoteHost.patchConversationControlState(
-                        conversationID: conversationID,
-                        patch: patch
-                    )
-                } else {
-                    updatedSnapshot = try await Task.detached(priority: .utility) {
-                        try port.patchConversationControlState(
-                            conversationID: conversationID,
-                            patch: patch
-                        )
-                    }.value
-                }
+                let updatedSnapshot = try await self.patchControlState(conversationID: conversationID, patch: patch, isRemote: isRemote)
                 if self.planModePersistSequenceByConversation[conversationID] == nextSequence {
                     self.runtimeSnapshotByConversation[conversationID] = updatedSnapshot
                 }
             } catch is CancellationError {
                 return
             } catch {
-                guard self.planModePersistSequenceByConversation[conversationID] == nextSequence else {
-                    return
-                }
+                guard self.planModePersistSequenceByConversation[conversationID] == nextSequence else { return }
                 self.planModeByConversation[conversationID] = previousValue
-                self.updateActivity(
-                    title: String(localized: "Plan mode"),
-                    detail: error.localizedDescription,
-                    state: .failed
-                )
+                self.updateActivity(title: String(localized: "Plan mode"), detail: error.localizedDescription, state: .failed)
             }
         }
     }
@@ -3914,11 +3864,6 @@ final class MacWorkspaceModel {
         renameDraft = ""
     }
 
-    func renameSelectedConversation(to value: String) {
-        guard let selectedConversationID else { return }
-        renameConversation(id: selectedConversationID, to: value)
-    }
-
     func renameConversation(id conversationID: String, to value: String) {
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
         let title = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4364,22 +4309,6 @@ final class MacWorkspaceModel {
         conversations[index].promptTemplateID = id
         conversations[index].promptTemplateSelectionIsExplicit = true
         scheduleArchiveSave(conversationID: selectedConversationID)
-    }
-
-    /// Persists a normal conversation profile without starting any assistant execution.
-    func prepareExpertConversation() throws -> String {
-        guard let repository = canonicalRepository, var conversation = selectedConversation else {
-            throw MacApplicationPortError.rejected(String(localized: "Open a conversation before sending to experts"))
-        }
-        guard !isSelectedConversationDeleting else {
-            throw MacApplicationPortError.rejected(String(localized: "Conversation deletion is pending"))
-        }
-        conversation.configurationRevision = try repository.ensureConversation(conversation)
-        conversation.isPersisted = true
-        if let index = conversations.firstIndex(where: { $0.id == conversation.id }) {
-            conversations[index] = conversation
-        }
-        return conversation.id
     }
 
     @ObservationIgnored private var editedResendModels: [String: (prepared: ApplePreparedEditedResend<MacCanonicalJSONValue>, model: MacEditedResendResolvedModel)] = [:]
@@ -5647,32 +5576,32 @@ final class MacWorkspaceModel {
         return accepted
     }
 
-    private func importDroppedImageData(
+    @discardableResult
+    private func writeImportedImageData(
         _ data: Data,
-        typeIdentifier: String,
-        conversationID: String
-    ) {
+        subfolder: String,
+        prefix: String,
+        fileExtension: String,
+        conversationID: String,
+        errorMessage: String
+    ) -> Bool {
         do {
-            let directory = MacAppEnvironment.shared.supportRoot
-                .appendingPathComponent("Attachments/Drop", isDirectory: true)
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-            let fileExtension = UTType(typeIdentifier)?.preferredFilenameExtension ?? "png"
-            let url = directory.appendingPathComponent(
-                "dropped-image-\(UUID().uuidString.lowercased()).\(fileExtension)"
-            )
+            let directory = MacAppEnvironment.shared.supportRoot.appendingPathComponent("Attachments/\(subfolder)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("\(prefix)-\(UUID().uuidString.lowercased()).\(fileExtension)")
             try data.write(to: url, options: .atomic)
             importFiles([url], conversationID: conversationID)
+            return true
         } catch {
-            logger.log(
-                "Unable to import dropped image",
-                level: .error,
-                category: "MacAttachmentPipeline",
-                metadata: ["error": error.localizedDescription]
-            )
+            logger.log(errorMessage, level: .error, category: "MacAttachmentPipeline", metadata: ["error": error.localizedDescription])
+            return false
         }
+    }
+
+    private func importDroppedImageData(_ data: Data, typeIdentifier: String, conversationID: String) {
+        let ext = UTType(typeIdentifier)?.preferredFilenameExtension ?? "png"
+        writeImportedImageData(data, subfolder: "Drop", prefix: "dropped-image", fileExtension: ext,
+                               conversationID: conversationID, errorMessage: "Unable to import dropped image")
     }
 
     @discardableResult
@@ -5681,71 +5610,28 @@ final class MacWorkspaceModel {
         return importPasteboardAttachments(pasteboard, conversationID: selectedConversationID)
     }
 
-    func importPasteboardAttachments(
-        _ pasteboard: NSPasteboard,
-        conversationID: String
-    ) -> Bool {
-        let options: [NSPasteboard.ReadingOptionKey: Any] = [
-            .urlReadingFileURLsOnly: true,
-        ]
-        let fileURLs = (pasteboard.readObjects(
-            forClasses: [NSURL.self],
-            options: options
-        ) as? [URL]) ?? []
+    func importPasteboardAttachments(_ pasteboard: NSPasteboard, conversationID: String) -> Bool {
+        let fileURLs = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         if !fileURLs.isEmpty {
             importFiles(fileURLs, conversationID: conversationID)
             return true
         }
-
-        if let rawPath = pasteboard.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawPath.isEmpty,
-           !rawPath.contains("\n"),
-           !rawPath.contains("\r") {
+        if let rawPath = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawPath.isEmpty, !rawPath.contains("\n"), !rawPath.contains("\r") {
             let expandedPath = (rawPath as NSString).expandingTildeInPath
             var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(
-                atPath: expandedPath,
-                isDirectory: &isDirectory
-            ), !isDirectory.boolValue {
+            if FileManager.default.fileExists(atPath: expandedPath, isDirectory: &isDirectory), !isDirectory.boolValue {
                 importFiles([URL(fileURLWithPath: expandedPath)], conversationID: conversationID)
                 return true
             }
         }
-
-        guard let image = (pasteboard.readObjects(
-            forClasses: [NSImage.self],
-            options: nil
-        ) as? [NSImage])?.first,
+        guard let image = (pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage])?.first,
               let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let png = bitmap.representation(using: .png, properties: [:]) else {
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
             return false
         }
-
-        do {
-            let directory = MacAppEnvironment.shared.supportRoot
-                .appendingPathComponent("Attachments", isDirectory: true)
-                .appendingPathComponent("Clipboard", isDirectory: true)
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: true
-            )
-            let url = directory.appendingPathComponent(
-                "pasted-image-\(UUID().uuidString.lowercased()).png"
-            )
-            try png.write(to: url, options: .atomic)
-            importFiles([url], conversationID: conversationID)
-            return true
-        } catch {
-            logger.log(
-                "Unable to import image from pasteboard",
-                level: .error,
-                category: "MacAttachmentPipeline",
-                metadata: ["error": error.localizedDescription]
-            )
-            return false
-        }
+        return writeImportedImageData(png, subfolder: "Clipboard", prefix: "pasted-image", fileExtension: "png",
+                                      conversationID: conversationID, errorMessage: "Unable to import image from pasteboard")
     }
 
     @discardableResult
@@ -6074,55 +5960,53 @@ final class MacWorkspaceModel {
     }
 
     func sendTaskGuidance(conversationID: String, parentRunID: String, taskID: String, message: String) {
-        guard selectedConversationID == conversationID, !conversationID.isEmpty, !parentRunID.isEmpty else { return }
-        // Capture the source before suspension; changing the model/Host selector
-        // cannot redirect a control from a displayed historical task.
-        let target = Result { try uiRemoteTarget(conversationID: conversationID) }
-        let databaseURL = canonicalRepository?.databaseURL
-        Task {
-            do {
-                if let remote = try target.get() {
-                    _ = try await remoteHost.sendTaskGuidance(conversationID: conversationID,
-                        parentRunID: parentRunID, taskID: taskID, message: message, target: remote)
-                    startRemoteTaskObservation(conversationID: conversationID, taskID: taskID)
-                } else {
-                    guard let databaseURL else { throw MacApplicationPortError.serviceUnavailable }
-                    let host = "local-store:" + databaseURL.standardizedFileURL.path
-                    _ = try await AppleTaskGuidanceOutbox.shared.submit(hostId: host,
-                        conversationId: conversationID, parentRunId: parentRunID, taskId: taskID, message: message) { path, payload in
-                            try await Task.detached {
-                                try MacApplicationPort.pooled(databaseURL: databaseURL).taskGuidanceTransport(path: path,
-                                    payload: payload, conversationID: conversationID, parentRunID: parentRunID)
-                            }.value
-                        }
+        performTaskControl(
+            conversationID: conversationID, parentRunID: parentRunID, taskID: taskID,
+            activityTitle: String(localized: "Task guidance", table: "Chat"),
+            remote: { try await self.remoteHost.sendTaskGuidance(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, message: message, target: $0) },
+            local: { databaseURL in
+                let host = "local-store:" + databaseURL.standardizedFileURL.path
+                _ = try await AppleTaskGuidanceOutbox.shared.submit(hostId: host, conversationId: conversationID, parentRunId: parentRunID, taskId: taskID, message: message) { path, payload in
+                    try await Task.detached {
+                        try MacApplicationPort.pooled(databaseURL: databaseURL).taskGuidanceTransport(path: path, payload: payload, conversationID: conversationID, parentRunID: parentRunID)
+                    }.value
                 }
-            } catch {
-                updateActivity(title: String(localized: "Task guidance", table: "Chat"),
-                    detail: error.localizedDescription, state: .failed)
             }
-        }
+        )
     }
 
     func requestTaskCancellation(conversationID: String, parentRunID: String, taskID: String) {
+        performTaskControl(
+            conversationID: conversationID, parentRunID: parentRunID, taskID: taskID,
+            activityTitle: String(localized: "Cancel task", table: "Chat"),
+            remote: { try await self.remoteHost.requestTaskCancellation(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID, target: $0) },
+            local: { databaseURL in
+                try await Task.detached {
+                    try MacApplicationPort.pooled(databaseURL: databaseURL).requestOwnedTaskCancellation(conversationID: conversationID, parentRunID: parentRunID, taskID: taskID)
+                }.value
+            }
+        )
+    }
+
+    private func performTaskControl(
+        conversationID: String, parentRunID: String, taskID: String, activityTitle: String,
+        remote: @escaping (MacRemoteSubmissionTarget) async throws -> Void,
+        local: @escaping (URL) async throws -> Void
+    ) {
         guard selectedConversationID == conversationID, !conversationID.isEmpty, !parentRunID.isEmpty else { return }
         let target = Result { try uiRemoteTarget(conversationID: conversationID) }
         let databaseURL = canonicalRepository?.databaseURL
         Task {
             do {
-                if let remote = try target.get() {
-                    _ = try await remoteHost.requestTaskCancellation(conversationID: conversationID,
-                        parentRunID: parentRunID, taskID: taskID, target: remote)
+                if let remoteTarget = try target.get() {
+                    try await remote(remoteTarget)
                     startRemoteTaskObservation(conversationID: conversationID, taskID: taskID)
                 } else {
                     guard let databaseURL else { throw MacApplicationPortError.serviceUnavailable }
-                    try await Task.detached {
-                        try MacApplicationPort.pooled(databaseURL: databaseURL).requestOwnedTaskCancellation(
-                            conversationID: conversationID, parentRunID: parentRunID, taskID: taskID)
-                    }.value
+                    try await local(databaseURL)
                 }
             } catch {
-                updateActivity(title: String(localized: "Cancel task", table: "Chat"),
-                    detail: error.localizedDescription, state: .failed)
+                updateActivity(title: activityTitle, detail: error.localizedDescription, state: .failed)
             }
         }
     }

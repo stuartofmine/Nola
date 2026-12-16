@@ -599,117 +599,71 @@ impl CdpEventBuffers {
         (matched, total)
     }
 
+    fn new_network_record(request_id: String, url: String, method: String, resource_type: String, started_ts: f64) -> NetworkRecord {
+        NetworkRecord {
+            request_id, url, method, resource_type,
+            status: None, status_text: None, failed: false, error_text: None,
+            started_ts, duration_ms: None, mime_type: None,
+            request_headers: json!({}), response_headers: json!({}), finished: false,
+        }
+    }
+
     fn push_event(&mut self, ev: Value) {
         let method = str_or(&ev, "method", "");
         let p = ev.get("params").unwrap_or(&Value::Null);
         match method {
             "Runtime.consoleAPICalled" => {
-                let args_txt = p
-                    .get("args")
-                    .and_then(Value::as_array)
+                let args_txt = p.get("args").and_then(Value::as_array)
                     .map(|arr| arr.iter().map(format_cdp_remote_arg).collect::<Vec<_>>().join(" "))
                     .unwrap_or_default();
                 let (url, line, column, stack) = format_cdp_stack_frames(p.get("stackTrace"));
-                push_capped(
-                    &mut self.console_entries,
-                    json!({
-                        "source": "cdp_runtime",
-                        "level": normalize_console_level(str_or(p, "type", "log")),
-                        "text": args_txt.chars().take(2000).collect::<String>(),
-                        "url": url,
-                        "line": line,
-                        "column": column,
-                        "stack": stack,
-                        "timestamp": p.get("timestamp")
-                    }),
-                    MAX_CONSOLE_ENTRIES,
-                );
+                push_capped(&mut self.console_entries, json!({
+                    "source": "cdp_runtime", "level": normalize_console_level(str_or(p, "type", "log")),
+                    "text": args_txt.chars().take(2000).collect::<String>(),
+                    "url": url, "line": line, "column": column, "stack": stack, "timestamp": p.get("timestamp")
+                }), MAX_CONSOLE_ENTRIES);
             }
-            "Log.entryAdded" => {
-                if let Some(ent) = p.get("entry") {
-                    let (stack_url, stack_line, stack_col, stack) =
-                        format_cdp_stack_frames(ent.get("stackTrace"));
-                    let url = trimmed_str(ent, "url").map(ToString::to_string).unwrap_or(stack_url);
-                    push_capped(
-                        &mut self.console_entries,
-                        json!({
-                            "source": "cdp_log",
-                            "level": normalize_console_level(str_or(ent, "level", "info")),
-                            "text": str_or(ent, "text", "").chars().take(2000).collect::<String>(),
-                            "url": url,
-                            "line": ent.get("lineNumber").and_then(Value::as_i64).or(stack_line),
-                            "column": stack_col,
-                            "stack": stack,
-                            "timestamp": ent.get("timestamp")
-                        }),
-                        MAX_CONSOLE_ENTRIES,
-                    );
-                }
-            }
+            "Log.entryAdded" => if let Some(ent) = p.get("entry") {
+                let (stack_url, stack_line, stack_col, stack) = format_cdp_stack_frames(ent.get("stackTrace"));
+                push_capped(&mut self.console_entries, json!({
+                    "source": "cdp_log", "level": normalize_console_level(str_or(ent, "level", "info")),
+                    "text": str_or(ent, "text", "").chars().take(2000).collect::<String>(),
+                    "url": trimmed_str(ent, "url").map(ToString::to_string).unwrap_or(stack_url),
+                    "line": ent.get("lineNumber").and_then(Value::as_i64).or(stack_line),
+                    "column": stack_col, "stack": stack, "timestamp": ent.get("timestamp")
+                }), MAX_CONSOLE_ENTRIES);
+            },
             "Runtime.exceptionThrown" => {
                 let details = p.get("exceptionDetails").unwrap_or(&Value::Null);
-                let (stack_url, stack_line, stack_col, stack) =
-                    format_cdp_stack_frames(details.get("stackTrace"));
+                let (stack_url, stack_line, stack_col, stack) = format_cdp_stack_frames(details.get("stackTrace"));
                 let text = str_or(details, "text", "Uncaught exception");
-                let description = details
-                    .pointer("/exception/description")
-                    .and_then(Value::as_str)
-                    .or_else(|| details.pointer("/exception/value").and_then(Value::as_str))
-                    .unwrap_or(text);
-                let url = trimmed_str(details, "url").map(ToString::to_string).unwrap_or(stack_url);
-                push_capped(
-                    &mut self.console_entries,
-                    json!({
-                        "source": "cdp_exception",
-                        "level": "exception",
-                        "text": text.chars().take(1000).collect::<String>(),
-                        "description": description.chars().take(2000).collect::<String>(),
-                        "url": url,
-                        "line": details.get("lineNumber").and_then(Value::as_i64).or(stack_line),
-                        "column": details.get("columnNumber").and_then(Value::as_i64).or(stack_col),
-                        "stack": stack,
-                        "timestamp": p.get("timestamp")
-                    }),
-                    MAX_CONSOLE_ENTRIES,
-                );
+                let description = details.pointer("/exception/description").and_then(Value::as_str)
+                    .or_else(|| details.pointer("/exception/value").and_then(Value::as_str)).unwrap_or(text);
+                push_capped(&mut self.console_entries, json!({
+                    "source": "cdp_exception", "level": "exception",
+                    "text": text.chars().take(1000).collect::<String>(),
+                    "description": description.chars().take(2000).collect::<String>(),
+                    "url": trimmed_str(details, "url").map(ToString::to_string).unwrap_or(stack_url),
+                    "line": details.get("lineNumber").and_then(Value::as_i64).or(stack_line),
+                    "column": details.get("columnNumber").and_then(Value::as_i64).or(stack_col),
+                    "stack": stack, "timestamp": p.get("timestamp")
+                }), MAX_CONSOLE_ENTRIES);
             }
             "Network.requestWillBeSent" => {
                 let req_id = str_or(p, "requestId", "").to_string();
                 let rq = p.get("request").unwrap_or(&Value::Null);
-                let url = str_or(rq, "url", "").to_string();
-                let method_str = str_or(rq, "method", "GET").to_string();
-                let resource_type = str_or(p, "type", "Other").to_string();
-                let started_ts = p.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
+                let (url, method_str, resource_type) = (str_or(rq, "url", "").to_string(), str_or(rq, "method", "GET").to_string(), str_or(p, "type", "Other").to_string());
                 let req_headers = rq.get("headers").cloned().unwrap_or_else(|| json!({}));
                 if let Some(existing) = self.find_network_mut(&req_id) {
                     existing.url = url;
                     existing.method = method_str;
-                    if !resource_type.is_empty() {
-                        existing.resource_type = resource_type;
-                    }
+                    if !resource_type.is_empty() { existing.resource_type = resource_type; }
                     existing.request_headers = req_headers;
                     return;
                 }
-                push_capped(
-                    &mut self.network_entries,
-                    NetworkRecord {
-                        request_id: req_id,
-                        url,
-                        method: method_str,
-                        resource_type,
-                        status: None,
-                        status_text: None,
-                        failed: false,
-                        error_text: None,
-                        started_ts,
-                        duration_ms: None,
-                        mime_type: None,
-                        request_headers: req_headers,
-                        response_headers: json!({}),
-                        finished: false,
-                    },
-                    MAX_NETWORK_ENTRIES,
-                );
+                let mut rec = Self::new_network_record(req_id, url, method_str, resource_type, p.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0));
+                rec.request_headers = req_headers;
+                push_capped(&mut self.network_entries, rec, MAX_NETWORK_ENTRIES);
             }
             "Network.responseReceived" => {
                 let req_id = str_or(p, "requestId", "");
@@ -720,93 +674,49 @@ impl CdpEventBuffers {
                 let resp_headers = rs.get("headers").cloned().unwrap_or_else(|| json!({}));
                 let resource_type = str_or(p, "type", "").to_string();
                 let ts = p.get("timestamp").and_then(Value::as_f64);
-
                 if let Some(rec) = self.find_network_mut(req_id) {
                     rec.status = status;
                     rec.status_text = status_text;
                     rec.mime_type = mime_type;
                     rec.response_headers = resp_headers;
-                    if !resource_type.is_empty() {
-                        rec.resource_type = resource_type;
-                    }
+                    if !resource_type.is_empty() { rec.resource_type = resource_type; }
                     Self::record_duration(rec, ts);
                 } else {
-                    push_capped(
-                        &mut self.network_entries,
-                        NetworkRecord {
-                            request_id: req_id.to_string(),
-                            url: str_or(rs, "url", "").to_string(),
-                            method: String::new(),
-                            resource_type: if resource_type.is_empty() { "Other".into() } else { resource_type },
-                            status,
-                            status_text,
-                            failed: false,
-                            error_text: None,
-                            started_ts: ts.unwrap_or(0.0),
-                            duration_ms: None,
-                            mime_type,
-                            request_headers: json!({}),
-                            response_headers: resp_headers,
-                            finished: false,
-                        },
-                        MAX_NETWORK_ENTRIES,
-                    );
+                    let mut rec = Self::new_network_record(req_id.to_string(), str_or(rs, "url", "").to_string(), String::new(), if resource_type.is_empty() { "Other".into() } else { resource_type }, ts.unwrap_or(0.0));
+                    rec.status = status;
+                    rec.status_text = status_text;
+                    rec.mime_type = mime_type;
+                    rec.response_headers = resp_headers;
+                    push_capped(&mut self.network_entries, rec, MAX_NETWORK_ENTRIES);
                 }
             }
             "Network.loadingFinished" => {
-                let req_id = str_or(p, "requestId", "");
-                let ts = p.get("timestamp").and_then(Value::as_f64);
+                let (req_id, ts) = (str_or(p, "requestId", ""), p.get("timestamp").and_then(Value::as_f64));
                 if let Some(rec) = self.find_network_mut(req_id) {
                     rec.finished = true;
                     Self::record_duration(rec, ts);
                 }
             }
             "Network.loadingFailed" => {
-                let req_id = str_or(p, "requestId", "");
-                let err_text = str_or(p, "errorText", "loading failed").to_string();
-                let ts = p.get("timestamp").and_then(Value::as_f64);
-                let resource_type = str_or(p, "type", "Other").to_string();
+                let (req_id, err_text, ts) = (str_or(p, "requestId", ""), str_or(p, "errorText", "loading failed").to_string(), p.get("timestamp").and_then(Value::as_f64));
                 if let Some(rec) = self.find_network_mut(req_id) {
                     rec.failed = true;
                     rec.finished = true;
                     rec.error_text = Some(err_text);
                     Self::record_duration(rec, ts);
                 } else {
-                    push_capped(
-                        &mut self.network_entries,
-                        NetworkRecord {
-                            request_id: req_id.to_string(),
-                            url: String::new(),
-                            method: String::new(),
-                            resource_type,
-                            status: None,
-                            status_text: None,
-                            failed: true,
-                            error_text: Some(err_text),
-                            started_ts: ts.unwrap_or(0.0),
-                            duration_ms: None,
-                            mime_type: None,
-                            request_headers: json!({}),
-                            response_headers: json!({}),
-                            finished: true,
-                        },
-                        MAX_NETWORK_ENTRIES,
-                    );
+                    let mut rec = Self::new_network_record(req_id.to_string(), String::new(), String::new(), str_or(p, "type", "Other").to_string(), ts.unwrap_or(0.0));
+                    rec.failed = true;
+                    rec.finished = true;
+                    rec.error_text = Some(err_text);
+                    push_capped(&mut self.network_entries, rec, MAX_NETWORK_ENTRIES);
                 }
             }
-            "Page.javascriptDialogOpening" => {
-                push_capped(
-                    &mut self.dialogs,
-                    json!({
-                        "type": str_or(p, "type", "alert"),
-                        "message": str_or(p, "message", ""),
-                        "default_prompt": str_or(p, "defaultPrompt", ""),
-                        "url": str_or(p, "url", ""),
-                        "timestamp_ms": nola_types::now_ms()
-                    }),
-                    MAX_DIALOG_ENTRIES,
-                );
-            }
+            "Page.javascriptDialogOpening" => push_capped(&mut self.dialogs, json!({
+                "type": str_or(p, "type", "alert"), "message": str_or(p, "message", ""),
+                "default_prompt": str_or(p, "defaultPrompt", ""), "url": str_or(p, "url", ""),
+                "timestamp_ms": nola_types::now_ms()
+            }), MAX_DIALOG_ENTRIES),
             _ => push_capped(&mut self.events, ev, MAX_CDP_BUFFERED_EVENTS),
         }
     }
@@ -2370,45 +2280,24 @@ fn resolve_key_spec(raw_key: &str, modifiers_arg: Option<&Value>) -> Result<KeyS
     if trimmed.is_empty() && raw_key != " " {
         return Err("browser press_key requires non-empty 'key'".into());
     }
-
     let mut modifiers: i64 = 0;
-    if let Some(arr) = modifiers_arg.and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(m) = item.as_str().and_then(modifier_bit) {
-                modifiers |= m;
-            }
-        }
-    } else if let Some(s) = modifiers_arg.and_then(|v| v.as_str()) {
-        for part in s.split(['+', ',', ' ']) {
-            if let Some(m) = modifier_bit(part) {
-                modifiers |= m;
-            }
-        }
+    if let Some(arr) = modifiers_arg.and_then(Value::as_array) {
+        for item in arr { if let Some(m) = item.as_str().and_then(modifier_bit) { modifiers |= m; } }
+    } else if let Some(s) = modifiers_arg.and_then(Value::as_str) {
+        for part in s.split(['+', ',', ' ']) { if let Some(m) = modifier_bit(part) { modifiers |= m; } }
     }
 
-    // Parse chord syntax such as "Cmd+a" or "Ctrl+Shift+K"
     let base_key = if raw_key != "+" && trimmed.contains('+') {
         let parts: Vec<&str> = trimmed.split('+').collect();
         let mut last_key = "";
         for (i, part) in parts.iter().enumerate() {
             if i + 1 < parts.len() {
-                if let Some(bit) = modifier_bit(part) {
-                    modifiers |= bit;
-                    continue;
-                }
+                if let Some(bit) = modifier_bit(part) { modifiers |= bit; continue; }
             }
             last_key = part.trim();
         }
-        if last_key.is_empty() {
-            trimmed
-        } else {
-            last_key
-        }
-    } else if raw_key == " " {
-        "Space"
-    } else {
-        trimmed
-    };
+        if last_key.is_empty() { trimmed } else { last_key }
+    } else if raw_key == " " { "Space" } else { trimmed };
 
     let has_cmd_or_ctrl = (modifiers & (2 | 4)) != 0;
     let (key, code, vk, text) = match base_key.to_ascii_lowercase().as_str() {
@@ -2417,12 +2306,7 @@ fn resolve_key_spec(raw_key: &str, modifiers_arg: Option<&Value>) -> Result<KeyS
         "backspace" => ("Backspace".into(), "Backspace".into(), 8, None),
         "escape" | "esc" => ("Escape".into(), "Escape".into(), 27, None),
         "delete" | "del" => ("Delete".into(), "Delete".into(), 46, None),
-        "space" | "spacebar" => (
-            " ".into(),
-            "Space".into(),
-            32,
-            if has_cmd_or_ctrl { None } else { Some(" ".into()) },
-        ),
+        "space" | "spacebar" => (" ".into(), "Space".into(), 32, (!has_cmd_or_ctrl).then(|| " ".into())),
         "arrowup" | "up" => ("ArrowUp".into(), "ArrowUp".into(), 38, None),
         "arrowdown" | "down" => ("ArrowDown".into(), "ArrowDown".into(), 40, None),
         "arrowleft" | "left" => ("ArrowLeft".into(), "ArrowLeft".into(), 37, None),
@@ -2443,25 +2327,14 @@ fn resolve_key_spec(raw_key: &str, modifiers_arg: Option<&Value>) -> Result<KeyS
                     (String::new(), 0)
                 };
                 let key_str = ch.to_string();
-                let txt = if has_cmd_or_ctrl {
-                    None
-                } else {
-                    Some(key_str.clone())
-                };
+                let txt = (!has_cmd_or_ctrl).then(|| key_str.clone());
                 (key_str, code, vk, txt)
             } else {
                 (base_key.to_string(), base_key.to_string(), 0, None)
             }
         }
     };
-
-    Ok(KeySpec {
-        key,
-        code,
-        vk,
-        text,
-        modifiers,
-    })
+    Ok(KeySpec { key, code, vk, text, modifiers })
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> (&str, bool) {
@@ -2578,15 +2451,9 @@ fn run_cdp_op(
         "snapshot" => sock.eval_value(&snapshot_script(), cancel),
         "click" => {
             let button = str_or(params, "button", "left");
-            let click_count = params
-                .get("click_count")
-                .or_else(|| params.get("clicks"))
-                .and_then(Value::as_i64)
-                .unwrap_or(1)
-                .clamp(1, 3);
-            let coordinates = ref_id.is_none() && selector.is_none();
+            let click_count = params.get("click_count").or_else(|| params.get("clicks")).and_then(Value::as_i64).unwrap_or(1).clamp(1, 3);
             let (x, y, meta_tag) = if let (true, Some(px), Some(py)) = (
-                coordinates,
+                ref_id.is_none() && selector.is_none(),
                 params.get("x").and_then(Value::as_f64),
                 params.get("y").and_then(Value::as_f64),
             ) {
@@ -2596,11 +2463,7 @@ fn run_cdp_op(
                     Ok(v) => v,
                     Err(not_found) => return Ok(not_found),
                 };
-                (
-                    info["x"].as_f64().unwrap_or(0.0),
-                    info["y"].as_f64().unwrap_or(0.0),
-                    str_or(&info, "tag", "").to_string(),
-                )
+                (info["x"].as_f64().unwrap_or(0.0), info["y"].as_f64().unwrap_or(0.0), str_or(&info, "tag", "").to_string())
             };
             sock.dispatch_click(x, y, button, click_count, cancel)?;
             Ok(json!({"ok": true, "x": x, "y": y, "tag": meta_tag, "button": button, "click_count": click_count}))
@@ -2914,169 +2777,111 @@ fn run_cdp_op(
         "accessibility_snapshot" => {
             let _ = sock.cdp("Accessibility.enable", json!({}), cancel);
             let tree = sock.cdp("Accessibility.getFullAXTree", json!({"depth": 6}), cancel)?;
-            let nodes: Vec<Value> = tree
-                .get("nodes")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .take(250)
-                        .filter(|n| !bool_or(n, "ignored", false))
-                        .filter_map(|n| {
-                            let role = n.pointer("/role/value").and_then(Value::as_str).unwrap_or("");
-                            let name = n.pointer("/name/value").and_then(Value::as_str).unwrap_or("");
-                            (!role.is_empty() || !name.is_empty()).then(|| json!({
-                                "nodeId": n.get("nodeId"),
-                                "role": role,
-                                "name": name.chars().take(120).collect::<String>(),
-                                "value": n.pointer("/value/value")
-                            }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let nodes: Vec<Value> = tree.get("nodes").and_then(Value::as_array).into_iter().flatten()
+                .take(250).filter(|n| !bool_or(n, "ignored", false))
+                .filter_map(|n| {
+                    let (role, name) = (n.pointer("/role/value").and_then(Value::as_str).unwrap_or(""), n.pointer("/name/value").and_then(Value::as_str).unwrap_or(""));
+                    (!role.is_empty() || !name.is_empty()).then(|| json!({
+                        "nodeId": n.get("nodeId"), "role": role,
+                        "name": name.chars().take(120).collect::<String>(), "value": n.pointer("/value/value")
+                    }))
+                }).collect();
             Ok(json!({"ok": true, "node_count": nodes.len(), "nodes": nodes}))
         }
         "console_logs" => {
             let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
-            if dur_ms > 0 {
-                sock.drain_events(Duration::from_millis(dur_ms), cancel);
-            }
-            let level = params.get("level").and_then(Value::as_str);
-            let filter = params.get("filter").or_else(|| params.get("text")).and_then(Value::as_str);
+            if dur_ms > 0 { sock.drain_events(Duration::from_millis(dur_ms), cancel); }
             let limit = u64_or(params, "limit", 100).clamp(1, MAX_CONSOLE_ENTRIES as u64) as usize;
-            let clear = bool_or(params, "clear", false);
-            let (logs, total_buffered) = sock.buffers.query_console(level, filter, limit, clear);
+            let (logs, total_buffered) = sock.buffers.query_console(
+                params.get("level").and_then(Value::as_str),
+                params.get("filter").or_else(|| params.get("text")).and_then(Value::as_str),
+                limit, bool_or(params, "clear", false),
+            );
             let dialogs: Vec<Value> = sock.buffers.dialogs.iter().cloned().collect();
             Ok(json!({ "ok": true, "count": logs.len(), "total_buffered": total_buffered, "logs": logs, "dialogs": dialogs }))
         }
         "network_events" => {
             let dur_ms = u64_or(params, "duration_ms", 200).min(5000);
-            let resources = sock
-                .eval_value(
-                    "performance.getEntriesByType('resource').slice(-100).map(e=>({name:e.name,initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
-                    cancel,
-                )
-                .unwrap_or_else(|_| json!([]));
-            if dur_ms > 0 {
-                sock.drain_events(Duration::from_millis(dur_ms), cancel);
-            }
-            let failed_only = bool_or(params, "failed_only", false);
-            let min_status = params.get("min_status").and_then(Value::as_u64).map(|s| s.min(u16::MAX as u64) as u16);
-            let url_filter = params.get("filter").or_else(|| params.get("url_contains")).and_then(Value::as_str);
-            let method_filter = params.get("method").and_then(Value::as_str);
-            let resource_type_filter = params.get("resource_type").and_then(Value::as_str);
+            let resources = sock.eval_value(
+                "performance.getEntriesByType('resource').slice(-100).map(e=>({name:e.name,initiatorType:e.initiatorType,duration_ms:Math.round(e.duration),transferSize:e.transferSize||0,responseStatus:e.responseStatus||null}))",
+                cancel,
+            ).unwrap_or_else(|_| json!([]));
+            if dur_ms > 0 { sock.drain_events(Duration::from_millis(dur_ms), cancel); }
             let limit = u64_or(params, "limit", 100).clamp(1, MAX_NETWORK_ENTRIES as u64) as usize;
-            let clear = bool_or(params, "clear", false);
             let (live, total_buffered) = sock.buffers.query_network(
-                failed_only, min_status, url_filter, method_filter, resource_type_filter, limit, clear,
+                bool_or(params, "failed_only", false),
+                params.get("min_status").and_then(Value::as_u64).map(|s| s.min(u16::MAX as u64) as u16),
+                params.get("filter").or_else(|| params.get("url_contains")).and_then(Value::as_str),
+                params.get("method").and_then(Value::as_str),
+                params.get("resource_type").and_then(Value::as_str),
+                limit, bool_or(params, "clear", false),
             );
             Ok(json!({
-                "ok": true,
-                "resource_count": resources.as_array().map(Vec::len).unwrap_or(0),
-                "live_count": live.len(),
-                "total_buffered": total_buffered,
-                "resources": resources,
-                "events": live
+                "ok": true, "resource_count": resources.as_array().map_or(0, Vec::len),
+                "live_count": live.len(), "total_buffered": total_buffered, "resources": resources, "events": live
             }))
         }
         "network_body" => {
-            let request_id = trimmed_str(params, "request_id")
-                .ok_or_else(|| "browser network_body requires 'request_id'".to_string())?;
+            let request_id = trimmed_str(params, "request_id").ok_or_else(|| "browser network_body requires 'request_id'".to_string())?;
             let res = sock.cdp("Network.getResponseBody", json!({ "requestId": request_id }), cancel)?;
             let raw_body = str_or(&res, "body", "");
             let (body_slice, truncated) = truncate_utf8_bytes(raw_body, MAX_NETWORK_BODY_BYTES);
             Ok(json!({
-                "ok": true,
-                "request_id": request_id,
-                "body": body_slice,
-                "base64_encoded": bool_or(&res, "base64Encoded", false),
-                "total_bytes": raw_body.len(),
-                "truncated": truncated
+                "ok": true, "request_id": request_id, "body": body_slice,
+                "base64_encoded": bool_or(&res, "base64Encoded", false), "total_bytes": raw_body.len(), "truncated": truncated
             }))
         }
         "inspect_element" => {
-            if ref_id.is_none() && selector.is_none() {
-                return Err("browser inspect_element requires 'ref' or 'selector'".into());
-            }
+            if ref_id.is_none() && selector.is_none() { return Err("browser inspect_element requires 'ref' or 'selector'".into()); }
             sock.eval_value(&inspect_element_js(ref_id, selector), cancel)
         }
         "storage" => {
             let cookies_res = sock.cdp("Network.getCookies", json!({}), cancel).unwrap_or_else(|_| json!({ "cookies": [] }));
-            let cookies: Vec<Value> = cookies_res
-                .get("cookies")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter().take(200).map(|c| {
-                        let val = str_or(c, "value", "");
-                        let (preview, truncated) = truncate_utf8_bytes(val, 512);
-                        json!({
-                            "name": c.get("name"), "value": preview, "value_len": val.len(),
-                            "value_truncated": truncated, "domain": c.get("domain"), "path": c.get("path"),
-                            "httpOnly": c.get("httpOnly"), "secure": c.get("secure"),
-                            "sameSite": c.get("sameSite"), "expires": c.get("expires")
-                        })
-                    }).collect()
+            let cookies: Vec<Value> = cookies_res.get("cookies").and_then(Value::as_array).into_iter().flatten().take(200).map(|c| {
+                let val = str_or(c, "value", "");
+                let (preview, truncated) = truncate_utf8_bytes(val, 512);
+                json!({
+                    "name": c.get("name"), "value": preview, "value_len": val.len(),
+                    "value_truncated": truncated, "domain": c.get("domain"), "path": c.get("path"),
+                    "httpOnly": c.get("httpOnly"), "secure": c.get("secure"), "sameSite": c.get("sameSite"), "expires": c.get("expires")
                 })
-                .unwrap_or_default();
-            let web_storage = sock
-                .eval_value(
-                    r#"(() => {
-                        function readStore(s) {
-                            const out = {};
-                            try {
-                                const len = Math.min(s.length, 100);
-                                for (let i = 0; i < len; i++) {
-                                    const k = s.key(i);
-                                    if (k !== null) out[k] = String(s.getItem(k) || '').slice(0, 1024);
-                                }
-                            } catch (e) { return { __error: String(e) }; }
-                            return out;
-                        }
-                        return { origin: location.origin || '', localStorage: readStore(window.localStorage), sessionStorage: readStore(window.sessionStorage) };
-                    })()"#,
-                    cancel,
-                )
-                .unwrap_or_else(|_| json!({"localStorage": {}, "sessionStorage": {}}));
+            }).collect();
+            let web_storage = sock.eval_value(
+                r#"(() => {
+                    function readStore(s) {
+                        const out = {};
+                        try { const len = Math.min(s.length, 100); for (let i = 0; i < len; i++) { const k = s.key(i); if (k !== null) out[k] = String(s.getItem(k) || '').slice(0, 1024); } }
+                        catch (e) { return { __error: String(e) }; }
+                        return out;
+                    }
+                    return { origin: location.origin || '', localStorage: readStore(window.localStorage), sessionStorage: readStore(window.sessionStorage) };
+                })()"#,
+                cancel,
+            ).unwrap_or_else(|_| json!({"localStorage": {}, "sessionStorage": {}}));
             Ok(json!({
-                "ok": true,
-                "origin": web_storage.get("origin").cloned().unwrap_or_else(|| json!("")),
-                "cookie_count": cookies.len(),
-                "cookies": cookies,
+                "ok": true, "origin": web_storage.get("origin").cloned().unwrap_or_else(|| json!("")),
+                "cookie_count": cookies.len(), "cookies": cookies,
                 "localStorage": web_storage.get("localStorage").cloned().unwrap_or_else(|| json!({})),
                 "sessionStorage": web_storage.get("sessionStorage").cloned().unwrap_or_else(|| json!({}))
             }))
         }
         "emulate" => {
-            let mut applied = serde_json::Map::new();
-            applied.insert("ok".into(), Value::Bool(true));
+            let mut applied = serde_json::Map::from_iter([("ok".into(), Value::Bool(true))]);
             if bool_or(params, "reset", false) {
                 sock.cdp("Emulation.clearDeviceMetricsOverride", json!({}), cancel)?;
                 let _ = sock.cdp("Emulation.setEmulatedMedia", json!({ "media": "", "features": [] }), cancel);
                 applied.insert("reset".into(), Value::Bool(true));
                 return Ok(Value::Object(applied));
             }
-            let width = params.get("width").and_then(Value::as_i64);
-            let height = params.get("height").and_then(Value::as_i64);
-            let dsf = params.get("device_scale_factor").and_then(Value::as_f64).unwrap_or(1.0);
-            let mobile = bool_or(params, "mobile", false);
+            let (width, height) = (params.get("width").and_then(Value::as_i64), params.get("height").and_then(Value::as_i64));
             if width.is_some() || height.is_some() {
-                let w = width.unwrap_or(1280).clamp(200, 7680);
-                let h = height.unwrap_or(720).clamp(200, 4320);
-                sock.cdp(
-                    "Emulation.setDeviceMetricsOverride",
-                    json!({ "width": w, "height": h, "deviceScaleFactor": dsf.clamp(0.5, 4.0), "mobile": mobile }),
-                    cancel,
-                )?;
-                applied.insert("width".into(), json!(w));
-                applied.insert("height".into(), json!(h));
-                applied.insert("device_scale_factor".into(), json!(dsf));
-                applied.insert("mobile".into(), json!(mobile));
+                let (w, h, dsf, mobile) = (width.unwrap_or(1280).clamp(200, 7680), height.unwrap_or(720).clamp(200, 4320), params.get("device_scale_factor").and_then(Value::as_f64).unwrap_or(1.0), bool_or(params, "mobile", false));
+                sock.cdp("Emulation.setDeviceMetricsOverride", json!({ "width": w, "height": h, "deviceScaleFactor": dsf.clamp(0.5, 4.0), "mobile": mobile }), cancel)?;
+                applied.extend([("width".into(), json!(w)), ("height".into(), json!(h)), ("device_scale_factor".into(), json!(dsf)), ("mobile".into(), json!(mobile))]);
             }
             if let Some(scheme) = trimmed_str(params, "color_scheme") {
                 let norm = match scheme.to_ascii_lowercase().as_str() {
-                    "dark" => "dark",
-                    "light" => "light",
-                    "no-preference" => "no-preference",
+                    "dark" => "dark", "light" => "light", "no-preference" => "no-preference",
                     other => return Err(format!("unsupported color_scheme '{other}'; expected 'dark' or 'light'")),
                 };
                 sock.cdp("Emulation.setEmulatedMedia", json!({ "features": [{ "name": "prefers-color-scheme", "value": norm }] }), cancel)?;
@@ -3151,35 +2956,26 @@ fn validate_browser_url(raw: &str, network_allowed: bool) -> Result<(), String> 
         return Err("URL userinfo is not allowed in browser navigate".into());
     }
     match parsed.host() {
-        Some(Host::Ipv4(v4)) => {
-            if is_blocked_metadata_ipv4(v4) {
-                return Err(format!(
-                    "browser navigation to metadata/unspecified address '{v4}' is blocked"
-                ));
-            }
+        Some(Host::Ipv4(v4)) if is_blocked_metadata_ipv4(v4) => {
+            return Err(format!("browser navigation to metadata/unspecified address '{v4}' is blocked"));
         }
-        Some(Host::Ipv6(v6)) => {
-            let is_link_local = (v6.segments()[0] & 0xffc0) == 0xfe80;
-            let mapped_blocked = v6.to_ipv4_mapped().is_some_and(is_blocked_metadata_ipv4);
-            if v6.is_unspecified() || is_link_local || mapped_blocked {
-                return Err(format!(
-                    "browser navigation to metadata/unspecified IPv6 address '{v6}' is blocked"
-                ));
-            }
+        Some(Host::Ipv6(v6))
+            if v6.is_unspecified()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(is_blocked_metadata_ipv4) =>
+        {
+            return Err(format!("browser navigation to metadata/unspecified IPv6 address '{v6}' is blocked"));
         }
         Some(Host::Domain(d)) => {
             let lower = d.trim_end_matches('.').to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "metadata.google.internal" | "metadata.goog" | "instance-data" | "169.254.169.254"
-            ) || lower.ends_with(".metadata.google.internal")
+            if matches!(lower.as_str(), "metadata.google.internal" | "metadata.goog" | "instance-data" | "169.254.169.254")
+                || lower.ends_with(".metadata.google.internal")
             {
-                return Err(format!(
-                    "browser navigation to cloud metadata host '{d}' is blocked"
-                ));
+                return Err(format!("browser navigation to cloud metadata host '{d}' is blocked"));
             }
         }
         None => return Err("browser URL missing host".into()),
+        _ => {}
     }
     if !network_allowed {
         let is_loopback = match parsed.host() {
@@ -3395,8 +3191,6 @@ impl ToolHandler for BrowserTool {
             return ToolExecutionResult::err_structured("invalid_param", "unknown browser target", None);
         }
         if target == "attached" {
-            // Translate the public tool contract into the Native Messaging protocol.
-            // Never fall through to managed Chrome or accept a model-supplied owner.
             let timeout_ms = u64_or(&args, "timeout_ms", 15_000).clamp(100, 30_000);
             let mut cmd = args.clone();
             let Some(obj) = cmd.as_object_mut() else {
@@ -3422,15 +3216,10 @@ impl ToolHandler for BrowserTool {
                 "switch_page" => {
                     if let Some(raw_tab_index) = args.get("tab_index") {
                         obj.remove("tab_index");
-                        if let Some(index) = raw_tab_index.as_u64() {
-                            obj.insert("index".into(), json!(index.saturating_add(1)));
-                        } else {
-                            return ToolExecutionResult::err_structured(
-                                "invalid_param",
-                                "switch_page tab_index must be a non-negative 0-based integer",
-                                None,
-                            );
-                        }
+                        let Some(index) = raw_tab_index.as_u64() else {
+                            return ToolExecutionResult::err_structured("invalid_param", "switch_page tab_index must be a non-negative 0-based integer", None);
+                        };
+                        obj.insert("index".into(), json!(index.saturating_add(1)));
                     } else if let Some(url) = trimmed_str(&args, "url_substring") {
                         obj.remove("url_substring");
                         obj.insert("url".into(), json!(url));
@@ -3448,42 +3237,36 @@ impl ToolHandler for BrowserTool {
                     None,
                 ),
             };
-            if operation == "type_text" {
-                obj.insert("clear_first".into(), json!(bool_or(&args, "clear", false)));
-                obj.insert("press_enter".into(), json!(bool_or(&args, "submit", false)));
-            } else if operation == "select_option" {
-                if trimmed_str(&args, "option_label").is_none() && trimmed_str(&args, "selector").is_some() {
-                    if let Some(label) = trimmed_str(&args, "label") {
-                        obj.insert("option_label".into(), json!(label));
-                    }
+            match operation {
+                "type_text" => {
+                    obj.insert("clear_first".into(), json!(bool_or(&args, "clear", false)));
+                    obj.insert("press_enter".into(), json!(bool_or(&args, "submit", false)));
                 }
-            } else if operation == "wait_for" {
-                if args.get("hidden").and_then(Value::as_bool) == Some(true) && args.get("exists").is_none() {
+                "select_option" if trimmed_str(&args, "option_label").is_none() && trimmed_str(&args, "selector").is_some() => {
+                    if let Some(label) = trimmed_str(&args, "label") { obj.insert("option_label".into(), json!(label)); }
+                }
+                "wait_for" if args.get("hidden").and_then(Value::as_bool) == Some(true) && args.get("exists").is_none() => {
                     obj.insert("exists".into(), json!(false));
                 }
-            } else if matches!(operation, "console_logs" | "network_events") {
-                if let Some(level) = trimmed_str(&args, "level") {
-                    let translated = match level.to_ascii_lowercase().as_str() {
-                        "error" | "errors" | "exception" => "errors",
-                        "warn" | "warning" | "warnings" => "warnings",
-                        _ => "all",
-                    };
-                    obj.insert("level".into(), json!(translated));
-                }
-                if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
-                    if !obj.contains_key("max_entries") {
-                        obj.insert("max_entries".into(), json!(limit));
+                "console_logs" | "network_events" => {
+                    if let Some(level) = trimmed_str(&args, "level") {
+                        let translated = match level.to_ascii_lowercase().as_str() {
+                            "error" | "errors" | "exception" => "errors",
+                            "warn" | "warning" | "warnings" => "warnings",
+                            _ => "all",
+                        };
+                        obj.insert("level".into(), json!(translated));
+                    }
+                    if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                        obj.entry("max_entries").or_insert_with(|| json!(limit));
                     }
                 }
+                _ => {}
             }
             obj.insert("action".into(), json!(operation));
             obj.insert("screenshot".into(), json!(action == "screenshot"));
             let bridge_result = if ctx.browser.native_bridge().is_locally_connected() {
-                ctx.browser.native_bridge().queue_command_cancellable(
-                    cmd,
-                    Duration::from_millis(timeout_ms),
-                    ctx.cancel.as_deref(),
-                )
+                ctx.browser.native_bridge().queue_command_cancellable(cmd, Duration::from_millis(timeout_ms), ctx.cancel.as_deref())
             } else if let Some((base_url, token)) = remote_native_browser_config() {
                 if operation == "status" {
                     match query_remote_native_browser_status(&base_url, token.as_deref()) {
@@ -3492,14 +3275,7 @@ impl ToolHandler for BrowserTool {
                         Err(e) => Err(attached_bridge_unavailable_error(Some(&e))),
                     }
                 } else {
-                    send_remote_native_browser_command(
-                        &base_url,
-                        token.as_deref(),
-                        operation,
-                        &cmd,
-                        Duration::from_millis(timeout_ms),
-                        ctx.cancel.as_deref(),
-                    )
+                    send_remote_native_browser_command(&base_url, token.as_deref(), operation, &cmd, Duration::from_millis(timeout_ms), ctx.cancel.as_deref())
                 }
             } else {
                 Err(attached_bridge_unavailable_error(None))
@@ -3507,69 +3283,31 @@ impl ToolHandler for BrowserTool {
             return match bridge_result {
                 Ok(v) => {
                     let mut payload = v.get("result").filter(|r| r.is_object()).unwrap_or(&v).clone();
-                    // Older extensions include raw page markup and live password values.
-                    // Keep element selectors, never forward those fields to the model.
                     if let Some(map) = payload.as_object_mut() {
                         map.remove("page_html");
                         map.remove("screenshot_data_url");
                     }
                     if let Some(elements) = payload["interactive_elements"].as_array_mut() {
                         for element in elements {
-                            if str_or(element, "type", "").eq_ignore_ascii_case("password") {
-                                element["text"] = json!("");
-                            }
+                            if str_or(element, "type", "").eq_ignore_ascii_case("password") { element["text"] = json!(""); }
                         }
                     }
-                    let mut res = cdp_payload_result(
-                        payload.clone(),
-                        "browser_action_failed",
-                        "attached browser action failed",
-                        format!("Attached browser {action} completed"),
-                    );
+                    let mut res = cdp_payload_result(payload.clone(), "browser_action_failed", "attached browser action failed", format!("Attached browser {action} completed"));
                     if !res.is_error && action == "screenshot" {
-                        let screenshot_err = payload
-                            .get("screenshot_error")
-                            .filter(|err| !err.is_null())
-                            .map(|err| {
-                                err.get("message")
-                                    .and_then(Value::as_str)
-                                    .or_else(|| err.as_str())
-                                    .unwrap_or("attached browser screenshot failed")
-                                    .to_string()
-                            });
-                        if let Some(err_msg) = screenshot_err {
-                            res = ToolExecutionResult::err_structured(
-                                "browser_screenshot_error",
-                                err_msg,
-                                Some(payload),
-                            );
+                        if let Some(err_msg) = payload.get("screenshot_error").filter(|e| !e.is_null()).map(|e| {
+                            e.get("message").and_then(Value::as_str).or_else(|| e.as_str()).unwrap_or("attached browser screenshot failed").to_string()
+                        }) {
+                            res = ToolExecutionResult::err_structured("browser_screenshot_error", err_msg, Some(payload));
                         } else {
-                            let raw_b64 = ["image_base64", "data", "screenshot_data_url"]
-                                .iter()
+                            let decoded = ["image_base64", "data", "screenshot_data_url"].iter()
                                 .find_map(|k| v.get("result").and_then(|r| r.get(*k)).or_else(|| v.get(*k)).and_then(Value::as_str))
-                                .map(|s| s.split_once(";base64,").map(|(_, b)| b).unwrap_or(s).trim())
-                                .filter(|s| !s.is_empty());
-                            match raw_b64.and_then(|b64| {
-                                B64.decode(b64)
-                                    .ok()
-                                    .filter(|bytes| !bytes.is_empty())
-                                    .map(|bytes| (b64, bytes))
-                            }) {
-                                Some((b64, bytes)) => {
-                                    res = res.with_media(vec![png_attachment(
-                                        "attached_browser_screenshot.png",
-                                        &bytes,
-                                        Some(b64),
-                                    )]);
-                                }
-                                None => {
-                                    res = ToolExecutionResult::err_structured(
-                                        "browser_screenshot_error",
-                                        "attached browser screenshot returned empty or invalid PNG data",
-                                        Some(payload),
-                                    );
-                                }
-                            }
+                                .map(|s| s.split_once(";base64,").map_or(s, |(_, b)| b).trim())
+                                .filter(|s| !s.is_empty())
+                                .and_then(|b64| B64.decode(b64).ok().filter(|b| !b.is_empty()).map(|b| (b64, b)));
+                            res = match decoded {
+                                Some((b64, bytes)) => res.with_media(vec![png_attachment("attached_browser_screenshot.png", &bytes, Some(b64))]),
+                                None => ToolExecutionResult::err_structured("browser_screenshot_error", "attached browser screenshot returned empty or invalid PNG data", Some(payload)),
+                            };
                         }
                     }
                     res

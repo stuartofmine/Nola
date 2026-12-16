@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,15 +70,12 @@ import com.nola.data.local.CustomToolDriver
 import com.nola.data.local.CustomToolTestResult
 import com.nola.data.local.ToolsetDef
 import com.nola.data.local.defaultCustomToolParametersSchema
+import com.nola.ui.components.NolaActionButton
 import com.nola.ui.components.NolaAlertDialog
+import com.nola.ui.components.NolaChoiceFilterChip
 import com.nola.ui.components.NolaColors
-import com.nola.ui.components.NolaDialogTokens
 import com.nola.ui.components.NolaEmptyState
 import com.nola.ui.components.NolaSwitch
-import com.nola.ui.components.nolaChoiceChipBorder
-import com.nola.ui.components.nolaChoiceChipColors
-import com.nola.ui.components.nolaDestructiveButtonBorder
-import com.nola.ui.components.nolaDestructiveButtonColors
 import com.nola.ui.components.nolaFlatButtonElevation
 import com.nola.ui.components.nolaPrimaryButtonBorder
 import com.nola.ui.components.nolaPrimaryButtonColors
@@ -675,11 +671,7 @@ private fun ScrollableRow(spacing: Dp = 8.dp, content: @Composable RowScope.() -
 
 @Composable
 private fun ChoiceChip(selected: Boolean, label: String, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected, onClick = onClick, shape = CircleShape,
-        colors = nolaChoiceChipColors(), border = nolaChoiceChipBorder(selected = selected),
-        label = { Text(label) },
-    )
+    NolaChoiceFilterChip(selected = selected, onClick = onClick, label = { Text(label) })
 }
 
 @Composable
@@ -718,11 +710,7 @@ private fun PrimaryPillButton(@StringRes labelRes: Int, enabled: Boolean, onClic
 
 @Composable
 private fun DialogPrimaryButton(@StringRes labelRes: Int, enabled: Boolean, onClick: () -> Unit) {
-    Button(
-        enabled = enabled, shape = NolaDialogTokens.buttonShape,
-        colors = nolaPrimaryButtonColors(), border = nolaPrimaryButtonBorder(), elevation = nolaFlatButtonElevation(),
-        onClick = onClick,
-    ) { Text(stringResource(labelRes)) }
+    NolaActionButton(onClick = onClick, enabled = enabled) { Text(stringResource(labelRes)) }
 }
 
 @Composable
@@ -732,11 +720,9 @@ private fun DeleteConfirmDialog(@StringRes titleRes: Int, targetName: String, on
         title = { Text(stringResource(titleRes)) },
         text = { Text(stringResource(R.string.custom_tools_delete_confirm_message, targetName)) },
         confirmButton = {
-            Button(
-                shape = NolaDialogTokens.buttonShape, colors = nolaDestructiveButtonColors(),
-                border = nolaDestructiveButtonBorder(), elevation = nolaFlatButtonElevation(),
-                modifier = Modifier.heightIn(min = 44.dp), onClick = onConfirm,
-            ) { Text(stringResource(R.string.common_delete)) }
+            NolaActionButton(onClick = onConfirm, destructive = true, modifier = Modifier.heightIn(min = 44.dp)) {
+                Text(stringResource(R.string.common_delete))
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
