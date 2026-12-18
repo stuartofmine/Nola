@@ -384,8 +384,15 @@ struct NolaMacApp: App {
                 if gated { MacApplicationStartupGate { content() } } else { content() }
             }
             .frame(minWidth: minimum.width, minHeight: minimum.height)
+            .fontDesign(uiFontDesign)
         }
         .defaultSize(defaultSize)
+    }
+
+    @AppStorage(AppleUIFontPreference.storageKey) private var uiFontRaw = AppleUIFontPreference.system.rawValue
+
+    private var uiFontDesign: Font.Design {
+        (AppleUIFontPreference(rawValue: uiFontRaw) ?? .system).swiftUIDesign
     }
 
     var body: some Scene {
@@ -404,6 +411,7 @@ struct NolaMacApp: App {
                     }
                 }
                 .frame(minWidth: 920, minHeight: 640)
+                .fontDesign(uiFontDesign)
             }
         }
         .defaultSize(width: 1280, height: 820)
@@ -416,6 +424,7 @@ struct NolaMacApp: App {
                                      localAgentRuntime: localAgentRuntime, remoteHost: remoteHost, inspectorDependencies: inspectorDependencies)
             }
             .frame(minWidth: 920, minHeight: 640)
+            .fontDesign(uiFontDesign)
         }
         .defaultSize(width: 1180, height: 780)
         .windowStyle(.hiddenTitleBar)
@@ -453,7 +462,7 @@ struct NolaMacApp: App {
         }
         .defaultSize(width: 760, height: 760)
 
-        Settings { MacSettingsView().frame(minWidth: 860, minHeight: 600) }
+        Settings { MacSettingsView().frame(minWidth: 860, minHeight: 600).fontDesign(uiFontDesign) }
             .defaultSize(width: 980, height: 700)
             .windowResizability(.contentMinSize)
     }
@@ -2619,6 +2628,7 @@ struct MacSettingsView: View {
             Section {
                 AppleAppearancePicker()
                 AppleReadingFontPicker()
+                AppleUIFontPicker()
             }
             Section(macSettingsText("mac.data_sources.kind.database", "Database")) {
                 let url = MacApplicationPort.shared.databaseURL

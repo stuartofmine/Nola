@@ -64,6 +64,35 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
         }
     }
 
+    #if canImport(AppKit)
+    func nsFont(size: CGFloat) -> NSFont {
+        switch self {
+        case .system:
+            return NSFont.systemFont(ofSize: size)
+        case .serif:
+            let base = NSFont(name: "TimesNewRomanPSMT", size: size + 0.5)
+                ?? NSFont(name: "Georgia", size: size)
+                ?? NSFont.systemFont(ofSize: size)
+            let lang = (Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en").lowercased()
+            let cjkName: String
+            if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") {
+                cjkName = "STSongti-TC-Regular"
+            } else if lang.hasPrefix("ja") {
+                cjkName = "HiraMinProN-W3"
+            } else if lang.hasPrefix("ko") {
+                cjkName = "NanumMyeongjo"
+            } else {
+                cjkName = "STSongti-SC-Regular"
+            }
+            let cascade = NSFontDescriptor(name: cjkName, size: size + 0.5)
+            let descriptor = base.fontDescriptor.addingAttributes([.cascadeList: [cascade]])
+            return NSFont(descriptor: descriptor, size: size + 0.5) ?? base
+        case .mono:
+            return NSFont.monospacedSystemFont(ofSize: max(12, size - 1), weight: .regular)
+        }
+    }
+    #endif
+
     #if canImport(UIKit)
     var uiFontDesign: UIFontDescriptor.SystemDesign {
         switch self {
@@ -80,6 +109,15 @@ enum AppleReadingFontPreference: String, CaseIterable, Sendable {
             zhHans: "正文字体", zhHant: "正文字體", en: "Reading Font",
             ja: "本文フォント", ko: "본문 글꼴", de: "Leseschrift",
             es: "Fuente de lectura", fr: "Police de lecture", ru: "Шрифт текста"
+        )
+    }
+
+    static var uiPickerTitle: String {
+        localizedText(
+            key: "ui_font.title",
+            zhHans: "界面字体", zhHant: "介面字體", en: "Interface Font",
+            ja: "UIフォント", ko: "인터페이스 글꼴", de: "Oberflächenschrift",
+            es: "Fuente de interfaz", fr: "Police d'interface", ru: "Шрифт интерфейса"
         )
     }
 
@@ -149,6 +187,44 @@ struct AppleReadingFontPicker: View {
             }
         }
         .accessibilityIdentifier("settings.readingFont")
+    }
+}
+
+enum AppleUIFontPreference: String, CaseIterable, Sendable {
+    static let storageKey = "nola.ui_font"
+    case system, serif, mono
+
+    static var current: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "system") ?? .system
+    }
+
+    var swiftUIDesign: Font.Design {
+        switch self {
+        case .system: .default
+        case .serif: .serif
+        case .mono: .monospaced
+        }
+    }
+
+    static var pickerTitle: String {
+        AppleReadingFontPreference.uiPickerTitle
+    }
+
+    var title: String {
+        (AppleReadingFontPreference(rawValue: rawValue) ?? .system).title
+    }
+}
+
+struct AppleUIFontPicker: View {
+    @AppStorage(AppleUIFontPreference.storageKey) private var preference = AppleUIFontPreference.system.rawValue
+
+    var body: some View {
+        Picker(AppleUIFontPreference.pickerTitle, selection: $preference) {
+            ForEach(AppleUIFontPreference.allCases, id: \.rawValue) { value in
+                Text(value.title).tag(value.rawValue)
+            }
+        }
+        .accessibilityIdentifier("settings.uiFont")
     }
 }
 

@@ -67,8 +67,8 @@ final class IOSRemoteTaskObservation {
             return [408, 425, 429].contains(status) || (500...599).contains(status)
         }
         guard let network = error as? URLError else { return false }
-        return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
-                .cannotFindHost, .dnsLookupFailed].contains(network.code)
+        // Do not aggressively auto-retry when the host is offline or refuses connections (ECONNREFUSED).
+        return [.timedOut, .networkConnectionLost].contains(network.code)
     }
 
     private func finish(conversationID: String, generation: UInt64) {

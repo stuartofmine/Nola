@@ -182,7 +182,7 @@ impl Store {
         if index.turns.len() > 50_000 { return; }
         if let Ok(mut cache) = self.transcript_indexes.lock() {
             cache.retain(|(id, stamp, _)| id != scope && *stamp == revision);
-            cache.truncate(15);
+            cache.truncate(255);
             cache.push_front((scope.to_owned(), revision, std::sync::Arc::new(index)));
         }
     }

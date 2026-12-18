@@ -1421,6 +1421,15 @@ nonisolated final class IOSApplicationRuntime: AppleApplicationCommandExecutor, 
         try execute(AppleDynamicRPCCommand(type: "conversation_control_patch", ["conversation_id": conversationID, "patch": patch]))
     }
 
+    func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult {
+        let locale = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
+        return try execute(AppleDynamicRPCCommand(type: "slash_command_execute", [
+            "conversation_id": conversationID,
+            "input": input,
+            "locale": locale,
+        ]))
+    }
+
     func enqueueConversationMessage(conversationID: String, content: String, mode: String = "queue") throws -> AppleConversationQueueResponse {
         try execute(AppleDynamicRPCCommand(type: "conversation_queue_enqueue", [
             "conversation_id": conversationID,

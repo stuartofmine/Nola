@@ -44,6 +44,7 @@ struct NolaApp: App {
     @State private var container: ServiceContainer?
     @State private var startupFailure: String?
     @AppStorage(AppleAppearancePreference.storageKey) private var appearance = "system"
+    @AppStorage(AppleUIFontPreference.storageKey) private var uiFontRaw = AppleUIFontPreference.system.rawValue
 
     private static func makeServiceContainer() throws -> ServiceContainer {
         guard isRunningUnitTests || isRunningUITests else {
@@ -376,6 +377,7 @@ struct NolaApp: App {
             }
             .background { IOSKeyboardDismissal().frame(width: 0, height: 0).accessibilityHidden(true) }
             .preferredColorScheme((AppleAppearancePreference(rawValue: appearance) ?? .system).colorScheme)
+            .fontDesign((AppleUIFontPreference(rawValue: uiFontRaw) ?? .system).swiftUIDesign)
         }
     }
 }

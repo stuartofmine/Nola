@@ -61,7 +61,24 @@ enum MacMarkdownTypography {
         }
     }
 
+    private struct SerifProseCacheKey: Hashable {
+        let sizeTenths: Int
+        let bold: Bool
+        let script: Script
+    }
+
+    private nonisolated(unsafe) static var serifProseCache: [SerifProseCacheKey: Font] = [:]
+    private static let serifProseCacheLock = NSLock()
+
     private static func serifProseFont(size: CGFloat, bold: Bool = false, script: Script) -> Font {
+        let key = SerifProseCacheKey(sizeTenths: Int((size * 10).rounded()), bold: bold, script: script)
+        serifProseCacheLock.lock()
+        if let cached = serifProseCache[key] {
+            serifProseCacheLock.unlock()
+            return cached
+        }
+        serifProseCacheLock.unlock()
+
         let name = bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT"
         let face: String
         switch script {
@@ -72,10 +89,16 @@ enum MacMarkdownTypography {
         }
         let cascade = [face, "AppleMyungjo"].compactMap { NSFont(name: $0, size: size)?.fontDescriptor }
         let descriptor = NSFontDescriptor(name: name, size: size).addingAttributes([.cascadeList: cascade])
-        guard let font = NSFont(descriptor: descriptor, size: size) else {
-            return .system(size: size, weight: bold ? .bold : .regular, design: .serif)
+        let resolved: Font
+        if let font = NSFont(descriptor: descriptor, size: size) {
+            resolved = Font(font)
+        } else {
+            resolved = .system(size: size, weight: bold ? .bold : .regular, design: .serif)
         }
-        return Font(font)
+        serifProseCacheLock.lock()
+        serifProseCache[key] = resolved
+        serifProseCacheLock.unlock()
+        return resolved
     }
 
     static let lineSpacing: CGFloat = 6
@@ -392,14 +415,19 @@ struct MacInlineMarkdownContent {
         }
     }
     let pieces: [Piece]
+    let renderedText: String
+    let renderedCharacterCount: Int
 
-    var renderedText: String {
-        pieces.map {
+    init(pieces: [Piece]) {
+        self.pieces = pieces
+        let joined = pieces.map {
             switch $0 {
             case .attributed(let value): String(value.characters)
             case .attachment: "\u{FFFC}"
             }
         }.joined()
+        self.renderedText = joined
+        self.renderedCharacterCount = joined.count
     }
 
     func text(reveals: [AppleInlineAppendRevealState.Segment]) -> Text {
@@ -490,6 +518,7 @@ struct MacMarkdownView: View {
                     repairsIncompleteInlineSyntax: false, animatesAppends: false,
                     animatesInitialContent: false, suppressReveal: true,
                     readingFont: activeFont)
+                .equatable()
             } else {
                 ForEach(presentation.buffer.renderBlocks(settleTail: false)) { block in
                     MacMarkdownDocumentView(
@@ -806,7 +835,7 @@ private struct MacMarkdownDocumentView: View, Equatable {
         )
         return MacStreamingInlineText(content: content, streaming: animatesAppends,
                                       suppressReveal: suppressReveal,
-                                      visiblePrefixCount: animatesInitialContent ? 0 : content.renderedText.count)
+                                      visiblePrefixCount: animatesInitialContent ? 0 : content.renderedCharacterCount)
     }
 
     private func nested(_ children: [MacMarkdownTextBlock]) -> AnyView {

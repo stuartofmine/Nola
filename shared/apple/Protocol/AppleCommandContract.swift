@@ -236,6 +236,7 @@ nonisolated enum AppleCommandContract {
         "skill.github_search",
         "skill.list",
         "skill.list_editors",
+        "slash_commands_list",
         "step_compaction_summary",
         "toolset_export",
         "toolsets_list",

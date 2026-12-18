@@ -654,6 +654,21 @@ pub(super) fn encode_sse_frame(frame: &Value, crypto_tok: Option<&str>) -> Vec<u
     encode_sse_frame_with(frame, crypto_tok, encrypt_mobile_json_envelope)
 }
 
+pub(super) fn encode_sse_serializable<T: serde::Serialize>(
+    frame: &T,
+    crypto_tok: Option<&str>,
+) -> Option<Vec<u8>> {
+    if crypto_tok.is_some() {
+        let val = serde_json::to_value(frame).ok()?;
+        return Some(encode_sse_frame(&val, crypto_tok));
+    }
+    let mut buf = Vec::with_capacity(192);
+    buf.extend_from_slice(b"data: ");
+    serde_json::to_writer(&mut buf, frame).ok()?;
+    buf.extend_from_slice(b"\n\n");
+    Some(buf)
+}
+
 pub(super) fn maybe_encrypt_api_payload_with<F>(
     value: &Value,
     encrypt_for_token: Option<&str>,

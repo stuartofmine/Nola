@@ -647,30 +647,24 @@ private fun ConversationListRow(
     val gutter = nolaPageGutter()
     val marker = MaterialTheme.colorScheme.onSurface
     val menuLabel = stringResource(R.string.conversation_more_options, displayedTitle)
-    val cardShape = com.nola.ui.theme.NolaContinuousShape(16.dp)
-    val cardBorder = if (isCurrent) NolaColors.composerBorderFocused else NolaColors.hairlineBorder
-    val cardBorderWidth = if (isCurrent) 1.dp else 0.75.dp
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = (gutter - 4.dp).coerceAtLeast(12.dp))
-            .clip(cardShape)
-            .background(NolaColors.glassBrush, cardShape)
-            .border(cardBorderWidth, cardBorder, cardShape)
-            .heightIn(min = 66.dp)
-            .semantics { selected = isCurrent }
-            .drawBehind {
-                if (isCurrent) {
-                    val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx()
-                    val half = 10.dp.toPx()
-                    drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half), 2.5.dp.toPx())
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .semantics { selected = isCurrent }
+                .drawBehind {
+                    if (isCurrent) {
+                        val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 6.dp.toPx() else size.width - 6.dp.toPx()
+                        val half = 10.dp.toPx()
+                        drawLine(marker, Offset(x, center.y - half), Offset(x, center.y + half), 2.5.dp.toPx())
+                    }
                 }
-            }
-            .combinedClickable(onClick = onSelect, onLongClick = onOpenMenu)
-            .testTag("chat.conversation.${conv.id}")
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+                .combinedClickable(onClick = onSelect, onLongClick = onOpenMenu)
+                .testTag("chat.conversation.${conv.id}")
+                .padding(horizontal = gutter, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 displayedTitle,
@@ -766,6 +760,14 @@ private fun ConversationListRow(
                     }
                 )
             }
+        }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = gutter),
+                thickness = 0.5.dp,
+                color = NolaColors.hairlineBorder,
+            )
         }
     }
 }

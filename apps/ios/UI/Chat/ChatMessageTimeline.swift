@@ -612,17 +612,18 @@ struct ChatMessageTimeline: View {
                         }
                     }
                 }
+                let firstNonEmptyUserIndex = messages.firstIndex(where: {
+                    $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })
                 ChatTranscriptStack(compact: messages.count <= 12 && !hasEarlierHistory) {
-                    ForEach(messages) { message in
+                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                         let isLatestAssistant = (messages.last?.id == message.id) && message.role == .assistant
                         let isActiveAssistant = message.role == .assistant
                             && (activeAssistantMessageID == message.id || message.isCanonicalLive)
                         let isRetrieving = isActiveAssistant && retrievalInProgress
                         let canRetryAssistant = message.role == .assistant
                             && onRetryAssistantMessage != nil
-                            && messages.prefix(while: { $0.id != message.id }).contains(where: {
-                                $0.role == .user && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            })
+                            && (firstNonEmptyUserIndex.map { index > $0 } ?? false)
                         VStack(alignment: .leading, spacing: 2) {
                             ChatBubble(
                                 conversationID: conversationID,

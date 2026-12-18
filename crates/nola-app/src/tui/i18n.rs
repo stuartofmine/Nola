@@ -136,7 +136,7 @@ impl TuiLocale {
         }
     }
 
-    pub(super) fn from_lang_str(raw: &str) -> Self {
+    pub(crate) fn from_lang_str(raw: &str) -> Self {
         Self::parse_explicit(raw).unwrap_or(Self::En)
     }
 
@@ -796,11 +796,15 @@ const SLASH_DESCRIPTIONS: &[(&str, [&str; 9])] = &[
     ("/history", ["Inspect raw session event history", "查看会话底层事件历史", "查看工作階段底層事件歷史", "セッションのイベント履歴を確認", "세션 이벤트 기록 확인", "Sitzungs-Ereignisverlauf anzeigen", "Ver historial de eventos de sesión", "Voir l'historique des événements", "Просмотр истории событий сессии"]),
     ("/status", ["Show session, model, permission, and usage overview", "查看会话、模型、权限与用量总览", "查看工作階段、模型、權限與用量總覽", "セッション・モデル・権限・使用量の概要", "세션, 모델, 권한 및 사용량 개요", "Übersicht über Sitzung, Modell & Nutzung", "Ver resumen de sesión, modelo y uso", "Afficher l'état de session, modèle et usage", "Обзор сессии, модели, прав и расхода"]),
     ("/clear", ["Clear current screen transcript", "清空当前屏幕显示", "清空目前畫面顯示", "現在の画面表示をクリア", "현재 화면 내용 지우기", "Aktuelle Bildschirmausgabe leeren", "Limpiar transcripción en pantalla", "Effacer l'affichage actuel", "Очистить экран"]),
+    ("/now", ["Interrupt active turn and process immediately", "中断当前回复并立即处理", "中斷目前回覆並立即處理", "現在の応答を中断して今すぐ処理", "현재 응답을 중단하고 즉시 처리", "Aktiven Lauf unterbrechen und sofort verarbeiten", "Interrumpir turno activo y procesar ahora", "Interrompre le tour actif et traiter maintenant", "Прервать текущий ход и выполнить сейчас"]),
+    ("/search", ["Search messages in the current conversation", "搜索当前会话中的消息", "搜尋目前對話中的訊息", "現在の会話内のメッセージを検索", "현재 대화에서 메시지 검색", "Nachrichten im aktuellen Gespräch suchen", "Buscar mensajes en la conversación actual", "Rechercher des messages dans la conversation", "Поиск сообщений в текущем диалоге"]),
+    ("/resources", ["Open workspace files, memory, and context resources", "打开工作区文件、记忆与上下文资源", "開啟工作區檔案、記憶與上下文資源", "ワークスペース・メモリ・リソースを開く", "워크스페이스 파일, 메모리 및 리소스 열기", "Workspace-Dateien, Speicher und Ressourcen öffnen", "Abrir archivos, memoria y recursos del espacio", "Ouvrir les fichiers, la mémoire et les ressources", "Открыть файлы, память и ресурсы"]),
+    ("/permissions", ["Inspect or change permission mode and approvals", "查看或修改权限模式与审批设置", "檢視或修改權限模式與核准設定", "権限モードと承認設定を確認・変更", "권한 모드 및 승인 설정 확인/변경", "Berechtigungsmodus und Freigaben verwalten", "Ver o cambiar modo de permisos y aprobaciones", "Voir ou modifier les permissions et approbations", "Просмотр и настройка прав и подтверждений"]),
     ("/exit", ["Exit interactive CLI", "退出交互式终端", "離開互動式終端", "対話型CLIを終了", "대화형 CLI 종료", "Interaktive CLI beenden", "Salir de la CLI interactiva", "Quitter la CLI interactive", "Выйти из интерактивной CLI"]),
     ("/quit", ["Exit interactive CLI", "退出交互式终端", "離開互動式終端", "対話型CLIを終了", "대화형 CLI 종료", "Interaktive CLI beenden", "Salir de la CLI interactiva", "Quitter la CLI interactive", "Выйти из интерактивной CLI"]),
 ];
 
-pub(super) fn slash_command_description(cmd: &str, locale: TuiLocale) -> &'static str {
+pub(crate) fn slash_command_description(cmd: &str, locale: TuiLocale) -> &'static str {
     SLASH_DESCRIPTIONS
         .iter()
         .find(|(k, _)| *k == cmd)

@@ -21,6 +21,7 @@ mod automation_schedule;
 pub mod remote_host_client;
 pub mod runtime_state;
 pub mod security_policy;
+pub mod slash_commands;
 mod tool_catalog;
 mod mcp_control;
 mod memory_control;

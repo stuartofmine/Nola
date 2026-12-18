@@ -53,6 +53,8 @@ let prefetched = false;
 /** Pre-warm primary desktop sidebar routes during browser idle time for zero-flash switching. */
 export function prefetchPrimaryPages(): void {
     if (prefetched || typeof window === 'undefined') return;
+    const nav = navigator as Navigator & { connection?: { saveData?: boolean } };
+    if (nav.connection?.saveData) return;
     prefetched = true;
     const primary = ['/models', '/capabilities', '/automations', '/data-sources', '/settings'];
     const run = () => {
@@ -65,8 +67,8 @@ export function prefetchPrimaryPages(): void {
     };
     const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
     if (typeof ric === 'function') {
-        ric(run, { timeout: 1500 });
+        ric(run, { timeout: 2500 });
     } else {
-        setTimeout(run, 400);
+        setTimeout(run, 1200);
     }
 }

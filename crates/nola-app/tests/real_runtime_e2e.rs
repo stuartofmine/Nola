@@ -5413,3 +5413,98 @@ fn real_e2e_universal_model_provider_plugin_builder_skill_and_steer_slot_handoff
     );
     rt.release_turn_slot("conv-steer", &flag2);
 }
+
+#[test]
+fn real_core_slash_commands_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let db_path = tmp.path().join("slash-e2e.db");
+    let ws = tmp.path().join("ws");
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let store = nola_store::Store::open(&db_path).expect("open store");
+    let suite = nola_modules::ModulesSuite::new(store.clone(), ws.clone(), Some(home.clone()));
+
+    let listed = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_commands_list",
+        &serde_json::json!({ "locale": "zh-Hans" }),
+    )
+    .expect("slash_commands_list");
+    let cmds = listed["commands"].as_array().expect("commands array");
+    assert!(cmds.len() >= 25, "expected full CLI-style slash command catalog, got {}", cmds.len());
+    assert!(cmds.iter().any(|c| c["name"] == "/status"));
+    assert!(cmds.iter().any(|c| c["name"] == "/thinking"));
+    assert!(cmds.iter().any(|c| c["name"] == "/allow"));
+    assert!(cmds.iter().any(|c| c["name"] == "/plan"));
+
+    let conv_id = "conv-slash-e2e";
+    let help = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_command_execute",
+        &serde_json::json!({ "conversation_id": conv_id, "input": "/help", "locale": "zh-Hans" }),
+    )
+    .expect("/help");
+    assert_eq!(help["ok"], true);
+    assert_eq!(help["kind"], "message");
+    assert!(help["output"].as_str().unwrap_or("").contains("/status"));
+
+    let thinking = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_command_execute",
+        &serde_json::json!({ "conversation_id": conv_id, "input": "/thinking high", "locale": "en" }),
+    )
+    .expect("/thinking high");
+    assert_eq!(thinking["ok"], true);
+    assert_eq!(thinking["state_changed"], true);
+
+    let allow = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_command_execute",
+        &serde_json::json!({ "conversation_id": conv_id, "input": "/allow cautious", "locale": "en" }),
+    )
+    .expect("/allow cautious");
+    assert_eq!(allow["ok"], true);
+    assert_eq!(allow["state_changed"], true);
+
+    let plan_on = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_command_execute",
+        &serde_json::json!({ "conversation_id": conv_id, "input": "/plan on", "locale": "en" }),
+    )
+    .expect("/plan on");
+    assert_eq!(plan_on["ok"], true);
+    assert_eq!(plan_on["state_changed"], true);
+
+    let ctrl = nola_app::runtime_state::load_conversation_control_state(&store, conv_id);
+    assert_eq!(ctrl.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(ctrl.permission_profile, "cautious");
+    assert!(ctrl.plan_mode);
+
+    let escaped = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_command_execute",
+        &serde_json::json!({ "conversation_id": conv_id, "input": "//not-a-command", "locale": "en" }),
+    )
+    .expect("//escaped");
+    assert_eq!(escaped["ok"], true);
+    assert_eq!(escaped["kind"], "prompt");
+    assert_eq!(escaped["prompt"], "/not-a-command");
+
+    let unknown = nola_app::daemon::dispatch_command(
+        &store,
+        &suite,
+        "slash_command_execute",
+        &serde_json::json!({ "conversation_id": conv_id, "input": "/nonexistent_cmd", "locale": "zh-Hans" }),
+    )
+    .expect("unknown slash command");
+    assert_eq!(unknown["ok"], false);
+    assert_eq!(unknown["kind"], "error");
+    assert!(unknown["output"].as_str().unwrap_or("").contains("未知指令"));
+}

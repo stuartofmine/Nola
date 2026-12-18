@@ -2,6 +2,8 @@
 
 package com.nola.ui.screen.chat
 
+import com.nola.ui.theme.toComposeFontFamily
+
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
@@ -515,13 +517,14 @@ internal fun ChatScreen(
         (' ' !in mentionQuery || mentionCandidates.isNotEmpty())
     val context = LocalContext.current
     var commandError by remember(state.conversationId) { mutableStateOf<String?>(null) }
+    var slashCommandOutput by remember(state.conversationId) { mutableStateOf<Pair<String, String>?>(null) }
     var commandDismissed by remember(state.conversationId) { mutableStateOf<String?>(null) }
     val commandQuery = ComposerCommand.query(inputText)
     var commandIndex by remember(state.conversationId, commandQuery) { mutableIntStateOf(0) }
     val commandCandidates = remember(commandQuery, context) {
         if (commandQuery == null) emptyList()
         else ComposerCommand.entries.filter {
-            it.name.startsWith(commandQuery) || context.getString(it.label).contains(commandQuery, ignoreCase = true)
+            it.name.startsWith(commandQuery) || it.displayLabel(context).contains(commandQuery, ignoreCase = true)
         }
     }
     val commandsVisible = mentionFocused && commandQuery != null && commandDismissed != inputText
@@ -549,9 +552,50 @@ internal fun ChatScreen(
     }
     fun executeCommand(): Boolean {
         if (!canMutateDraft()) return false
+        val rawInput = inputText.trim()
         val parsed = ComposerCommand.parse(inputText) ?: return false
         val command = parsed.first
         if (command == null) { commandError = context.getString(R.string.composer_command_invalid); return true }
+        if (command.runsInCore(parsed.second)) {
+            val convId = state.conversationId
+            inputText = ""; commandError = null
+            scope.launch {
+                val localeTag = java.util.Locale.getDefault().toLanguageTag()
+                viewModel.executeSlashCommand(convId, rawInput, localeTag).fold(
+                    onSuccess = { res ->
+                        if (!res.ok || res.kind == "error") {
+                            commandError = res.output.ifBlank { context.getString(R.string.composer_command_invalid) }
+                        } else if (res.kind == "prompt" && res.prompt.isNotBlank()) {
+                            inputText = res.prompt
+                        } else if (res.kind == "action") {
+                            if (res.output.isNotBlank()) {
+                                slashCommandOutput = (res.title.ifBlank { "/${command.name}" }) to res.output
+                            }
+                            when (res.action) {
+                                "new_conversation" -> {
+                                    slashCommandOutput = null
+                                    viewModel.newConversation()
+                                }
+                                "stop", "steer_now" -> {
+                                    if (state.processingState.isGenerating) {
+                                        viewModel.cancelGeneration(viewModel.composerDrafts.ownerKey(state.conversationId), state.activeResponseId)
+                                    }
+                                    if (res.action == "steer_now" && res.prompt.isNotBlank()) {
+                                        inputText = res.prompt
+                                    }
+                                }
+                            }
+                        } else if (res.output.isNotBlank()) {
+                            slashCommandOutput = (res.title.ifBlank { "/${command.name}" }) to res.output
+                        }
+                    },
+                    onFailure = { err ->
+                        commandError = err.message ?: context.getString(R.string.composer_command_invalid)
+                    },
+                )
+            }
+            return true
+        }
         if (command == ComposerCommand.stop && !state.processingState.isGenerating) {
             commandError = context.getString(R.string.composer_command_no_run); return true
         }
@@ -577,6 +621,7 @@ internal fun ChatScreen(
                 inspector = ConversationInspector.Progress
             }
             ComposerCommand.help -> inputText = "/"
+            else -> Unit
         }
         return true
     }
@@ -1699,6 +1744,23 @@ internal fun ChatScreen(
         ) {
             Spacer(Modifier.height(4.dp))
             commandError?.let { ChatErrorInlineRow(message = it, onDismiss = { commandError = null }) }
+            slashCommandOutput?.let { (title, output) ->
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(title, style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { slashCommandOutput = null }) { Text("×") }
+                        }
+                        SelectionContainer {
+                            Text(output, style = MaterialTheme.typography.bodySmall, maxLines = 12, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
             val permissionStatus = state.permissionApplicationStatus
             if (permissionStatus in setOf("saving", "pending", "failed")) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = NolaSpacing.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1733,7 +1795,7 @@ internal fun ChatScreen(
                             onClick = { completeCommand(command) },
                         ) {
                             Text("/${command.name}", fontWeight = FontWeight.Medium)
-                            Text(stringResource(command.label), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(command.displayLabel(context), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
                     }
                     if (commandCandidates.isEmpty()) item { Text(stringResource(R.string.composer_command_invalid), Modifier.padding(12.dp)) }
@@ -2623,6 +2685,7 @@ internal fun ChatTranscript(
                     }
                 }
             }
+            val lastAssistantMessageId = timelineMessages.lastOrNull { it.role == com.nola.domain.model.ChatRole.assistant }?.id
             items(timelineMessages, key = { ChatTimelineMotionPolicy.itemKey(state.conversationId, it.id) }) { message ->
                 val isActiveResponse = message.id == state.activeResponseId
                 val shouldAnimateEntrance = remember(message.id) {
@@ -2694,7 +2757,9 @@ internal fun ChatTranscript(
                             emptyList()
                         },
                         liveAnswerSources = if (isActiveResponse) state.answerSources else emptyList(),
-                        taskHandles = canonicalTaskHandles(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById),
+                        taskHandles = remember(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById) {
+                            canonicalTaskHandles(state.coreTaskProjection.sessionId, message.canonicalParts, taskHandlesById)
+                        },
                         taskGuidance = state.coreTaskProjection.guidance,
                         conversationId = state.conversationId,
                         onCancelTask = onCancelTask,
@@ -2706,7 +2771,7 @@ internal fun ChatTranscript(
                         onResendEditedMessage = onResendEditedMessage,
                         onRegenerate = if (message.role == com.nola.domain.model.ChatRole.assistant &&
                             !isActiveResponse && !state.processingState.blocksInput &&
-                            message.id == timelineMessages.lastOrNull { it.role == com.nola.domain.model.ChatRole.assistant }?.id &&
+                            message.id == lastAssistantMessageId &&
                             onRegenerateAssistantMessage != null
                         ) { { onRegenerateAssistantMessage(message) } } else null,
                         onQuote = onQuoteMessage,
@@ -3188,7 +3253,8 @@ internal fun ChatComposerBar(
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 4.dp, vertical = 6.dp), thickness = 0.5.dp, color = NolaColors.hairlineBorder)
             }
-            BasicTextField(
+                val composerFontFamily = com.nola.ui.theme.LocalNolaReadingFont.current.toComposeFontFamily()
+                BasicTextField(
                 value = currentEditor,
                 onValueChange = { value -> if (draftWritable) {
                     if (onEditorChange != null) onEditorChange(value) else { editorValue = value; onInputChange(value.text) }
@@ -3217,13 +3283,16 @@ internal fun ChatComposerBar(
                             event.nativeKeyEvent.repeatCount == 0 && onPasteAttachments(null)
                     },
                 enabled = draftWritable,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontFamily = composerFontFamily,
+                ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 maxLines = 6,
                 decorationBox = { innerTextField ->
                     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp), contentAlignment = Alignment.CenterStart) {
                         if (inputText.isEmpty()) {
-                            Text(placeholderText ?: stringResource(R.string.chat_ask_placeholder), style = MaterialTheme.typography.bodyLarge,
+                            Text(placeholderText ?: stringResource(R.string.chat_ask_placeholder), style = MaterialTheme.typography.bodyLarge.copy(fontFamily = composerFontFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         innerTextField()
@@ -3820,10 +3889,12 @@ fun MessageBubble(
                         shape = userBubbleShape,
                     ) {
                         SelectionContainer {
+                            val userReadingFamily = com.nola.ui.theme.LocalNolaReadingFont.current.toComposeFontFamily()
                             Text(
                                 text = styledUserText,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
                                 style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontFamily = userReadingFamily,
                                     fontSize = 15.5.sp,
                                     lineHeight = 23.sp,
                                 ),
@@ -4504,9 +4575,10 @@ private fun ChatMessageActionSheet(
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text(stringResource(R.string.chat_learning_note), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         Box(Modifier.fillMaxWidth().heightIn(min = 92.dp).clip(RoundedCornerShape(NolaRadius.md)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)).padding(12.dp)) {
+                            val composerFontFamily = com.nola.ui.theme.LocalNolaReadingFont.current.toComposeFontFamily()
                             BasicTextField(
                                 value = note, onValueChange = { note = it }, modifier = Modifier.fillMaxWidth(),
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface, fontFamily = composerFontFamily),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             )
                             if (note.isEmpty()) Text(stringResource(R.string.chat_learning_note_placeholder), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f))

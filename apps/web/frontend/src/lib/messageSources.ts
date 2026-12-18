@@ -69,6 +69,9 @@ export function extractMessageSources(markdown: string | null | undefined): Mess
         }
     }
 
+    if (!markdown || (!markdown.includes('http://') && !markdown.includes('https://'))) {
+        return [];
+    }
     visitBlocks(parseMarkdown(markdown));
     for (const source of byUrl.values()) {
         if (!source.title) source.title = fallbackTitleFromUrl(new URL(source.url));

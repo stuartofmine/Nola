@@ -1633,6 +1633,7 @@
     <string name="execution_stage_desktop_header">Acciones de escritorio</string>
     <string name="execution_stage_desktop_done">Acciones de escritorio · %1$d</string>
     <string name="reading_font_title">Fuente de lectura</string>
+    <string name="ui_font_title">Fuente de interfaz</string>
     <string name="reading_font_system">Sistema</string>
     <string name="reading_font_serif">Serif</string>
     <string name="reading_font_mono">Mono</string>

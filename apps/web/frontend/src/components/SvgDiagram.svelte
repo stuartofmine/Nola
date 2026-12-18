@@ -33,12 +33,15 @@
         backdropOverride = effectiveDark ? 'light' : 'dark';
     }
 
+    let modalOpen = $state(false);
     function openModal() {
+        modalOpen = true;
         dialog?.showModal();
     }
 
     function closeModal() {
         dialog?.close();
+        modalOpen = false;
     }
 </script>
 
@@ -73,7 +76,7 @@
         {/if}
     </section>
 
-    <dialog bind:this={dialog} class="svg-modal" onclick={e => { if (e.target === dialog) closeModal(); }}>
+    <dialog bind:this={dialog} class="svg-modal" onclose={() => { modalOpen = false; }} onclick={e => { if (e.target === dialog) closeModal(); }}>
         <div class="svg-modal-head">
             <span class="svg-badge">SVG</span>
             <div class="svg-actions">
@@ -83,12 +86,14 @@
             </div>
         </div>
         <div class="svg-modal-body">
-            <iframe
-                title={t($locale, 'a2ui.diagram')}
-                sandbox=""
-                srcdoc={sandboxDoc}
-                style:height={`${Math.max(520, sanitized.height + 60)}px`}
-            ></iframe>
+            {#if modalOpen}
+                <iframe
+                    title={t($locale, 'a2ui.diagram')}
+                    sandbox=""
+                    srcdoc={sandboxDoc}
+                    style:height={`${Math.max(520, sanitized.height + 60)}px`}
+                ></iframe>
+            {/if}
         </div>
     </dialog>
 {:else}

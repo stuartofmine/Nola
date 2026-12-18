@@ -35,12 +35,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appearance by prefs.appearance.collectAsState(initial = AppearancePreference.System)
             val readingFont by prefs.readingFont.collectAsState(initial = com.nola.data.local.datastore.ReadingFontPreference.System)
+            val uiFont by prefs.uiFont.collectAsState(initial = com.nola.data.local.datastore.ReadingFontPreference.System)
             val darkTheme = when (appearance) {
                 AppearancePreference.System -> isSystemInDarkTheme()
                 AppearancePreference.Light -> false
                 AppearancePreference.Dark -> true
             }
-            NolaTheme(darkTheme = darkTheme, readingFont = readingFont) {
+            NolaTheme(darkTheme = darkTheme, readingFont = readingFont, uiFont = uiFont) {
                 var openModelsAfterWelcome by rememberSaveable { mutableStateOf(false) }
                 val hasCompletedOnboarding by prefs.hasCompletedOnboarding.collectAsState(initial = null)
 

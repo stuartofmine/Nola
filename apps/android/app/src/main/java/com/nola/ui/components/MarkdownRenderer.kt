@@ -173,7 +173,9 @@ private fun MarkdownTextSegments(
         val tail = projection.mutableTail
         val blocks = if (tail == null) projection.committedBlocks else
             projection.committedBlocks + tail.copy(markdown = stabilizeStreamingMarkdownTail(tail.markdown))
-        if (blocks.size < 2) blocks else buildList {
+        // While streaming, keep committed blocks separate from the mutable tail so only the tail
+        // re-parses via Markwon per delta (avoids O(N^2) full-prose re-parse and full StaticLayout relayout).
+        if (streamInProgress || blocks.size < 2) blocks else buildList {
             // Keep code and tables native, but let TextView select across prose.
             var index = 0
             while (index < blocks.size) {
@@ -182,7 +184,7 @@ private fun MarkdownTextSegments(
                 while (index < blocks.size) {
                     val source = blocks[index].markdown.trimStart()
                     if (source.startsWith("```") || source.startsWith("~~~") ||
-                        hasEstablishedMarkdownTable(source.lines())) break
+                        hasEstablishedMarkdownTable(source)) break
                     index++
                 }
                 if (index == start) {
@@ -1851,6 +1853,32 @@ internal fun markdownTableColumnWidthsDp(header: List<String>, rows: List<List<S
         val longest = (listOf(header) + rows).maxOf { (it.getOrNull(col) ?: "").length }
         (longest * 8 + 16).coerceIn(84, 220)
     }
+}
+
+private fun hasEstablishedMarkdownTable(source: String): Boolean {
+    if (!source.contains('|') || !source.contains("---")) return false
+    var prevHasPipe = false
+    var lineStart = 0
+    val len = source.length
+    while (lineStart <= len) {
+        val nl = source.indexOf('\n', lineStart)
+        val lineEnd = if (nl == -1) len else nl
+        val trimmedEnd = if (lineEnd > lineStart && source[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+        var hasPipe = false
+        for (i in lineStart until trimmedEnd) {
+            if (source[i] == '|') {
+                hasPipe = true
+                break
+            }
+        }
+        if (prevHasPipe && hasPipe && isMarkdownTableDivider(source.substring(lineStart, trimmedEnd))) {
+            return true
+        }
+        prevHasPipe = hasPipe
+        if (nl == -1) break
+        lineStart = nl + 1
+    }
+    return false
 }
 
 private fun hasEstablishedMarkdownTable(lines: List<String>): Boolean =

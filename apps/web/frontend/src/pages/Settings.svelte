@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { appearance, readingFont } from '../lib/appearance';
+    import { appearance, readingFont, uiFont } from '../lib/appearance';
     import { workspacePageApi } from '../lib/workspacePageLocation';
     const api = workspacePageApi(unscopedApi);
     import { workspaceElements } from '../lib/workspacePageLocation';
@@ -426,6 +426,9 @@
         <option value="system">{t($locale, 'shell.appearanceSystem')}</option><option value="light">{t($locale, 'shell.appearanceLight')}</option><option value="dark">{t($locale, 'shell.appearanceDark')}</option>
     </select></label>
     <label>{t($locale, 'shell.readingFont')}<select bind:value={$readingFont}>
+        <option value="system">{t($locale, 'shell.readingFontSystem')}</option><option value="serif">{t($locale, 'shell.readingFontSerif')}</option><option value="mono">{t($locale, 'shell.readingFontMono')}</option>
+    </select></label>
+    <label>{t($locale, 'shell.uiFont')}<select bind:value={$uiFont}>
         <option value="system">{t($locale, 'shell.readingFontSystem')}</option><option value="serif">{t($locale, 'shell.readingFontSerif')}</option><option value="mono">{t($locale, 'shell.readingFontMono')}</option>
     </select></label>
     <label>{t($locale, 'settings.sendShortcut')}<select value={webPrefs.sendShortcut} onchange={e => updateWebPref('sendShortcut', e.currentTarget.value as SendShortcutMode)}>

@@ -504,8 +504,8 @@ struct MacTranscriptMessageAnchor: NSViewRepresentable {
         if context.coordinator.messageID != messageID {
             context.coordinator.controller.unregister(messageID: context.coordinator.messageID, view: view)
             context.coordinator.messageID = messageID
+            controller.register(messageID: messageID, view: view)
         }
-        controller.register(messageID: messageID, view: view)
     }
     func makeCoordinator() -> Coordinator { Coordinator(messageID: messageID, controller: controller) }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {

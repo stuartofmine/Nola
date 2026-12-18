@@ -582,11 +582,9 @@
         border-bottom: 0;
         border-radius: 16px;
         border: 1px solid var(--glass-rim);
-        background: color-mix(in srgb, var(--surface) 74%, transparent);
-        backdrop-filter: blur(18px) saturate(160%);
-        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        background: color-mix(in srgb, var(--surface) 84%, transparent);
         box-shadow: var(--glass-inset-highlight);
-        transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+        transition: background-color 140ms ease, border-color 140ms ease;
     }
     .page-list .conversation-row:hover {
         background: color-mix(in srgb, var(--surface) 88%, transparent);

@@ -243,7 +243,6 @@ private struct ChatRemoteRunRecoveryBannerView: View {
             Text(NSLocalizedString(key, value: value, comment: comment))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DesignTokens.primaryColor)
-                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -251,40 +250,36 @@ private struct ChatRemoteRunRecoveryBannerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                let isErr = remoteRunObservationError != nil && !remoteRunNeedsResume
-                Image(systemName: isErr ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(isErr ? DesignTokens.dangerColor : DesignTokens.warningColor)
-                    .padding(.top, 1).accessibilityHidden(true)
-                Text(summaryText)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(3).truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 8) {
+            let isErr = remoteRunObservationError != nil && !remoteRunNeedsResume
+            Image(systemName: isErr ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(isErr ? DesignTokens.dangerColor : DesignTokens.warningColor)
+                .accessibilityHidden(true)
+            Text(summaryText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if remoteSubmissionPending {
+                recoveryActionButton("chat.host.cancel_submission", value: "Cancel",
+                                     comment: "Cancel without sending a new request", id: "chat.host.cancel_submission", action: onCancelPendingSubmission)
             }
-            HStack(spacing: 12) {
-                if remoteSubmissionPending {
-                    recoveryActionButton("chat.host.cancel_submission", value: "Cancel pending submission",
-                                         comment: "Cancel without sending a new request", id: "chat.host.cancel_submission", action: onCancelPendingSubmission)
+            if remoteRunNeedsResume {
+                recoveryActionButton("chat.host.resume_existing_run", value: "Resume",
+                                     comment: "Resume the exact interrupted Host Run", id: "chat.host.resume_existing_run", action: onResumeObservedRun)
+            } else if remoteRunObservationError != nil {
+                if canCancelRejectedUIQueue {
+                    recoveryActionButton("a2ui.queue.cancel_rejected", value: "Remove",
+                                         comment: "Cancel rejected UI queue action", id: "chat.ui.cancelRejectedQueue", action: onCancelRejectedUIQueue)
                 }
-                if remoteRunNeedsResume {
-                    recoveryActionButton("chat.host.resume_existing_run", value: "Resume existing task",
-                                         comment: "Resume the exact interrupted Host Run", id: "chat.host.resume_existing_run", action: onResumeObservedRun)
-                } else if remoteRunObservationError != nil {
-                    if canCancelRejectedUIQueue {
-                        recoveryActionButton("a2ui.queue.cancel_rejected", value: "Remove unexecuted form action",
-                                             comment: "Cancel rejected UI queue action", id: "chat.ui.cancelRejectedQueue", action: onCancelRejectedUIQueue)
-                    }
-                    recoveryActionButton("chat.host.retry_observation", value: "Reconnect to task",
-                                         comment: "Read the existing Host Run without new input", id: "chat.host.retry_observation", action: onRetryObservation)
-                }
-                Spacer(minLength: 0)
+                recoveryActionButton("chat.host.retry_observation", value: "Retry",
+                                     comment: "Read the existing Host Run without new input", id: "chat.host.retry_observation", action: onRetryObservation)
             }
         }
         .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.vertical, 8)
+        .padding(.vertical, 4)
     }
 }
 
@@ -489,32 +484,26 @@ private struct ChatModelConfigurationBannerView: View {
     let onConfigure: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption.weight(.semibold))
+                .font(.caption)
                 .foregroundStyle(DesignTokens.warningColor)
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: onConfigure) {
                 Text(NSLocalizedString("chat.model.configuration.action", value: "Configure", comment: "Open model configuration action"))
-                    .font(.caption.weight(.semibold))
-                    .frame(minHeight: 44)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.primaryColor)
             }
-            .buttonStyle(NolaSecondaryButtonStyle())
+            .buttonStyle(.plain)
             .accessibilityIdentifier("chat.model.configuration.action")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(DesignTokens.warningColor.opacity(0.07), in: RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.radius_card, style: .continuous)
-                .strokeBorder(DesignTokens.warningColor.opacity(0.22), lineWidth: 1)
-        )
         .padding(.horizontal, DesignTokens.spacing_lg)
-        .padding(.top, DesignTokens.spacing_xs)
+        .padding(.vertical, 5)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.model.configuration.notice")
     }
@@ -643,6 +632,7 @@ struct ChatView: View {
     @State private var highlightedCommandID: String?
     @State private var dismissedCommand: String?
     @State private var commandError: String?
+    @State private var slashCommandOutput: (title: String, output: String)?
     @State private var expertSourceOwner: AppleConversationSourceOwner = .unavailable
     @State private var isRetryingAssistantMessage = false
     private var expertSelection: Set<String> { Set(composerDrafts.current.mentions.map { $0.expert.agentID }) }
@@ -2175,22 +2165,28 @@ struct ChatView: View {
             : (isChecking
                 ? NSLocalizedString("model.host.status.connecting", value: "Connecting", comment: "Host connecting status")
                 : NSLocalizedString("model.host.status.offline", value: "Offline", comment: "Host offline status"))
-        HStack {
-            Spacer(minLength: 0)
-            Button { composerFocused = false; activeSheet = .hostWorkspacePicker(.workspace) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "desktopcomputer").font(.caption.weight(.semibold)).foregroundStyle(statusTint)
-                    Text("\(hostName) · \(statusLabel)").font(.caption.weight(.semibold)).foregroundStyle(statusTint).lineLimit(1).truncationMode(.tail)
+        HStack(spacing: 6) {
+            Circle()
+                .fill(statusTint)
+                .frame(width: 6, height: 6)
+            Text("\(hostName) · \(statusLabel)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            if !isOnline && !isChecking {
+                Button(NSLocalizedString("chat.history.retry", comment: "Retry reading conversation")) {
+                    refreshHostSkillsIfNeeded(for: selectedModel, force: true)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Capsule(style: .continuous).fill(statusTint.opacity(colorScheme == .dark ? 0.16 : 0.10)))
-                .glassSurface(in: Capsule(style: .continuous), showShadow: false, borderColor: statusTint.opacity(0.35), borderWidth: 1)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.primaryColor)
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.nolaTactileControl)
-            .accessibilityIdentifier("chat.host_status.pill")
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14).padding(.vertical, 6)
+        .padding(.horizontal, DesignTokens.spacing_lg)
+        .padding(.vertical, 5)
+        .accessibilityIdentifier("chat.host_status.pill")
     }
 
     private var composerHostName: String? {
@@ -2933,6 +2929,33 @@ struct ChatView: View {
             }
             if let composerReasoningError { Text(composerReasoningError).font(.footnote).foregroundStyle(.red).padding(.horizontal) }
             if let commandError { Text(commandError).font(.callout).foregroundStyle(.red).padding(.horizontal) }
+            if let slashResult = slashCommandOutput {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(slashResult.title)
+                            .font(.callout.monospaced().weight(.semibold))
+                        Spacer()
+                        Button {
+                            slashCommandOutput = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    ScrollView {
+                        Text(slashResult.output)
+                            .font(.callout)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 180)
+                }
+                .padding(12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal)
+            }
             if commandsVisible {
                 ExpertMentionPanel(candidates: ComposerCommand.candidates(inputText).map {
                     ExpertMentionCandidate(id: $0.rawValue, name: "/" + $0.rawValue, detail: $0.title)
@@ -3280,8 +3303,47 @@ struct ChatView: View {
     }
     private func executeComposerCommand() -> Bool {
         guard let parsed = ComposerCommand.parse(inputText) else { return false }
+        let rawInput = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let command = parsed.command else {
             commandError = ComposerCommand.invalidMessage; return true
+        }
+        if command.runsInCore(argument: parsed.argument) {
+            let convID = container.chatManager.currentConversationId?.uuidString
+            inputText = ""
+            commandError = nil
+            do {
+                let result = try container.applicationRuntime.executeSlashCommand(
+                    conversationID: convID,
+                    input: rawInput
+                )
+                if !result.ok || result.kind == "error" {
+                    commandError = result.output ?? ComposerCommand.invalidMessage
+                } else if result.kind == "prompt", let prompt = result.prompt, !prompt.isEmpty {
+                    inputText = prompt
+                    sendMessage()
+                } else if result.kind == "action" {
+                    if let out = result.output, !out.isEmpty {
+                        slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                    }
+                    if result.action == "new_conversation" {
+                        slashCommandOutput = nil
+                        _ = container.chatManager.startConversation()
+                    } else if result.action == "stop" {
+                        stopGeneration()
+                    } else if result.action == "steer_now" {
+                        stopGeneration()
+                        if let prompt = result.prompt, !prompt.isEmpty {
+                            inputText = prompt
+                            sendMessage()
+                        }
+                    }
+                } else if let out = result.output, !out.isEmpty {
+                    slashCommandOutput = (result.title ?? "/\(command.rawValue)", out)
+                }
+            } catch {
+                commandError = error.localizedDescription
+            }
+            return true
         }
         if command == .stop && !processingState.blocksInput {
             commandError = NSLocalizedString("composer.command.noRun", value: "No task is running.", comment: "Command feedback")
@@ -3301,6 +3363,7 @@ struct ChatView: View {
         case .search: NotificationCenter.default.post(name: .nolaSearchConversations, object: parsed.argument)
         case .stop: stopGeneration()
         case .help: inputText = "/"; composerFocused = true
+        default: break
         }
         return true
     }

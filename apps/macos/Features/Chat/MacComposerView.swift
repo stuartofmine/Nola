@@ -28,22 +28,25 @@ final class MacAttachmentPasteTextView: NSTextView {
         needsDisplay = true
     }
 
+    private static let lineHeightLayoutManager = NSLayoutManager()
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty,
               let container = textContainer else { return }
-        let storage = NSTextStorage(string: placeholder, attributes: [
+        let style = (defaultParagraphStyle?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
             .font: font ?? NSFont.systemFont(ofSize: 16),
             .foregroundColor: resolvedPlaceholderColor,
-            .paragraphStyle: defaultParagraphStyle ?? NSParagraphStyle.default,
-        ])
-        let layout = NSLayoutManager()
-        let hintContainer = NSTextContainer(size: container.containerSize)
-        hintContainer.lineFragmentPadding = container.lineFragmentPadding
-        hintContainer.maximumNumberOfLines = 1
-        storage.addLayoutManager(layout)
-        layout.addTextContainer(hintContainer)
-        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: hintContainer), at: textContainerOrigin)
+            .paragraphStyle: style,
+        ]
+        let origin = textContainerOrigin
+        let padding = container.lineFragmentPadding
+        let drawWidth = max(0, container.containerSize.width - padding * 2)
+        let lineHeight = Self.lineHeightLayoutManager.defaultLineHeight(for: font ?? NSFont.systemFont(ofSize: 16))
+        let drawRect = NSRect(x: origin.x + padding, y: origin.y, width: drawWidth, height: lineHeight + 2)
+        (placeholder as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs)
     }
 
     func applyComposerColors(isDark: Bool) {
@@ -74,17 +77,31 @@ final class MacAttachmentPasteTextView: NSTextView {
         needsDisplay = true
     }
 
-    func configureComposerTypography() {
-        let inputFont = NSFont.systemFont(ofSize: 16)
+    private var appliedReadingFont: AppleReadingFontPreference?
+
+    func configureComposerTypography(preference: AppleReadingFontPreference = .current) {
+        let inputFont = preference.nsFont(size: 16)
+        let fontChanged = appliedReadingFont != preference || font != inputFont
+        appliedReadingFont = preference
         font = inputFont
         textColor = resolvedTextColor
-        let naturalLineHeight = NSLayoutManager().defaultLineHeight(for: inputFont)
+        let naturalLineHeight = Self.lineHeightLayoutManager.defaultLineHeight(for: inputFont)
         textContainerInset = NSSize(width: 0, height: max(5, (36 - naturalLineHeight) / 2))
         let paragraph = NSMutableParagraphStyle()
         defaultParagraphStyle = paragraph
         typingAttributes[.font] = inputFont
         typingAttributes[.foregroundColor] = resolvedTextColor
         typingAttributes[.paragraphStyle] = paragraph
+        var marked = markedTextAttributes ?? [:]
+        marked[.font] = inputFont
+        markedTextAttributes = marked
+        if fontChanged, !hasMarkedText(), let storage = textStorage, storage.length > 0 {
+            storage.addAttribute(.font, value: inputFont, range: NSRange(location: 0, length: storage.length))
+            if let container = textContainer {
+                layoutManager?.ensureLayout(for: container)
+            }
+            needsDisplay = true
+        }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -175,6 +192,7 @@ enum MacComposerTextMeasurement {
         let insetHeight: Int
         let lineFragmentPadding: Int
         let fontSize: Int
+        let fontName: String
     }
 
     private static let sharedStorage = NSTextStorage()
@@ -198,7 +216,8 @@ enum MacComposerTextMeasurement {
             maxHeight: Int(maxHeight.rounded()),
             insetHeight: Int(insets.rounded()),
             lineFragmentPadding: Int(padding.rounded()),
-            fontSize: Int((font.pointSize * 10).rounded())
+            fontSize: Int((font.pointSize * 10).rounded()),
+            fontName: font.fontName
         )
         if let lastKey, lastKey == key {
             return lastSize
@@ -314,6 +333,11 @@ struct MacComposerTextEditor: NSViewRepresentable {
     var isDarkOverride: Bool? = nil
     @Environment(\.macComposerEditorPlaceholder) private var environmentPlaceholder
     @Environment(\.macComposerEditorMaxHeight) private var environmentMaxHeight
+    @AppStorage(AppleReadingFontPreference.storageKey) private var readingFontRaw = AppleReadingFontPreference.system.rawValue
+
+    private var readingFont: AppleReadingFontPreference {
+        AppleReadingFontPreference(rawValue: readingFontRaw) ?? .system
+    }
 
     private var resolvedPlaceholder: String {
         placeholder ?? environmentPlaceholder ?? String(localized: "Message Nola")
@@ -383,7 +407,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
         )
         textView.placeholder = resolvedPlaceholder
         let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
-        textView.configureComposerTypography()
+        textView.configureComposerTypography(preference: readingFont)
         textView.applyComposerColors(isDark: isDark)
         textView.string = text
         textView.applyComposerColors(isDark: isDark)
@@ -406,6 +430,7 @@ struct MacComposerTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? MacAttachmentPasteTextView else { return }
         let isDark = isDarkOverride ?? (context.environment.colorScheme == .dark)
+        textView.configureComposerTypography(preference: readingFont)
         textView.applyComposerColors(isDark: isDark)
         context.coordinator.parent = self
         if context.coordinator.conversationID != conversationID {

@@ -49,6 +49,29 @@ struct ChatEmptyStateCard: View {
     }
 
     var body: some View {
+        if selectedModel?.isWebBackend == true, hostConnectionPhase == .unavailable {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(DesignTokens.dangerColor)
+                    .frame(width: 6, height: 6)
+                Text(emptyStateDescription ?? NSLocalizedString("chat.empty.mode.host_unavailable", value: "Nola Server is currently unavailable.", comment: "Unavailable host empty chat description"))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .accessibilityIdentifier("chat.empty.description")
+                Spacer(minLength: 4)
+                Button(action: onPrimaryAction) {
+                    Text(primaryActionTitle)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(DesignTokens.primaryColor)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 960, alignment: .leading)
+        } else {
         VStack(alignment: .leading, spacing: 24) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(NSLocalizedString("chat.empty.greeting", value: "Where shall we start?", comment: "Chat empty greeting"))
@@ -117,6 +140,7 @@ struct ChatEmptyStateCard: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 24)
         .frame(maxWidth: 960, alignment: .leading)
+        }
     }
 
     private func suggestionButton(_ item: SuggestionItem, verticalCard: Bool) -> some View {

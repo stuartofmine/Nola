@@ -1019,6 +1019,26 @@ pub(crate) fn inventory(experts_only: bool) -> Vec<Value> {
 }
 
 pub(crate) fn inventory_with_usage(_experts_only: bool, include_usage: bool) -> Vec<Value> {
+    if !include_usage {
+        static INVENTORY_CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
+        let cache = INVENTORY_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((captured_at, cached)) = guard.as_ref() {
+                if captured_at.elapsed() < Duration::from_secs(30) {
+                    return cached.clone();
+                }
+            }
+        }
+        let fresh = compute_inventory_with_usage(false);
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((Instant::now(), fresh.clone()));
+        }
+        return fresh;
+    }
+    compute_inventory_with_usage(true)
+}
+
+fn compute_inventory_with_usage(include_usage: bool) -> Vec<Value> {
     let ver = env!("CARGO_PKG_VERSION");
     let mut backends = vec![json!({
         "id": "nola",

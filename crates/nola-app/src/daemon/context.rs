@@ -459,13 +459,31 @@ pub(crate) fn estimate_history_tokens(rows: &[Value]) -> u64 {
 }
 
 pub(crate) fn context_usage_with_history(store: &Store, conv_id: &str, rev: i64, history_tokens: impl FnOnce() -> u64) -> Value {
-    let mut cfg = crate::config::load_active_config(store);
-    if let Ok(Some(sess)) = store.get_session(conv_id) {
-        if let (Some(conn), Some(model)) = (sess.model_connection, sess.model_id) {
+    context_usage_with_preloaded(store, conv_id, rev, None, None, history_tokens)
+}
+
+pub(crate) fn context_usage_with_preloaded(
+    store: &Store,
+    conv_id: &str,
+    rev: i64,
+    preloaded_cfg: Option<&crate::config::AppliedConfig>,
+    preloaded_session: Option<&nola_types::Session>,
+    history_tokens: impl FnOnce() -> u64,
+) -> Value {
+    let mut cfg = preloaded_cfg
+        .cloned()
+        .unwrap_or_else(|| crate::config::load_active_config(store));
+    let owned_sess = if preloaded_session.is_none() {
+        store.get_session(conv_id).ok().flatten()
+    } else {
+        None
+    };
+    if let Some(sess) = preloaded_session.or(owned_sess.as_ref()) {
+        if let (Some(conn), Some(model)) = (sess.model_connection.as_ref(), sess.model_id.as_ref()) {
             if !conn.trim().is_empty() && !model.trim().is_empty() {
                 cfg.llm.default_model = Some(crate::config::DefaultModelSelection {
-                    connection: conn,
-                    model,
+                    connection: conn.clone(),
+                    model: model.clone(),
                 });
             }
         }

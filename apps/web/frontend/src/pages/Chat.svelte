@@ -8,7 +8,10 @@
     import { isImeComposingKeyEvent } from '../lib/ime';
     import { readWebPreferences } from '../lib/webPreferences';
     import {
+        SLASH_COMMANDS,
         detectSlashCommandQuery,
+        executeCoreSlashCommand,
+        fetchCoreSlashCommands,
         filterSlashCommands,
         type SlashCommandItem,
     } from '../lib/slashCommands';
@@ -580,12 +583,27 @@
     let workspacePickerError = $state('');
     let workspaceSaving = $state(false);
 
-    // Slash command autocomplete popup
+    // Slash command autocomplete popup (Core-converged CLI-style commands)
+    let slashCatalog = $state<readonly SlashCommandItem[]>(SLASH_COMMANDS);
+    let slashCommandResult = $state<{ title: string; output: string } | null>(null);
     let slashPickerOpen = $state(false);
     let slashQuery = $state('');
     let slashHighlightIdx = $state(0);
     let slashPopupEl = $state<HTMLDivElement>();
-    const filteredSlashCommands = $derived(filterSlashCommands(slashQuery));
+    const filteredSlashCommands = $derived(filterSlashCommands(slashQuery, slashCatalog));
+
+    $effect(() => {
+        const currentLocale = $locale;
+        let cancelled = false;
+        void fetchCoreSlashCommands(currentLocale)
+            .then(items => {
+                if (!cancelled && items.length > 0) slashCatalog = items;
+            })
+            .catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    });
     const composerPlaceholder = $derived(
         isRemoteHost && hostDisplayName
             ? t($locale, 'chatPage.placeholderHost', { host: hostDisplayName })
@@ -756,6 +774,7 @@
     const draftSyncTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; flush: (keepalive?: boolean) => void }>();
     let newDraftTimer: { timer: ReturnType<typeof setTimeout>; flush: () => void } | null = null;
     const draftWrites = new Map<string, Promise<void>>();
+    const draftSyncedMetaSigs = new Map<string, { attSig: string; expSig: string }>();
     const draftWriteControllers = new Map<string, AbortController>();
 
     function readNewDraft(): ConversationDraftState | null {
@@ -865,8 +884,19 @@
             const save = async () => {
                 if (signal.aborted) return;
                 try {
-                    const snap = await patchV2ConversationRuntimeState(key, { draft_text: text, draft_attachments, draft_experts }, signal, keepalive);
+                    const attSig = draft_attachments.map(a => `${a.name}:${a.mimeType}:${a.dataUrl?.length ?? 0}`).join('|');
+                    const expSig = draft_experts.map(e => e.id).join('|');
+                    const prevMeta = draftSyncedMetaSigs.get(key);
+                    const patch: {
+                        draft_text: string;
+                        draft_attachments?: V2Attachment[];
+                        draft_experts?: V2Expert[];
+                    } = { draft_text: text };
+                    if (!prevMeta || prevMeta.attSig !== attSig) patch.draft_attachments = draft_attachments;
+                    if (!prevMeta || prevMeta.expSig !== expSig) patch.draft_experts = draft_experts;
+                    const snap = await patchV2ConversationRuntimeState(key, patch, signal, keepalive);
                     if (signal.aborted) return;
+                    draftSyncedMetaSigs.set(key, { attSig, expSig });
                     const entry = conversationDrafts.get(key);
                     if (entry && snap.control?.updated_at_ms) entry.updatedAtMs = snap.control.updated_at_ms;
                 } catch (cause) {
@@ -1079,8 +1109,10 @@
                 if (isPinnedToBottom) {
                     const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
                     if (Math.abs(viewport.scrollTop - maxTop) > 1) {
+                        programmaticScroll = true;
                         viewport.scrollTop = maxTop;
                         lastScrollTop = viewport.scrollTop;
+                        queueMicrotask(() => { programmaticScroll = false; });
                     }
                 } else if (historyAnchor && Math.abs(viewport.scrollTop - historyAnchor.scrollTop) <= 1) {
                     restoreHistoryAnchor(viewport);
@@ -1694,7 +1726,7 @@
         const cursor = composerEl?.selectionStart ?? draft.length;
         const query = detectSlashCommandQuery(draft, cursor);
         if (query !== null) {
-            const matches = filterSlashCommands(query);
+            const matches = filterSlashCommands(query, slashCatalog);
             if (matches.length > 0) {
                 slashQuery = query;
                 const firstEnabled = matches.findIndex(cmd => !(cmd.requiresActiveConversation && !active));
@@ -1718,7 +1750,16 @@
     async function selectSlashCommand(item: SlashCommandItem) {
         if (item.requiresActiveConversation && !active) return;
         closeSlashPicker();
-        if (item.command === '/clear') {
+        if (item.acceptsArgument && item.command !== '/clear' && item.command !== '/new') {
+            draft = `${item.command} `;
+            await tick();
+            if (composerEl) {
+                composerEl.focus();
+                composerEl.selectionStart = composerEl.selectionEnd = draft.length;
+            }
+            return;
+        }
+        if (item.command === '/clear' || item.command === '/new') {
             const hasExtraDraft =
                 attachments.length > 0 ||
                 selectedExperts.length > 0 ||
@@ -2447,7 +2488,7 @@
         const preserveDraft = Boolean(options.preserveDraft);
         if (!preserveDraft && importingFiles) return;
         const draftKeyBeforeSend = currentDraftKey();
-        const text = rawText.trim();
+        let text = rawText.trim();
         if ((!text && !attached.length && !uiAction) || toolsetSaving || streaming || cancelling || sending) return;
         if (active && surfaceCommitConversation === active.conversationId) {
             pushToast(t($locale, 'chatPage.surfaceBusy'), 'error');
@@ -2467,7 +2508,92 @@
             expertTriggerRange = null;
             closeSlashPicker();
 
-            // Lightweight slash commands
+            // Core-converged CLI-style slash commands
+            let resolvedPromptText = text;
+            if (!options.replacement && text.startsWith('/')) {
+                try {
+                    const res = await executeCoreSlashCommand({
+                        conversationId: active?.conversationId ?? null,
+                        input: text,
+                        locale: $locale,
+                    });
+                    if (serial !== generation) return;
+                    if (res.kind === 'error' || !res.ok) {
+                        error = res.output || t($locale, 'chatPage.errorGeneric');
+                        return;
+                    }
+                    if (res.kind === 'prompt' && res.prompt) {
+                        resolvedPromptText = res.prompt;
+                    } else if (res.kind === 'message') {
+                        if (!preserveDraft) {
+                            draft = '';
+                            saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
+                        }
+                        slashCommandResult = {
+                            title: res.title || res.command || text,
+                            output: res.output || '',
+                        };
+                        if (res.state_changed && active) {
+                            await reloadActiveConversation(active.conversationId, serial).catch(() => {});
+                        }
+                        return;
+                    } else if (res.kind === 'action') {
+                        if (!preserveDraft && res.action !== 'steer_now') {
+                            draft = '';
+                            saveDraftForKey(currentDraftKey(), '', attachments, selectedExperts, true);
+                        }
+                        if (res.output) {
+                            slashCommandResult = {
+                                title: res.title || res.command || text,
+                                output: res.output,
+                            };
+                        }
+                        if (res.action === 'new_conversation') {
+                            const fresh = await createV2Conversation({
+                                ...(selectedModelId
+                                    ? { selectedModelId, selectedModelSource: resolveModelSource(selectedModelId) }
+                                    : {}),
+                                permissionProfile: defaultPermissionProfile,
+                                reasoningEffort,
+                            });
+                            if (serial !== generation) return;
+                            isPinnedToBottom = true;
+                            pendingForceScroll = true;
+                            if (!preserveDraft) {
+                                draft = '';
+                                attachments = [];
+                                selectedExperts = [];
+                                saveDraftForKey(currentDraftKey(), draft, attachments, selectedExperts, true);
+                            }
+                            slashCommandResult = null;
+                            await openConversation(fresh);
+                            void conversationManager?.refresh();
+                            return;
+                        }
+                        if (res.action === 'stop') {
+                            streamController?.abort();
+                            return;
+                        }
+                        if (res.action === 'steer_now') {
+                            streamController?.abort();
+                            if (res.prompt) {
+                                resolvedPromptText = res.prompt;
+                            } else {
+                                return;
+                            }
+                        } else if (res.action === 'open_resources' || res.action === 'open_permissions') {
+                            inspectorOpen = true;
+                            return;
+                        } else {
+                            return;
+                        }
+                    }
+                } catch (cause) {
+                    if (serial === generation) error = errorMessage(cause);
+                    return;
+                }
+            }
+            text = resolvedPromptText;
             if (!options.replacement && text === '/compact' && active) {
                 const convId = active.conversationId;
                 try {
@@ -3831,6 +3957,20 @@
                         {/if}
 
                         <div class="composer-anchor">
+                            {#if slashCommandResult}
+                                <div class="slash-result-card" role="status">
+                                    <div class="slash-result-head">
+                                        <code>{slashCommandResult.title}</code>
+                                        <button
+                                            type="button"
+                                            class="slash-result-close"
+                                            aria-label={t($locale, 'shell.close')}
+                                            onclick={() => (slashCommandResult = null)}
+                                        >×</button>
+                                    </div>
+                                    <pre class="slash-result-body">{slashCommandResult.output}</pre>
+                                </div>
+                            {/if}
                             {#if slashPickerOpen && filteredSlashCommands.length > 0}
                                 <div
                                     bind:this={slashPopupEl}
@@ -3851,8 +3991,8 @@
                                             onmousedown={e => e.preventDefault()}
                                             onclick={() => void selectSlashCommand(cmd)}
                                         >
-                                            <code class="slash-command-name">{cmd.command}</code>
-                                            <span class="slash-command-desc">{t($locale, cmd.descriptionKey)}</span>
+                                            <code class="slash-command-name">{cmd.usage || cmd.command}</code>
+                                            <span class="slash-command-desc">{cmd.description || (cmd.descriptionKey ? t($locale, cmd.descriptionKey) : '')}</span>
                                         </button>
                                     {/each}
                                 </div>
@@ -4299,6 +4439,12 @@
     .slash-picker-popup { position: absolute; overflow-y: auto; padding: 6px; border-radius: 14px; border: 1px solid var(--glass-rim); box-shadow: var(--shadow-float); display: flex; flex-direction: column; }
     .toolset-popover { top: calc(100% + 6px); right: 0; z-index: 40; width: min(320px, calc(100vw - 24px)); max-height: min(380px, 56dvh); overscroll-behavior: contain; background: var(--surface); gap: 4px; }
     .slash-picker-popup { left: 0; right: 0; bottom: calc(100% + 8px); z-index: 30; gap: 2px; max-height: min(260px, 40dvh); background: var(--dialog-bg, var(--surface)); backdrop-filter: var(--glass-filter); -webkit-backdrop-filter: var(--glass-filter); }
+    .slash-result-card { margin-bottom: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-float); display: flex; flex-direction: column; gap: 6px; }
+    .slash-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.8125rem; color: var(--muted); }
+    .slash-result-head code { font-family: var(--font-code); color: var(--content); font-weight: 600; }
+    .slash-result-close { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 1rem; line-height: 1; padding: 2px 6px; border-radius: 6px; }
+    .slash-result-close:hover { background: var(--surface-subtle); color: var(--content); }
+    .slash-result-body { margin: 0; max-height: min(240px, 34dvh); overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: var(--font-reading, var(--font-interface)); font-size: 0.875rem; line-height: 1.55; color: var(--content); }
     .toolset-popover-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--content); text-align: left; cursor: pointer; }
     .toolset-popover-item:hover { background: var(--panel); }
     .toolset-popover-item.selected { background: var(--accent-subtle); border-color: var(--glass-rim); }
@@ -4436,7 +4582,7 @@
     .composer-box:focus-within { border-color: var(--composer-focus-border); box-shadow: var(--composer-focus-shadow); }
     #chat-composer {
         width: 100%; min-width: 0; min-height: 44px; max-height: 200px; field-sizing: content; padding: 2px 4px 0;
-        resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-size: 16px; line-height: 1.5;
+        resize: none; border: none; background: transparent; box-shadow: none; color: var(--content); font: inherit; font-family: var(--font-reading, var(--font-interface)); font-size: 16px; line-height: 1.5;
     }
     #chat-composer::placeholder { color: var(--ink-muted); }
     #chat-composer:focus,

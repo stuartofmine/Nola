@@ -281,6 +281,45 @@ class AndroidApplicationRuntime(
         },
     )
 
+    data class CoreSlashCommandResult(
+        val ok: Boolean,
+        val command: String,
+        val kind: String,
+        val title: String,
+        val output: String,
+        val action: String,
+        val argument: String,
+        val prompt: String,
+        val stateChanged: Boolean,
+    )
+
+    fun executeSlashCommand(
+        conversationId: String?,
+        input: String,
+        locale: String,
+    ): CoreSlashCommandResult {
+        val raw = exec("slash_command_execute") {
+            if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
+            put("input", input)
+            if (locale.isNotBlank()) put("locale", locale)
+        }
+        val obj = raw as? kotlinx.serialization.json.JsonObject ?: kotlinx.serialization.json.JsonObject(emptyMap())
+        fun str(key: String): String = (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: ""
+        fun bool(key: String, default: Boolean = false): Boolean =
+            (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toBooleanStrictOrNull() ?: default
+        return CoreSlashCommandResult(
+            ok = bool("ok", true),
+            command = str("command"),
+            kind = str("kind"),
+            title = str("title"),
+            output = str("output"),
+            action = str("action"),
+            argument = str("argument"),
+            prompt = str("prompt"),
+            stateChanged = bool("state_changed", false),
+        )
+    }
+
     fun removeQueuedMessage(
         conversationId: String,
         itemId: String,

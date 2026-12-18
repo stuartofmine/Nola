@@ -2135,6 +2135,15 @@ nonisolated final class MacApplicationPort:
         try executeOptional(rpc(type, params))
     }
 
+    func executeSlashCommand(conversationID: String?, input: String) throws -> CoreSlashCommandResult {
+        let locale = Bundle.main.preferredLocalizations.first ?? Locale.preferredLanguages.first ?? "en"
+        return try executeRPC("slash_command_execute", [
+            "conversation_id": conversationID,
+            "input": input,
+            "locale": locale,
+        ])
+    }
+
     private func execute<CommandValue: Encodable, Result: Decodable>(
         _ command: CommandValue,
         cancellation: MacApplicationQueryCancellation? = nil
